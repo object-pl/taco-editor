@@ -8,4 +8,19 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
+rand.workspace = true
+serde.workspace = true
+serde_json = "1.0.154"
+taco-exec = { version = "0.0.0", path = "../taco-exec" }
+taco-identity = { version = "0.0.0", path = "../taco-identity" }
+taco-policy = { version = "0.0.0", path = "../taco-policy" }
+thiserror.workspace = true
+tracing.workspace = true
 
+# A scripted ACP agent for the integration tests. It speaks the protocol on stdio and never
+# talks to a model.
+[[bin]]
+name = "taco-fake-acp-agent"
+path = "fake-agent/main.rs"
+test = false
+doc = false

@@ -16,7 +16,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: System libraries for winit and wgpu
-        run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev libxi-dev libxrandr-dev libudev-dev libfontconfig1-dev
+        run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev libxi-dev libxrandr-dev libudev-dev libfontconfig1-dev fonts-noto-cjk fonts-noto-color-emoji
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
