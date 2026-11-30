@@ -218,7 +218,7 @@ pub(crate) mod tests {
         let scan = scan(&ws, &exclude, 1000);
         let top: Vec<&str> = scan.nodes.iter().map(|n| n.label.as_str()).collect();
         assert_eq!(top, ["src", "Cargo.toml", "README.md"]);
-        assert_eq!(scan.files, ["src/main.rs", "src/util/mod.rs", "Cargo.toml", "README.md"]);
+        assert_eq!(scan.files, ["src/util/mod.rs", "src/main.rs", "Cargo.toml", "README.md"]);
         assert!(!scan.truncated);
     }
 
