@@ -17,3 +17,7 @@ taco-node = { path = "../taco-node" }
 thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
+iroh = { workspace = true, features = ["test-utils"] }
