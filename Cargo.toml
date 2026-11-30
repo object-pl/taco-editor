@@ -27,6 +27,6 @@ rust-version = "1.85"
 publish = false
 
 [workspace.dependencies]
-rustaco-core = { git = "https://github.com/object-pl/rustaco", branch = "taco-phase1" }
-rustaco-view = { git = "https://github.com/object-pl/rustaco", branch = "taco-phase1" }
-rustaco-input = { git = "https://github.com/object-pl/rustaco", branch = "taco-phase1" }
+rustaco-core = { version = "1", git = "https://github.com/object-pl/rustaco", branch = "taco-phase1" }
+rustaco-view = { version = "1", git = "https://github.com/object-pl/rustaco", branch = "taco-phase1" }
+rustaco-input = { version = "0.1", git = "https://github.com/object-pl/rustaco", branch = "taco-phase1" }
