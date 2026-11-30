@@ -8,4 +8,12 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
-
+iroh.workspace = true
+lz4_flex.workspace = true
+postcard.workspace = true
+serde.workspace = true
+taco-identity = { path = "../taco-identity" }
+taco-node = { path = "../taco-node" }
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
