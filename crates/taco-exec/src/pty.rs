@@ -66,9 +66,8 @@ impl PtyRun {
     /// Starts `command` in a terminal of `rows` by `cols` cells (an interactive terminal panel
     /// sizes it to its view and calls [`resize`](Self::resize) when the view changes).
     pub fn spawn_sized(command: &Command, worktree: &Path, rows: u16, cols: u16) -> io::Result<PtyRun> {
-        let pair = native_pty_system()
-            .openpty(PtySize { rows, cols, pixel_width: 0, pixel_height: 0 })
-            .map_err(to_io)?;
+        let pair =
+            native_pty_system().openpty(PtySize { rows, cols, pixel_width: 0, pixel_height: 0 }).map_err(to_io)?;
 
         let mut builder = CommandBuilder::new(&command.program);
         builder.args(&command.args);

@@ -496,7 +496,8 @@ impl App {
                 slot.ws.write(Path::new(PROJECT_SETTINGS), text.as_bytes()).map_err(|e| e.to_string())
             }
             _ => {
-                let path = self.host.path(layer).ok_or_else(|| format!("no {} settings file is configured", layer.name()))?;
+                let path =
+                    self.host.path(layer).ok_or_else(|| format!("no {} settings file is configured", layer.name()))?;
                 if let Some(dir) = path.parent() {
                     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
                 }
@@ -604,9 +605,8 @@ impl App {
                 self.say(format!("No {} settings file is configured", layer.name()));
                 return;
             };
-            let text = std::fs::read_to_string(&path).unwrap_or_else(|_| {
-                format!("# {} settings, {}\n# theme = \"dark\"\n", layer.name(), path.display())
-            });
+            let text = std::fs::read_to_string(&path)
+                .unwrap_or_else(|_| format!("# {} settings, {}\n# theme = \"dark\"\n", layer.name(), path.display()));
             let label = format!("{} settings", layer.name());
             let buffer = self.make_buffer(cx, &id, &label, BufferKind::Host(layer), &text);
             // The template is not on disk yet: the buffer starts out modified.
@@ -661,7 +661,9 @@ impl App {
         let (kind, editor) = (buffer.kind.clone(), buffer.editor);
         let (text, version) = cx.read(&editor, |e| (e.doc.text(), e.doc.model().version()));
         let result = match &kind {
-            BufferKind::File => self.slots[self.active].ws.write(Path::new(id), text.as_bytes()).map_err(|e| e.to_string()),
+            BufferKind::File => {
+                self.slots[self.active].ws.write(Path::new(id), text.as_bytes()).map_err(|e| e.to_string())
+            }
             BufferKind::Host(layer) => {
                 // Check that it parses before it replaces the file.
                 let mut probe = self.layers.clone();
@@ -691,12 +693,14 @@ impl App {
     }
 
     fn save_all(&mut self, cx: &mut Cx) {
-        let ids: Vec<String> = self.live().map(|l| l.buffers.iter().map(|b| b.id.clone()).collect()).unwrap_or_default();
+        let ids: Vec<String> =
+            self.live().map(|l| l.buffers.iter().map(|b| b.id.clone()).collect()).unwrap_or_default();
         let mut saved = 0;
         for id in ids {
-            let dirty = self.live().and_then(|l| l.buffer(&id)).is_some_and(|b| {
-                cx.read(&b.editor, |e| e.doc.model().version()) != b.saved
-            });
+            let dirty = self
+                .live()
+                .and_then(|l| l.buffer(&id))
+                .is_some_and(|b| cx.read(&b.editor, |e| e.doc.model().version()) != b.saved);
             if dirty {
                 self.save_buffer(cx, &id);
                 saved += 1;

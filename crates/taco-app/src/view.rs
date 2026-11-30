@@ -12,8 +12,8 @@ use std::rc::Rc;
 
 use taco_render::{Color, Rect};
 use taco_ui::widgets::{
-    ButtonKind, Direction, Fixed, InputHooks, MenuItem, RowContent, TreeCallbacks, button, editor_slot,
-    input, list, menu, panel, popup, split, status_bar, tabs, tree,
+    ButtonKind, Direction, Fixed, InputHooks, MenuItem, RowContent, TreeCallbacks, button, editor_slot, input, list,
+    menu, panel, popup, split, status_bar, tabs, tree,
 };
 use taco_ui::{Access, Cx, Element, Id, Role, Side, div, text};
 
@@ -109,13 +109,15 @@ impl App {
             .child(text("TACO", t.label_text().weight(700), t.text))
             .child(menus)
             .child(text(document, t.code_text().line_height(16.0), t.text_muted));
-        let end = div()
-            .row()
-            .items_center()
-            .gap(8.0)
-            .child(button(cx, Id::new("top-save"), "Save", ButtonKind::Primary, move |cx| {
+        let end = div().row().items_center().gap(8.0).child(button(
+            cx,
+            Id::new("top-save"),
+            "Save",
+            ButtonKind::Primary,
+            move |cx| {
                 send(cx, q, Msg::Command("file.save"));
-            }));
+            },
+        ));
         div()
             .id(Id::new("top-bar"))
             .row()
@@ -510,7 +512,14 @@ impl App {
                 if let Some(d) = &item.detail {
                     row = row.child(text(d, t.code_text().line_height(16.0), t.text_muted));
                 }
-                RowContent { element: row, label: format!("{}{}", item.label, item.detail.as_deref().map_or(String::new(), |d| format!(", {d}"))) }
+                RowContent {
+                    element: row,
+                    label: format!(
+                        "{}{}",
+                        item.label,
+                        item.detail.as_deref().map_or(String::new(), |d| format!(", {d}"))
+                    ),
+                }
             },
             Some(Rc::new(move |cx, i| send(cx, q, Msg::PaletteRun(Some(i))))),
         );

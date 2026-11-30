@@ -8,8 +8,8 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use taco_render::{Renderer, WindowSurface};
 use taco_app::App;
+use taco_render::{Renderer, WindowSurface};
 use taco_ui::{Button, Keystroke, Modifiers, TextInput, Touch, TouchPhase, Ui};
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalPosition, LogicalSize};
@@ -145,9 +145,8 @@ impl ApplicationHandler for Host {
         let window = match self.window.clone() {
             Some(w) => w,
             None => {
-                let attributes = Window::default_attributes()
-                    .with_title("Taco")
-                    .with_inner_size(LogicalSize::new(1280.0, 800.0));
+                let attributes =
+                    Window::default_attributes().with_title("Taco").with_inner_size(LogicalSize::new(1280.0, 800.0));
                 let w = Arc::new(event_loop.create_window(attributes).expect("create a window"));
                 self.window = Some(w.clone());
                 w
@@ -307,7 +306,10 @@ pub fn run_android(app: winit::platform::android::activity::AndroidApp) {
     let config = dir(app.internal_data_path().map(|p| p.to_path_buf()));
     let launch = crate::Launch {
         folders: vec![workspace],
-        host: taco_app::HostPaths { group: Some(config.join("group.toml")), machine: Some(config.join("machine.toml")) },
+        host: taco_app::HostPaths {
+            group: Some(config.join("group.toml")),
+            machine: Some(config.join("machine.toml")),
+        },
     };
     let mut host = Host::new(launch);
     host.android = Some(app);

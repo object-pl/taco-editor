@@ -22,7 +22,8 @@ use crate::app::{App, Problem};
 
 enum State {
     Starting(Receiver<io::Result<(LspClient, Option<Child>)>>),
-    Ready { client: LspClient, child: Option<Child> },
+    // Boxed: the client is much larger than the other states.
+    Ready { client: Box<LspClient>, child: Option<Child> },
     Failed,
 }
 
@@ -65,7 +66,7 @@ impl LspHandle {
             program: "attached".to_owned(),
             language,
             root: root.to_owned(),
-            state: State::Ready { client, child: None },
+            state: State::Ready { client: Box::new(client), child: None },
             docs: HashMap::new(),
             diagnostics: HashMap::new(),
         }
@@ -190,7 +191,7 @@ impl App {
                 match rx.try_recv() {
                     Ok(Ok((client, child))) => {
                         message = Some(format!("{} is ready", lsp.program));
-                        lsp.state = State::Ready { client, child };
+                        lsp.state = State::Ready { client: Box::new(client), child };
                         opened = true;
                     }
                     Ok(Err(e)) => {
@@ -216,7 +217,9 @@ impl App {
                 let prefix = format!("{}/", file_uri(&lsp.root));
                 while let Ok(m) = client.connection().messages().try_recv() {
                     match m {
-                        ServerMessage::Notification { method, params } if method == "textDocument/publishDiagnostics" => {
+                        ServerMessage::Notification { method, params }
+                            if method == "textDocument/publishDiagnostics" =>
+                        {
                             if let Some(rel) = params["uri"].as_str().and_then(|u| u.strip_prefix(&prefix)) {
                                 lsp.diagnostics.insert(rel.to_owned(), problems_of(rel, &params));
                                 changed = true;

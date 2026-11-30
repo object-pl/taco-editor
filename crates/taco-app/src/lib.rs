@@ -29,7 +29,7 @@ mod termview;
 mod view;
 
 pub use app::{
-    App, Buffer, BufferKind, BottomView, HostPaths, Live, MenuKind, Msg, PROJECT_SETTINGS, PaletteItem, PaletteMode,
+    App, BottomView, Buffer, BufferKind, HostPaths, Live, MenuKind, Msg, PROJECT_SETTINGS, PaletteItem, PaletteMode,
     Problem, SideView, Slot, WorkspaceSpec, display_keys, ids,
 };
 pub use lsp::LspHandle;
