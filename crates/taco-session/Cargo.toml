@@ -8,4 +8,10 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
-
+# Objects and packs for the git adapters. No gix: it has no push (docs/push-spike.md).
+sha1 = "0.10"
+flate2 = "1"
+base64 = "0.22"
+# Smart HTTP for the adapter that needs no git binary. rustls with the bundled roots, so it
+# also builds for Android, where there is no system OpenSSL.
+ureq = { version = "3", default-features = false, features = ["rustls"] }

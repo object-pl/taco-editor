@@ -8,4 +8,8 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
+serde = { version = "1.0.229", features = ["derive"] }
+sysinfo = { version = "0.36.1", default-features = false, features = ["system"] }
+taco-exec = { version = "0.0.0", path = "../taco-exec" }
+taco-policy = { version = "0.0.0", path = "../taco-policy" }
 
