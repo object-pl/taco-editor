@@ -123,7 +123,8 @@ impl Ui {
         self.apply_focus_request();
         let mut previous_rects: Option<HashMap<Id, Rect>> = None;
         for pass in 0..3 {
-            let root = self.with_insets(build(&mut self.cx));
+            let built = build(&mut self.cx);
+            let root = self.with_insets(built);
             self.laid = layout::layout(root, self.viewport, &mut self.cx);
             let rects: HashMap<Id, Rect> = self.laid.nodes.iter().filter_map(|n| n.id.map(|id| (id, n.rect))).collect();
             let rects_changed = self.cx.set_rects(rects.clone()) && previous_rects.as_ref() != Some(&rects);
@@ -533,13 +534,6 @@ impl Ui {
         if self.insets == [0.0; 4] {
             return root;
         }
-        crate::element::div()
-            .col()
-            .bg(self.cx.theme.canvas)
-            .pt(top)
-            .pr(right)
-            .pb(bottom)
-            .pl(left)
-            .child(root.grow(1.0))
+        crate::element::div().col().bg(self.cx.theme.canvas).pt(top).pr(right).pb(bottom).pl(left).child(root.grow(1.0))
     }
 }
