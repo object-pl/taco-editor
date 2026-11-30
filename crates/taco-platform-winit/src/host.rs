@@ -291,7 +291,7 @@ impl<P: Platform> ApplicationHandler<UserEvent> for Host<P> {
         // The platform reads its soft keyboard here and applies the difference to the app.
         self.platform.sync_ime(self.app.ime());
         self.poll_insets(event_loop);
-        if self.app.needs_frame(now) {
+        if self.app.needs_frame(now) || self.exit_after.is_some() {
             if let Some(w) = &self.window {
                 w.request_redraw();
             }

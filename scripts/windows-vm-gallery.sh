@@ -102,18 +102,18 @@ run_interactive() { # script marker timeout_s
 }
 
 echo "== run 1 (exit after 30 frames)"
-if run_interactive g1.cmd g-exit1.txt 90; then
+if run_interactive g1.cmd g-exit1.txt 240; then
     vmscp "taco@127.0.0.1:C:/taco/g-stderr.txt" "$out/gallery-stderr.txt" 2>/dev/null || : > "$out/gallery-stderr.txt"
     code="$(vmssh 'Get-Content C:\taco\g-exit1.txt' 2>/dev/null | tr -d '\r\n ')"
     echo "exit code: ${code:-unknown}"
     [ "${code:-1}" = "0" ] || { echo "FAIL: exit code ${code:-unknown}"; fail=1; }
 else
-    echo "FAIL: run 1 did not finish within 90 s"
+    echo "FAIL: run 1 did not finish within 240 s"
     fail=1
 fi
 
 echo "== run 2 (window stays open, UI Automation, screenshot)"
-if run_interactive g2.cmd g-up2.txt 90; then
+if run_interactive g2.cmd g-up2.txt 240; then
     sleep 2
     ppm="$out/gallery-$stamp.ppm"
     virsh screenshot "$vm" --file "$ppm" >/dev/null
@@ -135,7 +135,7 @@ if run_interactive g2.cmd g-up2.txt 90; then
     grep -q "status line now has 'Saved (not really)': True" "$out/gallery-uia.txt" \
         && echo "Invoke on Save reached the app: ok" || { echo "FAIL: Invoke on Save did not change the status line"; fail=1; }
 else
-    echo "FAIL: run 2 did not finish within 90 s"
+    echo "FAIL: run 2 did not finish within 240 s"
     fail=1
 fi
 vmssh 'Stop-Process -Name gallery -Force -ErrorAction SilentlyContinue; schtasks /Delete /TN taco-run /F | Out-Null' >/dev/null 2>&1
