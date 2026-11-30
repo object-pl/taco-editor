@@ -243,7 +243,7 @@ pub fn input(
     } else {
         let phase = ((now - epoch).max(0.0) / 0.53) as u64;
         cx.request_frame_at(epoch + (phase + 1) as f64 * 0.53);
-        phase % 2 == 0
+        phase.is_multiple_of(2)
     };
     let mut caret_el = div()
         .id(id.with("caret"))

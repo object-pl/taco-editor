@@ -214,7 +214,7 @@ impl RustacoEditor {
             (true, None)
         } else {
             let phase = ((now - self.caret_epoch).max(0.0) / 0.53) as u64;
-            (phase % 2 == 0, Some(self.caret_epoch + (phase + 1) as f64 * 0.53))
+            (phase.is_multiple_of(2), Some(self.caret_epoch + (phase + 1) as f64 * 0.53))
         };
         let mut s = FrameScene::new(&frame, &self.palette, self.view.metrics, self.view.width, h);
         s.primary_line = rope.char_to_line(selections.primary().head);

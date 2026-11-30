@@ -88,7 +88,7 @@ pub mod ids {
 const PROBLEM_COUNT: usize = 5000;
 
 fn problem(i: usize) -> (&'static str, String, String) {
-    let kind = if i % 7 == 0 { "error" } else { "warning" };
+    let kind = if i.is_multiple_of(7) { "error" } else { "warning" };
     (kind, format!("unused variable `value_{i}`"), format!("src/widgets/list.rs:{}", 10 + i % 400))
 }
 
