@@ -1,0 +1,235 @@
+//! The group directory: what one device keeps on disk about its group.
+//!
+//! ```text
+//! device.key    the secret of this device (hex), never printed
+//! group.key     the group's secret, only on the device that created the group
+//! group.state   the signed device list and revocations (public, safe to copy)
+//! peers.txt     one peer per line: <device id> addr=IP:PORT [addr=...] [relay=URL]
+//! self.addr     this device's own line for peers.txt, written by `run`
+//! machine.toml  optional machine settings (labels, exclusions, rules)
+//! ```
+//!
+//! The peer file is local configuration. The signed peer list in `refs/taco/<group>/peers` is
+//! the planned source of the same addresses.
+
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use taco_identity::{DeviceId, DeviceKey, GroupKey, GroupState};
+use taco_net::PeerAddr;
+
+#[derive(Debug)]
+pub struct GroupDir {
+    path: PathBuf,
+}
+
+/// What a group directory holds, loaded.
+pub struct Loaded {
+    pub device: DeviceKey,
+    pub group_key: Option<GroupKey>,
+    pub state: GroupState,
+}
+
+fn bad(message: impl Into<String>) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, message.into())
+}
+
+fn to_hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn from_hex32(text: &str) -> io::Result<[u8; 32]> {
+    let text = text.trim();
+    if text.len() != 64 || !text.is_ascii() {
+        return Err(bad("a key file must hold 64 hex characters"));
+    }
+    let mut out = [0u8; 32];
+    for (i, byte) in out.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&text[2 * i..2 * i + 2], 16).map_err(|_| bad("a key file is not hex"))?;
+    }
+    Ok(out)
+}
+
+fn write_secret(path: &Path, secret: &[u8; 32]) -> io::Result<()> {
+    fs::write(path, to_hex(secret))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+    }
+    Ok(())
+}
+
+fn unix_now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+impl GroupDir {
+    pub fn new(path: impl Into<PathBuf>) -> Self {
+        Self { path: path.into() }
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    fn file(&self, name: &str) -> PathBuf {
+        self.path.join(name)
+    }
+
+    /// Creates a group with this device as its first member.
+    pub fn init(&self, device_name: &str) -> io::Result<DeviceId> {
+        fs::create_dir_all(&self.path)?;
+        if self.file("device.key").exists() {
+            return Err(bad("the directory already holds a device"));
+        }
+        let device = DeviceKey::generate();
+        let group_key = GroupKey::generate();
+        let state = GroupState::create(&group_key, &device, device_name, unix_now()).map_err(|e| bad(e.to_string()))?;
+        write_secret(&self.file("device.key"), &device.secret_bytes())?;
+        write_secret(&self.file("group.key"), &group_key.secret_bytes())?;
+        self.save_state(&state)?;
+        Ok(device.id())
+    }
+
+    /// Creates only a device key. The device is not in a group until the introducer enrolls it
+    /// and the new `group.state` is copied here.
+    pub fn new_device(&self) -> io::Result<DeviceId> {
+        fs::create_dir_all(&self.path)?;
+        if self.file("device.key").exists() {
+            return Err(bad("the directory already holds a device"));
+        }
+        let device = DeviceKey::generate();
+        write_secret(&self.file("device.key"), &device.secret_bytes())?;
+        Ok(device.id())
+    }
+
+    /// The id of this directory's device, without loading the group.
+    pub fn device_id(&self) -> io::Result<DeviceId> {
+        Ok(DeviceKey::from_secret_bytes(from_hex32(&fs::read_to_string(self.file("device.key"))?)?).id())
+    }
+
+    pub fn load(&self) -> io::Result<Loaded> {
+        let device = DeviceKey::from_secret_bytes(from_hex32(&fs::read_to_string(self.file("device.key"))?)?);
+        let group_key = match fs::read_to_string(self.file("group.key")) {
+            Ok(text) => Some(GroupKey::from_secret_bytes(from_hex32(&text)?)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+            Err(e) => return Err(e),
+        };
+        let bytes = fs::read(self.file("group.state")).map_err(|e| {
+            if e.kind() == io::ErrorKind::NotFound {
+                bad("group.state is missing: enroll this device on the introducer and copy group.state here")
+            } else {
+                e
+            }
+        })?;
+        let state = GroupState::from_bytes(&bytes).map_err(|e| bad(e.to_string()))?;
+        if !state.admits(&device.id()) {
+            return Err(bad("this device is not an admitted member of the group in group.state"));
+        }
+        Ok(Loaded { device, group_key, state })
+    }
+
+    pub fn save_state(&self, state: &GroupState) -> io::Result<()> {
+        let bytes = state.to_bytes().map_err(|e| bad(e.to_string()))?;
+        fs::write(self.file("group.state"), bytes)
+    }
+
+    /// Adds a device to the group. Only the device that holds `group.key` can do it.
+    pub fn enroll(&self, device: DeviceId, name: &str) -> io::Result<()> {
+        let loaded = self.load()?;
+        let group_key =
+            loaded.group_key.ok_or_else(|| bad("this directory has no group.key: enroll on the introducer"))?;
+        let mut state = loaded.state;
+        state.add_device(&group_key, device, name, unix_now()).map_err(|e| bad(e.to_string()))?;
+        self.save_state(&state)
+    }
+
+    /// The peers in `peers.txt`. A missing file is no peers; a bad line is an error.
+    pub fn read_peers(&self) -> io::Result<Vec<PeerAddr>> {
+        let text = match fs::read_to_string(self.file("peers.txt")) {
+            Ok(t) => t,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(e),
+        };
+        text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')).map(parse_peer).collect()
+    }
+
+    pub fn write_self_addr(&self, addr: &PeerAddr) -> io::Result<()> {
+        fs::write(self.file("self.addr"), format!("{}\n", peer_line(addr)))
+    }
+
+    pub fn machine_settings_path(&self) -> PathBuf {
+        self.file("machine.toml")
+    }
+
+    /// The directory of the bare repository the session store keeps its objects in.
+    pub fn session_git_dir(&self) -> PathBuf {
+        self.file("session.git")
+    }
+}
+
+pub fn peer_line(addr: &PeerAddr) -> String {
+    let mut line = addr.device.to_hex();
+    for hint in addr.to_hints() {
+        line.push(' ');
+        line.push_str(&hint);
+    }
+    line
+}
+
+pub fn parse_peer(line: &str) -> io::Result<PeerAddr> {
+    let mut parts = line.split_whitespace();
+    let id = parts.next().ok_or_else(|| bad("empty peer line"))?;
+    let device: DeviceId = id.parse().map_err(|_| bad(format!("not a device id: {id}")))?;
+    let hints: Vec<String> = parts.map(str::to_owned).collect();
+    Ok(PeerAddr::from_hints(device, &hints))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("taco-groupdir-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        dir
+    }
+
+    #[test]
+    fn a_second_device_joins_by_enrolling_and_copying_the_state() {
+        let a = GroupDir::new(temp("a"));
+        let b = GroupDir::new(temp("b"));
+        let a_id = a.init("first").unwrap();
+        let b_id = b.new_device().unwrap();
+        assert!(b.load().is_err(), "not a member yet");
+        a.enroll(b_id, "second").unwrap();
+        fs::copy(a.path().join("group.state"), b.path().join("group.state")).unwrap();
+        let loaded = b.load().unwrap();
+        assert!(loaded.group_key.is_none());
+        assert!(loaded.state.admits(&a_id) && loaded.state.admits(&b_id));
+        // Only the introducer can enroll.
+        assert!(b.enroll(DeviceKey::generate().id(), "third").is_err());
+        let _ = (fs::remove_dir_all(a.path()), fs::remove_dir_all(b.path()));
+    }
+
+    #[test]
+    fn peer_lines_round_trip_and_bad_ones_fail() {
+        let id = DeviceKey::generate().id();
+        let line = format!("{id} addr=192.168.1.5:4433 relay=https://relay.example/");
+        let peer = parse_peer(&line).unwrap();
+        assert_eq!(peer.direct.len(), 1);
+        assert_eq!(peer_line(&peer), line);
+        assert!(parse_peer("nothex addr=1.2.3.4:5").is_err());
+    }
+
+    #[test]
+    fn a_directory_holds_one_device() {
+        let d = GroupDir::new(temp("once"));
+        d.init("x").unwrap();
+        assert!(d.init("y").is_err());
+        assert!(d.new_device().is_err());
+        let _ = fs::remove_dir_all(d.path());
+    }
+}

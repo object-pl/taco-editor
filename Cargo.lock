@@ -6482,6 +6482,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "taco-node-runner"
+version = "0.0.0"
+dependencies = [
+ "taco-exec",
+ "taco-identity",
+ "taco-net",
+ "taco-node",
+ "taco-policy",
+ "taco-session",
+ "tokio",
+]
+
+[[package]]
 name = "taco-platform"
 version = "0.0.0"
 
