@@ -12,10 +12,12 @@
 //! exclusions, machine rules. Policy comes first, so nothing a user sets can reach a machine the
 //! policy forbids (review checklist, item 9).
 
+pub mod agent;
 pub mod chain;
 pub mod machine;
 pub mod project;
 
+pub use agent::{AgentPolicy, AgentRule, Decision, Verdict};
 pub use chain::{
     ExclusionFilter, Filter, FilterChain, LabelFilter, MachineRulesFilter, PinFilter, PolicyFilter, Rejection, Request,
     RequirementsFilter,

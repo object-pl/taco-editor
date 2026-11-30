@@ -7,6 +7,8 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 use taco_exec::WorkKind;
 
+use crate::agent::AgentPolicy;
+
 #[derive(Debug, PartialEq, Eq)]
 pub struct PolicyError(pub String);
 
@@ -32,6 +34,10 @@ impl std::error::Error for PolicyError {}
 pub struct ProjectPolicy {
     #[serde(default)]
     pub execution: ExecutionPolicy,
+    /// Automatic answers to agents' permission requests (spec 9). A policy file without the
+    /// section means "ask about everything". Older builds reject the new section as an unknown key.
+    #[serde(default)]
+    pub agents: AgentPolicy,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
