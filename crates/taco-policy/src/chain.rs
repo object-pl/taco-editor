@@ -1,6 +1,7 @@
 //! The filter chain of the bidding (spec 7.1): which machines may make an offer at all.
 //! Scoring comes after it and never sees a machine the chain rejected.
 
+use serde::{Deserialize, Serialize};
 use taco_exec::Task;
 
 use crate::machine::{Machine, NodeId, PowerState};
@@ -15,9 +16,9 @@ pub struct Request<'a> {
 
 /// Why a machine dropped out: the filter that rejected it and the reason in words. The
 /// reason is what the "why here" view shows.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Rejection {
-    pub filter: &'static str,
+    pub filter: String,
     pub reason: String,
 }
 
@@ -57,7 +58,7 @@ impl FilterChain {
     /// Runs the machine through the chain and stops at the first rejection.
     pub fn evaluate(&self, request: &Request<'_>, machine: &Machine) -> Result<(), Rejection> {
         for link in &self.links {
-            link.check(request, machine).map_err(|reason| Rejection { filter: link.name(), reason })?;
+            link.check(request, machine).map_err(|reason| Rejection { filter: link.name().to_owned(), reason })?;
         }
         Ok(())
     }
@@ -66,7 +67,7 @@ impl FilterChain {
     /// machine cannot take a task: the pin link itself is not the answer there.
     pub fn evaluate_without(&self, skip: &str, request: &Request<'_>, machine: &Machine) -> Result<(), Rejection> {
         for link in self.links.iter().filter(|l| l.name() != skip) {
-            link.check(request, machine).map_err(|reason| Rejection { filter: link.name(), reason })?;
+            link.check(request, machine).map_err(|reason| Rejection { filter: link.name().to_owned(), reason })?;
         }
         Ok(())
     }

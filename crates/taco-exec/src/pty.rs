@@ -4,10 +4,11 @@
 
 use std::io::{self, Read, Write};
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use portable_pty::{ChildKiller, CommandBuilder, PtySize, native_pty_system};
 
@@ -78,12 +79,17 @@ impl PtyRun {
         let (tx, rx) = mpsc::channel();
         let reader_tx = tx.clone();
         let reply = Arc::clone(&writer);
+        // Milliseconds since `epoch` at which the reader last got output.
+        let epoch = Instant::now();
+        let last_read = Arc::new(AtomicU64::new(0));
+        let last_read_reader = Arc::clone(&last_read);
         let reader_thread = thread::spawn(move || {
             let mut buf = [0u8; 8192];
             loop {
                 match reader.read(&mut buf) {
                     Ok(0) | Err(_) => break,
                     Ok(n) => {
+                        last_read_reader.store(epoch.elapsed().as_millis() as u64, Ordering::SeqCst);
                         // ConPTY asks where the cursor is (`ESC [ 6 n`) and does not start the
                         // program until it gets an answer, so the terminal side answers.
                         if buf[..n].windows(4).any(|w| w == b"[6n") {
@@ -109,9 +115,17 @@ impl PtyRun {
             // reader ends by itself once the buffered output is drained, and dropping the master
             // earlier would discard that output.
             if cfg!(windows) {
-                // Output the child wrote just before exiting may still be in the pipe; closing
-                // the console at once can drop it, so give the reader a moment to drain.
-                thread::sleep(Duration::from_millis(150));
+                // Output the child wrote just before exiting may still be in the pipe, and
+                // closing the console at once can drop it. Wait until the reader has seen
+                // nothing for a moment (at most three seconds).
+                let waited = Instant::now();
+                while waited.elapsed() < Duration::from_secs(3) {
+                    let idle = (epoch.elapsed().as_millis() as u64).saturating_sub(last_read.load(Ordering::SeqCst));
+                    if idle >= 250 {
+                        break;
+                    }
+                    thread::sleep(Duration::from_millis(25));
+                }
                 drop(master);
                 let _ = reader_thread.join();
             } else {
