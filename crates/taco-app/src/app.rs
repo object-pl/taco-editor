@@ -1,0 +1,1064 @@
+//! The mediator: the application's state and what happens when something is asked of it.
+//!
+//! Widgets and keys never change the application directly. They put a [`Msg`] on the queue (an
+//! entity, so a view function can hand its handle to any closure), and [`App::view`] applies the
+//! queued messages at the start of the next frame. That keeps every change in one place, with
+//! `&mut App` and the context in hand, and makes the whole application testable with synthetic
+//! events.
+//!
+//! Workspaces: each is a [`Slot`]. Only the active one has a [`Live`], which owns what costs
+//! memory (the file tree, open buffers, parse state, the terminal, search results and the widget
+//! entities for them). Switching drops the old `Live` and keeps the slot's status stream, which
+//! is all an inactive workspace holds (spec 5, memory budget).
+
+use std::cell::RefCell;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::time::Duration;
+
+use taco_node::Workspace;
+use taco_render::Rect;
+use taco_ui::widgets::{InputState, ListState, MenuState, SplitState, Tab, TabsState, TreeState};
+use taco_ui::{Cx, Entity, Id, RustacoEditor, Theme};
+use toml::Value;
+
+use crate::commands::{self, Command};
+use crate::fs::{LocalWorkspace, Scan, scan};
+use crate::lsp::LspHandle;
+use crate::search::{SearchOptions, SearchResults, find_in_files, rank};
+use crate::settings::{Layer, Settings, SettingsLayers, ThemeChoice};
+use crate::status::StatusStream;
+use crate::syntax::{FileSyntax, language_id, style_table};
+use crate::terminal::{TerminalSession, shell_command};
+
+/// Where a project's own settings live inside its workspace.
+pub const PROJECT_SETTINGS: &str = ".taco/settings.toml";
+
+/// Entries the file tree walk visits before it stops.
+const SCAN_LIMIT: usize = 20_000;
+
+pub mod ids {
+    use taco_ui::Id;
+
+    pub fn editor(path: &str) -> Id {
+        Id::new("editor").with(path)
+    }
+    pub fn tabs() -> Id {
+        Id::new("editor-tabs")
+    }
+    pub fn tree() -> Id {
+        Id::new("explorer-tree")
+    }
+    pub fn search_input() -> Id {
+        Id::new("search-input")
+    }
+    pub fn search_list() -> Id {
+        Id::new("search-results")
+    }
+    pub fn palette_input() -> Id {
+        Id::new("palette-input")
+    }
+    pub fn palette_list() -> Id {
+        Id::new("palette-list")
+    }
+    pub fn palette() -> Id {
+        Id::new("palette")
+    }
+    pub fn terminal() -> Id {
+        Id::new("terminal")
+    }
+    pub fn problems() -> Id {
+        Id::new("problems")
+    }
+    pub fn menu() -> Id {
+        Id::new("app-menu")
+    }
+    pub fn menu_button(name: &str) -> Id {
+        Id::new("menu-button").with(name)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SideView {
+    Explorer,
+    Search,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BottomView {
+    Terminal,
+    Problems,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PaletteMode {
+    Commands,
+    Files,
+    Workspaces,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MenuKind {
+    File,
+    View,
+    Go,
+}
+
+impl MenuKind {
+    pub fn name(self) -> &'static str {
+        match self {
+            MenuKind::File => "File",
+            MenuKind::View => "View",
+            MenuKind::Go => "Go",
+        }
+    }
+}
+
+/// What a widget or a key asks of the application.
+#[derive(Clone, Debug)]
+pub enum Msg {
+    Open(String),
+    Close(String),
+    Command(&'static str),
+    PaletteOpen(PaletteMode),
+    PaletteClose,
+    /// Run the palette's selected item (the one at this index when given).
+    PaletteRun(Option<usize>),
+    Search,
+    OpenHit(usize),
+    OpenProblem(usize),
+    SwitchWorkspace(usize),
+    ShowMenu(MenuKind, Rect),
+    CloseMenu,
+    ShowBottom(BottomView),
+    HideBottom,
+    ShowSide(SideView),
+    /// Mark focus to return to when a popup closes.
+    RestoreFocus,
+}
+
+/// The message queue, an entity so closures can carry its handle.
+#[derive(Default)]
+pub struct Queue(pub(crate) Vec<Msg>);
+
+pub fn send(cx: &mut Cx, queue: Entity<Queue>, msg: Msg) {
+    cx.update(&queue, |q, _| q.0.push(msg));
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BufferKind {
+    /// A file of the workspace; the buffer's id is its path.
+    File,
+    /// A settings file of this device or group, outside the workspace.
+    Host(Layer),
+}
+
+pub struct Buffer {
+    pub id: String,
+    pub label: String,
+    pub kind: BufferKind,
+    pub editor: Entity<RustacoEditor>,
+    /// The document version that is on disk.
+    pub saved: u64,
+    pub(crate) syntax: Option<FileSyntax>,
+    pub language: Option<&'static str>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Problem {
+    pub path: String,
+    pub line: usize,
+    pub column: usize,
+    pub error: bool,
+    pub message: String,
+}
+
+/// Everything an active workspace costs in memory.
+pub struct Live {
+    pub scan: Scan,
+    pub buffers: Vec<Buffer>,
+    pub tree: Entity<TreeState>,
+    pub tabs: Entity<TabsState>,
+    pub search_input: Entity<InputState>,
+    pub search_list: Entity<ListState>,
+    pub problems_list: Entity<ListState>,
+    pub results: SearchResults,
+    pub problems: Vec<Problem>,
+    pub terminal: Option<Rc<RefCell<TerminalSession>>>,
+    pub lsp: Option<LspHandle>,
+}
+
+impl Live {
+    fn open(cx: &mut Cx, scan: Scan) -> Live {
+        Live {
+            scan,
+            buffers: Vec::new(),
+            tree: cx.new_entity(TreeState::default()),
+            tabs: cx.new_entity(TabsState::default()),
+            search_input: cx.new_entity(InputState::new("")),
+            search_list: cx.new_entity(ListState::default()),
+            problems_list: cx.new_entity(ListState::default()),
+            results: SearchResults::default(),
+            problems: Vec::new(),
+            terminal: None,
+            lsp: None,
+        }
+    }
+
+    /// Gives the entities back to the context; the rest drops with `self`.
+    fn release(self, cx: &mut Cx) {
+        for b in &self.buffers {
+            cx.remove(b.editor);
+        }
+        cx.remove(self.tree);
+        cx.remove(self.tabs);
+        cx.remove(self.search_input);
+        cx.remove(self.search_list);
+        cx.remove(self.problems_list);
+    }
+
+    pub fn buffer(&self, id: &str) -> Option<&Buffer> {
+        self.buffers.iter().find(|b| b.id == id)
+    }
+}
+
+/// A workspace the application knows about.
+pub struct Slot {
+    pub name: String,
+    pub ws: Rc<dyn Workspace>,
+    /// The folder on this device, when the workspace is local (the terminal and the language
+    /// server start there).
+    pub root: Option<PathBuf>,
+    pub status: StatusStream,
+    pub live: Option<Live>,
+}
+
+/// A workspace to open.
+pub struct WorkspaceSpec {
+    pub name: String,
+    pub ws: Rc<dyn Workspace>,
+    pub root: Option<PathBuf>,
+}
+
+impl WorkspaceSpec {
+    pub fn local(folder: impl Into<PathBuf>) -> io::Result<WorkspaceSpec> {
+        let ws = LocalWorkspace::open(folder.into())?;
+        Ok(WorkspaceSpec { name: ws.name(), root: Some(ws.root().to_owned()), ws: Rc::new(ws) })
+    }
+}
+
+/// The settings files outside the workspaces: this device's and the group's.
+#[derive(Clone, Debug, Default)]
+pub struct HostPaths {
+    pub group: Option<PathBuf>,
+    pub machine: Option<PathBuf>,
+}
+
+impl HostPaths {
+    pub fn path(&self, layer: Layer) -> Option<&Path> {
+        match layer {
+            Layer::Group => self.group.as_deref(),
+            Layer::Machine => self.machine.as_deref(),
+            Layer::Project => None,
+        }
+    }
+}
+
+/// One line of the palette.
+#[derive(Clone, Debug)]
+pub struct PaletteItem {
+    pub label: String,
+    pub detail: Option<String>,
+    pub run: Msg,
+}
+
+/// The application.
+pub struct App {
+    pub(crate) queue: Entity<Queue>,
+    pub(crate) side_split: Entity<SplitState>,
+    pub(crate) bottom_split: Entity<SplitState>,
+    pub(crate) palette_input: Entity<InputState>,
+    pub(crate) palette_list: Entity<ListState>,
+    pub(crate) menu_state: Entity<MenuState>,
+    pub slots: Vec<Slot>,
+    pub active: usize,
+    pub side: SideView,
+    pub side_open: bool,
+    pub bottom: Option<BottomView>,
+    pub palette: Option<PaletteMode>,
+    pub menu: Option<(MenuKind, Rect)>,
+    pub(crate) restore_focus: Option<Id>,
+    pub layers: SettingsLayers,
+    pub settings: Settings,
+    pub host: HostPaths,
+    /// Problems found in the settings files, shown in the status bar.
+    pub settings_problems: Vec<String>,
+    /// A tab whose close was refused because of unsaved changes; closing it again discards them.
+    pub(crate) close_armed: Option<String>,
+    /// The terminal's cell size in logical pixels.
+    pub(crate) cell: (f32, f32),
+    pub(crate) touch: bool,
+}
+
+/// Height of a terminal row and the font size behind it.
+const TERMINAL_LINE: f32 = 18.0;
+
+impl App {
+    /// Opens the first workspace of `specs` and keeps the others as inactive slots.
+    pub fn new(cx: &mut Cx, specs: Vec<WorkspaceSpec>, host: HostPaths) -> App {
+        let queue = cx.new_entity(Queue::default());
+        let touch = cx.theme.touch;
+        let style = taco_render::TextStyle::mono(12.5).line_height(TERMINAL_LINE);
+        let cw = cx.text.shape("MMMMMMMMMMMMMMMMMMMM", &style, None).width / 20.0;
+        let mut app = App {
+            queue,
+            side_split: cx.new_entity(SplitState::new(260.0, 160.0, 560.0)),
+            bottom_split: cx.new_entity(SplitState::new(240.0, 80.0, 640.0)),
+            palette_input: cx.new_entity(InputState::new("")),
+            palette_list: cx.new_entity(ListState { selected: Some(0), ..ListState::default() }),
+            menu_state: cx.new_entity(MenuState::default()),
+            slots: specs
+                .into_iter()
+                .map(|s| Slot { name: s.name, ws: s.ws, root: s.root, status: StatusStream::default(), live: None })
+                .collect(),
+            active: 0,
+            side: SideView::Explorer,
+            side_open: true,
+            bottom: None,
+            palette: None,
+            menu: None,
+            restore_focus: None,
+            layers: SettingsLayers::new(),
+            settings: Settings::default(),
+            host,
+            settings_problems: Vec::new(),
+            close_armed: None,
+            cell: (cw, TERMINAL_LINE),
+            touch,
+        };
+        app.load_host_settings();
+        if !app.slots.is_empty() {
+            app.activate(cx, 0);
+        }
+        app
+    }
+
+    // ---- workspaces ----
+
+    pub fn active_slot(&self) -> Option<&Slot> {
+        self.slots.get(self.active)
+    }
+
+    pub fn live(&self) -> Option<&Live> {
+        self.slots.get(self.active).and_then(|s| s.live.as_ref())
+    }
+
+    fn live_mut(&mut self) -> Option<&mut Live> {
+        self.slots.get_mut(self.active).and_then(|s| s.live.as_mut())
+    }
+
+    fn say(&mut self, text: impl Into<String>) {
+        if let Some(slot) = self.slots.get_mut(self.active) {
+            slot.status.push(text);
+        }
+    }
+
+    /// Makes workspace `index` the active one and builds its `Live`.
+    fn activate(&mut self, cx: &mut Cx, index: usize) {
+        self.active = index;
+        self.read_project_settings();
+        self.apply_settings(cx);
+        let slot = &self.slots[index];
+        let scan = scan(&*slot.ws, &self.settings.exclude, SCAN_LIMIT);
+        let (files, truncated) = (scan.files.len(), scan.truncated);
+        self.slots[index].live = Some(Live::open(cx, scan));
+        self.say(if truncated {
+            format!("Opened workspace, {files} files (the tree is cut at {SCAN_LIMIT} entries)")
+        } else {
+            format!("Opened workspace, {files} files")
+        });
+        self.start_language_server();
+    }
+
+    /// Drops the active workspace's `Live`. Unsaved buffers are the caller's to check.
+    fn deactivate(&mut self, cx: &mut Cx) {
+        let index = self.active;
+        if let Some(live) = self.slots[index].live.take() {
+            let buffers = live.buffers.len();
+            live.release(cx);
+            self.slots[index].status.push(format!("Deactivated, {buffers} buffers closed"));
+        }
+    }
+
+    pub fn dirty_count(&self, cx: &Cx) -> usize {
+        self.live().map_or(0, |l| {
+            l.buffers.iter().filter(|b| cx.read(&b.editor, |e| e.doc.model().version()) != b.saved).count()
+        })
+    }
+
+    fn switch_workspace(&mut self, cx: &mut Cx, index: usize) {
+        if index >= self.slots.len() || index == self.active && self.live().is_some() {
+            return;
+        }
+        let dirty = self.dirty_count(cx);
+        if dirty > 0 {
+            self.say(format!("{dirty} unsaved files: save them before switching workspace"));
+            return;
+        }
+        self.deactivate(cx);
+        self.activate(cx, index);
+    }
+
+    // ---- settings ----
+
+    fn load_host_settings(&mut self) {
+        for layer in [Layer::Group, Layer::Machine] {
+            let Some(path) = self.host.path(layer) else { continue };
+            match std::fs::read_to_string(path) {
+                Ok(text) => {
+                    if let Err(e) = self.layers.set_text(layer, &text) {
+                        self.settings_problems.push(e);
+                    }
+                }
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) => self.settings_problems.push(format!("{} settings: {e}", layer.name())),
+            }
+        }
+    }
+
+    fn read_project_settings(&mut self) {
+        let text = self
+            .slots
+            .get(self.active)
+            .and_then(|s| s.ws.read(Path::new(PROJECT_SETTINGS)).ok())
+            .map(|b| String::from_utf8_lossy(&b).into_owned())
+            .unwrap_or_default();
+        if let Err(e) = self.layers.set_text(Layer::Project, &text) {
+            self.settings_problems.push(e);
+        }
+    }
+
+    /// Resolves the layers and applies what they say to the theme, the motion setting and the
+    /// open editors.
+    fn apply_settings(&mut self, cx: &mut Cx) {
+        let (settings, problems) = self.layers.resolved();
+        self.settings = settings;
+        for p in problems {
+            if !self.settings_problems.contains(&p) {
+                self.settings_problems.push(p);
+            }
+        }
+        let wanted = match self.settings.theme {
+            ThemeChoice::Dark => Theme::dark(),
+            ThemeChoice::HighContrast => Theme::high_contrast(),
+        };
+        if cx.theme.name != wanted.name {
+            let theme = wanted.with_touch(self.touch);
+            cx.set_theme(theme.clone());
+            self.restyle_editors(cx, &theme);
+        }
+        if cx.settings.reduced_motion != self.settings.reduced_motion {
+            cx.set_reduced_motion(self.settings.reduced_motion);
+        }
+        let tab = self.settings.tab_size;
+        if let Some(live) = self.live() {
+            for b in &live.buffers {
+                cx.update(&b.editor, |e, _| {
+                    let mut o = e.doc.options();
+                    if o.tab_size != tab {
+                        o.tab_size = tab;
+                        e.doc.set_options(o);
+                    }
+                });
+            }
+        }
+    }
+
+    fn restyle_editors(&self, cx: &mut Cx, theme: &Theme) {
+        let styles = style_table(theme);
+        if let Some(live) = self.live() {
+            for b in &live.buffers {
+                let styles = styles.clone();
+                cx.update(&b.editor, |e, _| {
+                    e.set_theme(theme);
+                    e.set_syntax_styles(styles);
+                });
+            }
+        }
+    }
+
+    /// Writes a layer's file after a change.
+    fn write_layer(&mut self, layer: Layer, text: &str) -> Result<(), String> {
+        match layer {
+            Layer::Project => {
+                let slot = self.slots.get(self.active).ok_or("no workspace")?;
+                slot.ws.write(Path::new(PROJECT_SETTINGS), text.as_bytes()).map_err(|e| e.to_string())
+            }
+            _ => {
+                let path = self.host.path(layer).ok_or_else(|| format!("no {} settings file is configured", layer.name()))?;
+                if let Some(dir) = path.parent() {
+                    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+                }
+                std::fs::write(path, text).map_err(|e| e.to_string())
+            }
+        }
+    }
+
+    /// Sets one value in a layer, writes the layer's file and applies the result.
+    pub fn set_setting(&mut self, cx: &mut Cx, layer: Layer, path: &str, value: Value) {
+        let text = self.layers.set_value(layer, path, value);
+        match self.write_layer(layer, &text) {
+            Ok(()) => self.say(format!("Set {path} in the {} settings", layer.name())),
+            Err(e) => self.say(format!("Could not write the {} settings: {e}", layer.name())),
+        }
+        self.apply_settings(cx);
+    }
+
+    // ---- buffers ----
+
+    pub fn active_buffer_id(&self, cx: &Cx) -> Option<String> {
+        let live = self.live()?;
+        let active = cx.read(&live.tabs, |t| t.active.clone());
+        if live.buffer(&active).is_some() { Some(active) } else { live.buffers.first().map(|b| b.id.clone()) }
+    }
+
+    /// The editor of the active buffer when it has keyboard focus.
+    pub fn focused_editor(&self, cx: &Cx) -> Option<Entity<RustacoEditor>> {
+        let id = self.active_buffer_id(cx)?;
+        if !cx.is_focused(ids::editor(&id)) {
+            return None;
+        }
+        self.live()?.buffer(&id).map(|b| b.editor)
+    }
+
+    pub fn tabs(&self, cx: &Cx) -> Vec<Tab> {
+        let Some(live) = self.live() else { return Vec::new() };
+        live.buffers
+            .iter()
+            .map(|b| {
+                let t = Tab::new(&b.id, &b.label);
+                if cx.read(&b.editor, |e| e.doc.model().version()) != b.saved { t.modified() } else { t }
+            })
+            .collect()
+    }
+
+    fn make_buffer(&self, cx: &mut Cx, id: &str, label: &str, kind: BufferKind, text: &str) -> Buffer {
+        let editor = {
+            let mut ed = RustacoEditor::new(text, id, &mut cx.text, &cx.theme);
+            ed.set_syntax_styles(style_table(&cx.theme));
+            let mut o = ed.doc.options();
+            o.tab_size = self.settings.tab_size;
+            ed.doc.set_options(o);
+            let first_line = text.lines().next().unwrap_or("");
+            let language = language_id(id, first_line);
+            if let Some(l) = language {
+                ed.doc.set_language_editing(rustaco_syntax::language_editing(l));
+            }
+            (ed, language)
+        };
+        let (ed, language) = editor;
+        let saved = ed.doc.model().version();
+        Buffer {
+            id: id.to_owned(),
+            label: label.to_owned(),
+            kind,
+            editor: cx.new_entity(ed),
+            saved,
+            syntax: language.and_then(FileSyntax::new),
+            language,
+        }
+    }
+
+    fn open_file(&mut self, cx: &mut Cx, path: &str) {
+        let Some(live) = self.live() else { return };
+        if live.buffer(path).is_none() {
+            let bytes = match self.slots[self.active].ws.read(Path::new(path)) {
+                Ok(b) => b,
+                Err(e) if e.kind() == io::ErrorKind::NotFound && path == PROJECT_SETTINGS => Vec::new(),
+                Err(e) => {
+                    self.say(format!("Cannot open {path}: {e}"));
+                    return;
+                }
+            };
+            let text = match String::from_utf8(bytes) {
+                Ok(t) => t,
+                Err(_) => {
+                    self.say(format!("{path} is not UTF-8 text"));
+                    return;
+                }
+            };
+            let label = path.rsplit('/').next().unwrap_or(path).to_owned();
+            let buffer = self.make_buffer(cx, path, &label, BufferKind::File, &text);
+            self.live_mut().expect("live").buffers.push(buffer);
+            self.say(format!("Opened {path}"));
+            self.lsp_did_open(cx, path);
+        }
+        self.activate_tab(cx, path);
+    }
+
+    fn open_host_settings(&mut self, cx: &mut Cx, layer: Layer) {
+        let id = format!("settings:{}", layer.name());
+        if self.live().is_some_and(|l| l.buffer(&id).is_none()) {
+            let Some(path) = self.host.path(layer).map(Path::to_owned) else {
+                self.say(format!("No {} settings file is configured", layer.name()));
+                return;
+            };
+            let text = std::fs::read_to_string(&path).unwrap_or_else(|_| {
+                format!("# {} settings, {}\n# theme = \"dark\"\n", layer.name(), path.display())
+            });
+            let label = format!("{} settings", layer.name());
+            let buffer = self.make_buffer(cx, &id, &label, BufferKind::Host(layer), &text);
+            // The template is not on disk yet: the buffer starts out modified.
+            let mut buffer = buffer;
+            if !path.exists() {
+                buffer.saved = u64::MAX;
+            }
+            self.live_mut().expect("live").buffers.push(buffer);
+            self.say(format!("Opened the {} settings", layer.name()));
+        }
+        self.activate_tab(cx, &id);
+    }
+
+    fn activate_tab(&mut self, cx: &mut Cx, id: &str) {
+        let Some(live) = self.live() else { return };
+        let tabs = live.tabs;
+        cx.update(&tabs, |t, _| t.active = id.to_owned());
+        cx.request_focus(ids::editor(id));
+        self.close_armed = None;
+    }
+
+    fn close_buffer(&mut self, cx: &mut Cx, id: &str) {
+        let Some(live) = self.live() else { return };
+        let Some(buffer) = live.buffer(id) else { return };
+        let dirty = cx.read(&buffer.editor, |e| e.doc.model().version()) != buffer.saved;
+        if dirty && self.close_armed.as_deref() != Some(id) {
+            self.close_armed = Some(id.to_owned());
+            self.say(format!("{id} has unsaved changes: save with Ctrl+S, or close it again to discard them"));
+            return;
+        }
+        self.close_armed = None;
+        let live = self.live_mut().expect("live");
+        let at = live.buffers.iter().position(|b| b.id == id).expect("the buffer exists");
+        let removed = live.buffers.remove(at);
+        cx.remove(removed.editor);
+        let next = live.buffers.get(at.min(live.buffers.len().saturating_sub(1))).map(|b| b.id.clone());
+        let tabs = live.tabs;
+        let was_active = cx.read(&tabs, |t| t.active == id);
+        if was_active {
+            cx.update(&tabs, |t, _| t.active = next.clone().unwrap_or_default());
+            if let Some(n) = &next {
+                cx.request_focus(ids::editor(n));
+            }
+        }
+        self.lsp_did_close(id);
+        self.say(format!("Closed {id}"));
+    }
+
+    fn save_buffer(&mut self, cx: &mut Cx, id: &str) {
+        let Some(live) = self.live() else { return };
+        let Some(buffer) = live.buffer(id) else { return };
+        let (kind, editor) = (buffer.kind.clone(), buffer.editor);
+        let (text, version) = cx.read(&editor, |e| (e.doc.text(), e.doc.model().version()));
+        let result = match &kind {
+            BufferKind::File => self.slots[self.active].ws.write(Path::new(id), text.as_bytes()).map_err(|e| e.to_string()),
+            BufferKind::Host(layer) => {
+                // Check that it parses before it replaces the file.
+                let mut probe = self.layers.clone();
+                probe.set_text(*layer, &text).and_then(|()| self.write_layer(*layer, &text))
+            }
+        };
+        match result {
+            Ok(()) => {
+                if let Some(b) = self.live_mut().and_then(|l| l.buffers.iter_mut().find(|b| b.id == id)) {
+                    b.saved = version;
+                }
+                self.say(format!("Saved {id}"));
+                match kind {
+                    BufferKind::Host(layer) => {
+                        let _ = self.layers.set_text(layer, &text);
+                        self.apply_settings(cx);
+                    }
+                    BufferKind::File if id == PROJECT_SETTINGS => {
+                        self.read_project_settings();
+                        self.apply_settings(cx);
+                    }
+                    BufferKind::File => self.lsp_did_save(id),
+                }
+            }
+            Err(e) => self.say(format!("Could not save {id}: {e}")),
+        }
+    }
+
+    fn save_all(&mut self, cx: &mut Cx) {
+        let ids: Vec<String> = self.live().map(|l| l.buffers.iter().map(|b| b.id.clone()).collect()).unwrap_or_default();
+        let mut saved = 0;
+        for id in ids {
+            let dirty = self.live().and_then(|l| l.buffer(&id)).is_some_and(|b| {
+                cx.read(&b.editor, |e| e.doc.model().version()) != b.saved
+            });
+            if dirty {
+                self.save_buffer(cx, &id);
+                saved += 1;
+            }
+        }
+        self.say(format!("Saved {saved} files"));
+    }
+
+    // ---- palette ----
+
+    pub fn palette_query(&self, cx: &Cx) -> String {
+        cx.read(&self.palette_input, |i| i.text.clone())
+    }
+
+    /// The items of the open palette for its current query, best first.
+    pub fn palette_items(&self, cx: &Cx) -> Vec<PaletteItem> {
+        let Some(mode) = self.palette else { return Vec::new() };
+        let query = self.palette_query(cx);
+        match mode {
+            PaletteMode::Commands => commands::matching(&query)
+                .into_iter()
+                .take(50)
+                .map(|c: &Command| PaletteItem {
+                    label: c.title.to_owned(),
+                    detail: c.keys.map(display_keys),
+                    run: Msg::Command(c.id),
+                })
+                .collect(),
+            PaletteMode::Files => {
+                let Some(live) = self.live() else { return Vec::new() };
+                rank(&query, live.scan.files.iter().map(String::as_str))
+                    .into_iter()
+                    .take(50)
+                    .map(|(_, path)| {
+                        let (dir, name) = path.rsplit_once('/').unwrap_or(("", path));
+                        PaletteItem {
+                            label: name.to_owned(),
+                            detail: (!dir.is_empty()).then(|| dir.to_owned()),
+                            run: Msg::Open(path.to_owned()),
+                        }
+                    })
+                    .collect()
+            }
+            PaletteMode::Workspaces => {
+                let names: Vec<&str> = self.slots.iter().map(|s| s.name.as_str()).collect();
+                rank(&query, names)
+                    .into_iter()
+                    .filter_map(|(_, name)| {
+                        let i = self.slots.iter().position(|s| s.name == name)?;
+                        let slot = &self.slots[i];
+                        Some(PaletteItem {
+                            label: slot.name.clone(),
+                            detail: Some(if i == self.active && slot.live.is_some() {
+                                "active".to_owned()
+                            } else {
+                                slot.status.last().unwrap_or("inactive").to_owned()
+                            }),
+                            run: Msg::SwitchWorkspace(i),
+                        })
+                    })
+                    .collect()
+            }
+        }
+    }
+
+    fn open_palette(&mut self, cx: &mut Cx, mode: PaletteMode) {
+        self.menu = None;
+        if self.palette.is_none() {
+            self.restore_focus = cx.focused_id();
+        }
+        self.palette = Some(mode);
+        cx.update(&self.palette_input, |i, _| *i = InputState::new(""));
+        cx.update(&self.palette_list, |l, _| *l = ListState { selected: Some(0), ..ListState::default() });
+        cx.request_focus(ids::palette_input());
+    }
+
+    fn close_palette(&mut self, cx: &mut Cx) {
+        if self.palette.take().is_some()
+            && let Some(id) = self.restore_focus.take()
+        {
+            cx.request_focus(id);
+        }
+    }
+
+    fn run_palette(&mut self, cx: &mut Cx, at: Option<usize>) {
+        let items = self.palette_items(cx);
+        let i = at.unwrap_or_else(|| cx.read(&self.palette_list, |l| l.selected.unwrap_or(0)));
+        let Some(item) = items.get(i).cloned() else { return };
+        let restore = self.restore_focus.take();
+        self.palette = None;
+        if let Some(id) = restore {
+            cx.request_focus(id);
+        }
+        self.handle(cx, item.run);
+    }
+
+    // ---- search ----
+
+    fn run_search(&mut self, cx: &mut Cx) {
+        let Some(live) = self.live() else { return };
+        let query = cx.read(&live.search_input, |i| i.text.clone());
+        let results = find_in_files(&*self.slots[self.active].ws, &live.scan.files, &query, SearchOptions::default());
+        let message = if query.is_empty() {
+            "Type something to search for".to_owned()
+        } else {
+            format!(
+                "{} results in {} files{}",
+                results.hits.len(),
+                results.files_searched,
+                if results.truncated { " (stopped at the limit)" } else { "" }
+            )
+        };
+        let list = live.search_list;
+        cx.update(&list, |l, _| *l = ListState { selected: Some(0), ..ListState::default() });
+        self.live_mut().expect("live").results = results;
+        self.say(message);
+    }
+
+    fn open_at(&mut self, cx: &mut Cx, path: &str, line: usize, column: usize) {
+        self.open_file(cx, path);
+        let Some(buffer) = self.live().and_then(|l| l.buffer(path)) else { return };
+        cx.update(&buffer.editor, |e, _| {
+            let rope = e.doc.rope();
+            let line = line.min(rope.len_lines().saturating_sub(1));
+            let start = rope.line_to_char(line);
+            let line_len = rope.line(line).len_chars();
+            let pos = start + column.min(line_len.saturating_sub(1));
+            e.doc.set_selections(rustaco_core::Selections::single(rustaco_core::Selection::cursor(pos)));
+            e.view.reveal(e.doc.rope(), pos);
+        });
+    }
+
+    // ---- panels ----
+
+    fn show_bottom(&mut self, cx: &mut Cx, view: BottomView) {
+        self.bottom = Some(view);
+        if view == BottomView::Terminal {
+            self.ensure_terminal(cx);
+            cx.request_focus(ids::terminal());
+        }
+    }
+
+    fn ensure_terminal(&mut self, _cx: &mut Cx) {
+        let Some(slot) = self.slots.get(self.active) else { return };
+        let Some(root) = slot.root.clone() else {
+            self.say("The terminal runs on this device only; this workspace is remote");
+            return;
+        };
+        let shell = shell_command(self.settings.shell.as_deref());
+        let Some(live) = self.live_mut() else { return };
+        if live.terminal.is_some() {
+            return;
+        }
+        match TerminalSession::spawn(&shell, &root, 100, 24) {
+            Ok(session) => {
+                live.terminal = Some(Rc::new(RefCell::new(session)));
+                self.say("Terminal started");
+            }
+            Err(e) => self.say(format!("Could not start {}: {e}", shell.program)),
+        }
+    }
+
+    fn restart_terminal(&mut self, cx: &mut Cx) {
+        if let Some(live) = self.live_mut() {
+            live.terminal = None;
+        }
+        self.show_bottom(cx, BottomView::Terminal);
+    }
+
+    // ---- editor commands ----
+
+    fn with_active_editor(&mut self, cx: &mut Cx, f: impl FnOnce(&mut RustacoEditor)) {
+        let Some(id) = self.active_buffer_id(cx) else { return };
+        let Some(buffer) = self.live().and_then(|l| l.buffer(&id)) else { return };
+        cx.update(&buffer.editor, |e, _| f(e));
+    }
+
+    fn step_tab(&mut self, cx: &mut Cx, delta: isize) {
+        let Some(live) = self.live() else { return };
+        if live.buffers.is_empty() {
+            return;
+        }
+        let Some(active) = self.active_buffer_id(cx) else { return };
+        let n = live.buffers.len() as isize;
+        let at = live.buffers.iter().position(|b| b.id == active).unwrap_or(0) as isize;
+        let next = live.buffers[(at + delta).rem_euclid(n) as usize].id.clone();
+        self.activate_tab(cx, &next);
+    }
+
+    // ---- the message handler ----
+
+    pub fn run_command(&mut self, cx: &mut Cx, id: &str) {
+        match id {
+            "file.save" => {
+                if let Some(b) = self.active_buffer_id(cx) {
+                    self.save_buffer(cx, &b);
+                }
+            }
+            "file.save_all" => self.save_all(cx),
+            "file.close" => {
+                if let Some(b) = self.active_buffer_id(cx) {
+                    self.close_buffer(cx, &b);
+                }
+            }
+            "file.open" => self.open_palette(cx, PaletteMode::Files),
+            "palette.open" => self.open_palette(cx, PaletteMode::Commands),
+            "workspace.switch" => self.open_palette(cx, PaletteMode::Workspaces),
+            "search.open" => {
+                self.side = SideView::Search;
+                self.side_open = true;
+                cx.request_focus(ids::search_input());
+            }
+            "view.explorer" => {
+                self.side = SideView::Explorer;
+                self.side_open = true;
+                cx.request_focus(ids::tree());
+            }
+            "view.sidebar" => self.side_open = !self.side_open,
+            "view.terminal" => {
+                if self.bottom == Some(BottomView::Terminal) {
+                    self.bottom = None;
+                } else {
+                    self.show_bottom(cx, BottomView::Terminal);
+                }
+            }
+            "view.problems" => {
+                if self.bottom == Some(BottomView::Problems) {
+                    self.bottom = None;
+                } else {
+                    self.bottom = Some(BottomView::Problems);
+                }
+            }
+            "terminal.new" => self.restart_terminal(cx),
+            "tab.next" => self.step_tab(cx, 1),
+            "tab.previous" => self.step_tab(cx, -1),
+            "editor.fold" => self.with_active_editor(cx, |e| {
+                let line = e.doc.rope().char_to_line(e.doc.selections().primary().head);
+                e.view.fold(e.doc.model(), line);
+            }),
+            "editor.unfold" => self.with_active_editor(cx, |e| {
+                let line = e.doc.rope().char_to_line(e.doc.selections().primary().head);
+                e.view.unfold(e.doc.model(), line);
+            }),
+            "editor.fold_all" => self.with_active_editor(cx, |e| e.view.fold_all(e.doc.model())),
+            "editor.unfold_all" => self.with_active_editor(cx, |e| e.view.unfold_all(e.doc.model())),
+            "settings.open_project" => self.open_file(cx, PROJECT_SETTINGS),
+            "settings.open_machine" => self.open_host_settings(cx, Layer::Machine),
+            "settings.open_group" => self.open_host_settings(cx, Layer::Group),
+            "settings.reload" => {
+                self.settings_problems.clear();
+                self.load_host_settings();
+                self.read_project_settings();
+                self.apply_settings(cx);
+                self.say("Settings reloaded");
+            }
+            "theme.toggle_contrast" => {
+                let next = if cx.theme.high_contrast { "dark" } else { "high-contrast" };
+                self.set_setting(cx, Layer::Machine, "theme", Value::String(next.into()));
+            }
+            "theme.toggle_motion" => {
+                let next = !cx.settings.reduced_motion;
+                self.set_setting(cx, Layer::Machine, "reduced_motion", Value::Boolean(next));
+            }
+            other => self.say(format!("Unknown command {other}")),
+        }
+    }
+
+    pub fn handle(&mut self, cx: &mut Cx, msg: Msg) {
+        match msg {
+            Msg::Open(path) => self.open_file(cx, &path),
+            Msg::Close(id) => self.close_buffer(cx, &id),
+            Msg::Command(id) => self.run_command(cx, id),
+            Msg::PaletteOpen(mode) => self.open_palette(cx, mode),
+            Msg::PaletteClose => self.close_palette(cx),
+            Msg::PaletteRun(at) => self.run_palette(cx, at),
+            Msg::Search => self.run_search(cx),
+            Msg::OpenHit(i) => {
+                if let Some(hit) = self.live().and_then(|l| l.results.hits.get(i)).cloned() {
+                    self.open_at(cx, &hit.path, hit.line, hit.column);
+                }
+            }
+            Msg::OpenProblem(i) => {
+                if let Some(p) = self.live().and_then(|l| l.problems.get(i)).cloned() {
+                    self.open_at(cx, &p.path, p.line, p.column);
+                }
+            }
+            Msg::SwitchWorkspace(i) => self.switch_workspace(cx, i),
+            Msg::ShowMenu(kind, anchor) => {
+                if self.menu.is_none() {
+                    self.restore_focus = cx.focused_id();
+                }
+                self.menu = Some((kind, anchor));
+                let now = cx.now();
+                cx.update(&self.menu_state, |m, _| *m = MenuState { active: 0, opened_at: now });
+                cx.request_focus(ids::menu());
+            }
+            Msg::CloseMenu => {
+                self.menu = None;
+                if let Some(id) = self.restore_focus.take() {
+                    cx.request_focus(id);
+                }
+            }
+            Msg::ShowBottom(v) => self.show_bottom(cx, v),
+            Msg::HideBottom => self.bottom = None,
+            Msg::ShowSide(v) => {
+                self.side = v;
+                self.side_open = true;
+            }
+            Msg::RestoreFocus => {}
+        }
+    }
+
+    /// Applies what was queued since the last frame.
+    pub(crate) fn drain(&mut self, cx: &mut Cx) {
+        if cx.read(&self.queue, |q| q.0.is_empty()) {
+            return;
+        }
+        let msgs = cx.update(&self.queue, |q, _| std::mem::take(&mut q.0));
+        for m in msgs {
+            self.handle(cx, m);
+        }
+    }
+
+    /// The per-frame upkeep that is not a reaction to a message: terminal output, syntax
+    /// colours, language server answers. Changes the context only when something changed, so a
+    /// quiet application draws no frames.
+    pub(crate) fn upkeep(&mut self, cx: &mut Cx) {
+        let active = self.active_buffer_id(cx);
+        let Some(live) = self.slots.get_mut(self.active).and_then(|s| s.live.as_mut()) else { return };
+        if let Some(term) = &live.terminal {
+            if term.borrow_mut().pump() {
+                cx.notify();
+            }
+            // Output arrives from another thread, so ask to look again soon.
+            let at = cx.now() + 0.03;
+            cx.request_frame_at(at);
+        }
+        let mut more = false;
+        if let Some(buffer) = live.buffers.iter_mut().find(|b| Some(&b.id) == active.as_ref())
+            && let Some(syntax) = buffer.syntax.as_mut()
+            && cx.read(&buffer.editor, |e| syntax.wants_update(e))
+        {
+            more = cx.update(&buffer.editor, |e, _| syntax.update(e, Duration::from_millis(8)));
+        }
+        if more {
+            let at = cx.now() + 0.016;
+            cx.request_frame_at(at);
+        }
+        self.poll_language_server(cx);
+    }
+}
+
+/// Key text as a menu or the palette shows it: `ctrl-shift-p` becomes `Ctrl+Shift+P`.
+pub fn display_keys(keys: &str) -> String {
+    keys.split('-')
+        .map(|p| {
+            let mut c = p.chars();
+            match c.next() {
+                Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
+                None => String::new(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("+")
+}

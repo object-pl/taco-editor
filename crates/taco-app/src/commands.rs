@@ -1,0 +1,113 @@
+//! The commands of the editor: one table that the palette, the menus and the keymap read.
+//!
+//! A command has an id (`file.save`), a title for the palette and, optionally, the key that is
+//! bound to it. The key is bound in [`keymap`] to the action `command::<id>`; the root element
+//! of the view handles every such action by sending the command to the mediator, so a command
+//! has one entry point whether it comes from a key, a menu or the palette.
+
+use taco_ui::Keymap;
+use taco_ui::widgets::default_keymap;
+
+use crate::search::rank;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Command {
+    pub id: &'static str,
+    pub title: &'static str,
+    /// Key spec as `Keystroke::parse` reads it.
+    pub keys: Option<&'static str>,
+    /// The action name in the keymap and on the root element: `command::` and the id.
+    pub action: &'static str,
+}
+
+macro_rules! c {
+    ($id:literal, $title:literal, $keys:expr) => {
+        Command { id: $id, title: $title, keys: $keys, action: concat!("command::", $id) }
+    };
+}
+
+/// Every command, in the order the palette lists them for an empty query.
+pub const COMMANDS: &[Command] = &[
+    c!("file.save", "File: Save", Some("ctrl-s")),
+    c!("file.save_all", "File: Save all", Some("ctrl-shift-s")),
+    c!("file.close", "File: Close tab", Some("ctrl-w")),
+    c!("file.open", "Go to file...", Some("ctrl-p")),
+    c!("palette.open", "Show all commands", Some("ctrl-shift-p")),
+    c!("search.open", "Search: Find in files", Some("ctrl-shift-f")),
+    c!("view.explorer", "View: Show explorer", Some("ctrl-shift-e")),
+    c!("view.sidebar", "View: Toggle side bar", Some("ctrl-b")),
+    c!("view.terminal", "View: Toggle terminal", Some("ctrl-j")),
+    c!("view.problems", "View: Show problems", Some("ctrl-shift-m")),
+    c!("terminal.new", "Terminal: Restart terminal", None),
+    c!("tab.next", "Tab: Next tab", Some("ctrl-pagedown")),
+    c!("tab.previous", "Tab: Previous tab", Some("ctrl-pageup")),
+    c!("editor.fold", "Editor: Fold at caret", Some("ctrl-shift-[")),
+    c!("editor.unfold", "Editor: Unfold at caret", Some("ctrl-shift-]")),
+    c!("editor.fold_all", "Editor: Fold all", None),
+    c!("editor.unfold_all", "Editor: Unfold all", None),
+    c!("workspace.switch", "Workspace: Switch workspace", None),
+    c!("settings.open_project", "Settings: Open project settings", None),
+    c!("settings.open_machine", "Settings: Open machine settings", None),
+    c!("settings.open_group", "Settings: Open group settings", None),
+    c!("settings.reload", "Settings: Reload settings files", None),
+    c!("theme.toggle_contrast", "Theme: Toggle high contrast", Some("ctrl-alt-h")),
+    c!("theme.toggle_motion", "Theme: Toggle reduced motion", Some("ctrl-alt-m")),
+];
+
+pub fn find(id: &str) -> Option<&'static Command> {
+    COMMANDS.iter().find(|c| c.id == id)
+}
+
+/// The widget bindings plus the application's: every command with a key, in the root context.
+pub fn keymap() -> Keymap {
+    let mut k = default_keymap();
+    for command in COMMANDS {
+        if let Some(keys) = command.keys {
+            k.bind(keys, command.action, Some("App"));
+        }
+    }
+    k
+}
+
+/// Commands whose title matches `query`, best first.
+pub fn matching(query: &str) -> Vec<&'static Command> {
+    let titles: Vec<&str> = COMMANDS.iter().map(|c| c.title).collect();
+    rank(query, titles).into_iter().filter_map(|(_, title)| COMMANDS.iter().find(|c| c.title == title)).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_command_has_an_action_and_every_key_parses() {
+        for command in COMMANDS {
+            assert!(command.action.ends_with(command.id));
+            if let Some(keys) = command.keys {
+                taco_ui::Keystroke::parse(keys).unwrap_or_else(|e| panic!("{}: {e}", command.id));
+            }
+        }
+        let mut ids: Vec<&str> = COMMANDS.iter().map(|c| c.id).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        assert_eq!(ids.len(), COMMANDS.len(), "ids are unique");
+        let _ = keymap();
+    }
+
+    #[test]
+    fn no_two_commands_share_a_key() {
+        let mut keys: Vec<&str> = COMMANDS.iter().filter_map(|c| c.keys).collect();
+        keys.sort_unstable();
+        let n = keys.len();
+        keys.dedup();
+        assert_eq!(keys.len(), n);
+    }
+
+    #[test]
+    fn the_palette_finds_a_command_by_a_few_letters() {
+        let found = matching("savall");
+        assert_eq!(found.first().map(|c| c.id), Some("file.save_all"));
+        assert_eq!(matching("").len(), COMMANDS.len());
+        assert!(matching("zzzz").is_empty());
+    }
+}

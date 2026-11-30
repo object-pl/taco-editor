@@ -1,0 +1,282 @@
+//! Settings in three layers: group, machine, project. The more specific layer wins (spec 7.2).
+//!
+//! Each layer is a TOML table. This module only parses, merges and serializes; reading and
+//! writing the files is the host's job (the group and machine files are plain files on this
+//! device, the project file is read through the workspace), so the same code serves a remote
+//! workspace.
+//!
+//! ```toml
+//! theme = "dark"                 # or "high-contrast"
+//! reduced_motion = false
+//!
+//! [editor]
+//! tab_size = 4
+//!
+//! [files]
+//! exclude = [".git", "target", "node_modules"]
+//!
+//! [terminal]
+//! shell = "bash"
+//! ```
+
+use toml::{Table, Value};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Layer {
+    /// Shared by every device of the group (synchronized and signed by the session layer).
+    Group,
+    /// This device only.
+    Machine,
+    /// One project, in `.taco/settings.toml` inside the workspace.
+    Project,
+}
+
+impl Layer {
+    pub const ALL: [Layer; 3] = [Layer::Group, Layer::Machine, Layer::Project];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Layer::Group => "group",
+            Layer::Machine => "machine",
+            Layer::Project => "project",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ThemeChoice {
+    Dark,
+    HighContrast,
+}
+
+impl ThemeChoice {
+    pub fn name(self) -> &'static str {
+        match self {
+            ThemeChoice::Dark => "dark",
+            ThemeChoice::HighContrast => "high-contrast",
+        }
+    }
+}
+
+/// The settings the application reads, with the defaults used for anything the layers leave out.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Settings {
+    pub theme: ThemeChoice,
+    pub reduced_motion: bool,
+    pub tab_size: usize,
+    /// Names left out of the file tree, the file list and find in files.
+    pub exclude: Vec<String>,
+    /// The program the terminal panel starts; the platform's login shell when unset.
+    pub shell: Option<String>,
+}
+
+impl Default for Settings {
+    fn default() -> Settings {
+        Settings {
+            theme: ThemeChoice::Dark,
+            reduced_motion: false,
+            tab_size: 4,
+            exclude: vec![".git".into(), "target".into(), "node_modules".into()],
+            shell: None,
+        }
+    }
+}
+
+fn get<'a>(table: &'a Table, path: &str) -> Option<&'a Value> {
+    let mut parts = path.split('.');
+    let mut value = table.get(parts.next()?)?;
+    for part in parts {
+        value = value.as_table()?.get(part)?;
+    }
+    Some(value)
+}
+
+impl Settings {
+    /// Reads a merged table. A value of the wrong type is ignored and reported in the returned
+    /// list, so a typo in a file does not stop the editor from starting.
+    pub fn from_table(table: &Table) -> (Settings, Vec<String>) {
+        let mut s = Settings::default();
+        let mut problems = Vec::new();
+        let mut bad = |key: &str, want: &str| problems.push(format!("setting `{key}` must be {want}"));
+        if let Some(v) = get(table, "theme") {
+            match v.as_str() {
+                Some("dark") => s.theme = ThemeChoice::Dark,
+                Some("high-contrast") => s.theme = ThemeChoice::HighContrast,
+                _ => bad("theme", "\"dark\" or \"high-contrast\""),
+            }
+        }
+        if let Some(v) = get(table, "reduced_motion") {
+            match v.as_bool() {
+                Some(b) => s.reduced_motion = b,
+                None => bad("reduced_motion", "true or false"),
+            }
+        }
+        if let Some(v) = get(table, "editor.tab_size") {
+            match v.as_integer().filter(|n| (1..=16).contains(n)) {
+                Some(n) => s.tab_size = n as usize,
+                None => bad("editor.tab_size", "a number from 1 to 16"),
+            }
+        }
+        if let Some(v) = get(table, "files.exclude") {
+            match v.as_array().map(|a| a.iter().map(|x| x.as_str().map(str::to_owned)).collect::<Option<Vec<_>>>()) {
+                Some(Some(list)) => s.exclude = list,
+                _ => bad("files.exclude", "a list of names"),
+            }
+        }
+        if let Some(v) = get(table, "terminal.shell") {
+            match v.as_str() {
+                Some(p) => s.shell = Some(p.to_owned()),
+                None => bad("terminal.shell", "a program name"),
+            }
+        }
+        (s, problems)
+    }
+}
+
+/// Adds `over` onto `base`: tables merge key by key, any other value replaces.
+pub fn merge(base: &mut Table, over: &Table) {
+    for (k, v) in over {
+        match (base.get_mut(k), v) {
+            (Some(Value::Table(b)), Value::Table(o)) => merge(b, o),
+            _ => {
+                base.insert(k.clone(), v.clone());
+            }
+        }
+    }
+}
+
+/// The three tables.
+#[derive(Clone, Debug, Default)]
+pub struct SettingsLayers {
+    group: Table,
+    machine: Table,
+    project: Table,
+}
+
+impl SettingsLayers {
+    pub fn new() -> SettingsLayers {
+        SettingsLayers::default()
+    }
+
+    fn slot(&mut self, layer: Layer) -> &mut Table {
+        match layer {
+            Layer::Group => &mut self.group,
+            Layer::Machine => &mut self.machine,
+            Layer::Project => &mut self.project,
+        }
+    }
+
+    pub fn table(&self, layer: Layer) -> &Table {
+        match layer {
+            Layer::Group => &self.group,
+            Layer::Machine => &self.machine,
+            Layer::Project => &self.project,
+        }
+    }
+
+    /// Replaces a layer with the contents of its file. Empty text is an empty layer; text that
+    /// does not parse leaves the layer as it was and returns the parser's message.
+    pub fn set_text(&mut self, layer: Layer, text: &str) -> Result<(), String> {
+        let table: Table = toml::from_str(text).map_err(|e| format!("{} settings: {e}", layer.name()))?;
+        *self.slot(layer) = table;
+        Ok(())
+    }
+
+    /// Sets one value in a layer; `path` is dotted (`editor.tab_size`). Returns the layer's new
+    /// text for the host to write to its file.
+    pub fn set_value(&mut self, layer: Layer, path: &str, value: Value) -> String {
+        let mut parts: Vec<&str> = path.split('.').collect();
+        let last = parts.pop().unwrap_or(path);
+        let mut table = self.slot(layer);
+        for part in parts {
+            let entry = table.entry(part.to_owned()).or_insert_with(|| Value::Table(Table::new()));
+            if !entry.is_table() {
+                *entry = Value::Table(Table::new());
+            }
+            table = entry.as_table_mut().expect("a table was just made");
+        }
+        table.insert(last.to_owned(), value);
+        self.text(layer)
+    }
+
+    /// The layer as TOML text.
+    pub fn text(&self, layer: Layer) -> String {
+        toml::to_string(self.table(layer)).unwrap_or_default()
+    }
+
+    /// The three layers merged, group first and project last.
+    pub fn merged(&self) -> Table {
+        let mut t = self.group.clone();
+        merge(&mut t, &self.machine);
+        merge(&mut t, &self.project);
+        t
+    }
+
+    pub fn resolved(&self) -> (Settings, Vec<String>) {
+        Settings::from_table(&self.merged())
+    }
+
+    /// The layer whose value is in effect for `path`.
+    pub fn origin(&self, path: &str) -> Option<Layer> {
+        Layer::ALL.into_iter().rev().find(|l| get(self.table(*l), path).is_some())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_more_specific_layer_wins_key_by_key() {
+        let mut l = SettingsLayers::new();
+        l.set_text(Layer::Group, "theme = \"dark\"\n[editor]\ntab_size = 2\n[terminal]\nshell = \"bash\"\n").unwrap();
+        l.set_text(Layer::Machine, "[terminal]\nshell = \"zsh\"\n").unwrap();
+        l.set_text(Layer::Project, "[editor]\ntab_size = 8\n").unwrap();
+        let (s, problems) = l.resolved();
+        assert!(problems.is_empty(), "{problems:?}");
+        assert_eq!(s.tab_size, 8);
+        assert_eq!(s.shell.as_deref(), Some("zsh"));
+        assert_eq!(s.theme, ThemeChoice::Dark);
+        assert_eq!(l.origin("editor.tab_size"), Some(Layer::Project));
+        assert_eq!(l.origin("terminal.shell"), Some(Layer::Machine));
+        assert_eq!(l.origin("theme"), Some(Layer::Group));
+        assert_eq!(l.origin("reduced_motion"), None);
+    }
+
+    #[test]
+    fn defaults_apply_to_anything_left_out() {
+        let (s, p) = SettingsLayers::new().resolved();
+        assert_eq!(s, Settings::default());
+        assert!(p.is_empty());
+        assert!(s.exclude.contains(&"target".to_owned()));
+    }
+
+    #[test]
+    fn a_wrong_type_is_reported_and_ignored() {
+        let mut l = SettingsLayers::new();
+        l.set_text(Layer::Machine, "reduced_motion = \"yes\"\n[editor]\ntab_size = 99\n").unwrap();
+        let (s, problems) = l.resolved();
+        assert!(!s.reduced_motion);
+        assert_eq!(s.tab_size, 4);
+        assert_eq!(problems.len(), 2, "{problems:?}");
+    }
+
+    #[test]
+    fn a_file_that_does_not_parse_leaves_the_layer_alone() {
+        let mut l = SettingsLayers::new();
+        l.set_text(Layer::Project, "theme = \"high-contrast\"").unwrap();
+        let err = l.set_text(Layer::Project, "theme = ").unwrap_err();
+        assert!(err.starts_with("project settings"), "{err}");
+        assert_eq!(l.resolved().0.theme, ThemeChoice::HighContrast);
+    }
+
+    #[test]
+    fn set_value_creates_tables_and_returns_the_text_to_write() {
+        let mut l = SettingsLayers::new();
+        let text = l.set_value(Layer::Project, "editor.tab_size", Value::Integer(3));
+        assert!(text.contains("[editor]") && text.contains("tab_size = 3"), "{text}");
+        let mut again = SettingsLayers::new();
+        again.set_text(Layer::Project, &text).unwrap();
+        assert_eq!(again.resolved().0.tab_size, 3);
+    }
+}
