@@ -170,7 +170,14 @@ pub fn start(name: &str) -> Option<(Server, PathBuf)> {
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).unwrap();
     let bare = root.join("repo.git");
-    assert!(Command::new("git").args(["init", "--bare", "-q", "--initial-branch=main"]).arg(&bare).status().unwrap().success());
+    assert!(
+        Command::new("git")
+            .args(["init", "--bare", "-q", "--initial-branch=main"])
+            .arg(&bare)
+            .status()
+            .unwrap()
+            .success()
+    );
     git(&bare, &["config", "http.receivepack", "true"]);
     let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/support/http_backend.py");
     let mut child = Command::new(py.unwrap())
@@ -335,8 +342,19 @@ pub fn fixture(name: &str) -> Option<Fixture> {
 
 /// A device's clone of the project.
 pub fn clone_device(fx: &Fixture, name: &str) -> PathBuf {
+    clone_device_with(fx, name, "false")
+}
+
+/// A device's clone with the given `core.autocrlf`, so that a test does not depend on the
+/// machine's git configuration (Git for Windows defaults to `true`).
+pub fn clone_device_with(fx: &Fixture, name: &str, autocrlf: &str) -> PathBuf {
     let dir = fx.server.root.join(name);
-    let out = Command::new("git").arg("clone").arg("-q").arg(&fx.url).arg(&dir).output().unwrap();
+    let out = Command::new("git")
+        .args(["clone", "-q", "-c", &format!("core.autocrlf={autocrlf}")])
+        .arg(&fx.url)
+        .arg(&dir)
+        .output()
+        .unwrap();
     assert!(out.status.success(), "clone: {}", String::from_utf8_lossy(&out.stderr));
     wgit(&dir, &["config", "user.name", "Test User"]);
     wgit(&dir, &["config", "user.email", "me@example.invalid"]);

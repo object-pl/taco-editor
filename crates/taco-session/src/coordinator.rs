@@ -508,7 +508,8 @@ impl Coordinator {
                         if let Some(dir) = target.parent() {
                             std::fs::create_dir_all(dir).map_err(|e| SessionError::Local(e.to_string()))?;
                         }
-                        std::fs::write(&target, bytes).map_err(|e| SessionError::Local(e.to_string()))?;
+                        std::fs::write(&target, self.capturer.repo().to_worktree(bytes))
+                            .map_err(|e| SessionError::Local(e.to_string()))?;
                         restored.written.push(path);
                     }
                     None => {

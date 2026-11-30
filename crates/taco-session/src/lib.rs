@@ -12,6 +12,7 @@ pub mod clock;
 pub mod config;
 pub mod coordinator;
 pub mod crypto;
+pub mod eol;
 pub mod git;
 pub mod lease;
 pub mod local;

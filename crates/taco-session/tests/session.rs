@@ -210,6 +210,29 @@ fn edit_on_a_release_open_on_b_with_the_same_state() {
 }
 
 #[test]
+fn with_autocrlf_only_real_edits_travel_and_restored_files_get_crlf() {
+    let Some(fx) = fixture("autocrlf") else { return };
+    let group = TestGroup::new(&["tab-a", "tab-b"]);
+    let dir_a = common::clone_device_with(&fx, "tab-a", "true");
+    let dir_b = common::clone_device_with(&fx, "tab-b", "true");
+    assert_eq!(read(&dir_a, "src/lib.rs").as_deref(), Some("pub fn lib() {}\r\n"), "the checkout has CRLF");
+    let mut a = device_in(&fx, &group, "tab-a", dir_a, false);
+    let mut b = device_in(&fx, &group, "tab-b", dir_b, true);
+
+    opened(a.coord.open().unwrap());
+    write(&a.dir, "src/main.rs", "fn main() { crlf(); }\r\n");
+    let snap = a.coord.snapshot_now().unwrap().expect("a snapshot");
+    assert_eq!(snap.changed, 1, "untouched CRLF files are not changes");
+    let blob = wgit(&fx.bare, &["cat-file", "-p", &format!("{}:src/main.rs", snap.commit)]);
+    assert_eq!(blob, "fn main() { crlf(); }", "the blob has no CR");
+    a.coord.release().unwrap();
+
+    let restored = opened(b.coord.open().unwrap());
+    assert!(restored.conflicts.is_empty(), "{:?}", restored.conflicts);
+    assert_eq!(read(&b.dir, "src/main.rs").as_deref(), Some("fn main() { crlf(); }\r\n"));
+}
+
+#[test]
 fn a_cut_off_device_ends_on_a_fork_branch_with_its_work() {
     let Some(fx) = fixture("cut") else { return };
     let group = TestGroup::new(&["tab-a", "tab-b"]);

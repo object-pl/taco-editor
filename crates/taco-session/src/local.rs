@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use crate::SessionError;
+use crate::eol::Eol;
 #[cfg(unix)]
 use crate::git::MODE_EXEC;
 use crate::git::{Kind, MODE_FILE, Object, ObjectId, parse_commit, parse_tree};
@@ -61,6 +62,7 @@ pub struct LocalRepo {
     // Thread safe, so a coordinator can move between threads; each call makes its own handle.
     safe: gix::ThreadSafeRepository,
     workdir: PathBuf,
+    eol: Eol,
 }
 
 impl LocalRepo {
@@ -68,11 +70,21 @@ impl LocalRepo {
     pub fn open(workdir: impl AsRef<Path>) -> Result<Self, SessionError> {
         let workdir = workdir.as_ref().to_path_buf();
         let safe = gix::ThreadSafeRepository::open(&workdir).map_err(local)?;
-        Ok(Self { safe, workdir })
+        let eol = {
+            let repo = safe.to_thread_local();
+            let value = repo.config_snapshot().string("core.autocrlf").map(|v| v.to_string());
+            Eol::from_autocrlf(value.as_deref())
+        };
+        Ok(Self { safe, workdir, eol })
     }
 
     fn repo(&self) -> gix::Repository {
         self.safe.to_thread_local()
+    }
+
+    /// Blob bytes as they go to disk in this repository (`core.autocrlf`).
+    pub fn to_worktree(&self, blob: Vec<u8>) -> Vec<u8> {
+        self.eol.to_worktree(blob)
     }
 
     pub fn workdir(&self) -> &Path {
@@ -265,7 +277,7 @@ impl LocalRepo {
         let id = match cached {
             Some(id) => id,
             None => {
-                let Ok(data) = std::fs::read(&full) else { return };
+                let Ok(data) = std::fs::read(&full).map(|d| self.eol.to_git(d)) else { return };
                 let obj = Object::new(Kind::Blob, data);
                 let id = obj.id();
                 let trusted = SystemTime::now().duration_since(mtime).is_ok_and(|d| d > Duration::from_secs(2));
@@ -276,7 +288,7 @@ impl LocalRepo {
         };
         if head.blobs.contains(&id) || known.contains(&id) {
             scan.entries.insert(rel.to_string(), (mode, id));
-        } else if let Ok(data) = std::fs::read(&full) {
+        } else if let Ok(data) = std::fs::read(&full).map(|d| self.eol.to_git(d)) {
             // A change that the remote has not seen: its content is needed.
             self.keep(scan, rel, mode, Object::new(Kind::Blob, data), head, known);
         }
@@ -284,7 +296,7 @@ impl LocalRepo {
 
     /// The blob id of a file on disk, `None` when it does not exist.
     pub fn disk_id(&self, rel: &str) -> Option<ObjectId> {
-        let data = std::fs::read(self.workdir.join(rel)).ok()?;
+        let data = self.eol.to_git(std::fs::read(self.workdir.join(rel)).ok()?);
         Some(Object::new(Kind::Blob, data).id())
     }
 
