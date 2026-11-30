@@ -33,7 +33,9 @@ pub fn new_gallery(touch: bool) -> (Ui, Gallery) {
 pub fn new_app(touch: bool) -> UiShell {
     let (ui, mut gallery) = new_gallery(touch);
     let finder = gallery.editor_finder();
-    UiShell::new(ui, move |cx| gallery.view(cx)).with_editor_finder(finder)
+    // A real app asks the session for a snapshot on `Paused` here.
+    let on_lifecycle = |l: taco_platform::Lifecycle| log::info!("lifecycle: {l:?}");
+    UiShell::new(ui, move |cx| gallery.view(cx)).with_editor_finder(finder).with_lifecycle_hook(on_lifecycle)
 }
 
 /// Runs the gallery on the desktop until the window closes.
