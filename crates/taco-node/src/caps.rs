@@ -80,10 +80,10 @@ impl PowerProbe for SystemPower {
 /// `rust-toolchain.toml` can be matched.
 pub fn probe_toolchains() -> Vec<Toolchain> {
     let mut out = Vec::new();
-    if let Some(v) = run_text("rustc", &["--version"]) {
-        if let Some(ver) = v.split_whitespace().nth(1) {
-            out.push(Toolchain::new("rust", Some(ver)));
-        }
+    if let Some(v) = run_text("rustc", &["--version"])
+        && let Some(ver) = v.split_whitespace().nth(1)
+    {
+        out.push(Toolchain::new("rust", Some(ver)));
     }
     if let Some(list) = run_text("rustup", &["toolchain", "list"]) {
         for line in list.lines() {
