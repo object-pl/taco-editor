@@ -1,0 +1,316 @@
+//! The protocol version as a replaceable layer (spec 9). The rest of the crate talks to
+//! [`Dialect`] and never builds or reads protocol JSON itself, so version 2 (a draft of July
+//! 2026: idle signalling and updates outside turns) is a second implementation here and nothing
+//! else changes. Version 1 is the only one so far; the trait has the second implementation the
+//! spec plans.
+//!
+//! Version 1 uses the stable part of ACP: `initialize`, `session/new`, `session/prompt`,
+//! `session/cancel`, `session/update` and `session/request_permission`. Taco does not offer the
+//! agent its file system or terminal methods: the agent works in its own worktree with its own
+//! tools, and everything it asks permission for passes the approvals inbox.
+
+use serde_json::{Value, json};
+
+use crate::error::{AgentError, Result};
+use crate::model::*;
+
+/// Method names of one protocol version.
+pub struct Methods {
+    pub initialize: &'static str,
+    pub new_session: &'static str,
+    pub prompt: &'static str,
+    pub cancel: &'static str,
+    pub update: &'static str,
+    pub request_permission: &'static str,
+}
+
+pub trait Dialect: Send + Sync {
+    fn version(&self) -> u64;
+    fn methods(&self) -> &'static Methods;
+    fn initialize_params(&self) -> Value;
+    fn new_session_params(&self, cwd: &str) -> Value;
+    fn session_id(&self, result: &Value) -> Result<String>;
+    fn prompt_params(&self, session: &str, text: &str) -> Value;
+    fn cancel_params(&self, session: &str) -> Value;
+    /// `None` for updates Taco has no use for (user message echoes, mode changes, command lists).
+    fn decode_update(&self, params: &Value) -> Option<Update>;
+    fn decode_permission(&self, params: &Value) -> Result<RawPermission>;
+    fn encode_outcome(&self, outcome: &Outcome) -> Value;
+    fn decode_prompt_result(&self, result: &Value) -> PromptResult;
+}
+
+/// The dialects this build knows, newest first. The client proposes the first one; the agent
+/// answers with a version it supports, which must be one of these.
+pub fn proposed() -> Box<dyn Dialect> {
+    Box::new(V1)
+}
+
+pub fn for_version(version: u64) -> Result<Box<dyn Dialect>> {
+    match version {
+        1 => Ok(Box::new(V1)),
+        other => Err(AgentError::UnsupportedVersion(other)),
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct V1;
+
+static V1_METHODS: Methods = Methods {
+    initialize: "initialize",
+    new_session: "session/new",
+    prompt: "session/prompt",
+    cancel: "session/cancel",
+    update: "session/update",
+    request_permission: "session/request_permission",
+};
+
+fn text<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
+    v.get(key).and_then(Value::as_str)
+}
+
+fn content_text(update: &Value) -> Option<String> {
+    let content = update.get("content")?;
+    // Only text is shown; an image or a resource chunk has no text to keep.
+    (text(content, "type") == Some("text")).then(|| text(content, "text").unwrap_or("").to_owned())
+}
+
+/// Paths a tool call touches: its `locations` and the files of `diff` content.
+fn paths_of(update: &Value) -> Vec<String> {
+    let mut out = Vec::new();
+    if let Some(locations) = update.get("locations").and_then(Value::as_array) {
+        out.extend(locations.iter().filter_map(|l| text(l, "path")).map(str::to_owned));
+    }
+    if let Some(content) = update.get("content").and_then(Value::as_array) {
+        out.extend(
+            content
+                .iter()
+                .filter(|c| text(c, "type") == Some("diff"))
+                .filter_map(|c| text(c, "path"))
+                .map(str::to_owned),
+        );
+    }
+    out.dedup();
+    out
+}
+
+fn usage_of(v: &Value) -> UsageReport {
+    let mut report = UsageReport::default();
+    let u = |k: &str| v.get(k).and_then(Value::as_u64);
+    report.turn_tokens = u("totalTokens").or_else(|| match (u("inputTokens"), u("outputTokens")) {
+        (None, None) => None,
+        (i, o) => Some(i.unwrap_or(0) + o.unwrap_or(0)),
+    });
+    report.context_used = u("used");
+    report.context_size = u("size");
+    if let Some(cost) = v.get("cost")
+        && let Some(amount) = cost.get("amount").and_then(Value::as_f64)
+    {
+        report.cost = Some(Cost { amount, currency: text(cost, "currency").unwrap_or("USD").to_owned() });
+    }
+    report
+}
+
+impl Dialect for V1 {
+    fn version(&self) -> u64 {
+        1
+    }
+
+    fn methods(&self) -> &'static Methods {
+        &V1_METHODS
+    }
+
+    fn initialize_params(&self) -> Value {
+        json!({
+            "protocolVersion": 1,
+            "clientCapabilities": {
+                "fs": {"readTextFile": false, "writeTextFile": false},
+                "terminal": false,
+            },
+            "clientInfo": {"name": "taco", "title": "Taco", "version": env!("CARGO_PKG_VERSION")},
+        })
+    }
+
+    fn new_session_params(&self, cwd: &str) -> Value {
+        json!({"cwd": cwd, "mcpServers": []})
+    }
+
+    fn session_id(&self, result: &Value) -> Result<String> {
+        text(result, "sessionId")
+            .map(str::to_owned)
+            .ok_or_else(|| AgentError::Protocol("session/new answered without a sessionId".into()))
+    }
+
+    fn prompt_params(&self, session: &str, prompt: &str) -> Value {
+        json!({"sessionId": session, "prompt": [{"type": "text", "text": prompt}]})
+    }
+
+    fn cancel_params(&self, session: &str) -> Value {
+        json!({"sessionId": session})
+    }
+
+    fn decode_update(&self, params: &Value) -> Option<Update> {
+        let update = params.get("update")?;
+        match text(update, "sessionUpdate")? {
+            "agent_message_chunk" => content_text(update).map(Update::Message),
+            "agent_thought_chunk" => content_text(update).map(Update::Thought),
+            "tool_call" => Some(Update::ToolCall(ToolCall {
+                id: text(update, "toolCallId")?.to_owned(),
+                title: text(update, "title").unwrap_or("").to_owned(),
+                kind: text(update, "kind").map_or(ToolKind::Other, ToolKind::parse),
+                status: text(update, "status").and_then(ToolStatus::parse).unwrap_or(ToolStatus::Pending),
+                paths: paths_of(update),
+            })),
+            "tool_call_update" => Some(Update::ToolUpdate(ToolUpdate {
+                id: text(update, "toolCallId")?.to_owned(),
+                title: text(update, "title").map(str::to_owned),
+                kind: text(update, "kind").map(ToolKind::parse),
+                status: text(update, "status").and_then(ToolStatus::parse),
+                paths: paths_of(update),
+            })),
+            "plan" => {
+                let entries = update.get("entries").and_then(Value::as_array)?;
+                Some(Update::Plan(
+                    entries
+                        .iter()
+                        .map(|e| PlanEntry {
+                            content: text(e, "content").unwrap_or("").to_owned(),
+                            status: text(e, "status").unwrap_or("pending").to_owned(),
+                        })
+                        .collect(),
+                ))
+            }
+            "usage_update" => Some(Update::Usage(usage_of(update))),
+            _ => None,
+        }
+    }
+
+    fn decode_permission(&self, params: &Value) -> Result<RawPermission> {
+        let bad = |what: &str| AgentError::Protocol(format!("permission request without {what}"));
+        let session = text(params, "sessionId").ok_or_else(|| bad("sessionId"))?.to_owned();
+        let call = params.get("toolCall").ok_or_else(|| bad("toolCall"))?;
+        let tool = ToolCall {
+            id: text(call, "toolCallId").ok_or_else(|| bad("toolCallId"))?.to_owned(),
+            title: text(call, "title").unwrap_or("").to_owned(),
+            kind: text(call, "kind").map_or(ToolKind::Other, ToolKind::parse),
+            status: text(call, "status").and_then(ToolStatus::parse).unwrap_or(ToolStatus::Pending),
+            paths: paths_of(call),
+        };
+        let options = params
+            .get("options")
+            .and_then(Value::as_array)
+            .ok_or_else(|| bad("options"))?
+            .iter()
+            .filter_map(|o| {
+                Some(PermissionOption {
+                    id: text(o, "optionId")?.to_owned(),
+                    name: text(o, "name").unwrap_or("").to_owned(),
+                    kind: OptionKind::parse(text(o, "kind")?)?,
+                })
+            })
+            .collect();
+        Ok(RawPermission { session, tool, options })
+    }
+
+    fn encode_outcome(&self, outcome: &Outcome) -> Value {
+        match outcome {
+            Outcome::Selected(id) => json!({"outcome": {"outcome": "selected", "optionId": id}}),
+            Outcome::Cancelled => json!({"outcome": {"outcome": "cancelled"}}),
+        }
+    }
+
+    fn decode_prompt_result(&self, result: &Value) -> PromptResult {
+        PromptResult {
+            stop: StopReason::parse(text(result, "stopReason").unwrap_or("end_turn")),
+            usage: result.get("usage").map(usage_of).unwrap_or_default(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn update(v: Value) -> Option<Update> {
+        V1.decode_update(&json!({"sessionId": "s", "update": v}))
+    }
+
+    #[test]
+    fn text_chunks_and_tool_calls_decode() {
+        assert_eq!(
+            update(json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "hi"}})),
+            Some(Update::Message("hi".into()))
+        );
+        assert_eq!(update(json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "image"}})), None);
+        let call = update(json!({
+            "sessionUpdate": "tool_call", "toolCallId": "t1", "title": "Edit", "kind": "edit",
+            "status": "in_progress", "locations": [{"path": "/w/a.rs", "line": 3}],
+            "content": [{"type": "diff", "path": "/w/a.rs", "oldText": "", "newText": "x"}]
+        }));
+        let Some(Update::ToolCall(call)) = call else { panic!("not a tool call") };
+        assert_eq!(call.kind, ToolKind::Edit);
+        assert_eq!(call.status, ToolStatus::InProgress);
+        assert_eq!(call.paths, vec!["/w/a.rs"]);
+    }
+
+    #[test]
+    fn an_unknown_kind_or_update_is_not_an_error() {
+        let Some(Update::ToolCall(c)) =
+            update(json!({"sessionUpdate": "tool_call", "toolCallId": "t", "kind": "teleport"}))
+        else {
+            panic!()
+        };
+        assert_eq!(c.kind, ToolKind::Other);
+        assert_eq!(update(json!({"sessionUpdate": "from_the_future"})), None);
+        assert_eq!(update(json!({"sessionUpdate": "tool_call"})), None);
+        assert_eq!(V1.decode_update(&json!({})), None);
+    }
+
+    #[test]
+    fn usage_comes_from_updates_and_from_prompt_results() {
+        let Some(Update::Usage(u)) = update(
+            json!({"sessionUpdate": "usage_update", "used": 100, "size": 1000, "cost": {"amount": 0.25, "currency": "USD"}}),
+        ) else {
+            panic!()
+        };
+        assert_eq!((u.context_used, u.context_size), (Some(100), Some(1000)));
+        assert_eq!(u.cost, Some(Cost { amount: 0.25, currency: "USD".into() }));
+        let r = V1
+            .decode_prompt_result(&json!({"stopReason": "max_tokens", "usage": {"inputTokens": 5, "outputTokens": 7}}));
+        assert_eq!(r.stop, StopReason::MaxTokens);
+        assert_eq!(r.usage.turn_tokens, Some(12));
+        assert_eq!(V1.decode_prompt_result(&json!({"stopReason": "end_turn"})).usage, UsageReport::default());
+    }
+
+    #[test]
+    fn a_permission_request_decodes_and_drops_unknown_option_kinds() {
+        let raw = V1
+            .decode_permission(&json!({
+                "sessionId": "s",
+                "toolCall": {"toolCallId": "t", "title": "Run ls", "kind": "execute"},
+                "options": [
+                    {"optionId": "a", "name": "Allow", "kind": "allow_once"},
+                    {"optionId": "x", "name": "?", "kind": "sparkle"},
+                    {"optionId": "r", "name": "Reject", "kind": "reject_once"}
+                ]
+            }))
+            .unwrap();
+        assert_eq!(raw.options.len(), 2);
+        assert_eq!(raw.tool.kind, ToolKind::Execute);
+        assert!(V1.decode_permission(&json!({"sessionId": "s"})).is_err());
+    }
+
+    #[test]
+    fn outcomes_encode_as_the_protocol_wants() {
+        assert_eq!(
+            V1.encode_outcome(&Outcome::Selected("a".into())),
+            json!({"outcome": {"outcome": "selected", "optionId": "a"}})
+        );
+        assert_eq!(V1.encode_outcome(&Outcome::Cancelled), json!({"outcome": {"outcome": "cancelled"}}));
+    }
+
+    #[test]
+    fn only_version_one_is_known() {
+        assert_eq!(for_version(1).unwrap().version(), 1);
+        assert!(matches!(for_version(2), Err(AgentError::UnsupportedVersion(2))));
+    }
+}
