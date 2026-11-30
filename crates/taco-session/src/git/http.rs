@@ -1,0 +1,146 @@
+//! The adapter without a git binary: smart HTTP, receive-pack, written by hand.
+
+use std::sync::Mutex;
+use std::time::Duration;
+
+use super::protocol::{self, Advertisement};
+use super::{Auth, GitSessionStore, Object, build_pack, commands_for, find_conflict};
+use crate::{RefUpdate, SessionStore, StoreError};
+
+const CAPABILITIES: &[&str] = &["report-status", "atomic", "agent=taco-session"];
+
+pub struct HttpStore {
+    url: String,
+    auth: Auth,
+    agent: ureq::Agent,
+    staged: Mutex<Vec<Object>>,
+}
+
+fn unavailable(what: &str, e: impl std::fmt::Display) -> StoreError {
+    StoreError::Unavailable(format!("{what}: {e}"))
+}
+
+impl HttpStore {
+    /// `url` is the repository URL, for example `https://github.com/org/repo.git`.
+    pub fn new(url: impl Into<String>, auth: Auth) -> Self {
+        let agent: ureq::Agent = ureq::Agent::config_builder()
+            .http_status_as_error(false)
+            .timeout_global(Some(Duration::from_secs(120)))
+            .user_agent("taco-session/0")
+            .build()
+            .into();
+        Self { url: url.into().trim_end_matches('/').to_string(), auth, agent, staged: Mutex::new(Vec::new()) }
+    }
+
+    fn advertise(&self) -> Result<Advertisement, StoreError> {
+        let url = format!("{}/info/refs?service={}", self.url, protocol::SERVICE);
+        let mut req = self.agent.get(&url);
+        if let Some(h) = self.auth.header() {
+            req = req.header("Authorization", h);
+        }
+        let mut resp = req.call().map_err(|e| unavailable("advertisement request", e))?;
+        let status = resp.status().as_u16();
+        if status != 200 {
+            return Err(StoreError::Unavailable(format!("advertisement: HTTP {status}")));
+        }
+        let content_type = resp.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
+        if !content_type.starts_with("application/x-git-receive-pack-advertisement") {
+            return Err(StoreError::Unavailable(format!("advertisement: unexpected content type {content_type:?}")));
+        }
+        let body = resp
+            .body_mut()
+            .with_config()
+            .limit(256 * 1024 * 1024)
+            .read_to_vec()
+            .map_err(|e| unavailable("advertisement body", e))?;
+        protocol::parse_advertisement(&body).map_err(|e| unavailable("advertisement", e))
+    }
+}
+
+impl GitSessionStore for HttpStore {
+    fn stage(&self, objects: &[Object]) -> Result<(), StoreError> {
+        self.staged.lock().expect("staged lock").extend(objects.iter().cloned());
+        Ok(())
+    }
+
+    fn clear_staged(&self) {
+        self.staged.lock().expect("staged lock").clear();
+    }
+}
+
+impl SessionStore for HttpStore {
+    fn read(&self, name: &str) -> Result<Option<Vec<u8>>, StoreError> {
+        Ok(self.advertise()?.find(name).map(|id| id.to_vec()))
+    }
+
+    fn list(&self, prefix: &str) -> Result<Vec<String>, StoreError> {
+        let mut names: Vec<String> =
+            self.advertise()?.refs.into_iter().map(|(n, _)| n).filter(|n| n.starts_with(prefix)).collect();
+        names.sort();
+        Ok(names)
+    }
+
+    fn write(&self, updates: &[RefUpdate]) -> Result<(), StoreError> {
+        let commands = commands_for(updates)?;
+        let advert = self.advertise()?;
+        for needed in ["report-status", "atomic"] {
+            if !advert.has(needed) {
+                return Err(StoreError::Unavailable(format!("the server does not offer {needed}")));
+            }
+        }
+        if commands.iter().any(|c| c.new.is_zero()) && !advert.has("delete-refs") {
+            return Err(StoreError::Unavailable("the server does not offer delete-refs".into()));
+        }
+
+        let mut body = protocol::encode_commands(&commands, CAPABILITIES);
+        // A push that only deletes carries no pack. Any other push does, even an empty one.
+        if commands.iter().any(|c| !c.new.is_zero()) {
+            let staged = self.staged.lock().expect("staged lock");
+            body.extend_from_slice(&build_pack(&staged));
+        }
+
+        let url = format!("{}/{}", self.url, protocol::SERVICE);
+        let mut req = self
+            .agent
+            .post(&url)
+            .header("Content-Type", "application/x-git-receive-pack-request")
+            .header("Accept", "application/x-git-receive-pack-result");
+        if let Some(h) = self.auth.header() {
+            req = req.header("Authorization", h);
+        }
+        let mut resp = req.send(&body[..]).map_err(|e| unavailable("receive-pack request", e))?;
+        let status = resp.status().as_u16();
+        let answer = resp
+            .body_mut()
+            .with_config()
+            .limit(16 * 1024 * 1024)
+            .read_to_vec()
+            .map_err(|e| unavailable("receive-pack answer", e))?;
+        if status != 200 {
+            return Err(StoreError::Unavailable(format!("receive-pack: HTTP {status}")));
+        }
+
+        let verdict = protocol::parse_report(&answer)
+            .map_err(|e| format!("protocol error: {e}"))
+            .and_then(|report| protocol::judge(&report, &commands));
+        match verdict {
+            Ok(()) => {
+                self.clear_staged();
+                Ok(())
+            }
+            Err(why) => {
+                // Name the ref that did not hold its expected value, if that was the reason.
+                // The server has already refused everything, so this only reads.
+                // A failed unpack or a protocol error is not a conflict, whatever the refs hold.
+                if why.starts_with("ng ") {
+                    if let Ok(now) = self.advertise() {
+                        if let Some(name) = find_conflict(updates, |n| now.find(n)) {
+                            return Err(StoreError::Conflict(name));
+                        }
+                    }
+                }
+                Err(StoreError::Unavailable(why))
+            }
+        }
+    }
+}

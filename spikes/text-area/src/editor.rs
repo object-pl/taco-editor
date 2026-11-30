@@ -156,6 +156,7 @@ impl TextArea {
     }
 
     /// Deletes `n` chars (grapheme clusters) left of every cursor, as Backspace does.
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
     pub fn delete_left(&mut self, n: usize) {
         if n == 0 {
             return;
