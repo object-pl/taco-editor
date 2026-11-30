@@ -27,4 +27,10 @@ pub trait Workspace {
     fn read(&self, path: &Path) -> io::Result<Vec<u8>>;
 
     fn write(&self, path: &Path, contents: &[u8]) -> io::Result<()>;
+
+    /// Whether `path` is a directory. The default says a path is one when it can be listed;
+    /// an implementation that knows better (a local disk) overrides it.
+    fn is_dir(&self, path: &Path) -> bool {
+        self.list(path).is_ok()
+    }
 }

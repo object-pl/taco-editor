@@ -125,6 +125,11 @@ impl Cx {
         self.slots[entity.index].version
     }
 
+    /// How many entities hold a value (not removed); the memory rule is checked with it.
+    pub fn live_entities(&self) -> usize {
+        self.slots.iter().filter(|s| !s.removed).count()
+    }
+
     /// Total number of changes to any entity; the UI draws a new frame when this moved.
     pub fn change_count(&self) -> u64 {
         self.changes
@@ -157,6 +162,11 @@ impl Cx {
     /// Whether the element with this id has keyboard focus.
     pub fn is_focused(&self, id: Id) -> bool {
         self.focused == Some(id)
+    }
+
+    /// The id of the element that has keyboard focus, if any.
+    pub fn focused_id(&self) -> Option<Id> {
+        self.focused
     }
 
     pub(crate) fn set_focused(&mut self, id: Option<Id>) {
