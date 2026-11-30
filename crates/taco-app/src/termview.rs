@@ -136,7 +136,8 @@ pub fn terminal_view(cx: &mut Cx, session: &Rc<RefCell<TerminalSession>>, cell: 
     let surface = canvas(move |rect, scene, cx| paint(scene, cx, rect, &painter, cell)).w_full().h_full();
     let for_keys = Rc::clone(session);
     let for_text = Rc::clone(session);
-    let label = if title.is_empty() { "Terminal".to_owned() } else { format!("Terminal, {title}") };
+    // The label stays "Terminal" so that it can be found; the title the shell sets (cmd.exe
+    // sets one through ConPTY at once) goes into the description.
     div()
         .id(ids::terminal())
         .focusable()
@@ -158,7 +159,7 @@ pub fn terminal_view(cx: &mut Cx, session: &Rc<RefCell<TerminalSession>>, cell: 
             TextInput::DeleteLeft(n) => for_text.borrow().write(&vec![0x7f; *n]),
             TextInput::Preedit(_) => {}
         })
-        .access(Access::new(Role::Terminal).label(label).value(text))
+        .access(Access::new(Role::Terminal).label("Terminal").description(title).value(text))
 }
 
 #[cfg(test)]
