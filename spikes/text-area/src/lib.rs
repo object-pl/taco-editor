@@ -7,6 +7,8 @@
 //! - `TACO_SPIKE_TYPE=text` types `text` into the area after the third frame,
 //! - `TACO_SPIKE_EXIT_AFTER=n` exits after `n` frames and prints the document to stderr.
 
+#[cfg(target_os = "android")]
+mod android_ime;
 mod editor;
 mod font;
 mod gpu;
@@ -53,6 +55,12 @@ struct App {
     frames: u32,
     type_text: Option<String>,
     exit_after: Option<u32>,
+    /// The activity, to read the soft keyboard's text (see `android_ime`).
+    #[cfg(target_os = "android")]
+    android: Option<winit::platform::android::activity::AndroidApp>,
+    /// The soft keyboard's buffer at the last read (see `android_ime`).
+    #[cfg(target_os = "android")]
+    ime_text: String,
 }
 
 impl App {
@@ -67,6 +75,10 @@ impl App {
             frames: 0,
             type_text: std::env::var("TACO_SPIKE_TYPE").ok(),
             exit_after: std::env::var("TACO_SPIKE_EXIT_AFTER").ok().and_then(|v| v.parse().ok()),
+            #[cfg(target_os = "android")]
+            android: None,
+            #[cfg(target_os = "android")]
+            ime_text: String::new(),
         }
     }
 
@@ -112,6 +124,16 @@ impl ApplicationHandler for App {
                 w
             }
         };
+        // Multi-line text with no action key, so the soft keyboard shows Enter, not "Done".
+        #[cfg(target_os = "android")]
+        if let Some(app) = &self.android {
+            use winit::platform::android::activity::input::{ImeOptions, InputType, TextInputAction};
+            app.set_ime_editor_info(
+                InputType::TYPE_CLASS_TEXT | InputType::TYPE_TEXT_FLAG_MULTI_LINE,
+                TextInputAction::None,
+                ImeOptions::IME_FLAG_NO_ENTER_ACTION,
+            );
+        }
         window.set_ime_allowed(true);
         let gpu = match Renderer::new(window.clone()) {
             Ok(g) => g,
@@ -247,6 +269,10 @@ impl ApplicationHandler for App {
     }
 
     fn about_to_wait(&mut self, _: &ActiveEventLoop) {
+        #[cfg(target_os = "android")]
+        if let (Some(app), Some(area)) = (&self.android, &mut self.area) {
+            android_ime::poll(app, area, &mut self.ime_text);
+        }
         if let (Some(window), Some(area)) = (&self.window, &self.area)
             && area.dirty
         {
@@ -267,6 +293,8 @@ fn android_main(app: winit::platform::android::activity::AndroidApp) {
     use winit::platform::android::EventLoopBuilderExtAndroid;
 
     android_logger::init_once(android_logger::Config::default().with_max_level(log::LevelFilter::Info));
-    let event_loop = EventLoop::builder().with_android_app(app).build().expect("an event loop");
-    run(event_loop);
+    let event_loop = EventLoop::builder().with_android_app(app.clone()).build().expect("an event loop");
+    let mut spike = App::new();
+    spike.android = Some(app);
+    event_loop.run_app(&mut spike).expect("run the event loop");
 }

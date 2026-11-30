@@ -155,6 +155,17 @@ impl TextArea {
         handled
     }
 
+    /// Deletes `n` chars (grapheme clusters) left of every cursor, as Backspace does.
+    pub fn delete_left(&mut self, n: usize) {
+        if n == 0 {
+            return;
+        }
+        for _ in 0..n {
+            self.doc.editor().run("deleteLeft");
+        }
+        self.after_edit();
+    }
+
     /// Types `text` at every cursor (one char goes through auto-closing pairs).
     pub fn insert_text(&mut self, text: &str) {
         let mut chars = text.chars();
