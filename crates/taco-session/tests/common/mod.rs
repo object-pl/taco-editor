@@ -170,7 +170,7 @@ pub fn start(name: &str) -> Option<(Server, PathBuf)> {
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).unwrap();
     let bare = root.join("repo.git");
-    assert!(Command::new("git").args(["init", "--bare", "-q"]).arg(&bare).status().unwrap().success());
+    assert!(Command::new("git").args(["init", "--bare", "-q", "--initial-branch=main"]).arg(&bare).status().unwrap().success());
     git(&bare, &["config", "http.receivepack", "true"]);
     let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/support/http_backend.py");
     let mut child = Command::new(py.unwrap())
