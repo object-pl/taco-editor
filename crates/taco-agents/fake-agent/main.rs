@@ -1,0 +1,184 @@
+//! A scripted ACP agent for the tests of `taco-agents`. It speaks protocol version 1 on stdio
+//! and never talks to a model. The prompt text picks what it does:
+//!
+//! - `say <text>`: sends a message chunk and ends the turn.
+//! - `edit <file>`: announces an edit, asks permission, writes the file when allowed.
+//! - `read <file>`: announces a read and asks permission.
+//! - `escape`: asks permission to edit a file outside its worktree (and never writes it).
+//! - `wait`: does nothing until the client cancels.
+//! - `crash`: writes to stderr and exits with status 3.
+//! - `unknown`: calls a client method that does not exist, then ends the turn.
+//!
+//! `TACO_FAKE_VERSION` changes the protocol version it answers `initialize` with.
+
+use std::io::{self, BufRead, Write};
+use std::path::PathBuf;
+
+use serde_json::{Value, json};
+
+struct Fake {
+    lines: io::Lines<io::StdinLock<'static>>,
+    cwd: PathBuf,
+    next_request: u64,
+    cancelled: bool,
+}
+
+fn send(value: Value) {
+    let mut out = io::stdout().lock();
+    writeln!(out, "{value}").unwrap();
+    out.flush().unwrap();
+}
+
+fn result(id: &Value, result: Value) {
+    send(json!({"jsonrpc": "2.0", "id": id, "result": result}));
+}
+
+impl Fake {
+    fn read(&mut self) -> Option<Value> {
+        loop {
+            let line = self.lines.next()?.ok()?;
+            if line.trim().is_empty() {
+                continue;
+            }
+            return serde_json::from_str(&line).ok();
+        }
+    }
+
+    fn update(&self, session: &str, update: Value) {
+        send(json!({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": session, "update": update}}));
+    }
+
+    /// Sends a request to the client and waits for its answer. A cancel that arrives meanwhile
+    /// is remembered.
+    fn ask(&mut self, method: &str, params: Value) -> Option<Result<Value, Value>> {
+        self.next_request += 1;
+        let id = json!(1000 + self.next_request);
+        send(json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}));
+        loop {
+            let message = self.read()?;
+            if message.get("method").and_then(Value::as_str) == Some("session/cancel") {
+                self.cancelled = true;
+                continue;
+            }
+            if message.get("id") == Some(&id) && message.get("method").is_none() {
+                return Some(match message.get("error") {
+                    Some(e) => Err(e.clone()),
+                    None => Ok(message.get("result").cloned().unwrap_or(Value::Null)),
+                });
+            }
+        }
+    }
+
+    fn permission(&mut self, session: &str, call: Value) -> Option<bool> {
+        let answer = self
+            .ask(
+                "session/request_permission",
+                json!({
+                    "sessionId": session,
+                    "toolCall": call,
+                    "options": [
+                        {"optionId": "allow", "name": "Allow once", "kind": "allow_once"},
+                        {"optionId": "allow-all", "name": "Always allow", "kind": "allow_always"},
+                        {"optionId": "reject", "name": "Reject", "kind": "reject_once"}
+                    ]
+                }),
+            )?
+            .ok()?;
+        let outcome = &answer["outcome"];
+        Some(outcome["outcome"] == "selected" && outcome["optionId"].as_str().is_some_and(|o| o.starts_with("allow")))
+    }
+
+    fn turn(&mut self, session: &str, text: &str) -> &'static str {
+        let (command, argument) = text.split_once(' ').unwrap_or((text, ""));
+        match command {
+            "say" => {
+                self.update(
+                    session,
+                    json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": argument}}),
+                );
+            }
+            "edit" | "read" | "escape" => {
+                let (kind, path) = match command {
+                    "edit" => ("edit", self.cwd.join(argument)),
+                    "read" => ("read", self.cwd.join(argument)),
+                    _ => ("edit", self.cwd.join("..").join("outside.txt")),
+                };
+                let path_text = path.to_string_lossy().into_owned();
+                let call = json!({
+                    "toolCallId": "call-1", "title": format!("{kind} {argument}"), "kind": kind,
+                    "status": "pending", "locations": [{"path": path_text}]
+                });
+                let mut announced = call.clone();
+                announced["sessionUpdate"] = json!("tool_call");
+                self.update(session, announced);
+                let Some(allowed) = self.permission(session, call) else { return "cancelled" };
+                if self.cancelled {
+                    return "cancelled";
+                }
+                let writes = allowed && command == "edit";
+                if writes {
+                    std::fs::write(&path, "edited by the fake agent\n").unwrap();
+                }
+                let status = if allowed { "completed" } else { "failed" };
+                let mut done = json!({"sessionUpdate": "tool_call_update", "toolCallId": "call-1", "status": status});
+                if writes {
+                    done["content"] = json!([{"type": "diff", "path": path_text, "oldText": null, "newText": "edited by the fake agent\n"}]);
+                }
+                self.update(session, done);
+                self.update(
+                    session,
+                    json!({"sessionUpdate": "usage_update", "used": 1500, "size": 200000, "cost": {"amount": 0.0125, "currency": "USD"}}),
+                );
+            }
+            "wait" => {
+                while !self.cancelled {
+                    let Some(message) = self.read() else { return "cancelled" };
+                    if message.get("method").and_then(Value::as_str) == Some("session/cancel") {
+                        self.cancelled = true;
+                    }
+                }
+            }
+            "crash" => {
+                eprintln!("fake agent crashed on purpose");
+                std::process::exit(3);
+            }
+            "unknown" => {
+                let _ = self.ask("terminal/create", json!({"sessionId": session, "command": "ls"}));
+            }
+            _ => {}
+        }
+        if self.cancelled { "cancelled" } else { "end_turn" }
+    }
+}
+
+fn main() {
+    let stdin: &'static io::Stdin = Box::leak(Box::new(io::stdin()));
+    let mut fake =
+        Fake { lines: stdin.lock().lines(), cwd: std::env::current_dir().unwrap(), next_request: 0, cancelled: false };
+    let version: u64 = std::env::var("TACO_FAKE_VERSION").ok().and_then(|v| v.parse().ok()).unwrap_or(1);
+    let session = "fake-session-1";
+    while let Some(message) = fake.read() {
+        let id = message.get("id").cloned();
+        match (message.get("method").and_then(Value::as_str), id) {
+            (Some("initialize"), Some(id)) => result(
+                &id,
+                json!({"protocolVersion": version, "agentCapabilities": {"loadSession": false}, "agentInfo": {"name": "fake", "version": "0"}}),
+            ),
+            (Some("session/new"), Some(id)) => result(&id, json!({"sessionId": session})),
+            (Some("session/prompt"), Some(id)) => {
+                fake.cancelled = false;
+                let text = message["params"]["prompt"][0]["text"].as_str().unwrap_or("").to_owned();
+                let stop = fake.turn(session, &text);
+                result(
+                    &id,
+                    json!({"stopReason": stop, "usage": {"inputTokens": 10, "outputTokens": 5, "totalTokens": 15}}),
+                );
+            }
+            (Some("session/cancel"), None) => {}
+            (Some(_), Some(id)) => {
+                send(json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32601, "message": "method not found"}}));
+            }
+            _ => {}
+        }
+    }
+}
