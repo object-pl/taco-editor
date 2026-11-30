@@ -1,0 +1,12 @@
+[package]
+name = "taco-term"
+description = "A terminal emulator model: a VT parser (vte) feeding a grid of cells with scrollback"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+vte = "0.15"
+unicode-width = "0.2"
