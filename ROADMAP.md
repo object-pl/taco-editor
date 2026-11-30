@@ -172,12 +172,16 @@ on a fork without the lease, the snapshot policy as a strategy on an injectable 
 queue, fetch for both adapters (a pack reader with deltas), detection of other writers and the
 choice of the session remote, and the `Coordinator` API with a versioned status log. The
 coordinator speaks to identity only through the `GroupCrypto` trait.
-Left in phase 6: wiring `GroupCrypto` to `taco-identity` (device keys, the signed device list,
-age) once that crate is merged; a runner that hosts the coordinator on its own thread and calls
-`tick`; the UI for "wait or take" and the private-repository offer; a token for the session
-repository in the platform keystore, SSH remotes and Forgejo with the new adapter; pushing
-`HEAD` to a private session repository that lacks it; node sessions (spec 6.4); a run of the
-check below across a real desktop and the tablet.
+Wired on `night/wiring`: `IdentityCrypto` (`taco-session/src/identity.rs`) is `GroupCrypto` on
+`taco-identity` (the device key signs under the context `taco/session/1`, the signed device list
+decides who counts and who is revoked, age encrypts to the current members). The fake stays as the
+second implementation of the trait; `tests/identity_session.rs` runs handover, the cut device's fork
+branch and a revoked device on real keys. The runner that hosts the coordinator on its own thread and
+calls `tick` is `apps/taco-node` (`session_host.rs`).
+Left in phase 6: the UI for "wait or take" and the private-repository offer; a token for the session
+repository in the platform keystore (the runner reads `TACO_SESSION_TOKEN`), SSH remotes and Forgejo
+with the new adapter; pushing `HEAD` to a private session repository that lacks it; node sessions
+(spec 6.4); a run of the check below across a real desktop and the tablet.
 
 Check: the alpha criteria 2 and 7: edit on the desktop, close, continue on the tablet in
 the same state; cut the desktop off the network, take the session on the tablet, reconnect
@@ -204,9 +208,18 @@ view says so; a task whose node disappears is announced again.
 Local core done on `night/node` (in-process transport, no network yet): task model, PTY runner,
 test events, diagnostics, artifacts (`taco-exec`); `.taco/policy.toml`, machine settings and the filter
 chain (`taco-policy`); capabilities, scoring strategy, profiles, bidding, pins, re-announcement and the
-"why here" record (`taco-node`). Left: the iroh transport and gossip, the warm worktree with sccache,
-fetching snapshots, port forwarding, language servers as services, the UI views, the Windows and Android
-power probes.
+"why here" record (`taco-node`).
+
+Wired on `night/wiring`: gossip, bids, awards and reports travel over iroh (`taco-net/src/contract.rs`,
+`ContractNet`, the second implementation of the node `Transport` next to `InProcessHub`); the members are
+the peers that answered within the gossip time to live, so `Scheduler::reap` announces again the tasks of a
+node that vanished (tested with three nodes in one process over real endpoints, `tests/contract.rs`).
+`apps/taco-node` is the headless process of decision D3: it binds the endpoint, gossips, answers bids, runs
+awarded tasks through `taco-exec` in the `--repo` checkout and keeps session pushes going.
+Left: the warm worktree with sccache, fetching snapshots (a node runs the task in its own checkout, which has
+to hold the snapshot), streaming output and Ctrl+C from the announcer (the report carries the last 4 KB), port
+forwarding, language servers as services, the UI views, the Windows and Android power probes, the peer list
+from `refs/taco/<group>/peers` instead of `peers.txt`, pairing from the node binary (QR) instead of `enroll`.
 
 ## Phase 8: agents (M to L)
 
