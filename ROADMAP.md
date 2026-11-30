@@ -43,7 +43,7 @@ history in the session, builds on Android, A2A, remote debugging.
 | # | Question | Proposal | Phase |
 |---|---|---|---|
 | D1 | Text shaping and layout: cosmic-text or parley | parley: it is what the Linebender UI stack builds on, and Rustaco's text grid needs only shaping and fallback from it. Decide with a one-week comparison on the tablet (memory, CJK and emoji fallback, IME preedit). | 2 |
-| D2 | Git for sessions: gix or the git command line | gix for reading and object writing; the push with `--atomic` and `--force-with-lease` through the git binary until gix supports it, behind the `SessionStore` port. Android has no git binary, so the tablet pushes through gix or through a node (see risks). | 6 |
+| D2 | Git for sessions: gix or the git command line | Settled by the spike in `docs/push-spike.md`: two adapters behind the `SessionStore` port. `HttpStore` builds the pack and speaks receive-pack over smart HTTP itself (gix 0.91 has no push); it needs no git binary and ran on the tablet. `GitCliStore` runs `git push --atomic --force-with-lease` on desktop machines. gix stays for reading and fetching. Revisit when gix implements push. | 6 |
 | D3 | The node on Windows: a service or a tray process | A tray process started at login in alpha; a Windows service after alpha. | 7 |
 | D4 | Agents: which ones in alpha | Claude Code through its ACP adapter, as the one agent the alpha checks; Codex and Gemini CLI as the second and third once the adapter layer holds. | 8 |
 | D5 | The browser in alpha | Yes, as a client of a node session only (spec 6.4), so it needs no git and no local execution. | 9 |
@@ -226,10 +226,11 @@ away.
 
 ## Risks
 
-- **Pushing from Android.** The tablet has no git binary and gix may not support atomic
-  pushes with leases yet. Fallbacks: implement the push in gix (the receive-pack protocol
-  the ref test already spoke by hand), or let the tablet hand its snapshots to a node that
-  pushes. Settle it with a spike at the start of phase 6.
+- **Pushing from Android.** Settled on 2026-11-30 (`docs/push-spike.md`): gix 0.91 has no
+  push, and `HttpStore` in `taco-session` does the atomic conditional push over smart HTTP
+  without a git binary. It passed against a local `git http-backend` and GitHub, and ran on
+  the tablet. What remains for phase 6: a token for the session repository in the platform's
+  keystore, SSH remotes (no SSH client on the tablet), and Forgejo with the new adapter.
 - **The soft keyboard after caret moves.** The spike types correctly only while the caret
   stays where the keyboard last typed; the fix needs the IME model from phase 1 and may
   differ between keyboards (Samsung, Gboard).
