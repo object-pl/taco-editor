@@ -1,18 +1,42 @@
-//! The `Platform` trait: the set of services a host system provides to Taco.
+//! The platform ports: the services a host system provides to Taco.
 //!
-//! Windows, input, IME, clipboard, accessibility, file watching and PTY come as one consistent
-//! set per platform (pattern: Abstract Factory). The core defines the trait, and
-//! `taco-platform-windows`, `-android` and `-web` implement it as adapters (spec 3, 13).
+//! The core defines the traits and `taco-platform-windows`, `-android` and `-web` implement them
+//! as adapters (spec 3, 13). Nothing here is global: an `App` receives a [`Context`] with the
+//! platform and the window of the moment, and a test passes the [`headless`] implementation.
 //!
-//! Only the clipboard is declared so far. The other services join when the first implementation
-//! needs them. Rustaco must receive normalized input events from this layer instead of DOM or
-//! winit events (spec 4), so an input event type belongs here once the spike settles its shape.
+//! The split follows what changes together:
+//!
+//! - [`Platform`]: services of the operating system that outlive a window (clipboard, file
+//!   watching, PTY, system insets, the soft keyboard's text model).
+//! - [`Window`]: one window (size, title, IME request, accessibility updates, redraws).
+//! - [`App`]: what the host drives with normalized [`Event`]s. [`UiShell`] is the `App` that
+//!   feeds a `taco_ui::Ui`.
+
+mod app;
+mod event;
+mod fs;
+pub mod headless;
+mod pty;
+mod shell;
+
+pub use app::{App, Context, ImeClient, ImeTarget, Window};
+pub use event::{Event, Insets, Lifecycle};
+pub use fs::{FileWatcher, FsEvent, FsEventKind};
+pub use pty::{Pty, PtyEvent, PtySpec};
+pub use shell::UiShell;
 
 use std::fmt;
 
 /// The error of a platform service.
 #[derive(Debug)]
 pub struct PlatformError(pub String);
+
+impl PlatformError {
+    /// The service does not exist on this platform (a PTY on Android, for instance).
+    pub fn unsupported(service: &str, platform: &str) -> PlatformError {
+        PlatformError(format!("{service} is not available on {platform}"))
+    }
+}
 
 impl fmt::Display for PlatformError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -22,17 +46,40 @@ impl fmt::Display for PlatformError {
 
 impl std::error::Error for PlatformError {}
 
+impl From<std::io::Error> for PlatformError {
+    fn from(e: std::io::Error) -> PlatformError {
+        PlatformError(e.to_string())
+    }
+}
+
 /// The text clipboard of the host.
 pub trait Clipboard {
     fn get_text(&mut self) -> Result<String, PlatformError>;
     fn set_text(&mut self, text: &str) -> Result<(), PlatformError>;
 }
 
-/// The services of one host platform. Passed explicitly where needed: there is no global
-/// instance (spec 13).
+/// The services of one host platform.
 pub trait Platform {
     /// A short name for logs and diagnostics, such as `"windows"`.
     fn name(&self) -> &'static str;
 
     fn clipboard(&mut self) -> &mut dyn Clipboard;
+
+    /// A new watcher. Each call returns an independent one.
+    fn file_watcher(&mut self) -> Result<Box<dyn FileWatcher>, PlatformError>;
+
+    /// Starts a program in a pseudo-terminal. An error on platforms that cannot run programs.
+    fn spawn_pty(&mut self, spec: &PtySpec) -> Result<Box<dyn Pty>, PlatformError>;
+
+    /// What the system draws over the window (status and navigation bars, a cutout, the soft
+    /// keyboard), in logical pixels. The host asks once per frame and sends [`Event::Insets`]
+    /// when the answer changes.
+    fn insets(&mut self) -> Insets {
+        Insets::default()
+    }
+
+    /// Called once per loop turn. A platform whose soft keyboard keeps its own copy of the text
+    /// (Android) reads it here, applies the difference through `ime` and writes back the caret
+    /// and surrounding text after the document moved.
+    fn sync_ime(&mut self, _ime: &mut dyn ImeClient) {}
 }

@@ -1,0 +1,305 @@
+//! The second implementation of the ports: no window, no GPU, no operating system. Tests drive
+//! an [`crate::App`] with it and look at what the app asked of the platform.
+
+use std::cell::RefCell;
+use std::collections::VecDeque;
+use std::path::Path;
+use std::rc::Rc;
+use std::time::Duration;
+
+use taco_render::Rect;
+
+use crate::{
+    Clipboard, FileWatcher, FsEvent, Insets, Platform, PlatformError, Pty, PtyEvent, PtySpec, Window,
+};
+
+/// A clipboard that keeps its text in memory.
+#[derive(Default)]
+pub struct MemoryClipboard(String);
+
+impl Clipboard for MemoryClipboard {
+    fn get_text(&mut self) -> Result<String, PlatformError> {
+        Ok(self.0.clone())
+    }
+
+    fn set_text(&mut self, text: &str) -> Result<(), PlatformError> {
+        self.0 = text.to_owned();
+        Ok(())
+    }
+}
+
+/// A watcher whose events a test pushes with [`HeadlessPlatform::emit`].
+struct QueueWatcher {
+    queue: Rc<RefCell<Vec<FsEvent>>>,
+    watched: Vec<std::path::PathBuf>,
+}
+
+impl FileWatcher for QueueWatcher {
+    fn watch(&mut self, path: &Path, _recursive: bool) -> Result<(), PlatformError> {
+        self.watched.push(path.to_owned());
+        Ok(())
+    }
+
+    fn unwatch(&mut self, path: &Path) -> Result<(), PlatformError> {
+        self.watched.retain(|p| p != path);
+        Ok(())
+    }
+
+    fn drain(&mut self) -> Vec<FsEvent> {
+        // Only events under a watched path reach the app, as with a real watcher.
+        let all = std::mem::take(&mut *self.queue.borrow_mut());
+        all.into_iter().filter(|e| self.watched.iter().any(|w| e.path.starts_with(w))).collect()
+    }
+}
+
+/// A program that echoes what is written to it and exits with code 0 when killed.
+struct EchoPty {
+    events: VecDeque<PtyEvent>,
+    ended: bool,
+}
+
+impl Pty for EchoPty {
+    fn write(&mut self, bytes: &[u8]) -> Result<(), PlatformError> {
+        if self.ended {
+            return Err(PlatformError("the program has ended".into()));
+        }
+        self.events.push_back(PtyEvent::Output(bytes.to_vec()));
+        Ok(())
+    }
+
+    fn poll(&mut self, _timeout: Duration) -> Option<PtyEvent> {
+        self.events.pop_front()
+    }
+
+    fn kill(&mut self) -> Result<(), PlatformError> {
+        if !self.ended {
+            self.ended = true;
+            self.events.push_back(PtyEvent::Exit(0));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Default)]
+pub struct HeadlessPlatform {
+    clipboard: MemoryClipboard,
+    /// What `insets()` answers.
+    pub insets: Insets,
+    fs: Rc<RefCell<Vec<FsEvent>>>,
+}
+
+impl HeadlessPlatform {
+    /// A file change, as a real watcher would report it, for every watcher watching its path.
+    pub fn emit(&self, event: FsEvent) {
+        self.fs.borrow_mut().push(event);
+    }
+}
+
+impl Platform for HeadlessPlatform {
+    fn name(&self) -> &'static str {
+        "headless"
+    }
+
+    fn clipboard(&mut self) -> &mut dyn Clipboard {
+        &mut self.clipboard
+    }
+
+    fn file_watcher(&mut self) -> Result<Box<dyn FileWatcher>, PlatformError> {
+        Ok(Box::new(QueueWatcher { queue: self.fs.clone(), watched: Vec::new() }))
+    }
+
+    fn spawn_pty(&mut self, _spec: &PtySpec) -> Result<Box<dyn Pty>, PlatformError> {
+        Ok(Box::new(EchoPty { events: VecDeque::new(), ended: false }))
+    }
+
+    fn insets(&mut self) -> Insets {
+        self.insets
+    }
+}
+
+/// A window that records what the app asked of it.
+pub struct HeadlessWindow {
+    pub size: (u32, u32),
+    pub scale: f32,
+    pub title: String,
+    pub redraws: u32,
+    pub text_input: Option<Rect>,
+    pub exited: bool,
+    pub accessibility_updates: u32,
+}
+
+impl Default for HeadlessWindow {
+    fn default() -> Self {
+        HeadlessWindow {
+            size: (1280, 800),
+            scale: 1.0,
+            title: String::new(),
+            redraws: 0,
+            text_input: None,
+            exited: false,
+            accessibility_updates: 0,
+        }
+    }
+}
+
+impl Window for HeadlessWindow {
+    fn size(&self) -> (u32, u32) {
+        self.size
+    }
+
+    fn scale(&self) -> f32 {
+        self.scale
+    }
+
+    fn set_title(&mut self, title: &str) {
+        self.title = title.to_owned();
+    }
+
+    fn request_redraw(&mut self) {
+        self.redraws += 1;
+    }
+
+    fn set_text_input(&mut self, area: Option<Rect>) {
+        self.text_input = area;
+    }
+
+    fn exit(&mut self) {
+        self.exited = true;
+    }
+
+    fn update_accessibility(&mut self, build: &mut dyn FnMut() -> accesskit::TreeUpdate) {
+        build();
+        self.accessibility_updates += 1;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+    use std::path::PathBuf;
+
+    use taco_ui::widgets::{ButtonKind, button};
+    use taco_ui::{Button, Cx, Id, Modifiers, Role, Theme, Ui, div};
+
+    use super::*;
+    use crate::{App, Context, Event, FsEventKind, ImeTarget, Lifecycle, UiShell};
+
+    fn shell(pressed: Rc<Cell<u32>>) -> UiShell {
+        let cx = Cx::new(Theme::dark());
+        let ui = Ui::new(cx, taco_ui::Keymap::default(), "Test");
+        UiShell::new(ui, move |cx| {
+            let pressed = pressed.clone();
+            div().col().p(8.0).child(button(cx, Id::new("go"), "Go", ButtonKind::Primary, move |_| {
+                pressed.set(pressed.get() + 1)
+            }))
+        })
+    }
+
+    /// One turn of a host: an event, then a frame.
+    fn turn(app: &mut UiShell, p: &mut HeadlessPlatform, w: &mut HeadlessWindow, now: f64, e: Option<Event>) {
+        let mut cx = Context { platform: p, window: w, now };
+        if let Some(e) = e {
+            app.event(&mut cx, e);
+        }
+        app.frame(&mut cx);
+    }
+
+    #[test]
+    fn a_click_reaches_the_button_and_the_tree_has_it() {
+        let pressed = Rc::new(Cell::new(0));
+        let mut app = shell(pressed.clone());
+        let (mut p, mut w) = (HeadlessPlatform::default(), HeadlessWindow::default());
+        turn(&mut app, &mut p, &mut w, 0.0, None);
+        let r = app.ui.rect_of(Id::new("go")).expect("the button");
+        let (x, y) = (r.x + r.w / 2.0, r.y + r.h / 2.0);
+        turn(&mut app, &mut p, &mut w, 0.1, Some(Event::PointerDown { x, y, button: Button::Primary, mods: Modifiers::NONE }));
+        turn(&mut app, &mut p, &mut w, 0.2, Some(Event::PointerUp { x, y, button: Button::Primary, mods: Modifiers::NONE }));
+        assert_eq!(pressed.get(), 1);
+        assert_eq!(app.ui.accessibility().by_role(Role::Button).len(), 1);
+    }
+
+    #[test]
+    fn an_accessibility_click_presses_the_button() {
+        let pressed = Rc::new(Cell::new(0));
+        let mut app = shell(pressed.clone());
+        let (mut p, mut w) = (HeadlessPlatform::default(), HeadlessWindow::default());
+        turn(&mut app, &mut p, &mut w, 0.0, None);
+        let update = app.accessibility();
+        let (id, _) = update
+            .nodes
+            .iter()
+            .find(|(_, n)| n.role() == Role::Button)
+            .map(|(id, n)| (*id, n.clone()))
+            .expect("a button node");
+        let request = accesskit::ActionRequest {
+            action: accesskit::Action::Click,
+            target_tree: accesskit::TreeId::ROOT,
+            target_node: id,
+            data: None,
+        };
+        turn(&mut app, &mut p, &mut w, 0.1, Some(Event::Accessibility(request)));
+        assert_eq!(pressed.get(), 1);
+    }
+
+    #[test]
+    fn insets_move_the_content() {
+        let mut app = shell(Rc::new(Cell::new(0)));
+        let (mut p, mut w) = (HeadlessPlatform::default(), HeadlessWindow::default());
+        turn(&mut app, &mut p, &mut w, 0.0, None);
+        let before = app.ui.rect_of(Id::new("go")).expect("the button");
+        let insets = Insets { top: 40.0, right: 0.0, bottom: 20.0, left: 0.0 };
+        turn(&mut app, &mut p, &mut w, 0.1, Some(Event::Insets(insets)));
+        let after = app.ui.rect_of(Id::new("go")).expect("the button");
+        assert_eq!(after.y - before.y, 40.0);
+    }
+
+    #[test]
+    fn lifecycle_reaches_the_hook() {
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let log = seen.clone();
+        let mut app = shell(Rc::new(Cell::new(0))).with_lifecycle_hook(move |l| log.borrow_mut().push(l));
+        let (mut p, mut w) = (HeadlessPlatform::default(), HeadlessWindow::default());
+        turn(&mut app, &mut p, &mut w, 0.0, Some(Event::Lifecycle(Lifecycle::Paused)));
+        assert_eq!(*seen.borrow(), vec![Lifecycle::Paused]);
+    }
+
+    #[test]
+    fn a_shell_without_a_field_wants_no_keyboard() {
+        let mut app = shell(Rc::new(Cell::new(0)));
+        let (mut p, mut w) = (HeadlessPlatform::default(), HeadlessWindow::default());
+        turn(&mut app, &mut p, &mut w, 0.0, None);
+        assert_eq!(app.ime().ime_target(), ImeTarget::None);
+        assert!(app.text_input_area().is_none());
+    }
+
+    #[test]
+    fn clipboard_round_trip() {
+        let mut p = HeadlessPlatform::default();
+        p.clipboard().set_text("zażółć").unwrap();
+        assert_eq!(p.clipboard().get_text().unwrap(), "zażółć");
+    }
+
+    #[test]
+    fn a_watcher_reports_only_watched_paths() {
+        let mut p = HeadlessPlatform::default();
+        let mut watcher = p.file_watcher().unwrap();
+        watcher.watch(Path::new("/project"), true).unwrap();
+        p.emit(FsEvent { kind: FsEventKind::Modified, path: PathBuf::from("/project/a.rs") });
+        p.emit(FsEvent { kind: FsEventKind::Modified, path: PathBuf::from("/elsewhere/b.rs") });
+        let events = watcher.drain();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].path, PathBuf::from("/project/a.rs"));
+        assert!(watcher.drain().is_empty());
+    }
+
+    #[test]
+    fn a_pty_echoes_and_ends() {
+        let mut p = HeadlessPlatform::default();
+        let mut pty = p.spawn_pty(&PtySpec::default()).unwrap();
+        pty.write(b"hi\r\n").unwrap();
+        assert_eq!(pty.poll(Duration::ZERO), Some(PtyEvent::Output(b"hi\r\n".to_vec())));
+        pty.kill().unwrap();
+        assert_eq!(pty.poll(Duration::ZERO), Some(PtyEvent::Exit(0)));
+        assert!(pty.write(b"x").is_err());
+    }
+}

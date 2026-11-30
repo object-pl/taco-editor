@@ -174,9 +174,15 @@ fn mix(a: u64, b: u64) -> u64 {
     h ^ (h >> 32)
 }
 
-/// Builds the accessibility tree of a laid out UI. Positions are scaled to physical pixels.
-pub(crate) fn build(laid: &Laid, focus: Option<usize>, scale: f64, title: &str) -> TreeUpdate {
-    // A node id for every laid out node, from its element id or its place in the tree.
+/// The laid out node an accessibility node id stands for.
+pub(crate) fn find_node(laid: &Laid, id: NodeId) -> Option<usize> {
+    let (ids, order) = node_ids(laid);
+    order.into_iter().find(|&i| ids[i] == id.0 && laid.nodes[i].access.is_some())
+}
+
+/// A node id for every laid out node, from its element id or its place in the tree, and the
+/// nodes in tree order.
+fn node_ids(laid: &Laid) -> (Vec<u64>, Vec<usize>) {
     let mut ids: Vec<u64> = vec![0; laid.nodes.len()];
     let mut order = Vec::with_capacity(laid.nodes.len());
     if let Some(&main) = laid.roots.first() {
@@ -194,6 +200,12 @@ pub(crate) fn build(laid: &Laid, focus: Option<usize>, scale: f64, title: &str) 
             }
         }
     }
+    (ids, order)
+}
+
+/// Builds the accessibility tree of a laid out UI. Positions are scaled to physical pixels.
+pub(crate) fn build(laid: &Laid, focus: Option<usize>, scale: f64, title: &str) -> TreeUpdate {
+    let (ids, order) = node_ids(laid);
     // The nearest ancestor with an accessibility node, per node.
     let mut accessible_parent: Vec<Option<usize>> = vec![None; laid.nodes.len()];
     for &i in &order {

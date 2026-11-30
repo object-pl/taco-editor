@@ -6472,6 +6472,11 @@ dependencies = [
 [[package]]
 name = "taco-platform"
 version = "0.0.0"
+dependencies = [
+ "accesskit",
+ "taco-render",
+ "taco-ui",
+]
 
 [[package]]
 name = "taco-platform-android"

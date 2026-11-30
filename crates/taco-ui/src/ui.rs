@@ -176,6 +176,29 @@ impl Ui {
         a11y::build(&self.laid, focus, self.scale as f64, &self.title)
     }
 
+    /// Carries out a request from an assistive technology: `Focus` focuses the element, `Click`
+    /// presses it as a click at its centre. Returns whether the request named an element that
+    /// does something with it.
+    pub fn accessibility_action(&mut self, request: &accesskit::ActionRequest) -> bool {
+        use accesskit::Action;
+        let Some(index) = a11y::find_node(&self.laid, request.target_node) else { return false };
+        let node = &self.laid.nodes[index];
+        match request.action {
+            Action::Focus if node.behavior.focusable && node.id.is_some() => {
+                self.focus = node.id;
+                self.after_event();
+                true
+            }
+            Action::Click if node.behavior.on_click.is_some() => {
+                let (x, y) = (node.rect.x + node.rect.w / 2.0, node.rect.y + node.rect.h / 2.0);
+                self.pointer_down(x, y, Button::Primary, Modifiers::NONE, false);
+                self.pointer_up(x, y, Button::Primary, Modifiers::NONE, false);
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// Elements that take focus, clicks or text but have no accessibility node. Empty when every
     /// interactive widget describes itself.
     pub fn audit_accessibility(&self) -> Vec<String> {
