@@ -1,0 +1,11 @@
+[package]
+name = "taco-node"
+description = "The node daemon: capabilities, bidding, task execution, long-running services"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+

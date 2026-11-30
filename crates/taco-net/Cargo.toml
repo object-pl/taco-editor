@@ -1,0 +1,11 @@
+[package]
+name = "taco-net"
+description = "Taco transport over iroh"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+

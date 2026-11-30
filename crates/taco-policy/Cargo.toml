@@ -1,0 +1,11 @@
+[package]
+name = "taco-policy"
+description = "Taco hard constraints, project policies and machine labels"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+

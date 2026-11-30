@@ -1,0 +1,10 @@
+[package]
+name = "taco-platform-windows"
+description = "Windows implementation of taco-platform"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]

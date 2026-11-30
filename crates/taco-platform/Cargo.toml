@@ -1,0 +1,11 @@
+[package]
+name = "taco-platform"
+description = "The Platform trait: windows, input, IME, clipboard, accessibility, file watching, PTY"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+

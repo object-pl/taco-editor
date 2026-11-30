@@ -1,0 +1,37 @@
+[package]
+name = "taco-spike-text"
+description = "Spike: winit window, wgpu rendering, a Rustaco text area with keyboard input (Windows and Android)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["lib", "cdylib"]
+
+[[bin]]
+name = "text-area"
+path = "src/main.rs"
+
+[dependencies]
+rustaco-core.workspace = true
+rustaco-view.workspace = true
+wgpu = { version = "30", default-features = false, features = ["wgsl", "dx12", "vulkan", "gles"] }
+pollster = "1"
+bytemuck = { version = "1", features = ["derive"] }
+fontdue = "0.9"
+fontdb = "0.24"
+log = "0.4"
+unicode-width = "0.2"
+
+[target.'cfg(not(target_os = "android"))'.dependencies]
+winit = { version = "0.30", default-features = false, features = ["rwh_06", "x11", "wayland", "wayland-dlopen"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+winit = { version = "0.30", default-features = false, features = ["rwh_06", "android-game-activity"] }
+android_logger = "0.15"
+
+[package.metadata.android]
+# Read by cargo-apk-style tools. The Gradle wrapper in `android/` is the supported path, see the README.
+build_targets = ["aarch64-linux-android"]
