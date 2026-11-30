@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use portable_pty::{ChildKiller, CommandBuilder, PtySize, native_pty_system};
+use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
 
 use crate::task::Command;
 
@@ -39,6 +39,8 @@ pub struct PtyRun {
     events: Receiver<RunEvent>,
     writer: Arc<Mutex<Box<dyn Write + Send>>>,
     killer: Box<dyn ChildKiller + Send + Sync>,
+    /// Taken by the waiter thread when the run ends.
+    master: Arc<Mutex<Option<Box<dyn MasterPty + Send>>>>,
     waiter: Option<JoinHandle<()>>,
 }
 
@@ -58,9 +60,14 @@ impl Collected {
 impl PtyRun {
     /// Starts `command` with `cwd` resolved against `worktree`.
     pub fn spawn(command: &Command, worktree: &Path) -> io::Result<PtyRun> {
-        let pair = native_pty_system()
-            .openpty(PtySize { rows: 40, cols: 200, pixel_width: 0, pixel_height: 0 })
-            .map_err(to_io)?;
+        PtyRun::spawn_sized(command, worktree, 40, 200)
+    }
+
+    /// Starts `command` in a terminal of `rows` by `cols` cells (an interactive terminal panel
+    /// sizes it to its view and calls [`resize`](Self::resize) when the view changes).
+    pub fn spawn_sized(command: &Command, worktree: &Path, rows: u16, cols: u16) -> io::Result<PtyRun> {
+        let pair =
+            native_pty_system().openpty(PtySize { rows, cols, pixel_width: 0, pixel_height: 0 }).map_err(to_io)?;
 
         let mut builder = CommandBuilder::new(&command.program);
         builder.args(&command.args);
@@ -74,7 +81,8 @@ impl PtyRun {
         let killer = child.clone_killer();
         let mut reader = pair.master.try_clone_reader().map_err(to_io)?;
         let writer = Arc::new(Mutex::new(pair.master.take_writer().map_err(to_io)?));
-        let master = pair.master;
+        let master: Arc<Mutex<Option<Box<dyn MasterPty + Send>>>> = Arc::new(Mutex::new(Some(pair.master)));
+        let waiter_master = Arc::clone(&master);
 
         let (tx, rx) = mpsc::channel();
         let reader_tx = tx.clone();
@@ -126,16 +134,16 @@ impl PtyRun {
                     }
                     thread::sleep(Duration::from_millis(25));
                 }
-                drop(master);
+                waiter_master.lock().unwrap_or_else(|e| e.into_inner()).take();
                 let _ = reader_thread.join();
             } else {
                 let _ = reader_thread.join();
-                drop(master);
+                waiter_master.lock().unwrap_or_else(|e| e.into_inner()).take();
             }
             let _ = tx.send(RunEvent::Exit(ExitInfo { code }));
         });
 
-        Ok(PtyRun { events: rx, writer, killer, waiter: Some(waiter) })
+        Ok(PtyRun { events: rx, writer, killer, master, waiter: Some(waiter) })
     }
 
     /// The next event, waiting at most `timeout`. `Ok(None)` is a timeout; after the `Exit`
@@ -166,6 +174,15 @@ impl PtyRun {
     /// [`kill`](Self::kill) after a grace period.
     pub fn ctrl_c(&self) -> io::Result<()> {
         self.write_input(&[0x03])
+    }
+
+    /// Tells the terminal its new size; the program gets the window-size signal.
+    pub fn resize(&self, rows: u16, cols: u16) -> io::Result<()> {
+        let guard = self.master.lock().unwrap_or_else(|e| e.into_inner());
+        match guard.as_ref() {
+            Some(m) => m.resize(PtySize { rows, cols, pixel_width: 0, pixel_height: 0 }).map_err(to_io),
+            None => Ok(()),
+        }
     }
 
     /// Ends the process without giving it a chance to clean up.

@@ -1,6 +1,6 @@
 [package]
 name = "taco-app"
-description = "The editor application: workspaces, panels, command palette, agents panel"
+description = "The editor application: workspaces, panels, file tree, tabs, command palette, find in files, settings layers, terminal"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -8,4 +8,15 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
-
+taco-ui = { path = "../taco-ui" }
+taco-render = { path = "../taco-render" }
+taco-node = { path = "../taco-node" }
+taco-exec = { path = "../taco-exec" }
+taco-term = { path = "../taco-term" }
+rustaco-core.workspace = true
+rustaco-view.workspace = true
+rustaco-syntax = { workspace = true, features = ["rust", "toml", "json", "markdown", "yaml", "bash", "python", "javascript", "html", "css"] }
+rustaco-lsp.workspace = true
+toml = "1"
+unicode-width = "0.2"
+serde_json = "1"
