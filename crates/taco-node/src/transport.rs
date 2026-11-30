@@ -1,5 +1,5 @@
 //! The transport the scheduler talks through. Gossip and bids run over this trait: in tests in
-//! one process ([`InProcessHub`]), later over iroh (`taco-net`, phase 5), so the bidding does
+//! one process ([`InProcessHub`]), over iroh (`taco_net::ContractNet`), so the bidding does
 //! not know which one it has (review checklist, item 6: two implementations).
 
 use std::collections::BTreeMap;

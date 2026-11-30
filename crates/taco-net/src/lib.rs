@@ -8,10 +8,12 @@
 //! - [`peers`]: the signed peer list for the git ref.
 //! - [`workspace`] (Proxy): [`RemoteWorkspace`] and [`WorkspaceService`].
 //! - [`messages`] and [`join`]: signed messages and pairing over the transport.
+//! - [`contract`]: gossip and Contract Net bidding for `taco-node` (its second `Transport`).
 //! - [`config`]: relay choice, public relays by default.
 
 pub mod access;
 pub mod config;
+pub mod contract;
 pub mod error;
 pub mod join;
 pub mod layers;
@@ -24,6 +26,7 @@ pub mod workspace;
 
 pub use access::Membership;
 pub use config::{NetConfig, RelayChoice};
+pub use contract::{Awarded, ContractNet, ContractService, GossipCache, NODE_ALPN, PeerBook, TaskReport};
 pub use error::NetError;
 pub use layers::{Compressed, Logged, Reconnecting};
 pub use node::{IrohTransport, Node, ServerBuilder, ServerHandle};

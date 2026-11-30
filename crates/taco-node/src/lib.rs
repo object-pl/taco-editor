@@ -8,7 +8,7 @@
 //! Responsibility for filters in `taco-policy`), the announcer ([`sched`]) and task execution
 //! ([`bid::execute`]). The filter phase drops a node that excludes the kind of work
 //! (`taco_exec::WorkKind`) and records why (spec 7.1, 7.2). Gossip and bids go through the
-//! [`transport::Transport`] trait: [`transport::InProcessHub`] for tests, iroh later.
+//! [`transport::Transport`] trait: [`transport::InProcessHub`] for tests and `taco_net::ContractNet` over iroh.
 
 pub mod bid;
 pub mod caps;
