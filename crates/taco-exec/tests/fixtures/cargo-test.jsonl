@@ -1,0 +1,11 @@
+   Compiling demo v0.1.0 (/work/demo)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.20s
+     Running unittests src/lib.rs (target/debug/deps/demo-0123456789abcdef)
+{ "type": "suite", "event": "started", "test_count": 3 }
+{ "type": "test", "event": "started", "name": "tests::adds" }
+{ "type": "test", "event": "started", "name": "tests::divides" }
+{ "type": "test", "event": "started", "name": "tests::slow" }
+{ "type": "test", "name": "tests::adds", "event": "ok", "exec_time": 0.01 }
+{ "type": "test", "name": "tests::divides", "event": "failed", "stdout": "thread 'tests::divides' panicked at src/lib.rs:12:9:\nattempt to divide by zero\n" }
+{ "type": "test", "name": "tests::slow", "event": "ignored" }
+{ "type": "suite", "event": "failed", "passed": 1, "failed": 1, "ignored": 1, "measured": 0, "filtered_out": 0, "exec_time": 0.02 }
