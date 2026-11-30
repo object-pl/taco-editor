@@ -273,8 +273,10 @@ impl ApplicationHandler for App {
         if let (Some(app), Some(area)) = (&self.android, &mut self.area) {
             android_ime::poll(app, area, &mut self.ime_text);
         }
+        // The test hooks count frames, so they keep the loop drawing until they have fired.
+        let hooks_pending = self.type_text.is_some() || self.exit_after.is_some();
         if let (Some(window), Some(area)) = (&self.window, &self.area)
-            && area.dirty
+            && (area.dirty || hooks_pending)
         {
             window.request_redraw();
         }
