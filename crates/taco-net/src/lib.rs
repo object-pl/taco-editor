@@ -1,5 +1,33 @@
 //! The iroh transport: addressing by public key, hole punching, relay as the fallback, the peer
 //! directory kept in `refs/taco/<group>/peers`, and the choice of connection path (spec 10).
 //!
-//! Patterns: Strategy (path), Decorator (encryption, compression, reconnection, logging),
-//! Proxy (the remote node as a `Workspace`). Nothing is implemented yet.
+//! - [`node`]: [`Node`] (an endpoint whose iroh identity is the device key), [`IrohTransport`]
+//!   (calling side) and the server that refuses devices outside the group.
+//! - [`strategy`] (Strategy): [`Direct`], [`RelayOnly`] and [`Auto`] paths.
+//! - [`layers`] (Decorator): [`Compressed`], [`Reconnecting`], [`Logged`].
+//! - [`peers`]: the signed peer list for the git ref.
+//! - [`workspace`] (Proxy): [`RemoteWorkspace`] and [`WorkspaceService`].
+//! - [`messages`] and [`join`]: signed messages and pairing over the transport.
+//! - [`config`]: relay choice, public relays by default.
+
+pub mod access;
+pub mod config;
+pub mod error;
+pub mod join;
+pub mod layers;
+pub mod messages;
+pub mod node;
+pub mod peers;
+pub mod strategy;
+pub mod transport;
+pub mod workspace;
+
+pub use access::Membership;
+pub use config::{NetConfig, RelayChoice};
+pub use error::NetError;
+pub use layers::{Compressed, Logged, Reconnecting};
+pub use node::{IrohTransport, Node, ServerBuilder, ServerHandle};
+pub use peers::{PeerAddr, PeerList, PeerRecord, peers_ref};
+pub use strategy::{Auto, Direct, PathStrategy, RelayOnly};
+pub use transport::{Handler, Loopback, MAX_MESSAGE, Transport};
+pub use workspace::{RemoteWorkspace, WORKSPACE_ALPN, WorkspaceService};

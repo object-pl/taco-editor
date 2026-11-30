@@ -1,0 +1,118 @@
+//! The path a connection takes: directly, through the relay, or whichever works (spec 10).
+//!
+//! A strategy turns what is known about a peer into the address iroh dials. With both a relay
+//! and direct addresses iroh starts through the relay and moves to a direct path once hole
+//! punching succeeds. `Direct` and `RelayOnly` pin the path, for the LAN-only case and for
+//! tests of the relay.
+
+use iroh::{EndpointAddr, EndpointId, RelayUrl, TransportAddr};
+
+use crate::error::{NetError, Result};
+use crate::peers::PeerAddr;
+
+pub trait PathStrategy: Send + Sync {
+    fn plan(&self, peer: &PeerAddr) -> Result<EndpointAddr>;
+}
+
+fn endpoint_id(peer: &PeerAddr) -> Result<EndpointId> {
+    EndpointId::from_bytes(peer.device.as_bytes())
+        .map_err(|e| NetError::Config(format!("device id is not an endpoint id: {e}")))
+}
+
+fn relay_addr(peer: &PeerAddr) -> Result<Option<TransportAddr>> {
+    match &peer.relay {
+        None => Ok(None),
+        Some(url) => {
+            let url: RelayUrl = url.parse().map_err(|e| NetError::Config(format!("relay url {url}: {e}")))?;
+            Ok(Some(TransportAddr::Relay(url)))
+        }
+    }
+}
+
+fn direct_addrs(peer: &PeerAddr) -> impl Iterator<Item = TransportAddr> + '_ {
+    peer.direct.iter().copied().map(TransportAddr::Ip)
+}
+
+/// Only the IP addresses the peer published. Fails when there are none.
+pub struct Direct;
+
+impl PathStrategy for Direct {
+    fn plan(&self, peer: &PeerAddr) -> Result<EndpointAddr> {
+        if peer.direct.is_empty() {
+            return Err(NetError::NoPath(peer.device.short()));
+        }
+        Ok(EndpointAddr::from_parts(endpoint_id(peer)?, direct_addrs(peer)))
+    }
+}
+
+/// Only the relay the peer is attached to. Fails when the peer published none.
+pub struct RelayOnly;
+
+impl PathStrategy for RelayOnly {
+    fn plan(&self, peer: &PeerAddr) -> Result<EndpointAddr> {
+        let relay = relay_addr(peer)?.ok_or_else(|| NetError::NoPath(peer.device.short()))?;
+        Ok(EndpointAddr::from_parts(endpoint_id(peer)?, [relay]))
+    }
+}
+
+/// Everything known; iroh picks and upgrades the path. This is the default.
+pub struct Auto;
+
+impl PathStrategy for Auto {
+    fn plan(&self, peer: &PeerAddr) -> Result<EndpointAddr> {
+        let mut addrs: Vec<TransportAddr> = direct_addrs(peer).collect();
+        addrs.extend(relay_addr(peer)?);
+        if addrs.is_empty() {
+            return Err(NetError::NoPath(peer.device.short()));
+        }
+        Ok(EndpointAddr::from_parts(endpoint_id(peer)?, addrs))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use taco_identity::DeviceKey;
+
+    use super::*;
+
+    fn peer(relay: bool, direct: bool) -> PeerAddr {
+        let mut p = PeerAddr::new(DeviceKey::generate().id());
+        if relay {
+            p.relay = Some("https://relay.example/".into());
+        }
+        if direct {
+            p.direct.push("192.0.2.1:5000".parse().unwrap());
+        }
+        p
+    }
+
+    #[test]
+    fn direct_uses_only_ip_addresses() {
+        let addr = Direct.plan(&peer(true, true)).unwrap();
+        assert_eq!(addr.addrs.len(), 1);
+        assert!(addr.addrs.iter().all(|a| a.is_ip()));
+        assert!(matches!(Direct.plan(&peer(true, false)), Err(NetError::NoPath(_))));
+    }
+
+    #[test]
+    fn relay_only_uses_only_the_relay() {
+        let addr = RelayOnly.plan(&peer(true, true)).unwrap();
+        assert_eq!(addr.addrs.len(), 1);
+        assert!(addr.addrs.iter().all(|a| a.is_relay()));
+        assert!(matches!(RelayOnly.plan(&peer(false, true)), Err(NetError::NoPath(_))));
+    }
+
+    #[test]
+    fn auto_uses_everything() {
+        assert_eq!(Auto.plan(&peer(true, true)).unwrap().addrs.len(), 2);
+        assert_eq!(Auto.plan(&peer(false, true)).unwrap().addrs.len(), 1);
+        assert!(Auto.plan(&peer(false, false)).is_err());
+    }
+
+    #[test]
+    fn a_bad_relay_url_is_a_config_error() {
+        let mut p = peer(false, false);
+        p.relay = Some("not a url".into());
+        assert!(matches!(RelayOnly.plan(&p), Err(NetError::Config(_))));
+    }
+}
