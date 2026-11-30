@@ -50,6 +50,9 @@ impl Font {
     pub fn system_monospace(size: f32) -> Result<Font, FontError> {
         let mut db = fontdb::Database::new();
         db.load_system_fonts();
+        // fontdb does not scan Android's font folder; Droid Sans Mono and Cutive Mono are there.
+        #[cfg(target_os = "android")]
+        db.load_fonts_dir("/system/fonts");
         let mut families: Vec<fontdb::Family> = PREFERRED.iter().map(|n| fontdb::Family::Name(n)).collect();
         families.push(fontdb::Family::Monospace);
         let query = fontdb::Query { families: &families, ..fontdb::Query::default() };
