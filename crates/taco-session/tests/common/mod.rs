@@ -164,7 +164,7 @@ pub fn start(name: &str) -> Option<(Server, PathBuf)> {
         eprintln!("skipped: git or python3 not found");
         return None;
     }
-    let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}-{}", std::process::id()));
+    let root = option_env!("CARGO_TARGET_TMPDIR").map(PathBuf::from).unwrap_or_else(std::env::temp_dir).join(format!("{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).unwrap();
     let bare = root.join("repo.git");

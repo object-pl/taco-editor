@@ -19,7 +19,7 @@ ureq = { version = "3", default-features = false, features = ["rustls"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # Reading the project's own repository (HEAD, trees, commits). gix has no push, but reads fine.
-gix = { version = "0.91", default-features = false, features = ["sha1"] }
+gix = { version = "0.91", default-features = false, features = ["sha1", "parallel"] }
 # Walking the working tree with the rules of .gitignore.
 ignore = "0.4"
 
