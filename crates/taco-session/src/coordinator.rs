@@ -339,14 +339,14 @@ impl Coordinator {
 
     fn acquire(&mut self, mut read: LeaseRead, force: bool) -> Result<OpenOutcome, SessionError> {
         for _ in 0..3 {
-            if let Some(doc) = read.doc.as_ref().filter(|d| d.held && d.holder() != *self.me()) {
-                if !force {
-                    let info = Self::busy_info(doc);
-                    self.observed = Some(read.clone());
-                    self.busy = Some(info.clone());
-                    self.log.push(StatusEvent::Busy(info.clone()));
-                    return Ok(OpenOutcome::Busy(info));
-                }
+            if let Some(doc) = read.doc.as_ref().filter(|d| d.held && d.holder() != *self.me())
+                && !force
+            {
+                let info = Self::busy_info(doc);
+                self.observed = Some(read.clone());
+                self.busy = Some(info.clone());
+                self.log.push(StatusEvent::Busy(info.clone()));
+                return Ok(OpenOutcome::Busy(info));
             }
             let generation = read.doc.as_ref().map(|d| d.generation).unwrap_or(0) + 1;
             let now = self.clock.now_secs();
@@ -610,10 +610,10 @@ impl Coordinator {
         } else {
             Ok(())
         };
-        if let Err(e) = result {
-            if !matches!(e, SessionError::ReadOnly(_)) {
-                self.log.push(StatusEvent::Warning(e.to_string()));
-            }
+        if let Err(e) = result
+            && !matches!(e, SessionError::ReadOnly(_))
+        {
+            self.log.push(StatusEvent::Warning(e.to_string()));
         }
     }
 
@@ -753,12 +753,12 @@ impl Coordinator {
         let mut updates = vec![RefUpdate::update(&lease_ref, own_value.to_vec(), lease_commit.commit.to_vec())];
 
         let mut new_wip = None;
-        if self.snapshot_unpushed {
-            if let Some(commit) = self.latest.as_ref().map(|l| l.commit) {
-                let expected = self.expected(&wip_ref)?;
-                updates.push(ref_update(&wip_ref, expected, commit));
-                new_wip = Some(commit);
-            }
+        if self.snapshot_unpushed
+            && let Some(commit) = self.latest.as_ref().map(|l| l.commit)
+        {
+            let expected = self.expected(&wip_ref)?;
+            updates.push(ref_update(&wip_ref, expected, commit));
+            new_wip = Some(commit);
         }
         let payload = SessionPayload {
             v: session_doc::FORMAT_VERSION,
@@ -802,15 +802,17 @@ impl Coordinator {
     fn resolve_conflict(&mut self, name: &str) -> Result<Resolution, SessionError> {
         let read = self.read_lease()?;
         let own_gen = self.own.as_ref().map(|o| o.doc.generation);
-        if let (Some(doc), Some(value)) = (&read.doc, read.value) {
-            if doc.holder() == *self.me() && Some(doc.generation) == own_gen && doc.held {
-                self.own = Some(Own { value, doc: doc.clone() });
-                self.known_refs.insert(self.lease_ref(), Some(value));
-                if name != self.lease_ref() {
-                    self.refresh_ref(name)?;
-                }
-                return Ok(Resolution::Retry);
+        if let (Some(doc), Some(value)) = (&read.doc, read.value)
+            && doc.holder() == *self.me()
+            && Some(doc.generation) == own_gen
+            && doc.held
+        {
+            self.own = Some(Own { value, doc: doc.clone() });
+            self.known_refs.insert(self.lease_ref(), Some(value));
+            if name != self.lease_ref() {
+                self.refresh_ref(name)?;
             }
+            return Ok(Resolution::Retry);
         }
         let (by, generation) = match &read.doc {
             Some(d) => (d.holder(), d.generation),
@@ -977,10 +979,11 @@ fn diff_trees(
         let n = new_entries.iter().find(|e| e.name == name);
         let o = old_entries.iter().find(|e| e.name == name);
         let path = if prefix.is_empty() { name.to_string() } else { format!("{prefix}/{name}") };
-        if let (Some(n), Some(o)) = (n, o) {
-            if n.id == o.id && n.mode == o.mode {
-                continue;
-            }
+        if let (Some(n), Some(o)) = (n, o)
+            && n.id == o.id
+            && n.mode == o.mode
+        {
+            continue;
         }
         let new_dir = n.filter(|e| e.is_dir()).map(|e| e.id);
         let old_dir = o.filter(|e| e.is_dir()).map(|e| e.id);
