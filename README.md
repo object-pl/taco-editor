@@ -15,7 +15,8 @@ Text editing comes from [Rustaco](https://crates.io/crates/rustaco-core) (`rusta
 | `taco-ui`, `taco-render` | docs only | widgets, layout, scene, accessibility tree; wgpu backends |
 | `taco-platform-windows`, `-android`, `-web` | docs only | implementations of `Platform` |
 | `taco-app` | docs only | editor application, workspaces, panels |
-| `taco-agents`, `taco-net`, `taco-identity`, `taco-policy` | docs only | ACP adapter, iroh transport, device group keys, project policy and machine exclusions |
+| `taco-agents` | core | ACP version 1 client behind a `Dialect` trait, agent processes in `agent/<name>` worktrees, status model, approvals inbox |
+| `taco-net`, `taco-identity`, `taco-policy` | docs only | iroh transport, device group keys, project policy (including agent approval rules) and machine exclusions |
 | `spikes/text-area` | spike | winit window, wgpu, Rustaco text area |
 
 A crate gets a trait only where the spec plans two implementations. Singletons are not used.
