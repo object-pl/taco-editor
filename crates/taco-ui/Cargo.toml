@@ -1,6 +1,6 @@
 [package]
 name = "taco-ui"
-description = "Taco UI framework: widgets, layout, text, scene, accessibility tree"
+description = "Taco UI framework: widgets, layout, entities, actions, accessibility tree"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -8,4 +8,11 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
-
+taco-render = { path = "../taco-render" }
+taffy = { version = "0.16", default-features = false, features = ["std", "taffy_tree", "flexbox", "block_layout", "content_size"] }
+accesskit = "0.25"
+rustaco-core.workspace = true
+rustaco-view.workspace = true
+rustaco-input.workspace = true
+unicode-width = "0.2"
+unicode-segmentation = "1"

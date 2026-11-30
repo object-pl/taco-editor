@@ -15,6 +15,7 @@ members = [
     "crates/taco-net",
     "crates/taco-identity",
     "crates/taco-policy",
+    "apps/gallery",
     "spikes/text-area",
 ]
 
@@ -26,8 +27,9 @@ rust-version = "1.91"
 publish = false
 
 [workspace.dependencies]
-rustaco-core = "1"
-rustaco-view = "1"
+rustaco-core = { version = "1", git = "https://github.com/object-pl/rustaco", branch = "taco-phase1" }
+rustaco-view = { version = "1", git = "https://github.com/object-pl/rustaco", branch = "taco-phase1" }
+rustaco-input = { version = "0.1", git = "https://github.com/object-pl/rustaco", branch = "taco-phase1" }
 age = { version = "0.12", default-features = false }
 base64 = "0.22"
 bech32 = "0.11"

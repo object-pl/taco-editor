@@ -1,0 +1,228 @@
+//! A scene turned into vertices and draw batches, ready for the GPU. No GPU is involved here, so
+//! the batching is testable on its own.
+
+use std::ops::Range;
+
+use bytemuck::{Pod, Zeroable};
+
+use crate::atlas::{AtlasFull, GlyphAtlas};
+use crate::scene::{Item, Primitive};
+use crate::{Color, Rect, Scene};
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Pod, Zeroable)]
+pub struct QuadVertex {
+    pub position: [f32; 2],
+    pub color: [f32; 4],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Pod, Zeroable)]
+pub struct GlyphVertex {
+    pub position: [f32; 2],
+    /// Position in the atlas in texels.
+    pub texel: [f32; 2],
+    pub color: [f32; 4],
+    /// 0 for a monochrome glyph tinted by `color`, 1 for a colour glyph drawn as it is.
+    pub kind: f32,
+    pub _pad: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BatchKind {
+    Quads,
+    Glyphs,
+}
+
+/// A run of vertices drawn with one pipeline and one scissor rectangle.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Batch {
+    pub kind: BatchKind,
+    /// Scissor rectangle in physical pixels (x, y, width, height), `None` for the whole target.
+    pub clip: Option<[u32; 4]>,
+    /// Range in the quad or the glyph vertex list, by `kind`.
+    pub vertices: Range<u32>,
+}
+
+#[derive(Default)]
+pub struct Frame {
+    pub quads: Vec<QuadVertex>,
+    pub glyphs: Vec<GlyphVertex>,
+    pub batches: Vec<Batch>,
+}
+
+impl Frame {
+    /// Builds the vertices of `scene` for a target of `size` physical pixels at `scale` physical
+    /// pixels per logical pixel. Glyphs missing from `atlas` are rasterized into it; when it is
+    /// full the caller resets it and builds again.
+    pub fn build(scene: &Scene, atlas: &mut GlyphAtlas, scale: f32, size: (u32, u32)) -> Result<Frame, AtlasFull> {
+        let mut frame = Frame::default();
+        for layer in &scene.layers {
+            for item in layer {
+                frame.add(item, atlas, scale, size)?;
+            }
+        }
+        Ok(frame)
+    }
+
+    fn clip_of(clip: Option<Rect>, scale: f32, size: (u32, u32)) -> Option<Option<[u32; 4]>> {
+        let Some(c) = clip else { return Some(None) };
+        let x0 = (c.x * scale).round().clamp(0.0, size.0 as f32);
+        let y0 = (c.y * scale).round().clamp(0.0, size.1 as f32);
+        let x1 = (c.right() * scale).round().clamp(0.0, size.0 as f32);
+        let y1 = (c.bottom() * scale).round().clamp(0.0, size.1 as f32);
+        if x1 <= x0 || y1 <= y0 {
+            return None;
+        }
+        Some(Some([x0 as u32, y0 as u32, (x1 - x0) as u32, (y1 - y0) as u32]))
+    }
+
+    fn add(&mut self, item: &Item, atlas: &mut GlyphAtlas, scale: f32, size: (u32, u32)) -> Result<(), AtlasFull> {
+        let Some(clip) = Self::clip_of(item.clip, scale, size) else { return Ok(()) };
+        match &item.primitive {
+            Primitive::Quad { rect, color } => self.push_quad(clip, snap(rect, scale), *color),
+            Primitive::Border { rect, color, width } => {
+                let r = snap(rect, scale);
+                let t = (width * scale).round().max(1.0);
+                let (x0, y0, x1, y1) = (r.x, r.y, r.right(), r.bottom());
+                let t = t.min(r.w / 2.0).min(r.h / 2.0).max(0.5);
+                self.push_quad(clip, Rect::new(x0, y0, r.w, t), *color);
+                self.push_quad(clip, Rect::new(x0, y1 - t, r.w, t), *color);
+                self.push_quad(clip, Rect::new(x0, y0 + t, t, r.h - 2.0 * t), *color);
+                self.push_quad(clip, Rect::new(x1 - t, y0 + t, t, r.h - 2.0 * t), *color);
+            }
+            Primitive::Glyphs { font, coords, size: font_size, origin, glyphs, color } => {
+                let px = font_size * scale;
+                for g in glyphs.iter() {
+                    let Some(slot) = atlas.get(font, coords, g.id, px)? else { continue };
+                    let x = ((origin.0 + g.x) * scale).round() + slot.left as f32;
+                    let y = ((origin.1 + g.y) * scale).round() - slot.top as f32;
+                    let (w, h) = (slot.w as f32, slot.h as f32);
+                    let (u0, v0) = (slot.x as f32, slot.y as f32);
+                    let c = color.to_f32();
+                    let kind = if slot.color { 1.0 } else { 0.0 };
+                    let v = |px: f32, py: f32, u: f32, vv: f32| GlyphVertex {
+                        position: [px, py],
+                        texel: [u, vv],
+                        color: c,
+                        kind,
+                        _pad: 0.0,
+                    };
+                    let (a, b, cc, d) = (
+                        v(x, y, u0, v0),
+                        v(x + w, y, u0 + w, v0),
+                        v(x + w, y + h, u0 + w, v0 + h),
+                        v(x, y + h, u0, v0 + h),
+                    );
+                    let start = self.glyphs.len() as u32;
+                    self.glyphs.extend([a, b, cc, a, cc, d]);
+                    self.extend_batch(BatchKind::Glyphs, clip, start..start + 6);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn push_quad(&mut self, clip: Option<[u32; 4]>, r: Rect, color: Color) {
+        if r.w <= 0.0 || r.h <= 0.0 {
+            return;
+        }
+        let c = color.to_f32();
+        let v = |x: f32, y: f32| QuadVertex { position: [x, y], color: c };
+        let (a, b, cc, d) = (v(r.x, r.y), v(r.right(), r.y), v(r.right(), r.bottom()), v(r.x, r.bottom()));
+        let start = self.quads.len() as u32;
+        self.quads.extend([a, b, cc, a, cc, d]);
+        self.extend_batch(BatchKind::Quads, clip, start..start + 6);
+    }
+
+    fn extend_batch(&mut self, kind: BatchKind, clip: Option<[u32; 4]>, vertices: Range<u32>) {
+        if let Some(last) = self.batches.last_mut()
+            && last.kind == kind
+            && last.clip == clip
+            && last.vertices.end == vertices.start
+        {
+            last.vertices.end = vertices.end;
+            return;
+        }
+        self.batches.push(Batch { kind, clip, vertices });
+    }
+}
+
+/// Rounds a logical rectangle to whole physical pixels (at least one pixel in each direction),
+/// so borders stay crisp.
+fn snap(r: &Rect, scale: f32) -> Rect {
+    let x0 = (r.x * scale).round();
+    let y0 = (r.y * scale).round();
+    let x1 = (r.right() * scale).round().max(x0 + 1.0);
+    let y1 = (r.bottom() * scale).round().max(y0 + 1.0);
+    Rect::new(x0, y0, x1 - x0, y1 - y0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{TextStyle, TextSystem};
+
+    fn build(scene: &Scene) -> Frame {
+        Frame::build(scene, &mut GlyphAtlas::default(), 1.0, (800, 600)).unwrap()
+    }
+
+    #[test]
+    fn neighbouring_quads_with_one_clip_make_one_batch() {
+        let mut s = Scene::new();
+        for i in 0..5 {
+            s.quad(Rect::new(i as f32 * 10.0, 0.0, 8.0, 8.0), Color::hex(0x123456));
+        }
+        let f = build(&s);
+        assert_eq!(f.batches.len(), 1);
+        assert_eq!(f.batches[0].vertices, 0..30);
+    }
+
+    #[test]
+    fn clip_and_kind_changes_split_batches() {
+        let mut t = TextSystem::new();
+        let text = t.shape("Tab", &TextStyle::sans(13.0), None);
+        let mut s = Scene::new();
+        s.quad(Rect::new(0.0, 0.0, 100.0, 20.0), Color::hex(0x0c211d));
+        s.text(&text, (4.0, 2.0), Color::hex(0xffffff));
+        s.push_clip(Rect::new(0.0, 0.0, 50.0, 20.0));
+        s.quad(Rect::new(0.0, 0.0, 100.0, 20.0), Color::hex(0x1e1e1e));
+        s.pop_clip();
+        let f = build(&s);
+        let kinds: Vec<_> = f.batches.iter().map(|b| (b.kind, b.clip)).collect();
+        assert_eq!(
+            kinds,
+            [(BatchKind::Quads, None), (BatchKind::Glyphs, None), (BatchKind::Quads, Some([0, 0, 50, 20]))]
+        );
+        assert_eq!(f.glyphs.len(), 18);
+    }
+
+    #[test]
+    fn a_border_is_four_quads_in_one_batch() {
+        let mut s = Scene::new();
+        s.border(Rect::new(10.0, 10.0, 50.0, 30.0), Color::hex(0xffffff), 1.0);
+        let f = build(&s);
+        assert_eq!(f.quads.len(), 24);
+        assert_eq!(f.batches.len(), 1);
+    }
+
+    #[test]
+    fn scale_multiplies_pixels_and_clips() {
+        let mut s = Scene::new();
+        s.push_clip(Rect::new(1.0, 1.0, 10.0, 10.0));
+        s.quad(Rect::new(0.0, 0.0, 20.0, 20.0), Color::hex(0xffffff));
+        let f = Frame::build(&s, &mut GlyphAtlas::default(), 2.0, (800, 600)).unwrap();
+        assert_eq!(f.batches[0].clip, Some([2, 2, 20, 20]));
+        assert_eq!(f.quads[2].position, [40.0, 40.0]);
+    }
+
+    #[test]
+    fn a_full_atlas_is_reported() {
+        let mut t = TextSystem::new();
+        let text = t.shape("ABCDEFGH", &TextStyle::sans(40.0), None);
+        let mut s = Scene::new();
+        s.text(&text, (0.0, 0.0), Color::hex(0xffffff));
+        let mut tiny = GlyphAtlas::new(40);
+        assert!(Frame::build(&s, &mut tiny, 1.0, (800, 600)).is_err());
+    }
+}
