@@ -16,7 +16,9 @@ Text editing comes from [Rustaco](https://crates.io/crates/rustaco-core) (`rusta
 | `taco-ui` | implemented | entities, keymaps and actions along the focus path, taffy layout, widgets, AccessKit tree, themes |
 | `apps/gallery` | app | every widget in an editor-like layout; winit host for Windows and Android |
 | `taco-platform-windows`, `-android`, `-web` | docs only | implementations of `Platform` |
-| `taco-app` | docs only | editor application, workspaces, panels |
+| `taco-app` | implemented | editor application as a mediator: workspaces, file tree, tabs, command palette, find in files, settings layers, syntax, terminal panel, LSP client |
+| `taco-term` | implemented | terminal model: vte parser into a cell grid with scrollback |
+| `apps/taco` | app | the editor: winit host for Windows, Linux and Android, `taco [folder...]` |
 | `taco-agents` | core | ACP version 1 client behind a `Dialect` trait, agent processes in `agent/<name>` worktrees, status model, approvals inbox |
 | `taco-net`, `taco-identity`, `taco-policy` | docs only | iroh transport, device group keys, project policy (including agent approval rules) and machine exclusions |
 | `spikes/text-area` | spike | winit window, wgpu, Rustaco text area (superseded by `taco-ui`, kept as the reference for the Android setup) |
@@ -93,3 +95,19 @@ cargo test -j1 -p taco-gallery
 ```
 
 Gallery on Android (APK, from `apps/gallery/android` after `cargo ndk -t arm64-v8a -o apps/gallery/android/app/src/main/jniLibs build -p taco-gallery --release`): `./gradlew assembleDebug`. Keys of the gallery: Ctrl+Alt+H toggles high contrast, Ctrl+Alt+M reduced motion.
+
+## Phase 4: the editor
+
+```
+cargo run -j1 -p taco-editor --release -- path/to/folder [more folders]
+cargo run -j1 -p taco-editor --example screenshot -- out.png path/to/folder 1280 800 1 open=src/lib.rs palette
+cargo test -j1 -p taco-app -p taco-term
+```
+
+Keys: Ctrl+P go to file, Ctrl+Shift+P commands, Ctrl+Shift+F find in files, Ctrl+S save, Ctrl+W close tab, Ctrl+B side bar, Ctrl+J terminal, Ctrl+Shift+[ and ] fold and unfold, Ctrl+Alt+H high contrast.
+
+Settings are three TOML files and the more specific one wins: the group file (`group.toml`) and the machine file (`machine.toml`) in `%APPDATA%\Taco` or `~/.config/taco` (`TACO_CONFIG_DIR` overrides), and `.taco/settings.toml` in the workspace. Keys: `theme` (`dark`, `high-contrast`), `reduced_motion`, `editor.tab_size`, `files.exclude`, `terminal.shell`, `lsp.rust` (a program, or `off`). Settings commands open the files in tabs and apply them on save.
+
+The language server for Rust is rust-analyzer when the workspace has a `Cargo.toml` and it is installed. Syntax highlighting needs no server. The terminal panel starts the platform shell on the local PTY; Ctrl+P and the other editor keys are taken by the editor before the shell sees them.
+
+Android: `cargo ndk -t arm64-v8a -o apps/taco/android/app/src/main/jniLibs build -p taco-editor --release`, then `./gradlew assembleDebug` in `apps/taco/android`. The workspace there is `files/workspace` in the app's external storage folder.

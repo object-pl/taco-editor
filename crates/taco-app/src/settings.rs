@@ -17,6 +17,9 @@
 //!
 //! [terminal]
 //! shell = "bash"
+//!
+//! [lsp]
+//! rust = "rust-analyzer"         # or "off"
 //! ```
 
 use toml::{Table, Value};
@@ -68,6 +71,9 @@ pub struct Settings {
     pub exclude: Vec<String>,
     /// The program the terminal panel starts; the platform's login shell when unset.
     pub shell: Option<String>,
+    /// The language server for Rust: a program name, or "off". Unset means rust-analyzer in a
+    /// workspace that has a Cargo.toml.
+    pub lsp_rust: Option<String>,
 }
 
 impl Default for Settings {
@@ -78,6 +84,7 @@ impl Default for Settings {
             tab_size: 4,
             exclude: vec![".git".into(), "target".into(), "node_modules".into()],
             shell: None,
+            lsp_rust: None,
         }
     }
 }
@@ -127,6 +134,12 @@ impl Settings {
             match v.as_str() {
                 Some(p) => s.shell = Some(p.to_owned()),
                 None => bad("terminal.shell", "a program name"),
+            }
+        }
+        if let Some(v) = get(table, "lsp.rust") {
+            match v.as_str() {
+                Some(p) => s.lsp_rust = Some(p.to_owned()),
+                None => bad("lsp.rust", "a program name or \"off\""),
             }
         }
         (s, problems)

@@ -1,0 +1,85 @@
+//! The language server client against a scripted server on in-process pipes: a file opened in
+//! the editor is opened on the server, and what the server publishes lands in the problems panel.
+
+use std::io::BufReader;
+
+use rustaco_lsp::{Connection, LspClient, read_message, write_message};
+use serde_json::json;
+use taco_app::{HostPaths, LspHandle, Msg, WorkspaceSpec, new_app};
+use taco_ui::{Role, Ui};
+
+fn frames(ui: &mut Ui, app: &mut taco_app::App, now: &mut f64, n: usize) {
+    for _ in 0..n {
+        *now += 0.05;
+        ui.set_time(*now);
+        ui.frame(*now, &mut |cx| app.view(cx));
+    }
+}
+
+#[test]
+fn published_diagnostics_become_problems_and_open_in_the_editor() {
+    let dir = std::env::temp_dir().join(format!("taco-lsp-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    std::fs::write(dir.join("src/main.rs"), "fn main() {\n    let x = 1;\n}\n").unwrap();
+    std::fs::write(dir.join("Cargo.toml"), "[package]\nname = \"m\"\n").unwrap();
+    // No real server for this workspace.
+    std::fs::create_dir_all(dir.join(".taco")).unwrap();
+    std::fs::write(dir.join(".taco/settings.toml"), "[lsp]\nrust = \"off\"\n").unwrap();
+
+    let (client_in, to_client) = std::io::pipe().unwrap();
+    let (server_in, client_out) = std::io::pipe().unwrap();
+    let server = std::thread::spawn(move || {
+        let mut input = BufReader::new(server_in);
+        let mut out = to_client;
+        while let Ok(Some(msg)) = read_message(&mut input) {
+            if msg["method"] == "textDocument/didOpen" {
+                let uri = msg["params"]["textDocument"]["uri"].clone();
+                let published = json!({
+                    "jsonrpc": "2.0",
+                    "method": "textDocument/publishDiagnostics",
+                    "params": { "uri": uri, "diagnostics": [
+                        { "range": { "start": { "line": 1, "character": 8 }, "end": { "line": 1, "character": 9 } },
+                          "severity": 2, "message": "unused variable: `x`\nlong explanation" }
+                    ] }
+                });
+                write_message(&mut out, &published).unwrap();
+            }
+        }
+    });
+    let client = LspClient::new(Connection::new(client_in, client_out));
+
+    let (mut ui, mut app) = new_app(false, vec![WorkspaceSpec::local(&dir).unwrap()], HostPaths::default());
+    ui.set_viewport(1280.0, 800.0, 1.0);
+    let mut now = 0.0;
+    frames(&mut ui, &mut app, &mut now, 3);
+    app.handle(&mut ui.cx, Msg::Open("src/main.rs".into()));
+    frames(&mut ui, &mut app, &mut now, 3);
+    app.set_language_server(&mut ui.cx, LspHandle::attach(client, "rust", &dir));
+    let mut seen = false;
+    for _ in 0..100 {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        frames(&mut ui, &mut app, &mut now, 1);
+        if !app.live().unwrap().problems.is_empty() {
+            seen = true;
+            break;
+        }
+    }
+    assert!(seen, "the diagnostics arrived");
+    let p = &app.live().unwrap().problems[0];
+    assert_eq!((p.path.as_str(), p.line, p.column, p.error), ("src/main.rs", 1, 8, false));
+    assert_eq!(p.message, "unused variable: `x`");
+
+    // The problems panel lists it, and activating the row puts the caret on its line.
+    app.handle(&mut ui.cx, Msg::ShowBottom(taco_app::BottomView::Problems));
+    frames(&mut ui, &mut app, &mut now, 3);
+    let t = ui.accessibility();
+    let option = t.expect(Role::ListBoxOption, "warning: unused variable: `x`, src/main.rs line 2");
+    assert_eq!(option.position_in_set(), Some(1));
+    app.handle(&mut ui.cx, Msg::OpenProblem(0));
+    frames(&mut ui, &mut app, &mut now, 3);
+    let editor = ui.accessibility().expect(Role::MultilineTextInput, "src/main.rs").value().map(str::to_owned);
+    assert_eq!(editor.as_deref(), Some("    let x = 1;"));
+    drop(app);
+    drop(server);
+    let _ = std::fs::remove_dir_all(dir);
+}

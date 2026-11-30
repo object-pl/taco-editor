@@ -1,21 +1,252 @@
-//! Language server hooks of the mediator. Filled in below the UI work; until then these are
-//! the places the application calls.
+//! A language server on this device, through `rustaco-lsp`'s client.
+//!
+//! The server is a child process on stdio. Starting it (the handshake of rust-analyzer takes
+//! seconds) runs on a thread; the application polls for the result every frame. Open buffers of
+//! the server's language are opened on it and kept in sync from the editor's edit log, and the
+//! diagnostics it publishes become the problems list. Everything else the protocol offers
+//! (hover, completion, definitions) is in `LspClient` and not wired to widgets yet.
+//!
+//! The same client can sit on a connection to a server on another node, which is why the
+//! application holds an [`LspHandle`] and not a process.
 
+use std::collections::HashMap;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::process::Child;
+use std::sync::mpsc::{Receiver, TryRecvError, channel};
+
+use rustaco_lsp::{Document, JsonValue, LspClient, ServerMessage};
 use taco_ui::Cx;
 
-use crate::app::App;
+use crate::app::{App, Problem};
 
-/// A language server running on this device.
-pub struct LspHandle;
+enum State {
+    Starting(Receiver<io::Result<(LspClient, Option<Child>)>>),
+    Ready { client: LspClient, child: Option<Child> },
+    Failed,
+}
+
+/// A language server and the documents open on it.
+pub struct LspHandle {
+    pub program: String,
+    pub language: &'static str,
+    root: PathBuf,
+    state: State,
+    docs: HashMap<String, Document>,
+    /// Diagnostics per file, as the server last published them.
+    diagnostics: HashMap<String, Vec<Problem>>,
+}
+
+impl LspHandle {
+    /// Starts `program` in `root` on a thread and performs the handshake there.
+    pub fn start(program: &str, language: &'static str, root: &Path) -> LspHandle {
+        let (tx, rx) = channel();
+        let (prog, dir) = (program.to_owned(), root.to_owned());
+        std::thread::spawn(move || {
+            let result = LspClient::spawn(&prog, &[], Some(&dir)).and_then(|(mut client, child)| {
+                client.initialize(Some(&file_uri(&dir))).map_err(|e| io::Error::other(e.to_string()))?;
+                Ok((client, Some(child)))
+            });
+            let _ = tx.send(result);
+        });
+        LspHandle {
+            program: program.to_owned(),
+            language,
+            root: root.to_owned(),
+            state: State::Starting(rx),
+            docs: HashMap::new(),
+            diagnostics: HashMap::new(),
+        }
+    }
+
+    /// A handle on a client whose handshake is done (a server reached another way).
+    pub fn attach(client: LspClient, language: &'static str, root: &Path) -> LspHandle {
+        LspHandle {
+            program: "attached".to_owned(),
+            language,
+            root: root.to_owned(),
+            state: State::Ready { client, child: None },
+            docs: HashMap::new(),
+            diagnostics: HashMap::new(),
+        }
+    }
+
+    pub fn is_ready(&self) -> bool {
+        matches!(self.state, State::Ready { .. })
+    }
+}
+
+impl Drop for LspHandle {
+    fn drop(&mut self) {
+        if let State::Ready { child: Some(child), .. } = &mut self.state {
+            let _ = child.kill();
+        }
+    }
+}
+
+/// `file:///C:/dir` or `file:///dir` for a local path.
+pub fn file_uri(path: &Path) -> String {
+    let p = path.to_string_lossy().replace('\\', "/");
+    let p = p.strip_prefix("//?/").unwrap_or(&p);
+    let mut out = String::from("file://");
+    if !p.starts_with('/') {
+        out.push('/');
+    }
+    for c in p.chars() {
+        match c {
+            ' ' => out.push_str("%20"),
+            '#' => out.push_str("%23"),
+            '%' => out.push_str("%25"),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+fn problems_of(path: &str, params: &JsonValue) -> Vec<Problem> {
+    params["diagnostics"]
+        .as_array()
+        .map(|list| {
+            list.iter()
+                .map(|d| Problem {
+                    path: path.to_owned(),
+                    line: d["range"]["start"]["line"].as_u64().unwrap_or(0) as usize,
+                    column: d["range"]["start"]["character"].as_u64().unwrap_or(0) as usize,
+                    error: d["severity"].as_u64().is_none_or(|s| s == 1),
+                    message: d["message"].as_str().unwrap_or("").lines().next().unwrap_or("").to_owned(),
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
 
 impl App {
-    pub(crate) fn start_language_server(&mut self) {}
+    /// Starts the server for the workspace's language when the workspace is local and the
+    /// setting does not turn it off. Rust is the language with a server by default.
+    pub(crate) fn start_language_server(&mut self) {
+        let Some(slot) = self.slots.get(self.active) else { return };
+        let Some(root) = slot.root.clone() else { return };
+        let has_cargo = slot.live.as_ref().is_some_and(|l| l.scan.files.iter().any(|f| f == "Cargo.toml"));
+        let program = match self.settings.lsp_rust.as_deref() {
+            Some("off") => return,
+            Some(p) => p.to_owned(),
+            None if has_cargo => "rust-analyzer".to_owned(),
+            None => return,
+        };
+        let handle = LspHandle::start(&program, "rust", &root);
+        if let Some(live) = self.live_mut() {
+            live.lsp = Some(handle);
+        }
+        self.say(format!("Starting {program}"));
+    }
 
-    pub(crate) fn lsp_did_open(&mut self, _cx: &mut Cx, _path: &str) {}
+    /// Gives the application a server that is already connected.
+    pub fn set_language_server(&mut self, cx: &mut Cx, handle: LspHandle) {
+        if let Some(live) = self.live_mut() {
+            live.lsp = Some(handle);
+        }
+        self.open_documents_on_server(cx);
+    }
 
-    pub(crate) fn lsp_did_close(&mut self, _path: &str) {}
+    fn open_documents_on_server(&mut self, cx: &mut Cx) {
+        let Some(live) = self.slots.get_mut(self.active).and_then(|s| s.live.as_mut()) else { return };
+        let Some(lsp) = live.lsp.as_mut() else { return };
+        let State::Ready { client, .. } = &lsp.state else { return };
+        for b in &live.buffers {
+            if b.language != Some(lsp.language) || lsp.docs.contains_key(&b.id) {
+                continue;
+            }
+            let uri = file_uri(&lsp.root.join(&b.id));
+            let opened = cx.read(&b.editor, |e| client.open(&uri, lsp.language, e.doc.model()));
+            if let Ok(doc) = opened {
+                lsp.docs.insert(b.id.clone(), doc);
+            }
+        }
+    }
+
+    pub(crate) fn lsp_did_open(&mut self, cx: &mut Cx, _path: &str) {
+        self.open_documents_on_server(cx);
+    }
+
+    pub(crate) fn lsp_did_close(&mut self, path: &str) {
+        let Some(live) = self.live_mut() else { return };
+        let Some(lsp) = live.lsp.as_mut() else { return };
+        if let (Some(doc), State::Ready { client, .. }) = (lsp.docs.remove(path), &lsp.state) {
+            let _ = client.close(doc);
+        }
+    }
 
     pub(crate) fn lsp_did_save(&mut self, _path: &str) {}
 
-    pub(crate) fn poll_language_server(&mut self, _cx: &mut Cx) {}
+    /// Picks up the handshake result, sends edits, and turns published diagnostics into the
+    /// problems list. Touches the context only when something changed.
+    pub(crate) fn poll_language_server(&mut self, cx: &mut Cx) {
+        let mut message = None;
+        let mut opened = false;
+        {
+            let Some(live) = self.slots.get_mut(self.active).and_then(|s| s.live.as_mut()) else { return };
+            let Some(lsp) = live.lsp.as_mut() else { return };
+            if let State::Starting(rx) = &lsp.state {
+                match rx.try_recv() {
+                    Ok(Ok((client, child))) => {
+                        message = Some(format!("{} is ready", lsp.program));
+                        lsp.state = State::Ready { client, child };
+                        opened = true;
+                    }
+                    Ok(Err(e)) => {
+                        message = Some(format!("{} could not start: {e}", lsp.program));
+                        lsp.state = State::Failed;
+                    }
+                    Err(TryRecvError::Empty) => {
+                        let at = cx.now() + 0.25;
+                        cx.request_frame_at(at);
+                    }
+                    Err(TryRecvError::Disconnected) => lsp.state = State::Failed,
+                }
+            }
+            let mut changed = false;
+            if let State::Ready { client, .. } = &lsp.state {
+                for b in &live.buffers {
+                    if let Some(doc) = lsp.docs.get_mut(&b.id) {
+                        cx.read(&b.editor, |e| {
+                            let _ = client.sync(doc, e.doc.model());
+                        });
+                    }
+                }
+                let prefix = format!("{}/", file_uri(&lsp.root));
+                while let Ok(m) = client.connection().messages().try_recv() {
+                    match m {
+                        ServerMessage::Notification { method, params } if method == "textDocument/publishDiagnostics" => {
+                            if let Some(rel) = params["uri"].as_str().and_then(|u| u.strip_prefix(&prefix)) {
+                                lsp.diagnostics.insert(rel.to_owned(), problems_of(rel, &params));
+                                changed = true;
+                            }
+                        }
+                        ServerMessage::Request { id, .. } => {
+                            let _ = client.connection().respond(id, JsonValue::Null);
+                        }
+                        ServerMessage::Notification { .. } => {}
+                    }
+                }
+                // The server speaks when it likes, so look again soon.
+                let at = cx.now() + 0.25;
+                cx.request_frame_at(at);
+            }
+            if changed {
+                let mut all: Vec<Problem> = lsp.diagnostics.values().flatten().cloned().collect();
+                all.sort_by(|a, b| (&a.path, a.line, a.column).cmp(&(&b.path, b.line, b.column)));
+                if all != live.problems {
+                    live.problems = all;
+                    cx.notify();
+                }
+            }
+        }
+        if let Some(m) = message {
+            self.say(m);
+            cx.notify();
+        }
+        if opened {
+            self.open_documents_on_server(cx);
+        }
+    }
 }

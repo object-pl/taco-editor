@@ -354,11 +354,11 @@ impl App {
         self.slots.get(self.active).and_then(|s| s.live.as_ref())
     }
 
-    fn live_mut(&mut self) -> Option<&mut Live> {
+    pub(crate) fn live_mut(&mut self) -> Option<&mut Live> {
         self.slots.get_mut(self.active).and_then(|s| s.live.as_mut())
     }
 
-    fn say(&mut self, text: impl Into<String>) {
+    pub(crate) fn say(&mut self, text: impl Into<String>) {
         if let Some(slot) = self.slots.get_mut(self.active) {
             slot.status.push(text);
         }

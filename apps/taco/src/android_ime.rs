@@ -59,8 +59,8 @@ fn to_android(s: &ImeState) -> TextInputState {
 }
 
 impl ImeSync {
-    pub fn sync(&mut self, app: &AndroidApp, ui: &mut Ui, app: &App) {
-        if let Some(editor) = app.focused_editor(&ui.cx) {
+    pub fn sync(&mut self, app: &AndroidApp, ui: &mut Ui, editor_app: &App) {
+        if let Some(editor) = editor_app.focused_editor(&ui.cx) {
             self.sync_editor(app, &mut ui.cx, &editor);
         } else {
             self.window = None;
