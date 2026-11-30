@@ -497,22 +497,22 @@ fn a_lease_of_a_revoked_device_does_not_hold() {
 }
 
 #[test]
-fn only_a_session_of_the_group_can_be_read() {
-    let Some(fx) = fixture("wrong-group") else { return };
-    let group = TestGroup::new(&["tab-a"]);
+fn documents_of_a_revoked_device_are_ignored_on_restore() {
+    let Some(fx) = fixture("revoked-restore") else { return };
+    let group = TestGroup::new(&["tab-a", "tab-b"]);
     let mut a = device(&fx, &group, "tab-a", false);
     opened(a.coord.open().unwrap());
     write(&a.dir, "x.txt", "x\n");
     a.coord.snapshot_now().unwrap().unwrap();
     a.coord.release().unwrap();
-    // A device that is not in the group's list cannot verify the documents: nothing is restored.
-    let outsider = TestGroup::new(&["tab-a"]);
+    // The device list no longer holds A: its snapshot and session fail verification, so B
+    // restores nothing and does not trust A's files.
     group.revoke("tab-a");
     let mut b = device(&fx, &group, "tab-b", false);
-    drop(outsider);
     let restored = opened(b.coord.open().unwrap());
     assert_eq!(restored.snapshot, None);
     assert_eq!(read(&b.dir, "x.txt"), None);
+    assert!(events(&b).iter().any(|e| matches!(e, StatusEvent::Warning(m) if m.contains("no valid signature"))));
 }
 
 #[test]
