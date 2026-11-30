@@ -1,5 +1,93 @@
-//! The Android implementation of `taco_platform::Platform`: winit with `android-activity`
-//! and GameActivity with GameTextInput (not NativeActivity, which handles the soft keyboard and
-//! IME poorly), touch, soft keyboard, TalkBack through AccessKit (spec 5).
+//! The Android implementation of `taco_platform::Platform`: winit with `android-activity` and
+//! GameActivity (not NativeActivity, which handles the soft keyboard and IME poorly), window
+//! insets and the clipboard through JNI, the soft keyboard's text model, and TalkBack through
+//! AccessKit's Android adapter (enabled in `taco-platform-winit`).
 //!
-//! Pattern: Adapter. Nothing is implemented yet. The APK build setup is in `spikes/text-area`.
+//! Pattern: Adapter. The crate is empty on other systems. The APK build setup is in
+//! `apps/gallery/android`; the activity must be a `GameActivity` subclass.
+//!
+//! What winit 0.30 does not give and how this crate gets it:
+//!
+//! - Window insets: polled through JNI (`View.getRootWindowInsets`), see [`insets`].
+//! - `onPause`: winit swallows the activity callbacks. The host reports `Lifecycle::Paused` when
+//!   the window loses focus, which on a phone or tablet is the same moment within a few
+//!   milliseconds, and `Lifecycle::Suspended` when the surface goes.
+//! - Text events of GameActivity: lost by winit, so [`ime`] reads the keyboard's text buffer.
+
+#![cfg(target_os = "android")]
+
+mod clipboard;
+mod ime;
+mod insets;
+
+use taco_platform::{App, Clipboard, FileWatcher, Insets, Platform, PlatformError, Pty, PtySpec};
+use taco_platform_winit::{NotifyWatcher, Options};
+pub use taco_platform_winit::winit::platform::android::activity::AndroidApp;
+
+pub struct AndroidPlatform {
+    app: AndroidApp,
+    clipboard: clipboard::AndroidClipboard,
+    ime: ime::ImeSync,
+}
+
+impl AndroidPlatform {
+    pub fn new(app: AndroidApp) -> AndroidPlatform {
+        use taco_platform_winit::winit::platform::android::activity::input::{
+            ImeOptions, InputType, TextInputAction,
+        };
+        // The text area needs Enter, so the keyboard must be multi-line without an action key.
+        app.set_ime_editor_info(
+            InputType::TYPE_CLASS_TEXT | InputType::TYPE_TEXT_FLAG_MULTI_LINE,
+            TextInputAction::None,
+            ImeOptions::IME_FLAG_NO_ENTER_ACTION,
+        );
+        AndroidPlatform { clipboard: clipboard::AndroidClipboard::new(&app), app, ime: ime::ImeSync::default() }
+    }
+}
+
+impl Platform for AndroidPlatform {
+    fn name(&self) -> &'static str {
+        "android"
+    }
+
+    fn clipboard(&mut self) -> &mut dyn Clipboard {
+        &mut self.clipboard
+    }
+
+    fn file_watcher(&mut self) -> Result<Box<dyn FileWatcher>, PlatformError> {
+        Ok(Box::new(NotifyWatcher::new()?))
+    }
+
+    fn spawn_pty(&mut self, _spec: &PtySpec) -> Result<Box<dyn Pty>, PlatformError> {
+        // Builds and tests run on a node, not on the tablet (spec 2, stage 1).
+        Err(PlatformError::unsupported("a PTY", "Android"))
+    }
+
+    fn insets(&mut self, scale: f32) -> Insets {
+        match insets::read(&self.app, scale) {
+            Ok(i) => i,
+            Err(e) => {
+                log::warn!("insets: {e}");
+                Insets::default()
+            }
+        }
+    }
+
+    fn sync_ime(&mut self, client: &mut dyn taco_platform::ImeClient) {
+        self.ime.sync(&self.app, client);
+    }
+}
+
+/// Runs `app` on the activity until it finishes. Call it from `android_main`.
+pub fn run(android: AndroidApp, app: impl App + 'static, options: Options) -> Result<(), PlatformError> {
+    use taco_platform_winit::UserEvent;
+    use taco_platform_winit::winit::event_loop::EventLoop;
+    use taco_platform_winit::winit::platform::android::EventLoopBuilderExtAndroid;
+
+    android_logger::init_once(android_logger::Config::default().with_max_level(log::LevelFilter::Info));
+    let event_loop = EventLoop::<UserEvent>::with_user_event()
+        .with_android_app(android.clone())
+        .build()
+        .map_err(|e| PlatformError(e.to_string()))?;
+    taco_platform_winit::run(event_loop, AndroidPlatform::new(android), app, options)
+}

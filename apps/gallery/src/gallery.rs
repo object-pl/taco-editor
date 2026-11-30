@@ -122,9 +122,13 @@ impl Gallery {
 
     /// The editor that has keyboard focus, if one does.
     pub fn focused_editor(&self, cx: &mut Cx) -> Option<Entity<RustacoEditor>> {
-        let open: Vec<String> = cx.read(&self.app, |a| a.open.iter().map(|t| t.id.clone()).collect());
-        let editors = self.editors;
-        open.into_iter().find(|p| cx.is_focused(ids::editor(p))).map(|p| cx.update(&editors, |m, cx| m.get(cx, &p)))
+        focused_editor(&self.app, &self.editors, cx)
+    }
+
+    /// `focused_editor` as a closure that owns the handles it needs, for a platform shell.
+    pub fn editor_finder(&self) -> impl FnMut(&mut Cx) -> Option<Entity<RustacoEditor>> + 'static {
+        let (app, editors) = (self.app, self.editors);
+        move |cx| focused_editor(&app, &editors, cx)
     }
 
     fn set_status(cx: &mut Cx, app: &Entity<AppState>, message: impl Into<String>) {
@@ -511,4 +515,9 @@ impl Handles {
             }
         });
     }
+}
+
+fn focused_editor(app: &Entity<AppState>, editors: &Entity<Editors>, cx: &mut Cx) -> Option<Entity<RustacoEditor>> {
+    let open: Vec<String> = cx.read(app, |a| a.open.iter().map(|t| t.id.clone()).collect());
+    open.into_iter().find(|p| cx.is_focused(ids::editor(p))).map(|p| cx.update(editors, |m, cx| m.get(cx, &p)))
 }

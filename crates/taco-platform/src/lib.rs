@@ -73,8 +73,8 @@ pub trait Platform {
 
     /// What the system draws over the window (status and navigation bars, a cutout, the soft
     /// keyboard), in logical pixels. The host asks once per frame and sends [`Event::Insets`]
-    /// when the answer changes.
-    fn insets(&mut self) -> Insets {
+    /// when the answer changes. `scale` is the window's physical pixels per logical pixel.
+    fn insets(&mut self, _scale: f32) -> Insets {
         Insets::default()
     }
 

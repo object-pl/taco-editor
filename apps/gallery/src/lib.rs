@@ -1,18 +1,16 @@
 //! The gallery app: all `taco-ui` widgets in an editor-like layout, on Windows and on Android.
 //!
 //! `Gallery` is the view and its state, with no windowing in it, so tests drive it with
-//! synthetic events. `runner` is the winit host: the same code runs from `src/main.rs` on
-//! desktop and from `android_main` on Android (GameActivity).
+//! synthetic events. `new_app` wraps it in the `taco-platform` shell, and the platform crates run
+//! that: `taco-platform-windows` from `src/main.rs`, `taco-platform-android` from `android_main`
+//! (GameActivity).
 
-#[cfg(target_os = "android")]
-mod android_ime;
 mod files;
 mod gallery;
-mod runner;
 
 pub use gallery::{AppState, Gallery, ids};
-pub use runner::run;
 
+use taco_platform::UiShell;
 use taco_ui::widgets::default_keymap;
 use taco_ui::{Cx, Keymap, Theme, Ui};
 
@@ -31,8 +29,27 @@ pub fn new_gallery(touch: bool) -> (Ui, Gallery) {
     (Ui::new(cx, keymap(), "Taco gallery"), gallery)
 }
 
+/// The gallery as an app for a platform host.
+pub fn new_app(touch: bool) -> UiShell {
+    let (ui, mut gallery) = new_gallery(touch);
+    let finder = gallery.editor_finder();
+    UiShell::new(ui, move |cx| gallery.view(cx)).with_editor_finder(finder)
+}
+
+/// Runs the gallery on the desktop until the window closes.
+#[cfg(not(target_os = "android"))]
+pub fn run() {
+    let options = taco_platform_winit::Options { title: "Taco gallery".to_owned(), ..Default::default() };
+    if let Err(e) = taco_platform_windows::run(new_app(false), options) {
+        eprintln!("{e}");
+    }
+}
+
 #[cfg(target_os = "android")]
 #[unsafe(no_mangle)]
-fn android_main(app: winit::platform::android::activity::AndroidApp) {
-    runner::run_android(app);
+fn android_main(app: taco_platform_android::AndroidApp) {
+    let options = taco_platform_winit::Options { title: "Taco gallery".to_owned(), ..Default::default() };
+    if let Err(e) = taco_platform_android::run(app, new_app(true), options) {
+        log::error!("{e}");
+    }
 }

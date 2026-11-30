@@ -1,6 +1,6 @@
 [package]
 name = "taco-platform-windows"
-description = "Windows implementation of taco-platform"
+description = "Windows implementation of taco-platform (also runs on other desktop systems, for development)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -8,3 +8,7 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
+taco-platform = { path = "../taco-platform" }
+taco-platform-winit = { path = "../taco-platform-winit" }
+taco-exec = { path = "../taco-exec" }
+arboard = { version = "3", default-features = false }

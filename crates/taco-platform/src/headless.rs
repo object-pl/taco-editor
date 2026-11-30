@@ -112,7 +112,7 @@ impl Platform for HeadlessPlatform {
         Ok(Box::new(EchoPty { events: VecDeque::new(), ended: false }))
     }
 
-    fn insets(&mut self) -> Insets {
+    fn insets(&mut self, _scale: f32) -> Insets {
         self.insets
     }
 }

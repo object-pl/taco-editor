@@ -10,11 +10,10 @@
 //! Single-line fields have no window model: the change since the last read is reported as
 //! backspaces and inserted text.
 
-use taco_ui::{Cx, ImeState, ImeWindow, TextInput, Ui};
-use winit::platform::android::activity::AndroidApp;
-use winit::platform::android::activity::input::{TextInputState, TextSpan};
-
-use crate::Gallery;
+use taco_platform::{ImeClient, ImeTarget};
+use taco_platform_winit::winit::platform::android::activity::input::{TextInputState, TextSpan};
+use taco_platform_winit::winit::platform::android::activity::AndroidApp;
+use taco_ui::{ImeState, ImeWindow, TextInput};
 
 /// Reads without a change after which a pending write is given up.
 const PENDING_POLLS: u32 = 40;
@@ -59,17 +58,23 @@ fn to_android(s: &ImeState) -> TextInputState {
 }
 
 impl ImeSync {
-    pub fn sync(&mut self, app: &AndroidApp, ui: &mut Ui, gallery: &Gallery) {
-        if let Some(editor) = gallery.focused_editor(&mut ui.cx) {
-            self.sync_editor(app, &mut ui.cx, &editor);
-        } else {
-            self.window = None;
-            self.pending = None;
-            self.sync_field(app, ui);
+    pub fn sync(&mut self, app: &AndroidApp, client: &mut dyn ImeClient) {
+        match client.ime_target() {
+            ImeTarget::Editor => self.sync_editor(app, client),
+            ImeTarget::Field => {
+                self.window = None;
+                self.pending = None;
+                self.sync_field(app, client);
+            }
+            ImeTarget::None => {
+                self.window = None;
+                self.pending = None;
+                self.last_text.clear();
+            }
         }
     }
 
-    fn sync_editor(&mut self, app: &AndroidApp, cx: &mut Cx, editor: &taco_ui::Entity<taco_ui::RustacoEditor>) {
+    fn sync_editor(&mut self, app: &AndroidApp, client: &mut dyn ImeClient) {
         let read = from_android(&app.text_input_state());
         if let Some(window) = &self.window {
             let stale = match &mut self.pending {
@@ -84,14 +89,11 @@ impl ImeSync {
                 None => false,
             };
             if !stale && read != *window.state() {
-                let window = window.clone();
-                cx.update(editor, |e, _| {
-                    e.ime_apply(&window, &read);
-                });
+                client.ime_apply(&window.clone(), &read);
                 log::info!("ime: keyboard changed the text");
             }
         }
-        let current = cx.read(editor, |e| e.ime_window());
+        let Some(current) = client.ime_window() else { return };
         if self.window.as_ref().is_none_or(|w| w.differs(&current)) {
             app.set_text_input_state(to_android(current.state()));
             self.pending = Some((read, PENDING_POLLS));
@@ -99,11 +101,7 @@ impl ImeSync {
         }
     }
 
-    fn sync_field(&mut self, app: &AndroidApp, ui: &mut Ui) {
-        if !ui.wants_text_input() {
-            self.last_text.clear();
-            return;
-        }
+    fn sync_field(&mut self, app: &AndroidApp, client: &mut dyn ImeClient) {
         let text = app.text_input_state().text;
         if text == self.last_text {
             return;
@@ -114,11 +112,30 @@ impl ImeSync {
         let removed = old.len() - common;
         let added: String = new[common..].iter().collect();
         if removed > 0 {
-            ui.text_input(&TextInput::DeleteLeft(removed));
+            client.text_input(TextInput::DeleteLeft(removed));
         }
         if !added.is_empty() {
-            ui.text_input(&TextInput::Insert(added));
+            client.text_input(TextInput::Insert(added));
         }
         self.last_text = text;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn offsets_convert_between_bytes_and_characters() {
+        let text = "zażółć";
+        assert_eq!(byte_of(text, 3), 4);
+        assert_eq!(char_of(text, 4), 3);
+        assert_eq!(char_of(text, 100), 6);
+    }
+
+    #[test]
+    fn a_keyboard_state_round_trips() {
+        let state = ImeState { text: "żółw".into(), selection: 1..3, composing: Some(0..2) };
+        assert_eq!(from_android(&to_android(&state)), state);
     }
 }
