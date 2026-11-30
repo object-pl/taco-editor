@@ -1,8 +1,45 @@
-//! The editor application: workspaces, panels, the command palette and the agents panel.
+//! The editor application: workspaces, panels, the file tree, tabs, the command palette, find in
+//! files, settings in layers, syntax highlighting, a terminal and a language server client.
 //!
-//! The session coordinator here is the Mediator between panels, workspaces and services
-//! (spec 3, 13). It talks to workspaces only through `taco_node::Workspace`, so a remote node and
-//! a local one look the same. An inactive workspace keeps only a status stream in the UI, without
-//! file models or LSP (spec 5, memory budget).
+//! [`App`] is the Mediator between panels, workspaces and services (spec 3, 13). It reaches
+//! files only through `taco_node::Workspace`, so a remote node and a local one look the same.
+//! Widgets and keys put [`Msg`]s on a queue and [`App::view`] applies them, so every change to the
+//! application happens in one place. Only the active workspace has a [`Live`]; an inactive one
+//! keeps its status stream and nothing else (spec 5, memory budget).
 //!
-//! Nothing is implemented yet.
+//! There is no window here: the host (`apps/taco`) owns the event loop and calls `view` every
+//! frame, and tests drive the same `Ui` with synthetic events and read the accessibility tree.
+
+#![allow(
+    clippy::type_complexity,
+    reason = "callbacks are boxed closures; an alias per signature would hide the signatures"
+)]
+
+mod app;
+pub mod commands;
+pub mod fs;
+mod icons;
+mod lsp;
+pub mod search;
+pub mod settings;
+pub mod status;
+pub mod syntax;
+pub mod terminal;
+mod termview;
+mod view;
+
+pub use app::{
+    App, BottomView, Buffer, BufferKind, HostPaths, Live, MenuKind, Msg, PROJECT_SETTINGS, PaletteItem, PaletteMode,
+    Problem, SideView, Slot, WorkspaceSpec, display_keys, ids,
+};
+pub use lsp::LspHandle;
+
+use taco_ui::{Cx, Theme, Ui};
+
+/// A UI with the application in it. `touch` makes rows and controls larger for fingers. The theme
+/// starts as dark; the settings layers may change it as the application starts.
+pub fn new_app(touch: bool, specs: Vec<WorkspaceSpec>, host: HostPaths) -> (Ui, App) {
+    let mut cx = Cx::new(Theme::dark().with_touch(touch));
+    let app = App::new(&mut cx, specs, host);
+    (Ui::new(cx, commands::keymap(), "Taco"), app)
+}

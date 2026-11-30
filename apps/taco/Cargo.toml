@@ -1,0 +1,32 @@
+[package]
+name = "taco-editor"
+description = "Taco: the editor application, winit host for Windows, Linux and Android"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+name = "taco_editor"
+crate-type = ["lib", "cdylib"]
+
+[[bin]]
+name = "taco"
+path = "src/main.rs"
+
+[dependencies]
+taco-app = { path = "../../crates/taco-app" }
+taco-ui = { path = "../../crates/taco-ui" }
+taco-render = { path = "../../crates/taco-render" }
+log = "0.4"
+
+[target.'cfg(not(target_os = "android"))'.dependencies]
+winit = { version = "0.30", default-features = false, features = ["rwh_06", "x11", "wayland", "wayland-dlopen"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+winit = { version = "0.30", default-features = false, features = ["rwh_06", "android-game-activity"] }
+android_logger = "0.15"
+
+[dev-dependencies]
+png = "0.18"

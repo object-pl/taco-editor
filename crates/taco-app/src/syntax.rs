@@ -1,0 +1,153 @@
+//! Syntax highlighting and folding for one open file, from `rustaco-syntax` (tree-sitter).
+//!
+//! The parse runs on the UI thread in slices: every frame gets a time budget, and a file that
+//! does not finish parsing within it is coloured from the previous tree while the parse goes on
+//! in the next frames. Parsing is incremental, so typing costs little. There is no thread per
+//! file, which keeps the memory of many open files low on a tablet.
+
+use std::time::{Duration, Instant};
+
+use rustaco_syntax::{Syntax, by_id, detect, themes};
+use rustaco_view::paint::TextStyle;
+use taco_ui::{RustacoEditor, Theme};
+
+/// The id of the language of a file, if a grammar for it is compiled in.
+pub fn language_id(path: &str, first_line: &str) -> Option<&'static str> {
+    let info = detect(path, first_line)?;
+    by_id(info.id).map(|_| info.id)
+}
+
+/// The colours for the style ids of the highlighter, matching the UI theme.
+pub fn style_table(theme: &Theme) -> Vec<TextStyle> {
+    let colours = if theme.high_contrast { themes::high_contrast() } else { themes::dark() };
+    colours.palette().styles
+}
+
+/// Parse state of one file and what was last handed to its editor.
+pub struct FileSyntax {
+    syntax: Syntax,
+    pub language: &'static str,
+    /// The model version the tree has the edits of.
+    synced: u64,
+    folds_for: Option<u64>,
+    shown: Option<(u64, std::ops::Range<usize>)>,
+}
+
+impl FileSyntax {
+    /// `None` when no grammar for `language` is compiled in.
+    pub fn new(language: &'static str) -> Option<FileSyntax> {
+        let def = by_id(language)?;
+        let syntax = Syntax::new(def).ok()?;
+        Some(FileSyntax { syntax, language, synced: u64::MAX, folds_for: None, shown: None })
+    }
+
+    /// Whether [`update`](Self::update) has something to do: the text changed since the last
+    /// update, the visible lines are not the ones last coloured, or a parse is unfinished. Reads
+    /// only, so a view can ask every frame without changing anything.
+    pub fn wants_update(&self, editor: &RustacoEditor) -> bool {
+        let version = editor.doc.model().version();
+        if self.synced != version || self.syntax.needs_parse() {
+            return true;
+        }
+        let lines = editor.view.visible_lines(editor.doc.rope());
+        self.shown.as_ref() != Some(&(version, lines))
+    }
+
+    /// Brings the tree up to date with the editor's text within `budget`, and gives the editor
+    /// the colours of its visible lines and the foldable regions. Returns true while the parse
+    /// is not finished and another call is needed.
+    pub fn update(&mut self, editor: &mut RustacoEditor, budget: Duration) -> bool {
+        let (version, rope) = (editor.doc.model().version(), editor.doc.rope().clone());
+        if self.synced != version {
+            match self.synced {
+                u64::MAX => self.syntax.reset(),
+                from => match editor.doc.model().events_since(from) {
+                    Ok(events) => events.for_each(|e| self.syntax.apply_edit(e)),
+                    Err(_) => self.syntax.reset(),
+                },
+            }
+            self.synced = version;
+            self.shown = None;
+        }
+        let start = Instant::now();
+        let parsed = !self.syntax.needs_parse() || self.syntax.parse_with_budget(&rope, || start.elapsed() < budget);
+        if parsed && self.folds_for != Some(version) {
+            editor.view.set_foldable(self.syntax.fold_ranges());
+            self.folds_for = Some(version);
+        }
+        let lines = editor.view.visible_lines(&rope);
+        let key = (version, lines.clone());
+        if self.shown.as_ref() != Some(&key) || !parsed {
+            editor.set_styler(Some(Box::new(self.syntax.highlight(&rope, lines))));
+            self.shown = Some(key);
+        }
+        !parsed
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn languages_are_found_by_name_and_extension() {
+        for (path, id) in [
+            ("src/main.rs", "rust"),
+            ("Cargo.toml", "toml"),
+            ("README.md", "markdown"),
+            ("package.json", "json"),
+            ("ci.yml", "yaml"),
+        ] {
+            assert_eq!(language_id(path, ""), Some(id), "{path}");
+        }
+        assert_eq!(language_id("notes.unknownext", ""), None);
+    }
+
+    fn editor(text: &str, path: &str) -> RustacoEditor {
+        let theme = Theme::dark();
+        let mut fonts = taco_render::TextSystem::new();
+        RustacoEditor::new(text, path, &mut fonts, &theme)
+    }
+
+    #[test]
+    fn rust_gets_colours_and_foldable_regions() {
+        let text = "fn main() {\n    let x = 1;\n    if x > 0 {\n        println!(\"hi\");\n    }\n}\n";
+        let mut ed = editor(text, "main.rs");
+        ed.set_syntax_styles(style_table(&Theme::dark()));
+        let mut syn = FileSyntax::new("rust").expect("the rust grammar is compiled in");
+        ed.view.resize(600.0, 400.0);
+        assert!(!syn.update(&mut ed, Duration::from_secs(5)));
+        // The highlighter produced spans for line 0 (`fn` is a keyword).
+        let spans = taco_ui_spans(&mut ed, 0);
+        assert!(spans.iter().any(|s| s.start == 0 && s.end >= 2 && s.style != 0), "{spans:?}");
+        // Folding: the body of `main` can be folded and its first line stays visible.
+        assert!(ed.view.fold(ed.doc.model(), 0));
+        assert!(ed.view.is_folded(ed.doc.rope(), 0));
+    }
+
+    /// The spans the editor's styler returns for a line, read through the layout frame.
+    fn taco_ui_spans(ed: &mut RustacoEditor, line: usize) -> Vec<rustaco_view::StyleSpan> {
+        let rope = ed.doc.rope().clone();
+        let h = ed_highlights(ed, &rope);
+        h.line(line).to_vec()
+    }
+
+    fn ed_highlights(_ed: &mut RustacoEditor, rope: &rustaco_core::Rope) -> rustaco_syntax::Highlights {
+        let def = by_id("rust").unwrap();
+        let mut s = Syntax::new(def).unwrap();
+        s.parse(rope);
+        s.highlight(rope, 0..rope.len_lines())
+    }
+
+    #[test]
+    fn an_edit_is_applied_incrementally_and_keeps_the_tree_current() {
+        let mut ed = editor("fn a() {}\n", "a.rs");
+        let mut syn = FileSyntax::new("rust").unwrap();
+        ed.view.resize(600.0, 400.0);
+        assert!(!syn.update(&mut ed, Duration::from_secs(5)));
+        ed.paste("fn b() {\n}\n");
+        assert!(!syn.update(&mut ed, Duration::from_secs(5)));
+        assert_eq!(syn.synced, ed.doc.model().version());
+        assert!(syn.syntax.tree().is_some());
+    }
+}

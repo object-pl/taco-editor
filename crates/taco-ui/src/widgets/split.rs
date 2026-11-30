@@ -26,13 +26,21 @@ pub struct SplitState {
     pub size: f32,
     pub min: f32,
     pub max: f32,
+    /// Width of the divider, the gap between the two panes.
+    pub divider: f32,
     /// While the divider is dragged: the pointer position and the size at the start.
     drag: Option<(f32, f32)>,
 }
 
 impl SplitState {
     pub fn new(size: f32, min: f32, max: f32) -> SplitState {
-        SplitState { size, min, max, drag: None }
+        SplitState { size, min, max, divider: 8.0, drag: None }
+    }
+
+    /// A divider of `px` instead of the default 8.
+    pub fn with_divider(mut self, px: f32) -> SplitState {
+        self.divider = px;
+        self
     }
 
     fn set(&mut self, size: f32) {
@@ -52,7 +60,7 @@ pub fn split(
     second: Element,
 ) -> Element {
     let t = &cx.theme;
-    let (size, min, max) = cx.read(state, |s| (s.size, s.min, s.max));
+    let (size, min, max, gap) = cx.read(state, |s| (s.size, s.min, s.max, s.divider));
     let columns = direction == Direction::Columns;
     let sign = if fixed == Fixed::First { 1.0 } else { -1.0 };
 
@@ -96,7 +104,7 @@ pub fn split(
                 .orientation(if columns { Orientation::Vertical } else { Orientation::Horizontal })
                 .numeric(size as f64, min as f64, max as f64),
         );
-    divider = if columns { divider.w(8.0).h_full() } else { divider.h(8.0).w_full() };
+    divider = if columns { divider.w(gap).h_full() } else { divider.h(gap).w_full() };
 
     let mut e = div().id(id.with("split")).grow(1.0);
     e = if columns { e.row() } else { e.col() };

@@ -15,8 +15,10 @@ use rustaco_input::{
     Button as RButton, ImeEvent, InputController, InputEvent, KeyEvent, Modifiers as RModifiers, PointerEvent,
     PointerKind, Response, TouchEvent, TouchPhase, WheelEvent,
 };
-use rustaco_view::paint::{Align, GlyphRun, Painter, Palette, Rgba, Scene as FrameScene, paint_frame};
-use rustaco_view::{Metrics, Plain, Rect as ViewRect, View};
+use rustaco_view::paint::{
+    Align, GlyphRun, Painter, Palette, Rgba, Scene as FrameScene, TextStyle as SyntaxStyle, paint_frame,
+};
+use rustaco_view::{Metrics, Plain, Rect as ViewRect, Styler, View};
 use taco_render::{Color, Rect, Scene, TextStyle, TextSystem};
 
 use crate::input::{Button, Keystroke, Modifiers, TextInput};
@@ -31,6 +33,10 @@ pub struct RustacoEditor {
     pub view: View,
     input: InputController,
     palette: Palette,
+    /// Colours of the style ids a [`Styler`] hands out; kept across theme switches.
+    syntax_styles: Vec<SyntaxStyle>,
+    /// Syntax colouring (or any other per-line styling) supplied by the application.
+    styler: Option<Box<dyn Styler>>,
     style: TextStyle,
     /// Name shown to assistive technology.
     pub label: String,
@@ -50,6 +56,8 @@ impl RustacoEditor {
             view: View::new(Metrics::new(char_width, ROW_HEIGHT), 400.0, 300.0),
             input: InputController::new(platform()),
             palette: Palette::default(),
+            syntax_styles: Vec::new(),
+            styler: None,
             style,
             label: label.to_owned(),
             caret_epoch: 0.0,
@@ -74,7 +82,19 @@ impl RustacoEditor {
         p.line_number_active = rgba(theme.text);
         p.scrollbar = rgba(theme.scroll_thumb);
         p.indent_guide = rgba(theme.line);
+        p.styles = self.syntax_styles.clone();
         self.palette = p;
+    }
+
+    /// The colours for the style ids of the styler, index 0 being plain text.
+    pub fn set_syntax_styles(&mut self, styles: Vec<SyntaxStyle>) {
+        self.palette.styles = styles.clone();
+        self.syntax_styles = styles;
+    }
+
+    /// Per-line styling for the next frames (syntax highlighting); `None` draws plain text.
+    pub fn set_styler(&mut self, styler: Option<Box<dyn Styler>>) {
+        self.styler = styler;
     }
 
     pub fn set_viewport(&mut self, width: f32, height: f32) {
@@ -200,7 +220,10 @@ impl RustacoEditor {
     ) -> Option<f64> {
         self.set_viewport(rect.w, rect.h);
         let selections = self.doc.selections().clone();
-        let frame = self.view.layout(self.doc.model(), &selections, &Plain);
+        let frame = match &self.styler {
+            Some(styler) => self.view.layout(self.doc.model(), &selections, styler.as_ref()),
+            None => self.view.layout(self.doc.model(), &selections, &Plain),
+        };
         let rope = self.doc.rope();
         let content = self.view.content_height(rope) as f32;
         let h = self.view.height;

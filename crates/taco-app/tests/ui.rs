@@ -1,0 +1,380 @@
+//! The application driven with synthetic events and checked through the accessibility tree: no
+//! window and no GPU. What CI asserts for phase 4.
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use taco_app::{App, HostPaths, WorkspaceSpec, ids, new_app};
+use taco_ui::{A11yTree, Button, Id, Keystroke, Modifiers, Role, TextInput, Toggled, Ui};
+
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new(tag: &str) -> TempDir {
+        let n = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("taco-ui-{tag}-{}-{n}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        TempDir(dir)
+    }
+
+    fn write(&self, path: &str, contents: &str) {
+        let full = self.0.join(path);
+        std::fs::create_dir_all(full.parent().unwrap()).unwrap();
+        std::fs::write(full, contents).unwrap();
+    }
+
+    fn read(&self, path: &str) -> String {
+        std::fs::read_to_string(self.0.join(path)).unwrap()
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn project(tag: &str) -> TempDir {
+    let d = TempDir::new(tag);
+    d.write("Cargo.toml", "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n");
+    d.write("README.md", "# Demo\n\nA small project.\n");
+    d.write("src/main.rs", "fn main() {\n    println!(\"hello\");\n}\n");
+    d.write("src/util/mod.rs", "pub fn answer() -> u32 {\n    42\n}\n");
+    d.write("target/debug/junk.txt", "build output with hello");
+    d
+}
+
+struct Harness {
+    ui: Ui,
+    app: App,
+    now: f64,
+}
+
+impl Harness {
+    fn with(folders: &[&Path], host: HostPaths) -> Harness {
+        let specs = folders.iter().map(|f| WorkspaceSpec::local(f).unwrap()).collect();
+        let (mut ui, app) = new_app(false, specs, host);
+        ui.set_viewport(1280.0, 800.0, 1.0);
+        let mut h = Harness { ui, app, now: 0.0 };
+        h.frames(4);
+        h
+    }
+
+    fn new(dir: &TempDir) -> Harness {
+        Harness::with(&[&dir.0], HostPaths::default())
+    }
+
+    fn frames(&mut self, n: usize) {
+        for _ in 0..n {
+            self.now += 0.05;
+            self.ui.set_time(self.now);
+            let app = &mut self.app;
+            self.ui.frame(self.now, &mut |cx| app.view(cx));
+        }
+    }
+
+    fn tree(&self) -> A11yTree {
+        self.ui.accessibility()
+    }
+
+    fn click(&mut self, id: Id) {
+        let r = self.ui.rect_of(id).unwrap_or_else(|| panic!("no element {id:?}\n{}", self.tree().dump()));
+        self.ui.pointer_down(r.x + r.w / 2.0, r.y + r.h / 2.0, Button::Primary, Modifiers::NONE, false);
+        self.ui.pointer_up(r.x + r.w / 2.0, r.y + r.h / 2.0, Button::Primary, Modifiers::NONE, false);
+        self.frames(4);
+    }
+
+    fn key(&mut self, keys: &str) {
+        self.ui.key_down(&Keystroke::parse(keys).unwrap(), None);
+        self.frames(4);
+    }
+
+    fn type_text(&mut self, s: &str) {
+        self.ui.text_input(&TextInput::Insert(s.into()));
+        self.frames(4);
+    }
+
+    /// Clicks down a path in the tree, opening folders on the way, and opens the file.
+    fn open_from_tree(&mut self, path: &str) {
+        let parts: Vec<&str> = path.split('/').collect();
+        let mut so_far = String::new();
+        for (i, part) in parts.iter().enumerate() {
+            if !so_far.is_empty() {
+                so_far.push('/');
+            }
+            so_far.push_str(part);
+            let open = self
+                .tree()
+                .by_role(Role::TreeItem)
+                .iter()
+                .any(|n| n.label() == Some(part) && n.is_expanded() == Some(true));
+            if i + 1 < parts.len() && open {
+                continue;
+            }
+            self.click(ids::tree().with(&so_far));
+        }
+    }
+}
+
+#[test]
+fn the_shell_is_in_the_accessibility_tree() {
+    let dir = project("shell");
+    let h = Harness::new(&dir);
+    let t = h.tree();
+    t.validate().unwrap_or_else(|e| panic!("{e}\n{}", t.dump()));
+    for (role, label) in [
+        (Role::Region, "Explorer"),
+        (Role::Region, "Editor"),
+        (Role::Tree, "Project files"),
+        (Role::Toolbar, "Application bar"),
+        (Role::Toolbar, "Views"),
+        (Role::Button, "Explorer"),
+        (Role::Button, "Search"),
+        (Role::Button, "Terminal"),
+        (Role::Button, "Problems"),
+        (Role::Button, "File"),
+        (Role::Button, "View"),
+        (Role::Button, "Go"),
+        (Role::Button, "Save"),
+        (Role::Status, "Status"),
+    ] {
+        t.expect(role, label);
+    }
+    assert_eq!(t.expect(Role::Button, "Explorer").toggled(), Some(Toggled::True));
+    assert_eq!(t.expect(Role::Button, "Terminal").toggled(), Some(Toggled::False));
+    // The file tree skips what the exclude setting names, and lists folders first.
+    let rows: Vec<String> = t.by_role(Role::TreeItem).iter().filter_map(|n| n.label().map(str::to_owned)).collect();
+    assert_eq!(rows, ["src", "Cargo.toml", "README.md"], "{}", t.dump());
+    assert!(h.ui.audit_accessibility().is_empty(), "{:?}", h.ui.audit_accessibility());
+}
+
+#[test]
+fn a_file_opens_from_the_tree_in_a_tab_with_an_editor() {
+    let dir = project("open");
+    let mut h = Harness::new(&dir);
+    h.open_from_tree("src/main.rs");
+    let t = h.tree();
+    t.expect(Role::Tab, "main.rs");
+    t.expect(Role::TabPanel, "main.rs");
+    let editor = t.expect(Role::MultilineTextInput, "src/main.rs");
+    assert!(editor.is_focused(), "{}", t.dump());
+    assert_eq!(editor.value(), Some("fn main() {"));
+    assert!(h.ui.audit_accessibility().is_empty(), "{:?}", h.ui.audit_accessibility());
+    h.open_from_tree("README.md");
+    assert_eq!(h.tree().by_role(Role::Tab).len(), 2);
+    h.key("ctrl-pageup");
+    assert_eq!(h.tree().expect(Role::Tab, "main.rs").is_selected(), Some(true));
+}
+
+#[test]
+fn typing_marks_the_tab_unsaved_and_ctrl_s_writes_the_file() {
+    let dir = project("save");
+    let mut h = Harness::new(&dir);
+    h.open_from_tree("README.md");
+    h.type_text("Hi ");
+    let t = h.tree();
+    assert!(t.expect(Role::Status, "Status").value().unwrap().contains("1 unsaved"), "{}", t.dump());
+    assert_eq!(dir.read("README.md"), "# Demo\n\nA small project.\n");
+    h.key("ctrl-s");
+    assert_eq!(dir.read("README.md"), "Hi # Demo\n\nA small project.\n");
+    assert!(!h.tree().expect(Role::Status, "Status").value().unwrap().contains("unsaved"), "{}", h.tree().dump());
+}
+
+#[test]
+fn closing_a_tab_with_unsaved_changes_asks_twice() {
+    let dir = project("close");
+    let mut h = Harness::new(&dir);
+    h.open_from_tree("README.md");
+    h.type_text("x");
+    h.key("ctrl-w");
+    assert_eq!(h.tree().by_role(Role::Tab).len(), 1, "the first close is refused");
+    assert!(h.tree().expect(Role::Status, "Status").value().unwrap().contains("unsaved changes"));
+    h.key("ctrl-w");
+    assert!(h.tree().by_role(Role::Tab).is_empty());
+    assert_eq!(dir.read("README.md"), "# Demo\n\nA small project.\n");
+}
+
+#[test]
+fn the_command_palette_filters_and_runs_a_command() {
+    let dir = project("palette");
+    let mut h = Harness::new(&dir);
+    h.key("ctrl-shift-p");
+    let t = h.tree();
+    t.expect(Role::Dialog, "Command palette");
+    assert!(t.expect(Role::TextInput, "Command palette").is_focused(), "{}", t.dump());
+    assert!(t.by_role(Role::ListBoxOption).len() > 10);
+    h.type_text("toggle term");
+    let t = h.tree();
+    let options = t.by_role(Role::ListBoxOption);
+    assert!(options[0].label().unwrap().starts_with("View: Toggle terminal"), "{}", t.dump());
+    h.key("enter");
+    let t = h.tree();
+    assert!(t.find(Role::Dialog, "Command palette").is_none(), "the palette closes");
+    assert_eq!(t.expect(Role::Button, "Terminal").toggled(), Some(Toggled::True));
+    t.expect(Role::Terminal, "Terminal");
+}
+
+#[test]
+fn go_to_file_ranks_files_and_opens_the_choice() {
+    let dir = project("goto");
+    let mut h = Harness::new(&dir);
+    h.key("ctrl-p");
+    h.type_text("mod");
+    let t = h.tree();
+    t.expect(Role::Dialog, "Go to file");
+    let first = t.by_role(Role::ListBoxOption)[0].label().unwrap().to_owned();
+    assert!(first.starts_with("mod.rs"), "{first}");
+    h.key("enter");
+    h.tree().expect(Role::Tab, "mod.rs");
+    h.tree().expect(Role::MultilineTextInput, "src/util/mod.rs");
+}
+
+#[test]
+fn find_in_files_lists_hits_and_opens_one_at_its_line() {
+    let dir = project("find");
+    let mut h = Harness::new(&dir);
+    h.key("ctrl-shift-f");
+    h.tree().expect(Role::Region, "Search");
+    assert!(h.tree().expect(Role::TextInput, "Search in files").is_focused());
+    h.type_text("hello");
+    h.key("enter");
+    let t = h.tree();
+    // `target` is excluded, so only src/main.rs matches.
+    let options = t.by_role(Role::ListBoxOption);
+    assert_eq!(options.len(), 1, "{}", t.dump());
+    assert!(options[0].label().unwrap().contains("src/main.rs, line 2"), "{}", options[0].label().unwrap());
+    h.click(ids::search_list().with(0));
+    h.key("enter");
+    let t = h.tree();
+    t.expect(Role::Tab, "main.rs");
+    let editor = t.expect(Role::MultilineTextInput, "src/main.rs");
+    assert_eq!(editor.value(), Some("    println!(\"hello\");"), "{}", t.dump());
+}
+
+#[test]
+fn folding_a_block_hides_its_lines() {
+    let dir = project("fold");
+    let mut h = Harness::new(&dir);
+    h.open_from_tree("src/main.rs");
+    h.frames(3);
+    h.key("ctrl-shift-[");
+    let line = h.tree().expect(Role::MultilineTextInput, "src/main.rs").value().map(str::to_owned);
+    assert_eq!(line.as_deref(), Some("fn main() {"));
+    // The status line names the language the highlighter works in.
+    assert!(h.tree().expect(Role::Status, "Status").value().unwrap().contains("Rust"));
+    h.key("down");
+    // With the body folded the next line down is the closing brace.
+    let line = h.tree().expect(Role::MultilineTextInput, "src/main.rs").value().map(str::to_owned);
+    assert_eq!(line.as_deref(), Some("}"), "{}", h.tree().dump());
+}
+
+#[test]
+fn settings_layers_apply_in_order_and_commands_write_the_machine_layer() {
+    let dir = project("settings");
+    let config = TempDir::new("config");
+    config.write("group.toml", "theme = \"dark\"\n[editor]\ntab_size = 2\n");
+    config.write("machine.toml", "[editor]\ntab_size = 3\n");
+    dir.write(".taco/settings.toml", "[editor]\ntab_size = 8\n");
+    let host = HostPaths { group: Some(config.0.join("group.toml")), machine: Some(config.0.join("machine.toml")) };
+    let mut h = Harness::with(&[&dir.0], host);
+    assert_eq!(h.app.settings.tab_size, 8, "project beats machine beats group");
+    // The toggle writes the machine layer and the theme follows.
+    h.key("ctrl-alt-h");
+    assert!(h.ui.cx.theme.high_contrast);
+    let machine = config.read("machine.toml");
+    assert!(machine.contains("theme = \"high-contrast\"") && machine.contains("tab_size = 3"), "{machine}");
+    // The project layer wins over a machine value for the same key.
+    dir.write(".taco/settings.toml", "theme = \"dark\"\n");
+    h.app.run_command(&mut h.ui.cx, "settings.reload");
+    h.frames(3);
+    assert!(!h.ui.cx.theme.high_contrast, "the project layer says dark");
+    assert_eq!(h.app.layers.origin("theme"), Some(taco_app::settings::Layer::Project));
+}
+
+#[test]
+fn a_settings_file_is_edited_in_a_tab_and_applied_on_save() {
+    let dir = project("editsettings");
+    let mut h = Harness::new(&dir);
+    h.app.run_command(&mut h.ui.cx, "settings.open_project");
+    h.frames(4);
+    h.tree().expect(Role::Tab, "settings.toml");
+    h.type_text("[editor]\ntab_size = 6\n");
+    h.key("ctrl-s");
+    assert_eq!(dir.read(".taco/settings.toml"), "[editor]\ntab_size = 6\n");
+    assert_eq!(h.app.settings.tab_size, 6);
+}
+
+#[test]
+fn an_inactive_workspace_keeps_only_its_status_stream() {
+    let a = project("ws-a");
+    let b = TempDir::new("ws-b");
+    b.write("notes.md", "# Notes\n");
+    let mut h = Harness::with(&[&a.0, &b.0], HostPaths::default());
+    h.open_from_tree("src/main.rs");
+    h.open_from_tree("README.md");
+    let entities_with_two_buffers = h.ui.cx.live_entities();
+    assert_eq!(h.app.live().unwrap().buffers.len(), 2);
+
+    // Unsaved changes block the switch.
+    h.type_text("x");
+    h.key("ctrl-shift-p");
+    h.type_text("switch work");
+    h.key("enter");
+    h.key("down");
+    h.key("enter");
+    assert_eq!(h.app.active, 0, "unsaved text keeps the workspace active");
+
+    h.key("ctrl-s");
+    h.key("ctrl-shift-p");
+    h.type_text("switch work");
+    h.key("enter");
+    // The palette lists both workspaces; choose the second.
+    let t = h.tree();
+    assert_eq!(t.by_role(Role::ListBoxOption).len(), 2, "{}", t.dump());
+    h.key("down");
+    h.key("enter");
+    assert_eq!(h.app.active, 1);
+    let first = &h.app.slots[0];
+    assert!(first.live.is_none(), "nothing but the status stream remains of the inactive workspace");
+    assert!(first.status.len() >= 3, "{:?}", first.status.entries().map(|e| e.text.clone()).collect::<Vec<_>>());
+    assert!(first.status.last().unwrap().starts_with("Deactivated"));
+    assert!(h.ui.cx.live_entities() < entities_with_two_buffers, "the editors and widget states are gone");
+    h.tree().expect(Role::TreeItem, "notes.md");
+    assert!(h.tree().by_role(Role::Tab).is_empty());
+}
+
+#[test]
+fn the_terminal_runs_a_program_on_the_local_pty() {
+    let dir = project("terminal");
+    let shell = if cfg!(windows) { "cmd.exe" } else { "sh" };
+    dir.write(".taco/settings.toml", &format!("[terminal]\nshell = \"{shell}\"\n"));
+    let mut h = Harness::new(&dir);
+    h.key("ctrl-j");
+    assert!(h.tree().expect(Role::Terminal, "Terminal").is_focused(), "{}", h.tree().dump());
+    h.type_text("echo taco-pty-works");
+    h.key("enter");
+    let mut seen = false;
+    for _ in 0..200 {
+        std::thread::sleep(Duration::from_millis(50));
+        h.frames(1);
+        let value = h.tree().expect(Role::Terminal, "Terminal").value().unwrap_or("").to_owned();
+        // The command line itself shows too; the output is a line that is only the word.
+        if value.lines().any(|l| l.trim() == "taco-pty-works") {
+            seen = true;
+            break;
+        }
+    }
+    assert!(seen, "{}", h.tree().expect(Role::Terminal, "Terminal").value().unwrap_or(""));
+    h.key("ctrl-j");
+    assert!(h.tree().find(Role::Terminal, "Terminal").is_none());
+}
+
+#[test]
+fn every_command_is_reachable_from_the_palette() {
+    let dir = project("allcommands");
+    let mut h = Harness::new(&dir);
+    h.key("ctrl-shift-p");
+    // The list is virtualized: the set size says how many items there are.
+    let results = h.tree().expect(Role::ListBox, "Results").size_of_set();
+    assert_eq!(results, Some(taco_app::commands::COMMANDS.len().min(50)));
+}

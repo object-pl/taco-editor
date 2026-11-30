@@ -137,6 +137,22 @@ Check: a week of editing this repository on Windows in Taco alone; on the tablet
 and editing it with LSP from a local rust-analyzer is not required (it runs on a node in
 phase 7).
 
+Status 2026-11-30 (branch `night/app`): done on one device, not yet a week of daily use.
+`taco-app` is the mediator (workspaces, file tree, tabs, command palette with commands, go to
+file and workspace switching, find in files, settings in three TOML layers, 24 commands on keys,
+menus), `apps/taco` is its winit host (Windows, Linux, Android), `taco-term` is the terminal model
+(vte) and the terminal panel runs on the local PTY of `taco-exec`. Syntax highlighting and
+folding come from `rustaco-syntax` (tree-sitter; Rust, TOML, JSON, Markdown, YAML, Bash, Python,
+JavaScript, HTML, CSS compiled in, the C code builds for aarch64-linux-android). The language
+server client (`rustaco-lsp`) starts rust-analyzer on this device, opens buffers on it, sends
+edits and shows its diagnostics in the problems panel; tested against a scripted server.
+The memory rule holds: an inactive workspace keeps its status stream and nothing else (tested by
+counting live entities). 15 tests assert on the accessibility tree.
+Left: completion, hover and definitions in the UI (the client has them), the diff view,
+a context menu in the file tree, creating and renaming files, terminal selection and copy, a
+bundled monospace font on Android, mouse wheel scrollback in the terminal, a file watcher
+(phase 3), the system clipboard (phase 3), and the week of real use.
+
 ## Phase 5: identity and networking (M)
 
 - `taco-identity`: the group key, device keys, the signed device list, pairing by QR code,
