@@ -510,7 +510,7 @@ mod tests {
         let mut s = Scene::new();
         s.text(&text, (4.0, 4.0), Color::hex(0xfc9a22));
         let img = r.render_to_image(&s, (120, 48), 1.0, Color::hex(0x0c211d)).unwrap();
-        let orange = img.pixels.chunks_exact(4).filter(|p| p[0] > 200 && p[1] > 120 && p[2] < 80).count();
+        let orange = img.pixels.as_chunks::<4>().0.iter().filter(|p| p[0] > 200 && p[1] > 120 && p[2] < 80).count();
         assert!(orange > 50, "only {orange} orange pixels");
     }
 

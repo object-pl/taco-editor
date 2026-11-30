@@ -183,7 +183,7 @@ impl GlyphAtlas {
         let rgba = match image.content {
             Content::Mask => image.data.iter().flat_map(|&a| [255, 255, 255, a]).collect(),
             Content::Color => image.data.clone(),
-            Content::SubpixelMask => image.data.chunks_exact(4).flat_map(|p| [255, 255, 255, p[3]]).collect(),
+            Content::SubpixelMask => image.data.as_chunks::<4>().0.iter().flat_map(|p| [255, 255, 255, p[3]]).collect(),
         };
         Some((w, h, image.placement.left, image.placement.top, image.content == Content::Color, rgba))
     }
