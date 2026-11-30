@@ -1,0 +1,240 @@
+# Roadmap to alpha
+
+This plan takes Taco from the crate skeleton and the first spike to an alpha: the whole
+application from stage 1 of the spec (`taco-spec.md`, section 15), used every day by its
+owner on his own machines. Phases are ordered by dependency and each ends with a check
+that is run before the phases after it start. Sizes: S is up to a week of one person's
+work, M two to four weeks, L more than a month. With one person the whole plan is about
+nine to twelve months; section "Order and parallel work" shows where a second person
+shortens it.
+
+State on 2026-11-30: the workspace has 14 crates with the traits the spec names; the text
+area spike runs on Windows (Vulkan) and on a Galaxy Tab A9+ (Android 16, Vulkan on Adreno
+619) with touch, scrolling and the Samsung soft keyboard (typing, Enter, Backspace,
+suggestions, accents). Atomic conditional pushes to `refs/taco/` work on GitHub and on
+Forgejo 16.
+
+## What alpha means
+
+Alpha is reached when all of these hold on the owner's machines (a Windows desktop, a
+Windows laptop, the Android tablet, a Linux server):
+
+1. This repository is edited in Taco on Windows and on the tablet for two weeks, without
+   falling back to another editor for anything Taco claims to do.
+2. A session closed on the desktop opens on the tablet in the same state (files including
+   unsaved buffers, tabs, cursors, scroll) within 10 seconds on the home network.
+3. From the tablet, `cargo test` runs on the desktop or the Linux server, with the output
+   streamed back, Ctrl+C working and failed tests listed.
+4. A coding agent (Claude Code over ACP) works on its own branch on a node while every
+   editor window is closed; its permission requests arrive on the tablet and its changes
+   are reviewed and accepted in the diff view.
+5. A session opens in Firefox and Chrome through the relay, with editing and LSP from a
+   node.
+6. NVDA on Windows and TalkBack on the tablet can open a file, move through it, read
+   diagnostics and accept a completion.
+7. No data is lost in the cases the spec lists: a device cut off mid-session ends on a
+   `fork/` branch, never with overwritten work.
+
+Out of alpha, as in the spec: the team (stage 2), Linux and macOS with a UI, iOS, undo
+history in the session, builds on Android, A2A, remote debugging.
+
+## Decisions
+
+| # | Question | Proposal | Phase |
+|---|---|---|---|
+| D1 | Text shaping and layout: cosmic-text or parley | parley: it is what the Linebender UI stack builds on, and Rustaco's text grid needs only shaping and fallback from it. Decide with a one-week comparison on the tablet (memory, CJK and emoji fallback, IME preedit). | 2 |
+| D2 | Git for sessions: gix or the git command line | gix for reading and object writing; the push with `--atomic` and `--force-with-lease` through the git binary until gix supports it, behind the `SessionStore` port. Android has no git binary, so the tablet pushes through gix or through a node (see risks). | 6 |
+| D3 | The node on Windows: a service or a tray process | A tray process started at login in alpha; a Windows service after alpha. | 7 |
+| D4 | Agents: which ones in alpha | Claude Code through its ACP adapter, as the one agent the alpha checks; Codex and Gemini CLI as the second and third once the adapter layer holds. | 8 |
+| D5 | The browser in alpha | Yes, as a client of a node session only (spec 6.4), so it needs no git and no local execution. | 9 |
+
+## Phase 0: engineering base (S)
+
+- The public repository https://github.com/object-pl/taco-editor (MIT), with branch
+  protection on `main`.
+- CI on GitHub Actions: `cargo fmt --check`, `cargo clippy -D warnings`, tests,
+  `cargo deny check`, an Android build (`cargo ndk` and Gradle, the setup from LAPTOP-MZ1),
+  and a web build once phase 3 adds it.
+- The review checklist from the spec as a file: every widget emits an accessibility node,
+  a trait has two implementations or a planned second one, no singletons, no code from
+  Zed's GPL crates.
+- `taco-spec.md` moves into the repository (`docs/spec.md`), so plan and design change in
+  the same reviews.
+
+Check: a pull request with a clippy warning or a GPL dependency fails CI.
+
+## Phase 1: Rustaco changes for Taco (M)
+
+Work in the Rustaco repository, all additions within 1.x (no breaking change):
+
+- A public painter in `rustaco-view`: a `Painter` trait (rectangles, glyph runs with a
+  style id, clipping) and one function that paints a `Frame` into it with the theme's
+  colours. `rustaco-web` and `rustaco-desktop` move onto it.
+- The input logic of `rustaco-desktop` (keymap context, page and vertical moves, IME
+  preedit and commit, click counting, drag selection, reveal after an edit) as a published
+  crate that takes normalized input events, with the event type defined there.
+- Theme colours and the style table without the `engine` feature.
+- Touch: selection handles, scrolling with inertia, and an API for a row of programmer keys
+  above the soft keyboard. ROADMAP decision D4 of Rustaco (touch out of scope) is reversed.
+- Accessibility data for the text area: current line, selection, nearby context,
+  diagnostics under the caret, as plain data the UI turns into AccessKit nodes.
+- The IME buffer model the spike needed on Android: a way to tell the platform where the
+  caret is and what text surrounds it, so the soft keyboard and the editor stay in step.
+
+Check: the spike runs on Windows and the tablet with no code copied from `rustaco-desktop`
+and draws through the public painter; Rustaco's own browser and desktop tests still pass.
+
+## Phase 2: taco-ui (L)
+
+- `taco-render`: a wgpu scene with primitives grouped into batches, a glyph atlas, clipping
+  and layers; one backend per GPU API through wgpu (DX12 and Vulkan on Windows, Vulkan and
+  GLES on Android, WebGL2 in the browser).
+- Text through the D1 choice: shaping, fallback fonts, emoji.
+- Layout with taffy; the state model of entities and contexts; actions and keymaps resolved
+  along the focus path (ideas from GPUI, Apache-2.0, read and not copied wholesale).
+- Widgets: panels and splits, tabs, a virtualized list, a tree, an input field, popups
+  anchored to text, a terminal grid, the Rustaco text area.
+- AccessKit: every widget builds its node; a test helper asserts on the accessibility tree.
+- High contrast (Rustaco's 7:1 theme) and reduced motion.
+
+Check: a gallery app shows every widget on Windows; CI asserts on its accessibility tree;
+NVDA reads the tree, a list and the text area.
+
+## Phase 3: platforms (L)
+
+- `taco-platform`: the full trait from the spec: windows, input, IME, clipboard,
+  accessibility, file watcher, PTY.
+- Windows: winit, AccessKit's UI Automation adapter, the clipboard, ConPTY, a file watcher.
+- Android: GameActivity with the IME model from phase 1 (caret and surrounding text in
+  sync), window insets (the spike draws under the status bar), lifecycle (`onPause` asks
+  the session for a snapshot), TalkBack through AccessKit's Android adapter, the hardware
+  keyboard, and the system fonts from `/system/fonts`.
+- Web: wgpu on WebGL2, the hidden input element and the ARIA mirror of the accessibility
+  tree (AccessKit has no web adapter), clipboard events.
+
+Check: the gallery app from phase 2 runs on all three; on the tablet the soft keyboard
+edits after the caret was moved by touch, and TalkBack reads a list.
+
+## Phase 4: the editor on one device (L)
+
+- `taco-app` as a mediator: workspaces, panels, the file tree, tabs, the command palette,
+  find in files, settings in layers (group, machine, project).
+- Rustaco with syntax highlighting (tree-sitter builds with the NDK), folding, completion,
+  diagnostics, the diff view (accessible as a list of changes).
+- LSP through `rustaco-lsp` on the same device, so a language server can later move to a
+  node behind the same API.
+- A terminal panel on the local PTY.
+- Memory: an inactive workspace keeps only its status stream (spec 5).
+
+Check: a week of editing this repository on Windows in Taco alone; on the tablet, browsing
+and editing it with LSP from a local rust-analyzer is not required (it runs on a node in
+phase 7).
+
+## Phase 5: identity and networking (M)
+
+- `taco-identity`: the group key, device keys, the signed device list, pairing by QR code,
+  revocation as a signed entry, encryption to the group's devices (age).
+- `taco-net`: iroh transport addressed by device key, direct connections and the relay as a
+  strategy; encryption, compression, reconnection and logging as decorators; the peer list
+  in `refs/taco/<group>/peers`; a configurable own relay.
+- `Workspace` over the network: the remote proxy of the local `Workspace` trait.
+
+Check: the tablet joins the group by scanning the desktop's QR code; the two exchange
+signed messages directly at home and through the relay from outside; a revoked device is
+refused.
+
+## Phase 6: sessions (L)
+
+- `taco-session`: the `SessionStore` port with the git adapter (D2): snapshot chains in
+  `refs/taco/<group>/wip/<branch>`, the encrypted UI state, the lease as a state machine
+  (released, held, cut, forked).
+- Every write of a snapshot and the session goes with the lease in one atomic conditional
+  push, judged as a whole: any `ng` line or a non-zero exit means nothing changed (GitHub
+  reports `ok` for a ref it rolled back).
+- Snapshots after 1.5 s without typing and on sleep, close, focus loss and Android's
+  `onPause`; changed files only; a queue while offline.
+- Handover: release on close, take over with the "wait or take" choice, the cut device
+  turning read-only and saving to `fork/<device>-<date>`.
+- The private session repository: offered when others write to the project repository.
+- Node sessions (spec 6.4) as the second kind, used by agents and the browser.
+
+Check: the alpha criteria 2 and 7: edit on the desktop, close, continue on the tablet in
+the same state; cut the desktop off the network, take the session on the tablet, reconnect
+the desktop and find its work on a `fork/` branch.
+
+## Phase 7: nodes and remote execution (L)
+
+- `taco-node`: one binary on every machine (D3), capabilities and load by gossip, tasks by
+  Contract Net: announce, filter, offers, award.
+- The filter chain: project policy (`.taco/policy.toml`), machine labels, pins, required
+  system and toolchain, exclusions of work kinds per machine (spec 7.2), machine rules
+  ("only on mains power", "do not wake"). The scoring strategy with the warm `target/` as
+  the largest weight; bidding profiles.
+- `taco-exec`: tasks on immutable snapshots; a warm worktree per session with `target/`
+  and sccache; PTY and ConPTY streams with Ctrl+C and exit codes; test events from
+  structured output; compiler diagnostics with paths rewritten to the workspace; artifacts;
+  port forwarding.
+- Language servers as long-running services on a node for weak devices and the browser.
+- The "why here" view and the place of execution shown with each task.
+
+Check: alpha criterion 3; a machine excluded from builds sends no offer and the "why here"
+view says so; a task whose node disappears is announced again.
+
+## Phase 8: agents (M to L)
+
+- `taco-agents`: ACP version 1 with a layer for version 2; the agent as a process on a
+  node, in its own worktree on `agent/<name>`.
+- The agents panel across all nodes (status, task, changed files, tokens and cost); the
+  approval inbox (automatic policy first, then the user, approvals only from the group's
+  devices); notifications on the other devices; review of an agent's changes in the diff
+  view; agents' builds and tests through the bidding.
+
+Check: alpha criterion 4.
+
+## Phase 9: the browser client (M)
+
+- The web build of `taco-app` connecting through the relay to a node session; editing,
+  LSP and tasks on the node; the ARIA mirror from phase 3.
+
+Check: alpha criterion 5.
+
+## Phase 10: alpha (M)
+
+- Manual accessibility tests before the release: NVDA and Narrator on Windows, TalkBack on
+  the tablet, NVDA with Firefox and Chrome, ideally with a daily screen reader user.
+- Packages: a Windows zip or installer, a signed APK, the web build on a static host.
+- A security review of signatures, encryption, revocation and the policy filter.
+- Two weeks of daily use (alpha criterion 1), with every lost-work or wrong-state incident
+  fixed before the release.
+
+Check: all seven alpha criteria.
+
+## Order and parallel work
+
+```
+0 → 1 → 2 → 3 → 4 ─────────────→ 10
+              └→ 5 → 6 → 7 → 8 ──┘
+                           └→ 9 ─┘
+```
+
+Phase 5 needs nothing from the UI and can start after phase 1 with a second person; phases
+6 and 7 then run alongside 3 and 4. With two people the alpha is about six to eight months
+away.
+
+## Risks
+
+- **Pushing from Android.** The tablet has no git binary and gix may not support atomic
+  pushes with leases yet. Fallbacks: implement the push in gix (the receive-pack protocol
+  the ref test already spoke by hand), or let the tablet hand its snapshots to a node that
+  pushes. Settle it with a spike at the start of phase 6.
+- **The soft keyboard after caret moves.** The spike types correctly only while the caret
+  stays where the keyboard last typed; the fix needs the IME model from phase 1 and may
+  differ between keyboards (Samsung, Gboard).
+- **AccessKit on Android** is younger than its Windows adapter; TalkBack support may need
+  work upstream.
+- **iroh relays for the browser.** Every browser session goes through a relay; the public
+  relays' limits under steady use are unknown, so an own relay may be needed already in
+  alpha.
+- **Scope.** Taco is an editor, a distributed scheduler, a sync engine and an agent host at
+  once. The phase checks are there to stop the next phase from starting on a foundation
+  that does not hold.
