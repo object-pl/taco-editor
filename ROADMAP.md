@@ -61,8 +61,9 @@ history in the session, builds on Android, A2A, remote debugging.
 - `taco-spec.md` moves into the repository (`docs/spec.md`), so plan and design change in
   the same reviews.
 
-Status 2026-11-30: CI (`.github/workflows/ci.yml`), the spec in `docs/spec.md` and the
-checklist in `docs/review.md` are in; branch protection waits for the first green run.
+Done 2026-11-30: CI (`.github/workflows/ci.yml`: Linux and Windows tests, clippy, fmt,
+cargo deny, the Android APK), the spec in `docs/spec.md`, the checklist in `docs/review.md`,
+and `main` protected by those four checks.
 
 Check: a pull request with a clippy warning or a GPL dependency fails CI.
 
