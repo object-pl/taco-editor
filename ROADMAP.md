@@ -164,6 +164,21 @@ refused.
 - The private session repository: offered when others write to the project repository.
 - Node sessions (spec 6.4) as the second kind, used by agents and the browser.
 
+Done on `night/session`, tested against `git http-backend` (`crates/taco-session/tests/session.rs`):
+snapshot chains with signed commits (changed files only, `.gitignore` respected, unsaved buffers
+included), the lease as a state machine in a signed document, the encrypted session document,
+atomic lease + snapshot + session writes, release, take over, the cut device's fork branch, work
+on a fork without the lease, the snapshot policy as a strategy on an injectable clock, the offline
+queue, fetch for both adapters (a pack reader with deltas), detection of other writers and the
+choice of the session remote, and the `Coordinator` API with a versioned status log. The
+coordinator speaks to identity only through the `GroupCrypto` trait.
+Left in phase 6: wiring `GroupCrypto` to `taco-identity` (device keys, the signed device list,
+age) once that crate is merged; a runner that hosts the coordinator on its own thread and calls
+`tick`; the UI for "wait or take" and the private-repository offer; a token for the session
+repository in the platform keystore, SSH remotes and Forgejo with the new adapter; pushing
+`HEAD` to a private session repository that lacks it; node sessions (spec 6.4); a run of the
+check below across a real desktop and the tablet.
+
 Check: the alpha criteria 2 and 7: edit on the desktop, close, continue on the tablet in
 the same state; cut the desktop off the network, take the session on the tablet, reconnect
 the desktop and find its work on a `fork/` branch.
