@@ -6,7 +6,9 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use crate::SessionError;
-use crate::git::{Kind, MODE_EXEC, MODE_FILE, Object, ObjectId, parse_commit, parse_tree};
+#[cfg(unix)]
+use crate::git::MODE_EXEC;
+use crate::git::{Kind, MODE_FILE, Object, ObjectId, parse_commit, parse_tree};
 
 fn local(e: impl std::fmt::Display) -> SessionError {
     SessionError::Local(e.to_string())
