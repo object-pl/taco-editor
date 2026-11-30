@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="all" tests="5" failures="2" skipped="1">
+  <testsuite name="app.math" tests="3" failures="1" skipped="1" time="0.6">
+    <testcase classname="app.math" name="adds" time="0.002"/>
+    <testcase classname="app.math" name="divides" time="0.5">
+      <failure message="expected 2 but got 3" type="AssertionError">assertion failed
+  at math.rs:10</failure>
+    </testcase>
+    <testcase classname="app.math" name="slow" time="0">
+      <skipped/>
+    </testcase>
+  </testsuite>
+  <testsuite name="misc" tests="1">
+    <testcase name="ok" time="0.1"></testcase>
+    <testcase name="crash">
+      <error>stack overflow</error>
+    </testcase>
+  </testsuite>
+</testsuites>

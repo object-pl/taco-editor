@@ -4,9 +4,17 @@
 //! Defines `Workspace`, the API of a node for the UI (pattern: Facade). A remote node is a proxy
 //! of the same trait (pattern: Proxy, spec 10), which is why it has two implementations.
 //!
-//! Capabilities, Contract Net bidding (Strategy for scoring, Chain of Responsibility for
-//! filters) and task execution are not written yet. The filter phase will drop a node that
-//! excludes the kind of work (`taco_exec::WorkKind`) and record why (spec 7.1, 7.2).
+//! Capabilities ([`caps`]), Contract Net bidding (Strategy for scoring in [`score`], Chain of
+//! Responsibility for filters in `taco-policy`), the announcer ([`sched`]) and task execution
+//! ([`bid::execute`]). The filter phase drops a node that excludes the kind of work
+//! (`taco_exec::WorkKind`) and records why (spec 7.1, 7.2). Gossip and bids go through the
+//! [`transport::Transport`] trait: [`transport::InProcessHub`] for tests, iroh later.
+
+pub mod bid;
+pub mod caps;
+pub mod sched;
+pub mod score;
+pub mod transport;
 
 use std::io;
 use std::path::{Path, PathBuf};

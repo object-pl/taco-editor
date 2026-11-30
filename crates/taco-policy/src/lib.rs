@@ -4,7 +4,21 @@
 //! Machine exclusions live here too: a machine can be excluded from a `taco_exec::WorkKind`
 //! (build, tests, formatting, agents, LSP), for all projects or for one. The exclusion is one
 //! link in the bid filter chain, so an excluded machine sends no offer, and the reason it
-//! dropped out is reported to the "why here" view (spec 7.1, 7.2). The filter itself is
-//! written together with the chain in `taco-node`.
+//! dropped out is reported to the "why here" view (spec 7.1, 7.2).
 //!
-//! Pattern: Chain of Responsibility. Nothing is implemented yet.
+//! Pattern: Chain of Responsibility ([`FilterChain`]). Every [`Filter`] either passes the
+//! candidate on or rejects it with a reason, and the first rejection ends the chain. The
+//! order is the order of the spec: project policy, labels, pin, system and toolchain,
+//! exclusions, machine rules. Policy comes first, so nothing a user sets can reach a machine the
+//! policy forbids (review checklist, item 9).
+
+pub mod chain;
+pub mod machine;
+pub mod project;
+
+pub use chain::{
+    ExclusionFilter, Filter, FilterChain, LabelFilter, MachineRulesFilter, PinFilter, PolicyFilter, Rejection, Request,
+    RequirementsFilter,
+};
+pub use machine::{Exclusion, Machine, MachineRules, MachineSettings, NodeId, PowerState};
+pub use project::{ExecutionPolicy, PolicyError, ProjectPolicy};
