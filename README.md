@@ -1,0 +1,76 @@
+# Taco
+
+Taco is a code editor written in Rust for Windows, Android and the browser, whose devices share one pool of compute: a session moves between machines in the same state, and builds, tests, language servers and agents run on whichever machine suits them best. The design is in `taco-spec.md` (Polish, kept outside this repository for now). This repository is at the start: the crate skeleton and the first spike.
+
+Text editing comes from [Rustaco](https://crates.io/crates/rustaco-core) (`rustaco-core`, `rustaco-view` 1.x, MIT). Taco uses it as a library.
+
+## Layout
+
+| Crate | State | Responsibility |
+|---|---|---|
+| `taco-platform` | trait | `Platform` and `Clipboard`: the services of a host system |
+| `taco-session` | trait | `SessionStore` (read, atomic conditional write, list), `RefUpdate`, `LeaseState` |
+| `taco-node` | trait | `Workspace`, the node API for the UI; the remote proxy is its second implementation |
+| `taco-exec` | enum | `WorkKind` (build, test, format, agent, lsp), shared by tasks, bid filters and exclusions |
+| `taco-ui`, `taco-render` | docs only | widgets, layout, scene, accessibility tree; wgpu backends |
+| `taco-platform-windows`, `-android`, `-web` | docs only | implementations of `Platform` |
+| `taco-app` | docs only | editor application, workspaces, panels |
+| `taco-agents`, `taco-net`, `taco-identity`, `taco-policy` | docs only | ACP adapter, iroh transport, device group keys, project policy and machine exclusions |
+| `spikes/text-area` | spike | winit window, wgpu, Rustaco text area |
+
+A crate gets a trait only where the spec plans two implementations. Singletons are not used.
+
+## Spike: a Rustaco text area on wgpu
+
+`spikes/text-area` opens a winit window, draws through wgpu (one pipeline, a glyph atlas in an R8 texture, glyphs rasterized by fontdue from the system monospace font) and shows a Rustaco `Document` with a gutter, selection, caret and scrollbar. Keyboard input goes through the Rustaco keymap, IME events and mouse/touch input are wired, and there is no syntax highlighting, no clipboard and no accessibility yet.
+
+Windows:
+
+```
+cargo run -j1 -p taco-spike-text --release
+```
+
+Checked on Windows 11 with Vulkan on an NVIDIA GPU: the window opens, text typed through the real keyboard (sent with `SendKeys`) appears, and arrow keys move the caret. DirectX 12 was not tried; set `WGPU_BACKEND=dx12` to select it. `TACO_SPIKE_TYPE=text` and `TACO_SPIKE_EXIT_AFTER=n` type into the area and exit after `n` frames, printing the document to stderr.
+
+### Rustaco changes the spike needs
+
+1. A public painter. `Painter` lives in `rustaco-web`, which is not published, so the spike copies the drawing code of `rustaco-desktop` (also unpublished) and draws a `Frame` itself in `src/editor.rs`. `rustaco-view` should export a `Painter` trait (rectangle, glyph run with a style id, clip) and one function that paints a `Frame` into it with the theme colors. Taco then implements only the trait.
+2. The input logic as a library. About 150 lines of `src/editor.rs` (keymap context, page and vertical moves through `View::vertical_target`, IME preedit and commit, click counting, drag selection, reveal after edit) are a copy of `DesktopEditor`. They belong in a published crate that takes normalized events.
+3. Normalized input events. The spike converts winit keys to `KeyPress` by hand (`key_press`). The `Platform` layer should hand Rustaco one event type, as the spec says.
+4. Touch. Tap to place the caret and drag to scroll are written in the spike. Selection handles, scrolling with inertia and the programmer key row are not.
+5. Syntax highlighting was left out. `rustaco-syntax` with `engine` compiles tree-sitter C code, which needs the NDK on Android. Theme colors and the style table should be usable without the engine.
+
+Rustaco measures cells from a `Metrics { char_width, line_height }`, so a monospace font is assumed. Wide characters are placed on the grid by the spike with `unicode-width`, like the desktop frontend does.
+
+### Android
+
+The spike library builds as a `cdylib` with an `android_main` entry for winit with the `android-game-activity` feature (GameActivity, not NativeActivity). `spikes/text-area/android/` holds a Gradle project whose `MainActivity` extends `GameActivity` from `androidx.games:games-activity`. **No APK has been built, and nothing was tested on a device.**
+
+State of this machine (checked 2026-11-30):
+
+| Needed | State |
+|---|---|
+| Android SDK | present at `%LOCALAPPDATA%\Android\Sdk`: platform `android-37.0`, build-tools 36.0.0, platform-tools |
+| Android NDK | missing (no `ndk` directory) |
+| SDK command-line tools (`sdkmanager`) | missing |
+| `aarch64-linux-android` Rust target | missing (installed: `x86_64-pc-windows-msvc`, `wasm32-unknown-unknown`, `thumbv7em-none-eabihf`) |
+| `cargo-ndk`, `cargo-apk`, `xbuild` | missing |
+| JDK | OpenJDK 21 present |
+| Gradle | not checked, the Android Gradle plugin needs it or a wrapper |
+
+Steps to finish:
+
+1. Install the command-line tools from Android Studio's SDK Manager, or unpack Google's `commandlinetools` into `Sdk\cmdline-tools\latest`.
+2. `sdkmanager "ndk;27.2.12479018" "platforms;android-35"` (the NDK is about 1 GB), then set `ANDROID_NDK_HOME` to `Sdk\ndk\27.2.12479018`.
+3. `rustup target add aarch64-linux-android` and `cargo install cargo-ndk`.
+4. From the repository root: `cargo ndk -t arm64-v8a -o spikes/text-area/android/app/src/main/jniLibs build -j1 -p taco-spike-text --release`.
+5. In `spikes/text-area/android`: `gradle wrapper` once, then `./gradlew assembleDebug` and `adb install app/build/outputs/apk/debug/app-debug.apk`.
+6. On the tablet, check what the spec's first task asks: touch, the soft keyboard, and IME composition. The spike handles both `KeyboardInput` text and `Ime::Commit`, and a device may deliver the same text through both, which would type it twice. This is open question 17.3 in the spec.
+
+The Gradle files and the version numbers in them (Android Gradle plugin 8.7.3, `games-activity` 4.0.0) were written without running Gradle and may need adjusting.
+
+Fonts on Android: the spike asks `fontdb` for a monospace face among the system fonts and tries Droid Sans Mono, Noto Sans Mono, Roboto Mono and Cutive Mono by name. It has not been run there, and a bundled font may be needed.
+
+## Licenses
+
+MIT. `deny.toml` allows permissive licenses only (MIT, Apache-2.0, BSD-2/3, ISC, Zlib, Unicode-3.0 and a few similar); `cargo deny check` passes. GPUI (Apache-2.0) may be read for ideas, and no code is copied from Zed's GPL crates.
