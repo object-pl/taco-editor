@@ -23,10 +23,23 @@ members = [
 version = "0.0.0"
 edition = "2024"
 license = "MIT"
-rust-version = "1.85"
+rust-version = "1.91"
 publish = false
 
 [workspace.dependencies]
 rustaco-core = { version = "1", git = "https://github.com/object-pl/rustaco", branch = "taco-phase1" }
 rustaco-view = { version = "1", git = "https://github.com/object-pl/rustaco", branch = "taco-phase1" }
 rustaco-input = { version = "0.1", git = "https://github.com/object-pl/rustaco", branch = "taco-phase1" }
+age = { version = "0.12", default-features = false }
+base64 = "0.22"
+bech32 = "0.11"
+ed25519-dalek = { version = "2", features = ["rand_core", "zeroize"] }
+iroh = "1.5"
+lz4_flex = "0.14"
+postcard = { version = "1", features = ["use-std"] }
+qrcode = { version = "0.15", default-features = false }
+rand = "0.8"
+serde = { version = "1", features = ["derive"] }
+thiserror = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "io-std", "io-util"] }
+tracing = "0.1"

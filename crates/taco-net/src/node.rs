@@ -1,0 +1,254 @@
+//! The iroh side: an endpoint addressed by device key, the calling transport and the server.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::Duration;
+
+use iroh::endpoint::{Builder, Connection, ConnectionError, presets};
+use iroh::{Endpoint, SecretKey};
+use taco_identity::{DeviceId, DeviceKey};
+use tokio::sync::Mutex;
+use tokio::task::JoinHandle;
+
+use crate::access::Membership;
+use crate::config::{NetConfig, RelayChoice};
+use crate::error::{CLOSE_REFUSED, NetError, Result};
+use crate::peers::PeerAddr;
+use crate::strategy::PathStrategy;
+use crate::transport::{DynHandler, Handler, MAX_MESSAGE, Transport, decode_answer, encode_answer};
+
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
+const CLOSE_NO_SERVICE: u32 = 404;
+const CLOSE_BAD_FRAME: u32 = 400;
+
+/// One device's network endpoint. The device key is the iroh secret key, so the device id is
+/// the address other nodes dial. No discovery service is configured: addresses come from the
+/// peer list or the pairing code.
+#[derive(Clone)]
+pub struct Node {
+    endpoint: Endpoint,
+    id: DeviceId,
+    relay_enabled: bool,
+}
+
+impl Node {
+    pub async fn bind(key: &DeviceKey, config: &NetConfig) -> Result<Self> {
+        Self::bind_with(key, config, |builder| builder).await
+    }
+
+    /// Like [`bind`](Self::bind), with a last chance to change the iroh endpoint builder, for
+    /// example to trust the certificate of a relay with a private CA.
+    pub async fn bind_with(
+        key: &DeviceKey,
+        config: &NetConfig,
+        customize: impl FnOnce(Builder) -> Builder,
+    ) -> Result<Self> {
+        let secret = SecretKey::from_bytes(&key.secret_bytes());
+        let mut builder = Endpoint::builder(presets::Minimal).secret_key(secret).relay_mode(config.relay_mode()?);
+        if let Some(addr) = config.bind {
+            builder = builder.bind_addr(addr).map_err(|e| NetError::Config(e.to_string()))?;
+        }
+        let endpoint = customize(builder).bind().await.map_err(|e| NetError::Bind(e.to_string()))?;
+        Ok(Self { endpoint, id: key.id(), relay_enabled: config.relay != RelayChoice::None })
+    }
+
+    pub fn id(&self) -> DeviceId {
+        self.id
+    }
+
+    /// The address others can use to reach this node. With a relay configured it waits up to
+    /// five seconds for the connection to the relay, so that the relay URL is included.
+    pub async fn addr(&self) -> PeerAddr {
+        if self.relay_enabled {
+            let _ = tokio::time::timeout(Duration::from_secs(5), self.endpoint.online()).await;
+        }
+        let addr = self.endpoint.addr();
+        let mut peer = PeerAddr::new(self.id);
+        peer.direct = addr.ip_addrs().copied().collect();
+        peer.relay = addr.relay_urls().next().map(|url| url.to_string());
+        peer
+    }
+
+    /// A calling transport for one service (ALPN) with the given path strategy.
+    pub fn transport<S: PathStrategy>(&self, alpn: &'static [u8], strategy: S) -> IrohTransport<S> {
+        IrohTransport { endpoint: self.endpoint.clone(), alpn, strategy, connections: Mutex::new(HashMap::new()) }
+    }
+
+    /// Starts describing the services this node offers. Devices outside `membership` are
+    /// refused on every service unless it is added with [`ServerBuilder::open_service`].
+    pub fn serve(&self, membership: Membership) -> ServerBuilder {
+        ServerBuilder { endpoint: self.endpoint.clone(), membership, routes: Vec::new() }
+    }
+
+    pub async fn close(&self) {
+        self.endpoint.close().await;
+    }
+}
+
+/// Calls peers over iroh. It keeps one connection per peer and opens a new one when the old
+/// one fails, so a [`Reconnecting`](crate::layers::Reconnecting) layer on top gives
+/// reconnection.
+pub struct IrohTransport<S> {
+    endpoint: Endpoint,
+    alpn: &'static [u8],
+    strategy: S,
+    connections: Mutex<HashMap<DeviceId, Connection>>,
+}
+
+impl<S: PathStrategy> IrohTransport<S> {
+    async fn connection(&self, peer: &PeerAddr) -> Result<Connection> {
+        let mut cache = self.connections.lock().await;
+        if let Some(conn) = cache.get(&peer.device) {
+            if conn.close_reason().is_none() {
+                return Ok(conn.clone());
+            }
+            cache.remove(&peer.device);
+        }
+        let addr = self.strategy.plan(peer)?;
+        let connecting = self.endpoint.connect(addr, self.alpn);
+        let conn = tokio::time::timeout(CONNECT_TIMEOUT, connecting)
+            .await
+            .map_err(|_| NetError::Connect { peer: peer.device.short(), reason: "timed out".into() })?
+            .map_err(|e| NetError::Connect { peer: peer.device.short(), reason: e.to_string() })?;
+        cache.insert(peer.device, conn.clone());
+        Ok(conn)
+    }
+
+    async fn forget(&self, peer: &PeerAddr) {
+        self.connections.lock().await.remove(&peer.device);
+    }
+}
+
+fn refused_by_peer(conn: &Connection) -> Option<NetError> {
+    match conn.close_reason() {
+        Some(ConnectionError::ApplicationClosed(close)) if u64::from(close.error_code) == u64::from(CLOSE_REFUSED) => {
+            Some(NetError::Refused(String::from_utf8_lossy(&close.reason).into_owned()))
+        }
+        _ => None,
+    }
+}
+
+impl<S: PathStrategy> Transport for IrohTransport<S> {
+    async fn call(&self, peer: &PeerAddr, request: Vec<u8>) -> Result<Vec<u8>> {
+        if request.len() > MAX_MESSAGE {
+            return Err(NetError::TooLarge(MAX_MESSAGE));
+        }
+        let conn = self.connection(peer).await?;
+        let exchange = async {
+            let (mut send, mut recv) = conn.open_bi().await.map_err(|e| e.to_string())?;
+            send.write_all(&request).await.map_err(|e| e.to_string())?;
+            send.finish().map_err(|e| e.to_string())?;
+            recv.read_to_end(MAX_MESSAGE + 1).await.map_err(|e| e.to_string())
+        };
+        match exchange.await {
+            Ok(answer) => decode_answer(answer),
+            Err(reason) => {
+                self.forget(peer).await;
+                // A refusal arrives as a closed connection. Give the close frame a moment.
+                if conn.close_reason().is_none() {
+                    let _ = tokio::time::timeout(Duration::from_millis(200), conn.closed()).await;
+                }
+                Err(refused_by_peer(&conn).unwrap_or(NetError::Io(reason)))
+            }
+        }
+    }
+}
+
+struct Route {
+    alpn: Vec<u8>,
+    /// Open routes answer devices that are not (yet) in the group, like pairing.
+    open: bool,
+    handler: Box<dyn DynHandler>,
+}
+
+pub struct ServerBuilder {
+    endpoint: Endpoint,
+    membership: Membership,
+    routes: Vec<Route>,
+}
+
+impl ServerBuilder {
+    /// A service that only admitted devices can call.
+    pub fn service(mut self, alpn: &'static [u8], handler: impl Handler) -> Self {
+        self.routes.push(Route { alpn: alpn.to_vec(), open: false, handler: Box::new(handler) });
+        self
+    }
+
+    /// A service any device that knows this node's address can call. Used for pairing, where
+    /// the caller is not a member yet and proves itself with the one-time token instead.
+    pub fn open_service(mut self, alpn: &'static [u8], handler: impl Handler) -> Self {
+        self.routes.push(Route { alpn: alpn.to_vec(), open: true, handler: Box::new(handler) });
+        self
+    }
+
+    /// Starts accepting connections. The server stops when the handle is dropped.
+    pub fn spawn(self) -> ServerHandle {
+        self.endpoint.set_alpns(self.routes.iter().map(|r| r.alpn.clone()).collect());
+        let routes = Arc::new(self.routes);
+        let endpoint = self.endpoint;
+        let membership = self.membership;
+        let task = tokio::spawn(async move {
+            while let Some(incoming) = endpoint.accept().await {
+                let routes = routes.clone();
+                let membership = membership.clone();
+                tokio::spawn(async move {
+                    match incoming.await {
+                        Ok(conn) => serve_connection(conn, routes, membership).await,
+                        Err(e) => tracing::debug!(error = %e, "handshake failed"),
+                    }
+                });
+            }
+        });
+        ServerHandle { task }
+    }
+}
+
+/// Keeps the accept loop alive. Dropping it stops accepting new connections.
+pub struct ServerHandle {
+    task: JoinHandle<()>,
+}
+
+impl Drop for ServerHandle {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+async fn serve_connection(conn: Connection, routes: Arc<Vec<Route>>, membership: Membership) {
+    let Ok(remote) = DeviceId::from_bytes(*conn.remote_id().as_bytes()) else {
+        conn.close(CLOSE_BAD_FRAME.into(), b"bad device id");
+        return;
+    };
+    let Some(index) = routes.iter().position(|r| r.alpn == conn.alpn()) else {
+        conn.close(CLOSE_NO_SERVICE.into(), b"no such service");
+        return;
+    };
+    let refuse = |conn: &Connection| {
+        tracing::debug!(peer = %remote.short(), "refused: not a member of the group");
+        conn.close(CLOSE_REFUSED.into(), b"not a member of the group");
+    };
+    if !routes[index].open && !membership.admits(&remote) {
+        refuse(&conn);
+        return;
+    }
+    while let Ok((mut send, mut recv)) = conn.accept_bi().await {
+        // Checked again for every request, so a revocation also ends open connections.
+        if !routes[index].open && !membership.admits(&remote) {
+            refuse(&conn);
+            return;
+        }
+        let routes = routes.clone();
+        tokio::spawn(async move {
+            let Ok(request) = recv.read_to_end(MAX_MESSAGE + 1).await else { return };
+            let answer = if request.len() > MAX_MESSAGE {
+                Err(NetError::TooLarge(MAX_MESSAGE))
+            } else {
+                routes[index].handler.handle_boxed(remote, request).await
+            };
+            let bytes = encode_answer(answer);
+            if send.write_all(&bytes).await.is_ok() {
+                let _ = send.finish();
+            }
+        });
+    }
+}
