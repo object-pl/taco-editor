@@ -48,6 +48,7 @@ pub struct Ui {
     press: Option<Press>,
     last_click: Option<(f64, (f32, f32), u32)>,
     touch: Option<TouchGesture>,
+    insets: [f32; 4],
     seen_changes: u64,
     dirty: bool,
     next_frame: Option<f64>,
@@ -69,6 +70,7 @@ impl Ui {
             press: None,
             last_click: None,
             touch: None,
+            insets: [0.0; 4],
             seen_changes: u64::MAX,
             dirty: true,
             next_frame: None,
@@ -121,7 +123,7 @@ impl Ui {
         self.apply_focus_request();
         let mut previous_rects: Option<HashMap<Id, Rect>> = None;
         for pass in 0..3 {
-            let root = build(&mut self.cx);
+            let root = self.with_insets(build(&mut self.cx));
             self.laid = layout::layout(root, self.viewport, &mut self.cx);
             let rects: HashMap<Id, Rect> = self.laid.nodes.iter().filter_map(|n| n.id.map(|id| (id, n.rect))).collect();
             let rects_changed = self.cx.set_rects(rects.clone()) && previous_rects.as_ref() != Some(&rects);
@@ -511,5 +513,33 @@ impl Ui {
         if let Some(f) = self.laid.nodes[i].behavior.on_touch.clone() {
             f(&mut self.cx, &Touch { x: t.x - r.x, y: t.y - r.y, ..t });
         }
+    }
+}
+
+impl Ui {
+    /// Space the window must leave free on each side (system bars, a keyboard), in logical
+    /// pixels, as top, right, bottom, left.
+    pub fn set_insets(&mut self, top: f32, right: f32, bottom: f32, left: f32) {
+        let insets = [top, right, bottom, left];
+        if self.insets != insets {
+            self.insets = insets;
+            self.dirty = true;
+        }
+    }
+
+    /// Puts the content inside the insets, on the canvas colour.
+    fn with_insets(&self, root: Element) -> Element {
+        let [top, right, bottom, left] = self.insets;
+        if self.insets == [0.0; 4] {
+            return root;
+        }
+        crate::element::div()
+            .col()
+            .bg(self.cx.theme.canvas)
+            .pt(top)
+            .pr(right)
+            .pb(bottom)
+            .pl(left)
+            .child(root.grow(1.0))
     }
 }

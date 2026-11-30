@@ -76,6 +76,13 @@ impl Host {
         let size = window.inner_size();
         let logical = size.to_logical::<f32>(scale as f64);
         let now = self.start.elapsed().as_secs_f64();
+        #[cfg(target_os = "android")]
+        if let Some(app) = &self.android {
+            let r = app.content_rect();
+            let (w, h) = (size.width as i32, size.height as i32);
+            let s = scale;
+            self.ui.set_insets(r.top.max(0) as f32 / s, (w - r.right).max(0) as f32 / s, (h - r.bottom).max(0) as f32 / s, r.left.max(0) as f32 / s);
+        }
         self.ui.set_viewport(logical.width, logical.height, scale);
         let gallery = &mut self.gallery;
         self.ui.frame(now, &mut |cx| gallery.view(cx));
