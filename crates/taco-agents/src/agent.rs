@@ -1,0 +1,561 @@
+//! One agent: a child process speaking ACP on stdio, working in its own worktree.
+//!
+//! The agent is driven by its owner. [`Agent::pump`] takes one message from the process, updates
+//! the status model and answers what needs an answer. Nothing runs in the background except the
+//! thread that reads the pipe, so a node can run many agents from one loop. The agent keeps
+//! running while no window is open: the node that owns the `Agent` is the only thing that has
+//! to stay up.
+
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::io::{BufRead, BufReader};
+use std::path::Path;
+use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use serde_json::Value;
+use taco_policy::AgentPolicy;
+
+use crate::dialect::{self, Dialect};
+use crate::error::{AgentError, Result};
+use crate::inbox::{Inbox, PermissionRequest, RequestId, ResolvedBy, Submitted};
+use crate::model::*;
+use crate::rpc::{self, Connection, Message};
+use crate::status::{AgentEvent, AgentSnapshot, AgentStatus, Tokens};
+use crate::worktree::{self, Worktree};
+
+/// What to start and how to describe it in the panel.
+#[derive(Clone, Debug)]
+pub struct AgentSpec {
+    /// Names the agent, its worktree directory and its branch `agent/<name>`.
+    pub name: String,
+    /// The ACP process, for example an adapter binary. `cwd` is ignored: the agent starts in
+    /// its worktree.
+    pub command: taco_exec::Command,
+    /// Shown in the panel next to the status.
+    pub node: String,
+    pub repo: String,
+}
+
+const STDERR_LINES: usize = 20;
+const LOG: usize = 2000;
+const TASK_CHARS: usize = 120;
+
+pub struct Agent {
+    spec: AgentSpec,
+    worktree: Worktree,
+    policy: AgentPolicy,
+    dialect: Box<dyn Dialect>,
+    conn: Connection,
+    child: Child,
+    stderr: Arc<Mutex<VecDeque<String>>>,
+    session: String,
+    alive: bool,
+    stopping: bool,
+    prompt: Option<u64>,
+    /// Protocol requests waiting for an answer from the inbox: the JSON-RPC id to reply to.
+    awaiting: BTreeMap<RequestId, Value>,
+    status: AgentStatus,
+    task: Option<String>,
+    calls: BTreeMap<String, (ToolKind, ToolStatus, Vec<String>)>,
+    git_files: BTreeSet<String>,
+    tokens: Option<Tokens>,
+    cost: Option<Cost>,
+    log: VecDeque<(u64, AgentEvent)>,
+    version: u64,
+}
+
+/// Splits a path into components with `.` and `..` resolved, without touching the disk.
+fn components(path: &str) -> Vec<String> {
+    let path = path.strip_prefix("\\\\?\\").unwrap_or(path);
+    let mut out: Vec<String> = Vec::new();
+    for part in path.replace('\\', "/").split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                out.pop();
+            }
+            p => out.push(p.to_owned()),
+        }
+    }
+    out
+}
+
+fn is_absolute(path: &str) -> bool {
+    let b = path.as_bytes();
+    path.starts_with(['/', '\\']) || (b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':')
+}
+
+fn same_component(a: &str, b: &str) -> bool {
+    if cfg!(windows) { a.eq_ignore_ascii_case(b) } else { a == b }
+}
+
+/// The path relative to the worktree with `/` separators (`.` for the worktree itself), or
+/// `None` when it lies outside. The check is lexical: a symlink inside the worktree that points
+/// out of it is not seen. That is acceptable here because the check only decides whether the
+/// automatic policy may answer; the agent is not sandboxed by it.
+pub fn relative_to_worktree(worktree: &Path, raw: &str) -> Option<String> {
+    let base = components(&worktree.to_string_lossy());
+    let full = if is_absolute(raw) { components(raw) } else { components(&format!("{}/{raw}", base.join("/"))) };
+    if full.len() < base.len() || !base.iter().zip(&full).all(|(a, b)| same_component(a, b)) {
+        return None;
+    }
+    let rest = &full[base.len()..];
+    Some(if rest.is_empty() { ".".to_owned() } else { rest.join("/") })
+}
+
+fn first_line(text: &str) -> String {
+    let line = text.lines().find(|l| !l.trim().is_empty()).unwrap_or("").trim();
+    line.chars().take(TASK_CHARS).collect()
+}
+
+impl Agent {
+    /// Starts the process in `worktree`, negotiates the protocol version and opens a session.
+    /// The version the agent answers with must be one this build has a dialect for.
+    pub fn start(
+        spec: AgentSpec,
+        worktree: Worktree,
+        policy: AgentPolicy,
+        handshake_timeout: Duration,
+    ) -> Result<Self> {
+        let mut command = Command::new(&spec.command.program);
+        command
+            .args(&spec.command.args)
+            .envs(spec.command.env.iter().map(|(k, v)| (k, v)))
+            .current_dir(&worktree.path)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        }
+        let mut child = command.spawn()?;
+        let stdin = child.stdin.take().ok_or_else(|| AgentError::Protocol("no stdin".into()))?;
+        let stdout = child.stdout.take().ok_or_else(|| AgentError::Protocol("no stdout".into()))?;
+        let stderr_pipe = child.stderr.take().ok_or_else(|| AgentError::Protocol("no stderr".into()))?;
+        let stderr = Arc::new(Mutex::new(VecDeque::new()));
+        let sink = Arc::clone(&stderr);
+        thread::spawn(move || {
+            for line in BufReader::new(stderr_pipe).lines().map_while(std::result::Result::ok) {
+                let mut lines = sink.lock().unwrap_or_else(|e| e.into_inner());
+                lines.push_back(line);
+                while lines.len() > STDERR_LINES {
+                    lines.pop_front();
+                }
+            }
+        });
+
+        let mut conn = Connection::new(stdout, stdin);
+        let proposed = dialect::proposed();
+        let handshake = (|| {
+            let answer = conn.call(proposed.methods().initialize, proposed.initialize_params(), handshake_timeout)?;
+            let version = answer.get("protocolVersion").and_then(Value::as_u64).unwrap_or(0);
+            let dialect = dialect::for_version(version)?;
+            let cwd = std::path::absolute(&worktree.path)?.to_string_lossy().into_owned();
+            let session =
+                conn.call(dialect.methods().new_session, dialect.new_session_params(&cwd), handshake_timeout)?;
+            let session = dialect.session_id(&session)?;
+            Ok::<_, AgentError>((dialect, session))
+        })();
+        let (dialect, session) = match handshake {
+            Ok(ok) => ok,
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                // Give the stderr reader a moment to deliver what the process said last.
+                thread::sleep(Duration::from_millis(100));
+                let tail = tail_of(&stderr);
+                return Err(match e {
+                    AgentError::Exited(_) => AgentError::Exited(tail),
+                    other => other,
+                });
+            }
+        };
+        let mut agent = Self {
+            spec,
+            worktree,
+            policy,
+            dialect,
+            conn,
+            child,
+            stderr,
+            session,
+            alive: true,
+            stopping: false,
+            prompt: None,
+            awaiting: BTreeMap::new(),
+            status: AgentStatus::Starting,
+            task: None,
+            calls: BTreeMap::new(),
+            git_files: BTreeSet::new(),
+            tokens: None,
+            cost: None,
+            log: VecDeque::new(),
+            version: 0,
+        };
+        agent.set_status(AgentStatus::Idle);
+        Ok(agent)
+    }
+
+    pub fn name(&self) -> &str {
+        &self.spec.name
+    }
+
+    pub fn worktree(&self) -> &Worktree {
+        &self.worktree
+    }
+
+    pub fn status(&self) -> &AgentStatus {
+        &self.status
+    }
+
+    pub fn protocol_version(&self) -> u64 {
+        self.dialect.version()
+    }
+
+    /// The last lines the process wrote to stderr.
+    pub fn stderr_tail(&self) -> String {
+        tail_of(&self.stderr)
+    }
+
+    pub fn snapshot(&self) -> AgentSnapshot {
+        let mut files = self.git_files.clone();
+        for (kind, status, paths) in self.calls.values() {
+            if kind.writes() && *status != ToolStatus::Failed {
+                files.extend(paths.iter().filter_map(|p| relative_to_worktree(&self.worktree.path, p)));
+            }
+        }
+        AgentSnapshot {
+            name: self.spec.name.clone(),
+            node: self.spec.node.clone(),
+            repo: self.spec.repo.clone(),
+            branch: self.worktree.branch.clone(),
+            status: self.status.clone(),
+            task: self.task.clone(),
+            changed_files: files.into_iter().collect(),
+            tokens: self.tokens.clone(),
+            cost: self.cost.clone(),
+            pending_approvals: self.awaiting.len(),
+            version: self.version,
+        }
+    }
+
+    /// Takes the changed files from git, which is the truth about the worktree. The files the
+    /// agent announced are forgotten; new announcements add to the git list again.
+    pub fn refresh_changed_files(&mut self) -> Result<()> {
+        self.git_files = worktree::changed_files(&self.worktree.path)?.into_iter().collect();
+        self.calls.clear();
+        Ok(())
+    }
+
+    /// Events after `version`, oldest first. Compare with `snapshot().version`.
+    pub fn changes_since(&self, version: u64) -> Vec<(u64, AgentEvent)> {
+        self.log.iter().filter(|(v, _)| *v > version).cloned().collect()
+    }
+
+    fn emit(&mut self, event: AgentEvent) {
+        self.version += 1;
+        self.log.push_back((self.version, event));
+        while self.log.len() > LOG {
+            self.log.pop_front();
+        }
+    }
+
+    fn set_status(&mut self, status: AgentStatus) {
+        if self.status != status {
+            self.status = status.clone();
+            self.emit(AgentEvent::Status(status));
+        }
+    }
+
+    /// Sends a prompt. The turn runs in the background of the process; call [`pump`](Self::pump)
+    /// until the status is `Idle` again.
+    pub fn prompt(&mut self, text: &str) -> Result<()> {
+        if !self.alive {
+            return Err(AgentError::NotRunning);
+        }
+        if self.prompt.is_some() {
+            return Err(AgentError::Busy);
+        }
+        let methods = self.dialect.methods();
+        let params = self.dialect.prompt_params(&self.session, text);
+        self.prompt = Some(self.conn.request(methods.prompt, params)?);
+        self.task = Some(first_line(text));
+        self.set_status(AgentStatus::Working);
+        Ok(())
+    }
+
+    /// Asks the agent to stop the turn. Requests still waiting for a person are answered as
+    /// cancelled, as the protocol requires.
+    pub fn cancel(&mut self, inbox: &mut Inbox, now: u64) -> Result<()> {
+        if !self.alive || self.prompt.is_none() {
+            return Ok(());
+        }
+        let methods = self.dialect.methods();
+        let params = self.dialect.cancel_params(&self.session);
+        self.conn.notify(methods.cancel, params)?;
+        self.answer_all_cancelled(inbox, now)
+    }
+
+    fn answer_all_cancelled(&mut self, inbox: &mut Inbox, now: u64) -> Result<()> {
+        inbox.cancel_agent(&self.spec.name, now);
+        let awaiting = std::mem::take(&mut self.awaiting);
+        for (id, rpc_id) in awaiting {
+            let outcome = self.dialect.encode_outcome(&Outcome::Cancelled);
+            self.conn.respond(&rpc_id, outcome)?;
+            self.emit(AgentEvent::PermissionAnswered { id: Some(id), by: ResolvedBy::Cancelled });
+        }
+        if self.status == AgentStatus::WaitingForApproval {
+            self.set_status(AgentStatus::Working);
+        }
+        Ok(())
+    }
+
+    /// Waits up to `timeout` for one message from the agent and handles it. Answers from the
+    /// inbox are delivered first, so a decision made on a tablet reaches the agent on the next
+    /// call. Returns the events this call produced.
+    pub fn pump(&mut self, inbox: &mut Inbox, now: u64, timeout: Duration) -> Result<Vec<AgentEvent>> {
+        let before = self.version;
+        self.deliver(inbox)?;
+        if self.alive
+            && let Some(message) = self.conn.recv(timeout)
+        {
+            self.handle(message, inbox, now)?;
+        }
+        Ok(self.changes_since(before).into_iter().map(|(_, e)| e).collect())
+    }
+
+    fn deliver(&mut self, inbox: &mut Inbox) -> Result<()> {
+        for resolution in inbox.take_resolved(&self.spec.name) {
+            if let Some(rpc_id) = self.awaiting.remove(&resolution.id) {
+                let outcome = self.dialect.encode_outcome(&resolution.outcome);
+                self.conn.respond(&rpc_id, outcome)?;
+                self.emit(AgentEvent::PermissionAnswered { id: Some(resolution.id), by: resolution.by });
+            }
+        }
+        if self.awaiting.is_empty() && self.status == AgentStatus::WaitingForApproval {
+            self.set_status(AgentStatus::Working);
+        }
+        Ok(())
+    }
+
+    fn handle(&mut self, message: Message, inbox: &mut Inbox, now: u64) -> Result<()> {
+        let methods = self.dialect.methods();
+        match message {
+            Message::Notification { method, params } if method == methods.update => {
+                if let Some(update) = self.dialect.decode_update(&params) {
+                    self.apply(update);
+                }
+            }
+            Message::Notification { .. } => {}
+            Message::Request { id, method, params } if method == methods.request_permission => {
+                self.permission(id, &params, inbox, now)?;
+            }
+            Message::Request { id, method, .. } => {
+                self.conn.respond_error(
+                    &id,
+                    rpc::METHOD_NOT_FOUND,
+                    &format!("{method} is not offered by this client"),
+                )?;
+            }
+            Message::Response { id, result } if Some(&id) == self.prompt.map(Value::from).as_ref() => {
+                self.prompt = None;
+                self.task = None;
+                match result {
+                    Ok(value) => {
+                        let done = self.dialect.decode_prompt_result(&value);
+                        self.add_usage(done.usage);
+                        self.emit(AgentEvent::TurnEnded(done.stop));
+                        self.set_status(AgentStatus::Idle);
+                    }
+                    Err(e) => self.set_status(AgentStatus::Error(format!("prompt failed ({}): {}", e.code, e.message))),
+                }
+            }
+            Message::Response { .. } => {}
+            Message::Closed(why) => {
+                self.alive = false;
+                self.prompt = None;
+                self.task = None;
+                self.answer_all_cancelled(inbox, now).ok();
+                let status = if self.stopping {
+                    AgentStatus::Stopped
+                } else {
+                    let tail = self.stderr_tail();
+                    let detail = if tail.is_empty() { why } else { format!("{why}; stderr: {tail}") };
+                    AgentStatus::Error(format!("process ended: {detail}"))
+                };
+                self.set_status(status);
+                let _ = self.child.wait();
+            }
+        }
+        Ok(())
+    }
+
+    fn permission(&mut self, rpc_id: Value, params: &Value, inbox: &mut Inbox, now: u64) -> Result<()> {
+        let raw = match self.dialect.decode_permission(params) {
+            Ok(raw) if raw.session == self.session => raw,
+            Ok(_) => {
+                self.conn.respond_error(&rpc_id, rpc::INVALID_PARAMS, "unknown session")?;
+                return Ok(());
+            }
+            Err(e) => {
+                self.conn.respond_error(&rpc_id, rpc::INVALID_PARAMS, &e.to_string())?;
+                return Ok(());
+            }
+        };
+        let mut outside = false;
+        let mut paths = Vec::new();
+        for raw_path in &raw.tool.paths {
+            match relative_to_worktree(&self.worktree.path, raw_path) {
+                Some(p) => paths.push(p),
+                None => {
+                    outside = true;
+                    paths.push(raw_path.clone());
+                }
+            }
+        }
+        let request = PermissionRequest {
+            agent: self.spec.name.clone(),
+            session: raw.session,
+            tool: raw.tool,
+            options: raw.options,
+            paths,
+            outside_worktree: outside,
+        };
+        match inbox.submit(&self.policy, request, now) {
+            Submitted::Decided(outcome, by) => {
+                let answer = self.dialect.encode_outcome(&outcome);
+                self.conn.respond(&rpc_id, answer)?;
+                self.emit(AgentEvent::PermissionAnswered { id: None, by });
+            }
+            Submitted::Pending(id) => {
+                self.awaiting.insert(id, rpc_id);
+                self.emit(AgentEvent::PermissionRequested(id));
+                self.set_status(AgentStatus::WaitingForApproval);
+            }
+        }
+        Ok(())
+    }
+
+    fn apply(&mut self, update: Update) {
+        match update {
+            Update::Message(t) => self.emit(AgentEvent::Message(t)),
+            Update::Thought(t) => self.emit(AgentEvent::Thought(t)),
+            Update::ToolCall(call) => {
+                self.calls.insert(call.id.clone(), (call.kind, call.status, call.paths.clone()));
+                self.emit(AgentEvent::ToolCall(call));
+            }
+            Update::ToolUpdate(up) => {
+                let entry =
+                    self.calls.entry(up.id.clone()).or_insert((ToolKind::Other, ToolStatus::Pending, Vec::new()));
+                if let Some(kind) = up.kind {
+                    entry.0 = kind;
+                }
+                if let Some(status) = up.status {
+                    entry.1 = status;
+                }
+                if !up.paths.is_empty() {
+                    entry.2 = up.paths.clone();
+                }
+                self.emit(AgentEvent::ToolUpdate(up));
+            }
+            Update::Plan(entries) => self.emit(AgentEvent::Plan(entries)),
+            Update::Usage(report) => self.add_usage(report),
+        }
+    }
+
+    fn add_usage(&mut self, report: UsageReport) {
+        if report == UsageReport::default() {
+            return;
+        }
+        let tokens = self.tokens.get_or_insert_with(Tokens::default);
+        tokens.spent += report.turn_tokens.unwrap_or(0);
+        if report.context_used.is_some() {
+            tokens.context_used = report.context_used;
+        }
+        if report.context_size.is_some() {
+            tokens.context_size = report.context_size;
+        }
+        if report.cost.is_some() {
+            self.cost = report.cost;
+        }
+        self.emit(AgentEvent::UsageChanged);
+    }
+
+    /// Ends the session: pending requests are cancelled, the input is closed so a well-behaved
+    /// agent exits, and a process that is still there after `grace` is killed.
+    pub fn stop(&mut self, inbox: &mut Inbox, now: u64, grace: Duration) -> Result<()> {
+        self.stopping = true;
+        let _ = self.answer_all_cancelled(inbox, now);
+        self.conn.close_writer();
+        let deadline = Instant::now() + grace;
+        while self.child.try_wait()?.is_none() {
+            if Instant::now() >= deadline {
+                let _ = self.child.kill();
+                let _ = self.child.wait();
+                break;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        self.alive = false;
+        self.prompt = None;
+        self.task = None;
+        self.set_status(AgentStatus::Stopped);
+        Ok(())
+    }
+}
+
+impl Drop for Agent {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn tail_of(stderr: &Mutex<VecDeque<String>>) -> String {
+    let lines = stderr.lock().unwrap_or_else(|e| e.into_inner());
+    lines.iter().map(String::as_str).collect::<Vec<_>>().join(" | ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    fn base() -> PathBuf {
+        if cfg!(windows) { PathBuf::from("C:\\work\\wt\\a1") } else { PathBuf::from("/work/wt/a1") }
+    }
+
+    #[test]
+    fn paths_inside_the_worktree_become_relative() {
+        let b = base();
+        let abs = |p: &str| if cfg!(windows) { format!("C:\\work\\wt\\a1\\{p}") } else { format!("/work/wt/a1/{p}") };
+        assert_eq!(relative_to_worktree(&b, &abs("src/a.rs")).as_deref(), Some("src/a.rs"));
+        assert_eq!(relative_to_worktree(&b, &abs("src\\b.rs")).as_deref(), Some("src/b.rs"));
+        assert_eq!(relative_to_worktree(&b, "src/c.rs").as_deref(), Some("src/c.rs"));
+        assert_eq!(relative_to_worktree(&b, "./x/../y.rs").as_deref(), Some("y.rs"));
+        assert_eq!(relative_to_worktree(&b, &abs("")).as_deref(), Some("."));
+    }
+
+    #[test]
+    fn paths_that_escape_are_outside() {
+        let b = base();
+        assert_eq!(relative_to_worktree(&b, "../a2/x.rs"), None);
+        assert_eq!(relative_to_worktree(&b, "src/../../a2/x.rs"), None);
+        let sibling = if cfg!(windows) { "C:\\work\\wt\\a10\\x" } else { "/work/wt/a10/x" };
+        assert_eq!(relative_to_worktree(&b, sibling), None);
+        let elsewhere = if cfg!(windows) { "D:\\a1\\x" } else { "/etc/passwd" };
+        assert_eq!(relative_to_worktree(&b, elsewhere), None);
+        let traversal = if cfg!(windows) { "C:\\work\\wt\\a1\\..\\..\\secret" } else { "/work/wt/a1/../../secret" };
+        assert_eq!(relative_to_worktree(&b, traversal), None);
+    }
+
+    #[test]
+    fn the_task_is_the_first_line() {
+        assert_eq!(first_line("\n  Fix the bug\nmore"), "Fix the bug");
+        assert_eq!(first_line(&"x".repeat(500)).len(), TASK_CHARS);
+    }
+}
