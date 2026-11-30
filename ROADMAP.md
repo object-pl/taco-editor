@@ -184,6 +184,13 @@ the desktop and find its work on a `fork/` branch.
 Check: alpha criterion 3; a machine excluded from builds sends no offer and the "why here"
 view says so; a task whose node disappears is announced again.
 
+Local core done on `night/node` (in-process transport, no network yet): task model, PTY runner,
+test events, diagnostics, artifacts (`taco-exec`); `.taco/policy.toml`, machine settings and the filter
+chain (`taco-policy`); capabilities, scoring strategy, profiles, bidding, pins, re-announcement and the
+"why here" record (`taco-node`). Left: the iroh transport and gossip, the warm worktree with sccache,
+fetching snapshots, port forwarding, language servers as services, the UI views, the Windows and Android
+power probes.
+
 ## Phase 8: agents (M to L)
 
 - `taco-agents`: ACP version 1 with a layer for version 2; the agent as a process on a
