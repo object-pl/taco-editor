@@ -117,8 +117,13 @@ pub struct Snapshot {
     pub objects: Vec<Object>,
 }
 
+/// Tree entry modes: a regular file, an executable file, a directory.
+pub const MODE_FILE: u32 = 0o100644;
+pub const MODE_EXEC: u32 = 0o100755;
+pub const MODE_DIR: u32 = 0o40000;
+
 enum Node {
-    Blob(ObjectId),
+    Blob(u32, ObjectId),
     Dir(BTreeMap<String, Node>),
 }
 
@@ -143,9 +148,19 @@ pub fn build_snapshot(
         let blob = Object::new(Kind::Blob, content.clone());
         let id = blob.id();
         objects.push(blob);
-        insert(&mut root, &parts, id, path)?;
+        insert(&mut root, &parts, (MODE_FILE, id), path)?;
     }
     let tree = write_tree(&root, &mut objects);
+    let commit = build_commit(tree, parents, message, unix_time);
+    let commit_id = commit.id();
+    objects.push(commit);
+    let mut seen = std::collections::HashSet::new();
+    objects.retain(|o| seen.insert(o.id()));
+    Ok(Snapshot { commit: commit_id, objects })
+}
+
+/// A commit object on `tree`, written by the placeholder identity `taco`.
+pub fn build_commit(tree: ObjectId, parents: &[ObjectId], message: &str, unix_time: i64) -> Object {
     let mut body = format!("tree {tree}\n");
     for p in parents {
         body.push_str(&format!("parent {p}\n"));
@@ -155,39 +170,113 @@ pub fn build_snapshot(
     if !body.ends_with('\n') {
         body.push('\n');
     }
-    let commit = Object::new(Kind::Commit, body.into_bytes());
-    let commit_id = commit.id();
-    objects.push(commit);
-    let mut seen = std::collections::HashSet::new();
-    objects.retain(|o| seen.insert(o.id()));
-    Ok(Snapshot { commit: commit_id, objects })
+    Object::new(Kind::Commit, body.into_bytes())
 }
 
-fn insert(dir: &mut BTreeMap<String, Node>, parts: &[&str], blob: ObjectId, full: &str) -> Result<(), StoreError> {
+/// Builds the tree objects for a flat map of paths to `(mode, blob id)`. Returns the root tree
+/// id and every tree object, including trees of directories that did not change.
+pub fn build_tree(entries: &BTreeMap<String, (u32, ObjectId)>) -> Result<(ObjectId, Vec<Object>), StoreError> {
+    let mut root = BTreeMap::new();
+    for (path, (mode, id)) in entries {
+        let parts: Vec<&str> = path.split('/').collect();
+        for p in &parts {
+            if p.is_empty() || *p == "." || *p == ".." || p.eq_ignore_ascii_case(".git") || p.contains('\0') {
+                return Err(StoreError::Invalid(format!("path {path:?} in a snapshot")));
+            }
+        }
+        insert(&mut root, &parts, (*mode, *id), path)?;
+    }
+    let mut objects = Vec::new();
+    let id = write_tree(&root, &mut objects);
+    Ok((id, objects))
+}
+
+/// One entry of a tree object.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TreeEntry {
+    pub mode: u32,
+    pub name: String,
+    pub id: ObjectId,
+}
+
+impl TreeEntry {
+    pub fn is_dir(&self) -> bool {
+        self.mode == MODE_DIR
+    }
+}
+
+/// Parses the content of a tree object.
+pub fn parse_tree(mut data: &[u8]) -> Result<Vec<TreeEntry>, StoreError> {
+    let bad = || StoreError::Invalid("malformed tree object".into());
+    let mut out = Vec::new();
+    while !data.is_empty() {
+        let space = data.iter().position(|b| *b == b' ').ok_or_else(bad)?;
+        let nul = data.iter().position(|b| *b == 0).ok_or_else(bad)?;
+        if nul < space || data.len() < nul + 21 {
+            return Err(bad());
+        }
+        let mode = u32::from_str_radix(std::str::from_utf8(&data[..space]).map_err(|_| bad())?, 8).map_err(|_| bad())?;
+        let name = String::from_utf8_lossy(&data[space + 1..nul]).into_owned();
+        let id = ObjectId::from_bytes(&data[nul + 1..nul + 21]).ok_or_else(bad)?;
+        out.push(TreeEntry { mode, name, id });
+        data = &data[nul + 21..];
+    }
+    Ok(out)
+}
+
+/// The header fields of a commit object that the session code reads.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CommitInfo {
+    pub tree: ObjectId,
+    pub parents: Vec<ObjectId>,
+    /// The `author` line without the leading keyword: `Name <mail> time zone`.
+    pub author: String,
+    pub message: String,
+}
+
+/// Parses the content of a commit object.
+pub fn parse_commit(data: &[u8]) -> Result<CommitInfo, StoreError> {
+    let bad = |what: &str| StoreError::Invalid(format!("malformed commit object: {what}"));
+    let text = String::from_utf8_lossy(data);
+    let (head, message) = text.split_once("\n\n").unwrap_or((&text, ""));
+    let (mut tree, mut parents, mut author) = (None, Vec::new(), String::new());
+    for line in head.lines() {
+        if let Some(v) = line.strip_prefix("tree ") {
+            tree = ObjectId::from_hex(v);
+        } else if let Some(v) = line.strip_prefix("parent ") {
+            parents.push(ObjectId::from_hex(v).ok_or_else(|| bad("parent"))?);
+        } else if let Some(v) = line.strip_prefix("author ") {
+            author = v.to_string();
+        }
+    }
+    Ok(CommitInfo { tree: tree.ok_or_else(|| bad("tree"))?, parents, author, message: message.to_string() })
+}
+
+fn insert(dir: &mut BTreeMap<String, Node>, parts: &[&str], blob: (u32, ObjectId), full: &str) -> Result<(), StoreError> {
     let conflict = || StoreError::Invalid(format!("path {full:?} is both a file and a directory"));
     if parts.len() == 1 {
-        if dir.insert(parts[0].to_string(), Node::Blob(blob)).is_some_and(|n| matches!(n, Node::Dir(_))) {
+        if dir.insert(parts[0].to_string(), Node::Blob(blob.0, blob.1)).is_some_and(|n| matches!(n, Node::Dir(_))) {
             return Err(conflict());
         }
         return Ok(());
     }
     match dir.entry(parts[0].to_string()).or_insert_with(|| Node::Dir(BTreeMap::new())) {
         Node::Dir(sub) => insert(sub, &parts[1..], blob, full),
-        Node::Blob(_) => Err(conflict()),
+        Node::Blob(..) => Err(conflict()),
     }
 }
 
 fn write_tree(dir: &BTreeMap<String, Node>, objects: &mut Vec<Object>) -> ObjectId {
     // Git sorts tree entries by name bytes, comparing a directory as if its name ended in '/'.
-    let mut entries: Vec<(Vec<u8>, &str, &'static str, ObjectId)> = Vec::new();
+    let mut entries: Vec<(Vec<u8>, &str, String, ObjectId)> = Vec::new();
     for (name, node) in dir {
         match node {
-            Node::Blob(id) => entries.push((name.clone().into_bytes(), name, "100644", *id)),
+            Node::Blob(mode, id) => entries.push((name.clone().into_bytes(), name, format!("{mode:o}"), *id)),
             Node::Dir(sub) => {
                 let id = write_tree(sub, objects);
                 let mut key = name.clone().into_bytes();
                 key.push(b'/');
-                entries.push((key, name, "40000", id));
+                entries.push((key, name, "40000".to_string(), id));
             }
         }
     }

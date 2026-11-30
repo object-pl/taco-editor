@@ -4,7 +4,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use super::protocol::{self, Advertisement};
-use super::{Auth, GitSessionStore, Object, build_pack, commands_for, find_conflict};
+use super::{Auth, Fetched, GitSessionStore, Object, ObjectId, build_pack, commands_for, find_conflict, parse_pack};
 use crate::{RefUpdate, SessionStore, StoreError};
 
 const CAPABILITIES: &[&str] = &["report-status", "atomic", "agent=taco-session"];
@@ -33,7 +33,11 @@ impl HttpStore {
     }
 
     fn advertise(&self) -> Result<Advertisement, StoreError> {
-        let url = format!("{}/info/refs?service={}", self.url, protocol::SERVICE);
+        self.advertise_service(protocol::SERVICE)
+    }
+
+    fn advertise_service(&self, service: &str) -> Result<Advertisement, StoreError> {
+        let url = format!("{}/info/refs?service={}", self.url, service);
         let mut req = self.agent.get(&url);
         if let Some(h) = self.auth.header() {
             req = req.header("Authorization", h);
@@ -44,7 +48,7 @@ impl HttpStore {
             return Err(StoreError::Unavailable(format!("advertisement: HTTP {status}")));
         }
         let content_type = resp.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
-        if !content_type.starts_with("application/x-git-receive-pack-advertisement") {
+        if !content_type.starts_with(&format!("application/x-{service}-advertisement")) {
             return Err(StoreError::Unavailable(format!("advertisement: unexpected content type {content_type:?}")));
         }
         let body = resp
@@ -53,7 +57,7 @@ impl HttpStore {
             .limit(256 * 1024 * 1024)
             .read_to_vec()
             .map_err(|e| unavailable("advertisement body", e))?;
-        protocol::parse_advertisement(&body).map_err(|e| unavailable("advertisement", e))
+        protocol::parse_advertisement_for(&body, service).map_err(|e| unavailable("advertisement", e))
     }
 }
 
@@ -65,6 +69,50 @@ impl GitSessionStore for HttpStore {
 
     fn clear_staged(&self) {
         self.staged.lock().expect("staged lock").clear();
+    }
+
+    fn fetch(&self, refs: &[String], have: &[ObjectId]) -> Result<Fetched, StoreError> {
+        let advert = self.advertise_service(protocol::FETCH_SERVICE)?;
+        let mut tips = Vec::new();
+        for name in refs {
+            let id = advert
+                .find(name)
+                .ok_or_else(|| StoreError::Unavailable(format!("ref {name} does not exist on the server")))?;
+            tips.push((name.clone(), id));
+        }
+        let mut wants: Vec<ObjectId> = Vec::new();
+        for (_, id) in &tips {
+            if !wants.contains(id) {
+                wants.push(*id);
+            }
+        }
+        if wants.is_empty() {
+            return Ok(Fetched::default());
+        }
+        let body = protocol::encode_fetch(&wants, have);
+        let url = format!("{}/{}", self.url, protocol::FETCH_SERVICE);
+        let mut req = self
+            .agent
+            .post(&url)
+            .header("Content-Type", "application/x-git-upload-pack-request")
+            .header("Accept", "application/x-git-upload-pack-result");
+        if let Some(h) = self.auth.header() {
+            req = req.header("Authorization", h);
+        }
+        let mut resp = req.send(&body[..]).map_err(|e| unavailable("upload-pack request", e))?;
+        let status = resp.status().as_u16();
+        let answer = resp
+            .body_mut()
+            .with_config()
+            .limit(1024 * 1024 * 1024)
+            .read_to_vec()
+            .map_err(|e| unavailable("upload-pack answer", e))?;
+        if status != 200 {
+            return Err(StoreError::Unavailable(format!("upload-pack: HTTP {status}")));
+        }
+        let pack = protocol::fetch_pack_of(&answer).map_err(|e| unavailable("fetch", e))?;
+        let objects = parse_pack(pack).map_err(|e| unavailable("fetch pack", e))?;
+        Ok(Fetched { tips, objects })
     }
 }
 

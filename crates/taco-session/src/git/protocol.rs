@@ -4,6 +4,7 @@
 use super::object::ObjectId;
 
 pub const SERVICE: &str = "git-receive-pack";
+pub const FETCH_SERVICE: &str = "git-upload-pack";
 
 pub(crate) fn pkt(out: &mut Vec<u8>, data: &[u8]) {
     out.extend_from_slice(format!("{:04x}", data.len() + 4).as_bytes());
@@ -68,10 +69,15 @@ impl Advertisement {
 
 /// Parses the body of `GET info/refs?service=git-receive-pack`.
 pub fn parse_advertisement(body: &[u8]) -> Result<Advertisement, String> {
+    parse_advertisement_for(body, SERVICE)
+}
+
+/// Parses the body of `GET info/refs?service=<service>`.
+pub fn parse_advertisement_for(body: &[u8], service: &str) -> Result<Advertisement, String> {
     let pkts = parse_pkts(body)?;
     let mut it = pkts.into_iter();
     match it.next() {
-        Some(Pkt::Data(d)) if d.starts_with(format!("# service={SERVICE}").as_bytes()) => {}
+        Some(Pkt::Data(d)) if d.starts_with(format!("# service={service}").as_bytes()) => {}
         _ => return Err("not a smart HTTP advertisement (no service header)".into()),
     }
     if it.next() != Some(Pkt::Flush) {
@@ -216,6 +222,53 @@ pub fn judge(report: &Report, commands: &[Command]) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// The request body of a v0 fetch over stateless HTTP: wants, a flush, haves and `done`.
+/// No multi_ack and no side-band, so the answer is `NAK` or one `ACK` and then the raw pack.
+pub fn encode_fetch(wants: &[ObjectId], haves: &[ObjectId]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for (i, w) in wants.iter().enumerate() {
+        let mut line = format!("want {w}");
+        if i == 0 {
+            line.push_str(" ofs-delta agent=taco-session");
+        }
+        line.push('\n');
+        pkt(&mut out, line.as_bytes());
+    }
+    flush(&mut out);
+    for h in haves {
+        pkt(&mut out, format!("have {h}\n").as_bytes());
+    }
+    pkt(&mut out, b"done\n");
+    out
+}
+
+/// Splits the answer to a fetch into its pack: skips `NAK` and `ACK` lines, fails on `ERR`.
+pub fn fetch_pack_of(mut body: &[u8]) -> Result<&[u8], String> {
+    loop {
+        if body.starts_with(b"PACK") {
+            return Ok(body);
+        }
+        if body.len() < 4 {
+            return Err("the answer holds no pack".into());
+        }
+        let len = std::str::from_utf8(&body[..4])
+            .ok()
+            .and_then(|s| usize::from_str_radix(s, 16).ok())
+            .ok_or("bad pkt-line length in the fetch answer")?;
+        if len < 4 || body.len() < len {
+            return Err("truncated fetch answer".into());
+        }
+        let line = &body[4..len];
+        if line.starts_with(b"ERR ") {
+            return Err(format!("remote error: {}", String::from_utf8_lossy(&line[4..]).trim()));
+        }
+        if !(line.starts_with(b"NAK") || line.starts_with(b"ACK")) {
+            return Err(format!("unexpected line in the fetch answer: {:?}", String::from_utf8_lossy(line).trim()));
+        }
+        body = &body[len..];
+    }
 }
 
 #[cfg(test)]
