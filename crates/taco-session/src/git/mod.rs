@@ -14,6 +14,7 @@ mod http;
 mod object;
 mod pack;
 pub mod protocol;
+mod unpack;
 
 use std::fmt;
 
@@ -23,8 +24,12 @@ use crate::{RefUpdate, SessionStore, StoreError};
 
 pub use cli::GitCliStore;
 pub use http::HttpStore;
-pub use object::{Kind, Object, ObjectId, Snapshot, build_snapshot};
+pub use object::{
+    CommitInfo, Kind, MODE_DIR, MODE_EXEC, MODE_FILE, Object, ObjectId, Snapshot, TreeEntry, build_commit,
+    build_snapshot, build_tree, parse_commit, parse_tree,
+};
 pub use pack::build_pack;
+pub use unpack::{apply_delta, parse_pack};
 
 /// A session store backed by a git remote. Objects are staged first, then a `write` of refs
 /// that point at them sends them along. Staged objects stay staged after a failed write, so
@@ -37,6 +42,24 @@ pub trait GitSessionStore: SessionStore {
 
     /// Forgets staged objects.
     fn clear_staged(&self);
+
+    /// Downloads what the named refs point at now, with every object they reach except those
+    /// reachable from `have`. A ref that does not exist is an error. The tips come back with the
+    /// objects, so the caller sees the values the objects belong to.
+    fn fetch(&self, refs: &[String], have: &[ObjectId]) -> Result<Fetched, StoreError>;
+}
+
+/// The answer to [`GitSessionStore::fetch`].
+#[derive(Debug, Default)]
+pub struct Fetched {
+    pub tips: Vec<(String, ObjectId)>,
+    pub objects: Vec<Object>,
+}
+
+impl Fetched {
+    pub fn tip(&self, name: &str) -> Option<ObjectId> {
+        self.tips.iter().find(|(n, _)| n == name).map(|(_, id)| *id)
+    }
 }
 
 /// Credentials for an HTTPS remote.

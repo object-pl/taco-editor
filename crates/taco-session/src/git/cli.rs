@@ -4,7 +4,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
-use super::{Auth, GitSessionStore, Object, ObjectId, commands_for, find_conflict};
+use super::{Auth, Fetched, GitSessionStore, Kind, Object, ObjectId, commands_for, find_conflict};
 use crate::{RefUpdate, SessionStore, StoreError};
 
 /// Pushes with `git push --atomic --force-with-lease=<ref>:<expected>` from a local git
@@ -106,6 +106,104 @@ impl GitSessionStore for GitCliStore {
 
     fn clear_staged(&self) {
         // Objects live in the local git directory; `git gc` drops them when nothing refers to them.
+    }
+
+    fn fetch(&self, refs: &[String], have: &[ObjectId]) -> Result<Fetched, StoreError> {
+        let remote = self.ls_remote("refs/*")?;
+        let mut tips = Vec::new();
+        for name in refs {
+            let id = remote
+                .iter()
+                .find(|(n, _)| n == name)
+                .map(|(_, id)| *id)
+                .ok_or_else(|| StoreError::Unavailable(format!("ref {name} does not exist on the server")))?;
+            tips.push((name.clone(), id));
+        }
+        // Fetch into scratch refs, so the objects are in the local directory, then list and read them.
+        let scratch: Vec<String> = (0..tips.len()).map(|i| format!("refs/taco-fetch/{i}")).collect();
+        let result = self.fetch_into(&tips, &scratch, have);
+        for r in &scratch {
+            let mut cmd = self.command();
+            cmd.args(["update-ref", "-d", r]);
+            let _ = self.run(cmd, "update-ref");
+        }
+        Ok(Fetched { tips, objects: result? })
+    }
+}
+
+impl GitCliStore {
+    fn fetch_into(
+        &self,
+        tips: &[(String, ObjectId)],
+        scratch: &[String],
+        have: &[ObjectId],
+    ) -> Result<Vec<Object>, StoreError> {
+        let mut cmd = self.command();
+        cmd.args(["fetch", "--no-tags", "--quiet", &self.url]);
+        for ((name, _), dest) in tips.iter().zip(scratch) {
+            cmd.arg(format!("+{name}:{dest}"));
+        }
+        let out = self.run(cmd, "fetch")?;
+        if !out.status.success() {
+            return Err(StoreError::Unavailable(format!("git fetch: {}", text(&out.stderr))));
+        }
+        let mut list = self.command();
+        list.args(["rev-list", "--objects"]);
+        for (_, id) in tips {
+            list.arg(id.to_hex());
+        }
+        list.arg("--not");
+        for h in have {
+            let mut probe = self.command();
+            probe.args(["cat-file", "-e", &h.to_hex()]);
+            if self.run(probe, "cat-file")?.status.success() {
+                list.arg(h.to_hex());
+            }
+        }
+        let out = self.run(list, "rev-list")?;
+        if !out.status.success() {
+            return Err(StoreError::Unavailable(format!("git rev-list: {}", text(&out.stderr))));
+        }
+        let ids: Vec<String> =
+            text(&out.stdout).lines().filter_map(|l| l.split(' ').next()).map(str::to_string).collect();
+        self.read_objects(&ids)
+    }
+
+    fn read_objects(&self, ids: &[String]) -> Result<Vec<Object>, StoreError> {
+        use std::io::Read;
+        let unavailable = |e: String| StoreError::Unavailable(format!("git cat-file: {e}"));
+        let mut cmd = self.command();
+        cmd.args(["cat-file", "--batch"]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+        let mut child = cmd.spawn().map_err(|e| unavailable(e.to_string()))?;
+        let mut stdin = child.stdin.take().expect("piped");
+        let input: String = ids.iter().map(|i| format!("{i}\n")).collect();
+        // A thread feeds the ids, so a long list cannot block against a full output pipe.
+        let writer = std::thread::spawn(move || stdin.write_all(input.as_bytes()));
+        let mut all = Vec::new();
+        child.stdout.take().expect("piped").read_to_end(&mut all).map_err(|e| unavailable(e.to_string()))?;
+        let _ = writer.join();
+        let _ = child.wait();
+        let mut objects = Vec::new();
+        let mut rest = &all[..];
+        while !rest.is_empty() {
+            let nl = rest.iter().position(|b| *b == b'\n').ok_or_else(|| unavailable("truncated".into()))?;
+            let head = String::from_utf8_lossy(&rest[..nl]).into_owned();
+            let parts: Vec<&str> = head.split(' ').collect();
+            if parts.len() != 3 {
+                return Err(unavailable(format!("unexpected line {head:?}")));
+            }
+            let size: usize = parts[2].parse().map_err(|_| unavailable("bad size".into()))?;
+            let kind = match parts[1] {
+                "commit" => Kind::Commit,
+                "tree" => Kind::Tree,
+                "blob" => Kind::Blob,
+                other => return Err(unavailable(format!("object type {other}"))),
+            };
+            let data = rest.get(nl + 1..nl + 1 + size).ok_or_else(|| unavailable("truncated object".into()))?;
+            objects.push(Object::new(kind, data.to_vec()));
+            rest = rest.get(nl + 2 + size..).ok_or_else(|| unavailable("truncated".into()))?;
+        }
+        Ok(objects)
     }
 }
 

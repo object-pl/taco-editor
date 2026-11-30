@@ -8,7 +8,79 @@
 //! binary (the tablet), and one that shells out to `git` (desktop machines). See
 //! `docs/push-spike.md` for why gix is not used for the push.
 
+pub mod clock;
+pub mod config;
+pub mod coordinator;
+pub mod crypto;
+pub mod eol;
 pub mod git;
+pub mod lease;
+pub mod local;
+pub mod policy;
+pub mod session_doc;
+pub mod snapshot;
+pub mod status;
+
+pub use clock::{Clock, ManualClock, SystemClock};
+pub use coordinator::{Coordinator, OpenOutcome, RestoredSession, Settings, SnapshotInfo};
+pub use crypto::{CryptoError, DeviceId, GroupCrypto};
+pub use policy::{EventsOnly, IdleDebounce, LifecycleEvent, SnapshotPolicy};
+pub use session_doc::{UiState, UiTab};
+pub use status::{BusyInfo, Changes, Status, StatusEvent};
+
+/// What a session call can fail with.
+#[derive(Debug, PartialEq, Eq)]
+pub enum SessionError {
+    Store(StoreError),
+    /// The device does not hold the lease, so it may not write.
+    ReadOnly(LeaseState),
+    /// The session is not open on this device.
+    NotOpen,
+    /// `take_over` without a `Busy` answer from `open` before it.
+    NotBusy,
+    /// The project repository or the working tree could not be read.
+    Local(String),
+    Crypto(String),
+    /// Other people write to the repository, and no private session repository is configured
+    /// (spec 6.3). Snapshots are not encrypted, so they must not go there.
+    PrivateRepoRequired {
+        others: Vec<String>,
+    },
+}
+
+impl fmt::Display for SessionError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Store(e) => write!(f, "{e}"),
+            Self::ReadOnly(s) => write!(f, "the session is read-only (lease state {s:?})"),
+            Self::NotOpen => f.write_str("the session is not open"),
+            Self::NotBusy => f.write_str("there is no session held elsewhere to take over"),
+            Self::Local(m) => write!(f, "local repository: {m}"),
+            Self::Crypto(m) => write!(f, "crypto: {m}"),
+            Self::PrivateRepoRequired { others } => {
+                write!(
+                    f,
+                    "{} other writer(s) in the repository: a private session repository is required",
+                    others.len()
+                )
+            }
+        }
+    }
+}
+
+impl std::error::Error for SessionError {}
+
+impl From<StoreError> for SessionError {
+    fn from(e: StoreError) -> Self {
+        Self::Store(e)
+    }
+}
+
+impl From<CryptoError> for SessionError {
+    fn from(e: CryptoError) -> Self {
+        Self::Crypto(e.0)
+    }
+}
 
 use std::fmt;
 
