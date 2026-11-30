@@ -129,7 +129,6 @@ pub fn cleanup(store: &dyn SessionStore, prefix: &str) {
 
 // ----- a bare repository behind `git http-backend` (needs git and python3) -----
 
-
 pub struct Server {
     child: Child,
     pub root: PathBuf,
@@ -164,7 +163,10 @@ pub fn start(name: &str) -> Option<(Server, PathBuf)> {
         eprintln!("skipped: git or python3 not found");
         return None;
     }
-    let root = option_env!("CARGO_TARGET_TMPDIR").map(PathBuf::from).unwrap_or_else(std::env::temp_dir).join(format!("{name}-{}", std::process::id()));
+    let root = option_env!("CARGO_TARGET_TMPDIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir)
+        .join(format!("{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).unwrap();
     let bare = root.join("repo.git");
@@ -194,7 +196,6 @@ pub fn observer(bare: PathBuf) -> impl Fn(&str) -> Option<String> {
     }
 }
 
-
 // ----- a test implementation of GroupCrypto (fake keys, fake data) -----
 
 use std::collections::HashSet;
@@ -211,10 +212,7 @@ pub struct TestGroup {
 
 impl TestGroup {
     pub fn new(devices: &[&str]) -> Arc<Self> {
-        Arc::new(Self {
-            id: random_group(),
-            devices: Mutex::new(devices.iter().map(|d| d.to_string()).collect()),
-        })
+        Arc::new(Self { id: random_group(), devices: Mutex::new(devices.iter().map(|d| d.to_string()).collect()) })
     }
 
     pub fn id(&self) -> &str {
@@ -278,7 +276,8 @@ impl GroupCrypto for TestCrypto {
     }
 
     fn decrypt(&self, ciphertext: &[u8]) -> Result<Vec<u8>, CryptoError> {
-        let body = ciphertext.strip_prefix(b"AGE-TEST\0").ok_or_else(|| CryptoError("not encrypted to this group".into()))?;
+        let body =
+            ciphertext.strip_prefix(b"AGE-TEST\0").ok_or_else(|| CryptoError("not encrypted to this group".into()))?;
         Ok(keystream_xor(&self.group.id, body))
     }
 }

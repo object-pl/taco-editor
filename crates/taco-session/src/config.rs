@@ -8,8 +8,8 @@
 
 use std::path::PathBuf;
 
-use crate::local::WriterReport;
 use crate::git::{Auth, GitCliStore, GitSessionStore, HttpStore};
+use crate::local::WriterReport;
 use crate::{SessionError, StoreError};
 
 /// Which adapter talks to a remote (decision D2).
@@ -115,7 +115,10 @@ mod tests {
     fn others_writing_without_a_private_repository_is_an_error() {
         let r = remotes(false, false);
         let e = r.choose(&writers(&["b@example.invalid", "c@example.invalid"])).unwrap_err();
-        assert_eq!(e, SessionError::PrivateRepoRequired { others: vec!["b@example.invalid".into(), "c@example.invalid".into()] });
+        assert_eq!(
+            e,
+            SessionError::PrivateRepoRequired { others: vec!["b@example.invalid".into(), "c@example.invalid".into()] }
+        );
     }
 
     #[test]

@@ -20,15 +20,17 @@ use taco_session::{
 /// 2026-11-30 12:00:00 UTC, in milliseconds.
 const T0: u64 = 1_796_040_000_000;
 
+type Hook = Arc<Mutex<Option<Box<dyn FnOnce() + Send>>>>;
+
 /// A store that can be cut off from the server, and that can run a hook just before a write.
 struct Wire<S> {
     inner: S,
     up: Arc<AtomicBool>,
-    before_write: Arc<Mutex<Option<Box<dyn FnOnce() + Send>>>>,
+    before_write: Hook,
 }
 
 impl<S> Wire<S> {
-    fn new(inner: S) -> (Self, Arc<AtomicBool>, Arc<Mutex<Option<Box<dyn FnOnce() + Send>>>>) {
+    fn new(inner: S) -> (Self, Arc<AtomicBool>, Hook) {
         let up = Arc::new(AtomicBool::new(true));
         let hook = Arc::new(Mutex::new(None));
         (Self { inner, up: up.clone(), before_write: hook.clone() }, up, hook)
@@ -80,7 +82,7 @@ struct Device {
     coord: Coordinator,
     clock: Arc<ManualClock>,
     up: Arc<AtomicBool>,
-    hook: Arc<Mutex<Option<Box<dyn FnOnce() + Send>>>>,
+    hook: Hook,
 }
 
 fn device(fx: &Fixture, group: &Arc<TestGroup>, name: &str, cli: bool) -> Device {
@@ -166,7 +168,10 @@ fn edit_on_a_release_open_on_b_with_the_same_state() {
     }
     let tree = wgit(&fx.bare, &["ls-tree", "-r", "--name-only", &format!("refs/taco/{group_id}/wip/main")]);
     assert!(tree.contains("notes.txt") && tree.contains("docs/deep/guide.md") && tree.contains("scratch.rs"), "{tree}");
-    assert!(!tree.contains("debug.log") && !tree.contains("build/") && !tree.contains("secret.log"), "ignored files synced: {tree}");
+    assert!(
+        !tree.contains("debug.log") && !tree.contains("build/") && !tree.contains("secret.log"),
+        "ignored files synced: {tree}"
+    );
     assert!(!tree.contains("README.md"), "deleted file is still in the snapshot");
     // The session document is encrypted: the paths of the tabs are not readable in it.
     let session_blob = wgit(&fx.bare, &["show", &format!("refs/taco/{group_id}/session:session.json")]);
@@ -184,7 +189,11 @@ fn edit_on_a_release_open_on_b_with_the_same_state() {
     assert_eq!(read(&b.dir, "README.md"), None, "the deletion is restored");
     assert_eq!(read(&b.dir, "debug.log"), None);
     assert_eq!(read(&b.dir, "build/out.bin"), None);
-    assert_eq!(read(&b.dir, "src/lib.rs").as_deref(), Some("pub fn lib() {}\n"), "an unsaved buffer stays off the disk");
+    assert_eq!(
+        read(&b.dir, "src/lib.rs").as_deref(),
+        Some("pub fn lib() {}\n"),
+        "an unsaved buffer stays off the disk"
+    );
     let mut names: Vec<&str> = restored.buffers.keys().map(String::as_str).collect();
     names.sort();
     assert_eq!(names, vec!["scratch.rs", "src/lib.rs"]);
@@ -243,7 +252,9 @@ fn a_cut_off_device_ends_on_a_fork_branch_with_its_work() {
     let status = a.coord.status();
     assert_eq!(status.state, LeaseState::Forked, "{:?}", events(&a));
     assert_eq!(status.fork_branch.as_deref(), Some("fork/tab-a-2026-11-30"));
-    assert!(count(&a, |e| matches!(e, StatusEvent::Cut { by, generation } if by.0 == "tab-b" && *generation == 2)) == 1);
+    assert!(
+        count(&a, |e| matches!(e, StatusEvent::Cut { by, generation } if by.0 == "tab-b" && *generation == 2)) == 1
+    );
     assert_eq!(count(&a, |e| matches!(e, StatusEvent::ForkSaved { .. })), 1);
 
     // The fork is a normal branch with A's whole state, unsaved buffer included.
@@ -254,7 +265,7 @@ fn a_cut_off_device_ends_on_a_fork_branch_with_its_work() {
     // B's session is untouched: lease at generation 2, B's work on the wip ref, A's work not there.
     let wip = format!("refs/taco/{}/wip/main", group.id());
     assert_eq!(wgit(&fx.bare, &["show", &format!("{wip}:from_b.txt")]), "b's work");
-    assert!(common::git(&fx.bare, &["cat-file", "-e", &format!("{wip}:offline.txt")]).0 == false);
+    assert!(!common::git(&fx.bare, &["cat-file", "-e", &format!("{wip}:offline.txt")]).0);
 
     // A is on the fork now: edits continue there and reach the branch.
     a.coord.record_edit("src/lib.rs", b"pub fn lib() { /* on the fork */ }\n".to_vec()).unwrap();
@@ -290,7 +301,7 @@ fn a_conditional_write_racing_a_takeover_changes_nothing() {
     let result = a.coord.snapshot_now();
     assert_eq!(result, Err(SessionError::ReadOnly(LeaseState::Cut)));
     // A's write put nothing on the server: no wip ref, and the lease is B's.
-    assert!(common::git(&fx.bare, &["rev-parse", "--verify", "-q", &wip]).0 == false);
+    assert!(!common::git(&fx.bare, &["rev-parse", "--verify", "-q", &wip]).0);
     let after = wgit(&fx.bare, &["rev-parse", &lease]);
     assert_ne!(before, after);
     let doc = wgit(&fx.bare, &["show", &format!("{lease}:lease.json")]);
@@ -370,8 +381,9 @@ fn the_snapshot_policy_runs_on_the_clock_it_is_given() {
     assert_eq!(taken(&a), 1, "no edit, no new snapshot");
 
     // Events snapshot at once, with no waiting.
-    for (i, ev) in
-        [LifecycleEvent::FocusLost, LifecycleEvent::Pause, LifecycleEvent::Sleep, LifecycleEvent::Close].into_iter().enumerate()
+    for (i, ev) in [LifecycleEvent::FocusLost, LifecycleEvent::Pause, LifecycleEvent::Sleep, LifecycleEvent::Close]
+        .into_iter()
+        .enumerate()
     {
         a.coord.record_edit("src/lib.rs", format!("event {i}\n").into_bytes()).unwrap();
         a.coord.notify(ev).unwrap();
@@ -425,7 +437,7 @@ fn snapshots_wait_in_a_queue_while_offline_and_go_out_in_one_push() {
     a.coord.tick();
     assert!(!a.coord.status().unpushed && a.coord.status().online);
     assert_eq!(count(&a, |e| matches!(e, StatusEvent::Pushed { .. })), 1);
-    let log = wgit(&fx.bare, &["rev-list", "--count", &format!("{wip}"), "--not", "refs/heads/main"]);
+    let log = wgit(&fx.bare, &["rev-list", "--count", &wip, "--not", "refs/heads/main"]);
     assert_eq!(log, "3", "all three snapshots are in the chain");
     assert_eq!(wgit(&fx.bare, &["show", &format!("{wip}:src/main.rs")]), "fn main() { /* 2 */ }");
 }
@@ -529,13 +541,13 @@ fn others_writing_to_the_repository_are_detected() {
     assert_eq!(report.own, 1);
     assert_eq!(report.others.get("other@example.invalid"), Some(&1));
 
-    let remotes = SessionRemotes {
-        project: RemoteSpec::http(fx.url.clone(), Auth::None),
-        private: None,
-        prefer_private: false,
-    };
+    let remotes =
+        SessionRemotes { project: RemoteSpec::http(fx.url.clone(), Auth::None), private: None, prefer_private: false };
     assert!(matches!(remotes.choose(&report), Err(SessionError::PrivateRepoRequired { .. })));
-    let with_private = SessionRemotes { private: Some(RemoteSpec::http("https://example.invalid/me/sessions.git", Auth::None)), ..remotes };
+    let with_private = SessionRemotes {
+        private: Some(RemoteSpec::http("https://example.invalid/me/sessions.git", Auth::None)),
+        ..remotes
+    };
     let (placement, spec) = with_private.choose(&report).unwrap();
     assert_eq!(placement, Placement::Private);
     assert!(spec.url.contains("sessions.git"));

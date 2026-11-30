@@ -466,10 +466,8 @@ impl Coordinator {
 
         let mut changes = BTreeMap::new();
         diff_trees(&lookup, Some(info.tree), head_tree, "", &mut changes)?;
-        let unsaved: HashSet<&str> = opened
-            .as_ref()
-            .map(|o| o.payload.unsaved.iter().map(String::as_str).collect())
-            .unwrap_or_default();
+        let unsaved: HashSet<&str> =
+            opened.as_ref().map(|o| o.payload.unsaved.iter().map(String::as_str).collect()).unwrap_or_default();
 
         let workdir = self.settings.workdir.clone();
         let mut buffers = BTreeMap::new();
@@ -483,7 +481,11 @@ impl Coordinator {
                     if mode == 0o120000 || mode == 0o160000 {
                         continue;
                     }
-                    Some((mode, id, lookup(id).ok_or_else(|| SessionError::Local(format!("blob {id} is missing")))?.data))
+                    Some((
+                        mode,
+                        id,
+                        lookup(id).ok_or_else(|| SessionError::Local(format!("blob {id} is missing")))?.data,
+                    ))
                 }
                 None => None,
             };
@@ -524,7 +526,9 @@ impl Coordinator {
             }
         }
         for c in &restored.conflicts {
-            self.log.push(StatusEvent::Warning(format!("{c}: this device has its own change, the session's version is a buffer")));
+            self.log.push(StatusEvent::Warning(format!(
+                "{c}: this device has its own change, the session's version is a buffer"
+            )));
         }
 
         self.latest = Some(Latest { commit: snapshot, tree: info.tree, time: self.clock.now_secs() });
@@ -630,7 +634,8 @@ impl Coordinator {
         let prepared = self.capturer.prepare(&self.buffers, &self.known)?;
         for path in &prepared.skipped {
             if self.warned.insert(path.clone()) {
-                self.log.push(StatusEvent::Warning(format!("{path} is larger than the limit and is not in the snapshot")));
+                self.log
+                    .push(StatusEvent::Warning(format!("{path} is larger than the limit and is not in the snapshot")));
             }
         }
         // A real commit of the user moves HEAD and starts the chain over (spec 6.1). A fork
@@ -739,7 +744,8 @@ impl Coordinator {
         let lease_ref = self.lease_ref();
 
         let last_snapshot = self.latest.as_ref().map(|l| l.time).or(own_doc.last_snapshot);
-        let lease = LeaseDoc::new(self.crypto.as_ref(), own_doc.generation, own_doc.serial + 1, now, !release, last_snapshot);
+        let lease =
+            LeaseDoc::new(self.crypto.as_ref(), own_doc.generation, own_doc.serial + 1, now, !release, last_snapshot);
         let lease_commit = lease.to_commit();
 
         let mut objects: Vec<Object> = self.pending.values().cloned().collect();
@@ -833,11 +839,7 @@ impl Coordinator {
         let base = self.known_refs.get(&wip).copied().flatten().or(head.commit);
         let parents: Vec<ObjectId> = base.into_iter().collect();
         let now = self.clock.now_secs();
-        let message = format!(
-            "Unsaved work of device {} before it was cut off, {}\n",
-            self.me(),
-            date_of(now)
-        );
+        let message = format!("Unsaved work of device {} before it was cut off, {}\n", self.me(), date_of(now));
         let commit = build_commit(prepared.tree, &parents, &message, now);
         let id = commit.id();
         let mut objects: Vec<Object> = self.pending.values().cloned().collect();

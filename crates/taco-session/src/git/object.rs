@@ -215,7 +215,8 @@ pub fn parse_tree(mut data: &[u8]) -> Result<Vec<TreeEntry>, StoreError> {
         if nul < space || data.len() < nul + 21 {
             return Err(bad());
         }
-        let mode = u32::from_str_radix(std::str::from_utf8(&data[..space]).map_err(|_| bad())?, 8).map_err(|_| bad())?;
+        let mode =
+            u32::from_str_radix(std::str::from_utf8(&data[..space]).map_err(|_| bad())?, 8).map_err(|_| bad())?;
         let name = String::from_utf8_lossy(&data[space + 1..nul]).into_owned();
         let id = ObjectId::from_bytes(&data[nul + 1..nul + 21]).ok_or_else(bad)?;
         out.push(TreeEntry { mode, name, id });
@@ -252,7 +253,12 @@ pub fn parse_commit(data: &[u8]) -> Result<CommitInfo, StoreError> {
     Ok(CommitInfo { tree: tree.ok_or_else(|| bad("tree"))?, parents, author, message: message.to_string() })
 }
 
-fn insert(dir: &mut BTreeMap<String, Node>, parts: &[&str], blob: (u32, ObjectId), full: &str) -> Result<(), StoreError> {
+fn insert(
+    dir: &mut BTreeMap<String, Node>,
+    parts: &[&str],
+    blob: (u32, ObjectId),
+    full: &str,
+) -> Result<(), StoreError> {
     let conflict = || StoreError::Invalid(format!("path {full:?} is both a file and a directory"));
     if parts.len() == 1 {
         if dir.insert(parts[0].to_string(), Node::Blob(blob.0, blob.1)).is_some_and(|n| matches!(n, Node::Dir(_))) {

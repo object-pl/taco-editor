@@ -42,7 +42,9 @@ pub enum SessionError {
     Crypto(String),
     /// Other people write to the repository, and no private session repository is configured
     /// (spec 6.3). Snapshots are not encrypted, so they must not go there.
-    PrivateRepoRequired { others: Vec<String> },
+    PrivateRepoRequired {
+        others: Vec<String>,
+    },
 }
 
 impl fmt::Display for SessionError {
@@ -55,7 +57,11 @@ impl fmt::Display for SessionError {
             Self::Local(m) => write!(f, "local repository: {m}"),
             Self::Crypto(m) => write!(f, "crypto: {m}"),
             Self::PrivateRepoRequired { others } => {
-                write!(f, "{} other writer(s) in the repository: a private session repository is required", others.len())
+                write!(
+                    f,
+                    "{} other writer(s) in the repository: a private session repository is required",
+                    others.len()
+                )
             }
         }
     }

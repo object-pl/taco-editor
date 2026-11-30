@@ -25,8 +25,8 @@ use crate::{RefUpdate, SessionStore, StoreError};
 pub use cli::GitCliStore;
 pub use http::HttpStore;
 pub use object::{
-    CommitInfo, Kind, MODE_DIR, MODE_EXEC, MODE_FILE, Object, ObjectId, Snapshot, TreeEntry, build_commit, build_snapshot,
-    build_tree, parse_commit, parse_tree,
+    CommitInfo, Kind, MODE_DIR, MODE_EXEC, MODE_FILE, Object, ObjectId, Snapshot, TreeEntry, build_commit,
+    build_snapshot, build_tree, parse_commit, parse_tree,
 };
 pub use pack::build_pack;
 pub use unpack::{apply_delta, parse_pack};

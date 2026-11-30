@@ -258,7 +258,8 @@ impl LocalRepo {
             None => exec_mode(&meta),
         };
         let mtime = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
-        let cached = cache.entries.get(rel).filter(|c| c.trusted && c.len == meta.len() && c.mtime == mtime).map(|c| c.id);
+        let cached =
+            cache.entries.get(rel).filter(|c| c.trusted && c.len == meta.len() && c.mtime == mtime).map(|c| c.id);
         let id = match cached {
             Some(id) => id,
             None => {
