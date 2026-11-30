@@ -217,7 +217,7 @@ mod tests {
     #[test]
     fn peer_lines_round_trip_and_bad_ones_fail() {
         let id = DeviceKey::generate().id();
-        let line = format!("{id} addr=192.168.1.5:4433 relay=https://relay.example/");
+        let line = format!("{id} relay=https://relay.example/ addr=192.168.1.5:4433");
         let peer = parse_peer(&line).unwrap();
         assert_eq!(peer.direct.len(), 1);
         assert_eq!(peer_line(&peer), line);
