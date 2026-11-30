@@ -304,7 +304,7 @@ impl Perform for State {
     fn csi_dispatch(&mut self, params: &Params, intermediates: &[u8], _ignore: bool, action: char) {
         let n = first(params, 1) as usize;
         let (row, col) = self.cursor;
-        if intermediates == [b'?'] {
+        if intermediates == *b"?" {
             if action == 'h' || action == 'l' {
                 let on = action == 'h';
                 for p in params.iter().flat_map(|p| p.iter().copied()) {

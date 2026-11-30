@@ -114,7 +114,7 @@ pub fn fuzzy_score(query: &str, candidate: &str) -> Option<i32> {
 /// `items` that match `query`, best first; a stable order for equal scores.
 pub fn rank<'a>(query: &str, items: impl IntoIterator<Item = &'a str>) -> Vec<(i32, &'a str)> {
     let mut v: Vec<(i32, &str)> = items.into_iter().filter_map(|s| fuzzy_score(query, s).map(|sc| (sc, s))).collect();
-    v.sort_by(|a, b| b.0.cmp(&a.0));
+    v.sort_by_key(|a| std::cmp::Reverse(a.0));
     v
 }
 
