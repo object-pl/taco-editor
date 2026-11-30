@@ -52,7 +52,15 @@ pub struct RunConfig {
     pub exit_when_done: bool,
 }
 
-type Wire = Reconnecting<Compressed<Logged<taco_net::IrohTransport<Auto>>>>;
+/// What an announced task came to: the "why here" record (with any later announcements) and
+/// the report of the node that ran it. `report` is `None` when no node took the task.
+#[derive(Debug)]
+pub struct Finished {
+    pub why_here: String,
+    pub report: Option<TaskReport>,
+}
+
+type Wire =Reconnecting<Compressed<Logged<taco_net::IrohTransport<Auto>>>>;
 
 fn say(line: impl AsRef<str>) {
     println!("{}", line.as_ref());
@@ -109,7 +117,7 @@ fn run_task(node: &NodeId, task: &Task, repo: Option<&Path>) -> TaskReport {
 }
 
 /// Runs until `shutdown` resolves, or until the announced task ended if `exit_when_done`.
-pub async fn run(config: RunConfig, shutdown: impl Future<Output = ()>) -> std::io::Result<()> {
+pub async fn run(config: RunConfig, shutdown: impl Future<Output = ()>) -> std::io::Result<Option<Finished>> {
     let loaded = config.group_dir.load()?;
     let me = loaded.device.id();
     let shared_state = Arc::new(std::sync::RwLock::new(loaded.state.clone()));
@@ -222,17 +230,24 @@ pub async fn run(config: RunConfig, shutdown: impl Future<Output = ()>) -> std::
     };
 
     let announcing = async {
-        let Some(spec) = &config.announce else { return std::future::pending::<()>().await };
-        announce(&config, spec, &net, &mut reports_rx).await;
+        let Some(spec) = &config.announce else { return std::future::pending::<Option<Finished>>().await };
+        let finished = announce(&config, spec, &net, &mut reports_rx).await;
         if !config.exit_when_done {
             std::future::pending::<()>().await;
         }
+        finished
     };
 
-    tokio::select! {
-        () = shutdown => say("shutting down"),
-        () = announcing => say("announced task has ended"),
-    }
+    let finished = tokio::select! {
+        () = shutdown => {
+            say("shutting down");
+            None
+        }
+        finished = announcing => {
+            say("announced task has ended");
+            finished
+        }
+    };
 
     reload.abort();
     executor.abort();
@@ -241,7 +256,7 @@ pub async fn run(config: RunConfig, shutdown: impl Future<Output = ()>) -> std::
         let _ = tokio::task::spawn_blocking(move || session.stop()).await;
     }
     node.close().await;
-    Ok(())
+    Ok(finished)
 }
 
 async fn announce(
@@ -249,7 +264,7 @@ async fn announce(
     spec: &Announce,
     net: &ContractNet<Wire>,
     reports: &mut mpsc::UnboundedReceiver<TaskReport>,
-) {
+) -> Option<Finished> {
     let wait = {
         let net = net.clone();
         let expect = spec.expect_members;
@@ -284,19 +299,22 @@ async fn announce(
         let scheduler = scheduler.clone();
         tokio::task::spawn_blocking(move || lock(&scheduler).place(&task, &policy, None)).await
     };
-    let Ok(placement) = placement else { return say("the scheduler thread failed") };
+    let Ok(placement) = placement else {
+        say("the scheduler thread failed");
+        return None;
+    };
+    let mut why_here = format!("{}{}\n", placement.why.render(), placement.message());
     say("--- why here ---");
-    say(placement.why.render());
-    say(placement.message());
+    say(&why_here);
     if !matches!(placement.outcome, Outcome::Awarded(_)) {
-        return;
+        return Some(Finished { why_here, report: None });
     }
 
     // Wait for the report. A node that stops answering loses its tasks to the next round.
     loop {
         tokio::select! {
             report = reports.recv() => {
-                let Some(report) = report else { return };
+                let Some(report) = report else { return None };
                 if report.task == task_id {
                     lock(&scheduler).finished(task_id);
                     say(format!(
@@ -305,16 +323,18 @@ async fn announce(
                     ));
                     say("--- output (end) ---");
                     say(report.tail.trim_end());
-                    return;
+                    return Some(Finished { why_here, report: Some(report) });
                 }
             }
             () = tokio::time::sleep(Duration::from_secs(1)) => {
                 let scheduler = scheduler.clone();
                 let again = tokio::task::spawn_blocking(move || lock(&scheduler).reap()).await.unwrap_or_default();
                 for p in again {
+                    let text = format!("{}{}\n", p.why.render(), p.message());
                     say("--- announced again (a node disappeared) ---");
-                    say(p.why.render());
-                    say(p.message());
+                    say(&text);
+                    why_here.push_str("--- announced again (a node disappeared) ---\n");
+                    why_here.push_str(&text);
                 }
             }
         }

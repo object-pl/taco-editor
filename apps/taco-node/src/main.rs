@@ -200,6 +200,10 @@ fn execute(args: &Args) -> Result<(), String> {
                 let _ = tokio::signal::ctrl_c().await;
             }))
             .map_err(io)
+            .and_then(|finished| match finished.and_then(|f| f.report) {
+                Some(report) if report.exit_code != 0 => Err(format!("the announced task exited with code {}", report.exit_code)),
+                _ => Ok(()),
+            })
         }
         other => Err(format!("unknown command `{other}`; try `taco-node help`")),
     }
