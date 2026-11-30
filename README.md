@@ -8,14 +8,17 @@ Text editing comes from [Rustaco](https://crates.io/crates/rustaco-core) (`rusta
 
 | Crate | State | Responsibility |
 |---|---|---|
-| `taco-platform` | trait | `Platform` and `Clipboard`: the services of a host system |
+| `taco-platform` | traits | the ports: `Platform` (clipboard, file watcher, PTY, insets, soft keyboard text model), `Window`, `App`, normalized `Event`; `UiShell` drives a `taco-ui` `Ui`; a headless implementation for tests |
 | `taco-session` | trait | `SessionStore` (read, atomic conditional write, list), `RefUpdate`, `LeaseState` |
 | `taco-node` | trait | `Workspace`, the node API for the UI; the remote proxy is its second implementation |
 | `taco-exec` | enum | `WorkKind` (build, test, format, agent, lsp), shared by tasks, bid filters and exclusions |
 | `taco-render` | implemented | scene of batched primitives, glyph atlas, text through parley, wgpu renderer (window or offscreen) |
 | `taco-ui` | implemented | entities, keymaps and actions along the focus path, taffy layout, widgets, AccessKit tree, themes |
-| `apps/gallery` | app | every widget in an editor-like layout; winit host for Windows and Android |
-| `taco-platform-windows`, `-android`, `-web` | docs only | implementations of `Platform` |
+| `apps/gallery` | app | every widget in an editor-like layout; runs on the platform crates (Windows, Android) |
+| `taco-platform-winit` | implemented | winit host shared by Windows and Android: window, wgpu surface, event conversion, AccessKit adapter, `notify` file watcher |
+| `taco-platform-windows` | implemented | clipboard (arboard), ConPTY (through `taco-exec`), UI Automation through AccessKit; also builds on Linux for development |
+| `taco-platform-android` | implemented | window insets, clipboard and soft keyboard text model over JNI, TalkBack through AccessKit's Android adapter |
+| `taco-platform-web` | skeleton | compiles for wasm32; canvas, hidden input and ARIA mirror are listed in the crate docs |
 | `taco-app` | docs only | editor application, workspaces, panels |
 | `taco-agents` | core | ACP version 1 client behind a `Dialect` trait, agent processes in `agent/<name>` worktrees, status model, approvals inbox |
 | `taco-net`, `taco-identity`, `taco-policy` | docs only | iroh transport, device group keys, project policy (including agent approval rules) and machine exclusions |

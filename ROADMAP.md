@@ -118,6 +118,7 @@ NVDA reads the tree, a list and the text area.
 - Web: wgpu on WebGL2, the hidden input element and the ARIA mirror of the accessibility
   tree (AccessKit has no web adapter), clipboard events.
 
+Status 2026-11-30: done for Windows and Android, skeleton for the web. `taco-platform` has the ports (platform services, window, app, events, IME client) and a headless implementation; `taco-platform-winit` is the host both native platforms share. Windows: UI Automation through AccessKit (a VM script reads the tree and presses a button through the Invoke pattern), clipboard, ConPTY, `notify`. Android: real insets and keyboard height through JNI, the soft keyboard model (Backspace works after a touch moved the caret), the hardware keyboard, `Paused` on focus loss (winit 0.30 swallows `onPause`), the accessibility tree through AccessKit's Android adapter (read back with `uiautomator dump`), clipboard through JNI. Not done: a TalkBack session by ear, `onPause` itself (needs a Java hook), PTY resize, the whole web host (see the crate docs of `taco-platform-web`).
 Check: the gallery app from phase 2 runs on all three; on the tablet the soft keyboard
 edits after the caret was moved by touch, and TalkBack reads a list.
 

@@ -6720,6 +6720,9 @@ dependencies = [
 [[package]]
 name = "taco-platform-web"
 version = "0.0.0"
+dependencies = [
+ "taco-platform",
+]
 
 [[package]]
 name = "taco-platform-windows"
