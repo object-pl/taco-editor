@@ -124,6 +124,11 @@ pub struct ShapedText {
 }
 
 impl ShapedText {
+    /// Nothing shaped: zero size, no glyphs.
+    pub fn empty() -> ShapedText {
+        ShapedText { layout: Layout::default(), width: 0.0, height: 0.0, runs: Vec::new(), text_len: 0 }
+    }
+
     /// The caret rectangle at a byte index of the text (width 1.5 px).
     pub fn caret_rect(&self, byte_index: usize) -> Rect {
         let idx = byte_index.min(self.text_len);

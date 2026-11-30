@@ -35,6 +35,17 @@ impl Color {
         Color { r: mix(self.r, under.r), g: mix(self.g, under.g), b: mix(self.b, under.b), a: 255 }
     }
 
+    /// `t` of the way from `self` to `other` (0 gives `self`, 1 gives `other`), alpha included.
+    pub fn mix(self, other: Color, t: f32) -> Color {
+        let m = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * t).round().clamp(0.0, 255.0) as u8;
+        Color { r: m(self.r, other.r), g: m(self.g, other.g), b: m(self.b, other.b), a: m(self.a, other.a) }
+    }
+
+    /// The colour with its alpha multiplied by `factor` (0 to 1).
+    pub fn faded(self, factor: f32) -> Color {
+        Color { a: (self.a as f32 * factor.clamp(0.0, 1.0)).round() as u8, ..self }
+    }
+
     /// Relative luminance of the opaque colour (WCAG 2).
     pub fn luminance(self) -> f32 {
         let lin = |c: u8| {

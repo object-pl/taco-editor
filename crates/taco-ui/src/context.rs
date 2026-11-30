@@ -1,0 +1,234 @@
+//! The state model: entities owned by a context.
+//!
+//! An [`Entity<T>`] is a typed handle to a value stored in [`Cx`]. Widgets keep their state
+//! (scroll offset, selection, text) in entities, so a view function can be rebuilt every frame
+//! from the same state. Reading and updating go through the context, which is passed
+//! explicitly to everything; there is no global.
+//!
+//! Observers are versions, not callbacks (spec 13): every update bumps the entity's version and
+//! the context's change counter, and whoever cares compares versions.
+
+use std::any::Any;
+use std::marker::PhantomData;
+
+use std::collections::HashMap;
+
+use taco_render::{Rect, TextSystem};
+
+use crate::element::Id;
+use crate::theme::{Settings, Theme};
+
+/// A handle to a value of type `T` in a [`Cx`]. Cloning copies the handle, not the value.
+pub struct Entity<T> {
+    index: usize,
+    _marker: PhantomData<fn() -> T>,
+}
+
+impl<T> Clone for Entity<T> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<T> Copy for Entity<T> {}
+
+impl<T> std::fmt::Debug for Entity<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Entity#{}", self.index)
+    }
+}
+
+impl<T> PartialEq for Entity<T> {
+    fn eq(&self, other: &Self) -> bool {
+        self.index == other.index
+    }
+}
+
+struct Slot {
+    /// `None` while the value is lent to an `update` closure, or after `remove`.
+    value: Option<Box<dyn Any>>,
+    version: u64,
+    removed: bool,
+}
+
+/// Everything a view function or an event handler may touch: entities, the text system, the
+/// theme and settings, the clock and requests to the UI (focus, a new frame).
+pub struct Cx {
+    slots: Vec<Slot>,
+    changes: u64,
+    pub text: TextSystem,
+    pub theme: Theme,
+    pub settings: Settings,
+    now: f64,
+    focus_request: Option<Id>,
+    frame_at: Option<f64>,
+    rects: HashMap<Id, Rect>,
+    focused: Option<Id>,
+    /// A stand-in clipboard for text fields until `taco-platform` provides the system one.
+    pub clipboard: String,
+}
+
+impl Cx {
+    pub fn new(theme: Theme) -> Cx {
+        Cx {
+            slots: Vec::new(),
+            changes: 0,
+            text: TextSystem::new(),
+            theme,
+            settings: Settings::default(),
+            now: 0.0,
+            focus_request: None,
+            frame_at: None,
+            rects: HashMap::new(),
+            focused: None,
+            clipboard: String::new(),
+        }
+    }
+
+    /// Stores `value` and returns its handle.
+    pub fn new_entity<T: 'static>(&mut self, value: T) -> Entity<T> {
+        self.slots.push(Slot { value: Some(Box::new(value)), version: 0, removed: false });
+        self.changes += 1;
+        Entity { index: self.slots.len() - 1, _marker: PhantomData }
+    }
+
+    /// Drops the value. The handle must not be used afterwards.
+    pub fn remove<T: 'static>(&mut self, entity: Entity<T>) {
+        let slot = &mut self.slots[entity.index];
+        slot.value = None;
+        slot.removed = true;
+        self.changes += 1;
+    }
+
+    /// Reads an entity. Panics when called for an entity that an `update` further up the call
+    /// stack has borrowed.
+    pub fn read<T: 'static, R>(&self, entity: &Entity<T>, f: impl FnOnce(&T) -> R) -> R {
+        let slot = &self.slots[entity.index];
+        let value = slot.value.as_ref().expect("entity is being updated or was removed");
+        f(value.downcast_ref::<T>().expect("entity type"))
+    }
+
+    /// Changes an entity. The closure also gets the context, so it may read other entities, ask
+    /// for focus and so on. The entity's version and the change counter go up.
+    pub fn update<T: 'static, R>(&mut self, entity: &Entity<T>, f: impl FnOnce(&mut T, &mut Cx) -> R) -> R {
+        let mut value = self.slots[entity.index].value.take().expect("entity is already being updated or was removed");
+        let result = f(value.downcast_mut::<T>().expect("entity type"), self);
+        let slot = &mut self.slots[entity.index];
+        slot.value = Some(value);
+        slot.version += 1;
+        self.changes += 1;
+        result
+    }
+
+    /// How many times the entity was updated.
+    pub fn version<T: 'static>(&self, entity: &Entity<T>) -> u64 {
+        self.slots[entity.index].version
+    }
+
+    /// Total number of changes to any entity; the UI draws a new frame when this moved.
+    pub fn change_count(&self) -> u64 {
+        self.changes
+    }
+
+    /// Marks something outside the entities as changed (a theme switch, a setting).
+    pub fn notify(&mut self) {
+        self.changes += 1;
+    }
+
+    pub fn set_theme(&mut self, theme: Theme) {
+        self.theme = theme;
+        self.changes += 1;
+    }
+
+    pub fn set_reduced_motion(&mut self, on: bool) {
+        self.settings.reduced_motion = on;
+        self.changes += 1;
+    }
+
+    /// Seconds on the UI clock; set by the UI at the start of every frame.
+    pub fn now(&self) -> f64 {
+        self.now
+    }
+
+    pub(crate) fn set_now(&mut self, now: f64) {
+        self.now = now;
+    }
+
+    /// Whether the element with this id has keyboard focus.
+    pub fn is_focused(&self, id: Id) -> bool {
+        self.focused == Some(id)
+    }
+
+    pub(crate) fn set_focused(&mut self, id: Option<Id>) {
+        self.focused = id;
+    }
+
+    /// Asks for the element with this id to get keyboard focus after the current event.
+    pub fn request_focus(&mut self, id: Id) {
+        self.focus_request = Some(id);
+        self.changes += 1;
+    }
+
+    pub(crate) fn take_focus_request(&mut self) -> Option<Id> {
+        self.focus_request.take()
+    }
+
+    /// Asks for a frame at `time` (UI clock seconds) even if nothing changes before then: for a
+    /// blinking caret or a running animation. Does nothing under reduced motion for callers that
+    /// check [`Settings::reduced_motion`] first.
+    pub fn request_frame_at(&mut self, time: f64) {
+        self.frame_at = Some(self.frame_at.map_or(time, |t| t.min(time)));
+    }
+
+    pub(crate) fn take_frame_request(&mut self) -> Option<f64> {
+        self.frame_at.take()
+    }
+
+    /// Where the element with this id was laid out in the last frame, in window pixels. A view
+    /// function uses it to anchor a popup to an element it built earlier.
+    pub fn rect_of(&self, id: Id) -> Option<Rect> {
+        self.rects.get(&id).copied()
+    }
+
+    /// Replaces the id-to-rectangle map; true when any rectangle differs from the previous one.
+    pub(crate) fn set_rects(&mut self, rects: HashMap<Id, Rect>) -> bool {
+        let changed = rects != self.rects;
+        self.rects = rects;
+        changed
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Counter(u32);
+
+    #[test]
+    fn update_changes_the_value_and_bumps_versions() {
+        let mut cx = Cx::new(Theme::dark());
+        let e = cx.new_entity(Counter(1));
+        let before = cx.change_count();
+        cx.update(&e, |c, _| c.0 += 4);
+        assert_eq!(cx.read(&e, |c| c.0), 5);
+        assert_eq!(cx.version(&e), 1);
+        assert!(cx.change_count() > before);
+    }
+
+    #[test]
+    fn an_update_may_read_another_entity() {
+        let mut cx = Cx::new(Theme::dark());
+        let a = cx.new_entity(Counter(2));
+        let b = cx.new_entity(Counter(0));
+        cx.update(&b, |bv, cx| bv.0 = cx.read(&a, |av| av.0) * 10);
+        assert_eq!(cx.read(&b, |c| c.0), 20);
+    }
+
+    #[test]
+    #[should_panic(expected = "already being updated")]
+    fn updating_an_entity_inside_its_own_update_panics() {
+        let mut cx = Cx::new(Theme::dark());
+        let a = cx.new_entity(Counter(0));
+        cx.update(&a, |_, cx| cx.update(&a, |c, _| c.0 = 1));
+    }
+}

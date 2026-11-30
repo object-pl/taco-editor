@@ -1,0 +1,30 @@
+[package]
+name = "taco-gallery"
+description = "Gallery app: every taco-ui widget in an editor-like layout (explorer, tabs, editor, bottom panel, status bar)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["lib", "cdylib"]
+
+[[bin]]
+name = "gallery"
+path = "src/main.rs"
+
+[dependencies]
+taco-ui = { path = "../../crates/taco-ui" }
+taco-render = { path = "../../crates/taco-render" }
+log = "0.4"
+
+[target.'cfg(not(target_os = "android"))'.dependencies]
+winit = { version = "0.30", default-features = false, features = ["rwh_06", "x11", "wayland", "wayland-dlopen"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+winit = { version = "0.30", default-features = false, features = ["rwh_06", "android-game-activity"] }
+android_logger = "0.15"
+
+[dev-dependencies]
+png = "0.18"

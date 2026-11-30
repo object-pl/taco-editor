@@ -26,6 +26,8 @@ wildcards = "deny"
 [sources]
 unknown-registry = "deny"
 unknown-git = "deny"
+# Rustaco 1.x additions for Taco (painter, input, accessibility), on a branch until published.
+allow-git = ["https://github.com/object-pl/rustaco"]
 
 [advisories]
 yanked = "deny"
