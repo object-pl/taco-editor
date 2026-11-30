@@ -244,10 +244,10 @@ impl SessionStore for GitCliStore {
         if out.status.success() {
             return Ok(());
         }
-        if let Ok(now) = self.ls_remote("refs/*") {
-            if let Some(name) = find_conflict(updates, |n| now.iter().find(|(r, _)| r == n).map(|(_, id)| *id)) {
-                return Err(StoreError::Conflict(name));
-            }
+        if let Ok(now) = self.ls_remote("refs/*")
+            && let Some(name) = find_conflict(updates, |n| now.iter().find(|(r, _)| r == n).map(|(_, id)| *id))
+        {
+            return Err(StoreError::Conflict(name));
         }
         let detail = text(&out.stderr);
         Err(StoreError::Unavailable(format!("git push failed: {}", detail.lines().last().unwrap_or(""))))

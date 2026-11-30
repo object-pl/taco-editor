@@ -1,0 +1,243 @@
+//! Where devices can be reached, and the signed peer list kept in `refs/taco/<group>/peers`
+//! (spec 10, 11.2). The repository is the meeting point: no discovery server.
+//!
+//! Every device writes its own record, signed with its device key. A reader drops records
+//! that are unsigned, badly signed, or signed by a device the group does not admit.
+
+use std::net::SocketAddr;
+
+use serde::{Deserialize, Serialize};
+use taco_identity::{DeviceId, DeviceKey, Document, GroupId, GroupState, Signed};
+
+use crate::error::{NetError, Result};
+
+/// How to reach one device: its id plus whatever address information is known.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PeerAddr {
+    pub device: DeviceId,
+    /// URL of the relay the device is attached to.
+    pub relay: Option<String>,
+    /// Addresses reachable directly, for example on the LAN.
+    pub direct: Vec<SocketAddr>,
+}
+
+impl PeerAddr {
+    pub fn new(device: DeviceId) -> Self {
+        Self { device, relay: None, direct: Vec::new() }
+    }
+
+    /// The address as text lines, the form the pairing code carries: `relay=URL`, `addr=IP:PORT`.
+    pub fn to_hints(&self) -> Vec<String> {
+        let mut hints = Vec::new();
+        if let Some(relay) = &self.relay {
+            hints.push(format!("relay={relay}"));
+        }
+        hints.extend(self.direct.iter().map(|a| format!("addr={a}")));
+        hints
+    }
+
+    /// Reads what [`to_hints`](Self::to_hints) wrote. Unknown lines are skipped.
+    pub fn from_hints(device: DeviceId, hints: &[String]) -> Self {
+        let mut addr = Self::new(device);
+        for hint in hints {
+            if let Some(url) = hint.strip_prefix("relay=") {
+                addr.relay = Some(url.to_owned());
+            } else if let Some(socket) = hint.strip_prefix("addr=")
+                && let Ok(socket) = socket.parse()
+            {
+                addr.direct.push(socket);
+            }
+        }
+        addr
+    }
+}
+
+/// One device's entry in the peer list.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PeerRecord {
+    pub addr: PeerAddr,
+    pub updated_at: u64,
+}
+
+impl Document for PeerRecord {
+    const CONTEXT: &'static str = "taco/peer-record/1";
+}
+
+/// The name of the git ref that holds the peer list of a group.
+pub fn peers_ref(group: &GroupId) -> String {
+    format!("refs/taco/{group}/peers")
+}
+
+/// The signed records of a group, at most one per device.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct PeerList {
+    records: Vec<Signed<PeerRecord>>,
+}
+
+/// What came out of reading a list.
+#[derive(Debug)]
+pub struct Loaded {
+    pub list: PeerList,
+    /// Records dropped because they were unsigned, badly signed or from a non-member.
+    pub ignored: usize,
+}
+
+impl PeerList {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Publishes this device's address, replacing its older record. The record is signed with
+    /// the device key and names the same device in its address.
+    pub fn publish(&mut self, key: &DeviceKey, addr: PeerAddr, now: u64) -> Result<()> {
+        if addr.device != key.id() {
+            return Err(NetError::Config("a device can only publish its own address".into()));
+        }
+        let signed = Signed::sign(key, &PeerRecord { addr, updated_at: now })?;
+        self.records.retain(|r| r.signer() != key.id().as_bytes());
+        self.records.push(signed);
+        Ok(())
+    }
+
+    /// Records that verify and belong to admitted devices. A record signed by one device that
+    /// names another device's address is dropped.
+    pub fn verified(&self, group: &GroupState) -> Vec<PeerRecord> {
+        self.records
+            .iter()
+            .filter_map(|signed| {
+                let (sender, record) = group.open_from_member(signed).ok()?;
+                (record.addr.device == sender).then_some(record)
+            })
+            .collect()
+    }
+
+    pub fn get(&self, group: &GroupState, device: &DeviceId) -> Option<PeerAddr> {
+        self.verified(group).into_iter().find(|r| &r.addr.device == device).map(|r| r.addr)
+    }
+
+    /// Takes the newer record per device from `other`. Unverifiable records are not merged.
+    pub fn merge(&mut self, other: &PeerList, group: &GroupState) {
+        for signed in &other.records {
+            let Ok((sender, record)) = group.open_from_member(signed) else { continue };
+            if record.addr.device != sender {
+                continue;
+            }
+            let mine = self.records.iter().position(|r| r.signer() == signed.signer());
+            match mine {
+                Some(i) => {
+                    let older = self.records[i].verify().map(|r| r.updated_at).unwrap_or(0);
+                    if record.updated_at > older {
+                        self.records[i] = signed.clone();
+                    }
+                }
+                None => self.records.push(signed.clone()),
+            }
+        }
+    }
+
+    /// The bytes stored as the blob the ref points at.
+    pub fn to_bytes(&self) -> Result<Vec<u8>> {
+        postcard::to_stdvec(self).map_err(|_| NetError::Frame("peer list does not encode"))
+    }
+
+    /// Reads a stored list and drops what the group does not admit.
+    pub fn from_bytes(bytes: &[u8], group: &GroupState) -> Result<Loaded> {
+        let raw: PeerList = postcard::from_bytes(bytes).map_err(|_| NetError::Frame("peer list"))?;
+        let mut list = PeerList::new();
+        list.merge(&raw, group);
+        let ignored = raw.records.len() - list.records.len();
+        Ok(Loaded { list, ignored })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use taco_identity::GroupKey;
+
+    fn group_with(devices: &[&DeviceKey]) -> (GroupKey, GroupState) {
+        let gk = GroupKey::generate();
+        let mut state = GroupState::create(&gk, devices[0], "first", 1).unwrap();
+        for d in &devices[1..] {
+            state.add_device(&gk, d.id(), "next", 2).unwrap();
+        }
+        (gk, state)
+    }
+
+    fn addr(key: &DeviceKey, port: u16) -> PeerAddr {
+        PeerAddr {
+            device: key.id(),
+            relay: Some("https://relay.example/".into()),
+            direct: vec![format!("192.0.2.7:{port}").parse().unwrap()],
+        }
+    }
+
+    #[test]
+    fn ref_name_contains_the_group() {
+        let gk = GroupKey::generate();
+        assert_eq!(peers_ref(&gk.id()), format!("refs/taco/{}/peers", gk.id()));
+    }
+
+    #[test]
+    fn hints_round_trip() {
+        let key = DeviceKey::generate();
+        let a = addr(&key, 4000);
+        assert_eq!(PeerAddr::from_hints(key.id(), &a.to_hints()), a);
+    }
+
+    #[test]
+    fn publish_serialize_and_read_back() {
+        let a = DeviceKey::generate();
+        let b = DeviceKey::generate();
+        let (_, state) = group_with(&[&a, &b]);
+        let mut list = PeerList::new();
+        list.publish(&a, addr(&a, 1), 10).unwrap();
+        list.publish(&b, addr(&b, 2), 11).unwrap();
+        list.publish(&a, addr(&a, 3), 12).unwrap(); // replaces the first record of a
+        let loaded = PeerList::from_bytes(&list.to_bytes().unwrap(), &state).unwrap();
+        assert_eq!(loaded.ignored, 0);
+        assert_eq!(loaded.list.verified(&state).len(), 2);
+        assert_eq!(loaded.list.get(&state, &a.id()).unwrap().direct[0].port(), 3);
+    }
+
+    #[test]
+    fn records_of_strangers_and_revoked_devices_are_ignored() {
+        let a = DeviceKey::generate();
+        let b = DeviceKey::generate();
+        let stranger = DeviceKey::generate();
+        let (_, mut state) = group_with(&[&a, &b]);
+        let mut list = PeerList::new();
+        list.publish(&a, addr(&a, 1), 10).unwrap();
+        list.publish(&b, addr(&b, 2), 10).unwrap();
+        list.publish(&stranger, addr(&stranger, 3), 10).unwrap();
+        state.revoke(&a, b.id(), 20).unwrap();
+        let loaded = PeerList::from_bytes(&list.to_bytes().unwrap(), &state).unwrap();
+        assert_eq!(loaded.ignored, 2);
+        assert!(loaded.list.get(&state, &b.id()).is_none());
+        assert!(loaded.list.get(&state, &a.id()).is_some());
+    }
+
+    #[test]
+    fn a_device_cannot_publish_another_devices_address() {
+        let a = DeviceKey::generate();
+        let b = DeviceKey::generate();
+        let mut list = PeerList::new();
+        assert!(list.publish(&a, addr(&b, 1), 1).is_err());
+    }
+
+    #[test]
+    fn merge_keeps_the_newer_record() {
+        let a = DeviceKey::generate();
+        let (_, state) = group_with(&[&a]);
+        let mut old = PeerList::new();
+        old.publish(&a, addr(&a, 1), 10).unwrap();
+        let mut new = PeerList::new();
+        new.publish(&a, addr(&a, 2), 20).unwrap();
+        old.merge(&new, &state);
+        assert_eq!(old.get(&state, &a.id()).unwrap().direct[0].port(), 2);
+        let mut older = PeerList::new();
+        older.publish(&a, addr(&a, 9), 5).unwrap();
+        old.merge(&older, &state);
+        assert_eq!(old.get(&state, &a.id()).unwrap().direct[0].port(), 2);
+    }
+}
