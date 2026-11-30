@@ -74,18 +74,18 @@ impl Converter {
     pub fn convert(&mut self, event: &WindowEvent, scale: f64) -> Option<Event> {
         Some(match event {
             WindowEvent::CloseRequested => Event::CloseRequested,
-            WindowEvent::Resized(size) => Event::Resized { width: size.width, height: size.height, scale: scale as f32 },
+            WindowEvent::Resized(size) => {
+                Event::Resized { width: size.width, height: size.height, scale: scale as f32 }
+            }
             WindowEvent::Focused(on) => Event::FocusChanged(*on),
             WindowEvent::ModifiersChanged(m) => {
                 self.mods = m.state();
                 return None;
             }
-            WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
-                match self.key(event) {
-                    Event::Text(TextInput::Insert(t)) if t.is_empty() => return None,
-                    e => e,
-                }
-            }
+            WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => match self.key(event) {
+                Event::Text(TextInput::Insert(t)) if t.is_empty() => return None,
+                e => e,
+            },
             WindowEvent::Ime(Ime::Preedit(text, _)) => Event::Text(TextInput::Preedit(text.clone())),
             WindowEvent::Ime(Ime::Commit(text)) => Event::Text(TextInput::Insert(text.clone())),
             WindowEvent::CursorMoved { position, .. } => {

@@ -54,9 +54,8 @@ pub fn run<P: Platform + 'static>(
     app: impl App + 'static,
     options: Options,
 ) -> Result<(), PlatformError> {
-    let exit_after = options
-        .exit_after_frames
-        .or_else(|| std::env::var("TACO_EXIT_AFTER").ok().and_then(|v| v.parse().ok()));
+    let exit_after =
+        options.exit_after_frames.or_else(|| std::env::var("TACO_EXIT_AFTER").ok().and_then(|v| v.parse().ok()));
     let mut host = Host {
         proxy: event_loop.create_proxy(),
         options,

@@ -28,17 +28,43 @@ pub enum Lifecycle {
 #[derive(Clone, Debug)]
 pub enum Event {
     /// The window size changed (physical pixels).
-    Resized { width: u32, height: u32, scale: f32 },
+    Resized {
+        width: u32,
+        height: u32,
+        scale: f32,
+    },
     CloseRequested,
     /// A key went down. `text` is what it types, if anything.
-    Key { keystroke: Keystroke, text: Option<String> },
+    Key {
+        keystroke: Keystroke,
+        text: Option<String>,
+    },
     /// Text that did not come from a key the keymap knows: soft keyboard, IME.
     Text(TextInput),
-    PointerMove { x: f32, y: f32, mods: Modifiers },
-    PointerDown { x: f32, y: f32, button: Button, mods: Modifiers },
-    PointerUp { x: f32, y: f32, button: Button, mods: Modifiers },
+    PointerMove {
+        x: f32,
+        y: f32,
+        mods: Modifiers,
+    },
+    PointerDown {
+        x: f32,
+        y: f32,
+        button: Button,
+        mods: Modifiers,
+    },
+    PointerUp {
+        x: f32,
+        y: f32,
+        button: Button,
+        mods: Modifiers,
+    },
     PointerLeft,
-    Scroll { x: f32, y: f32, dx: f32, dy: f32 },
+    Scroll {
+        x: f32,
+        y: f32,
+        dx: f32,
+        dy: f32,
+    },
     Touch(Touch),
     FocusChanged(bool),
     Insets(Insets),

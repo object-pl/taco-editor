@@ -21,8 +21,8 @@ mod ime;
 mod insets;
 
 use taco_platform::{App, Clipboard, FileWatcher, Insets, Platform, PlatformError, Pty, PtySpec};
-use taco_platform_winit::{NotifyWatcher, Options};
 pub use taco_platform_winit::winit::platform::android::activity::AndroidApp;
+use taco_platform_winit::{NotifyWatcher, Options};
 
 pub struct AndroidPlatform {
     app: AndroidApp,
@@ -32,9 +32,7 @@ pub struct AndroidPlatform {
 
 impl AndroidPlatform {
     pub fn new(app: AndroidApp) -> AndroidPlatform {
-        use taco_platform_winit::winit::platform::android::activity::input::{
-            ImeOptions, InputType, TextInputAction,
-        };
+        use taco_platform_winit::winit::platform::android::activity::input::{ImeOptions, InputType, TextInputAction};
         // The text area needs Enter, so the keyboard must be multi-line without an action key.
         app.set_ime_editor_info(
             InputType::TYPE_CLASS_TEXT | InputType::TYPE_TEXT_FLAG_MULTI_LINE,

@@ -9,9 +9,7 @@ use std::time::Duration;
 
 use taco_render::Rect;
 
-use crate::{
-    Clipboard, FileWatcher, FsEvent, Insets, Platform, PlatformError, Pty, PtyEvent, PtySpec, Window,
-};
+use crate::{Clipboard, FileWatcher, FsEvent, Insets, Platform, PlatformError, Pty, PtyEvent, PtySpec, Window};
 
 /// A clipboard that keeps its text in memory.
 #[derive(Default)]
@@ -189,9 +187,10 @@ mod tests {
         let ui = Ui::new(cx, taco_ui::Keymap::default(), "Test");
         UiShell::new(ui, move |cx| {
             let pressed = pressed.clone();
-            div().col().p(8.0).child(button(cx, Id::new("go"), "Go", ButtonKind::Primary, move |_| {
-                pressed.set(pressed.get() + 1)
-            }))
+            div()
+                .col()
+                .p(8.0)
+                .child(button(cx, Id::new("go"), "Go", ButtonKind::Primary, move |_| pressed.set(pressed.get() + 1)))
         })
     }
 
@@ -212,8 +211,20 @@ mod tests {
         turn(&mut app, &mut p, &mut w, 0.0, None);
         let r = app.ui.rect_of(Id::new("go")).expect("the button");
         let (x, y) = (r.x + r.w / 2.0, r.y + r.h / 2.0);
-        turn(&mut app, &mut p, &mut w, 0.1, Some(Event::PointerDown { x, y, button: Button::Primary, mods: Modifiers::NONE }));
-        turn(&mut app, &mut p, &mut w, 0.2, Some(Event::PointerUp { x, y, button: Button::Primary, mods: Modifiers::NONE }));
+        turn(
+            &mut app,
+            &mut p,
+            &mut w,
+            0.1,
+            Some(Event::PointerDown { x, y, button: Button::Primary, mods: Modifiers::NONE }),
+        );
+        turn(
+            &mut app,
+            &mut p,
+            &mut w,
+            0.2,
+            Some(Event::PointerUp { x, y, button: Button::Primary, mods: Modifiers::NONE }),
+        );
         assert_eq!(pressed.get(), 1);
         assert_eq!(app.ui.accessibility().by_role(Role::Button).len(), 1);
     }

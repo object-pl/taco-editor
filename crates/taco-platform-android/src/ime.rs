@@ -11,8 +11,8 @@
 //! backspaces and inserted text.
 
 use taco_platform::{ImeClient, ImeTarget};
-use taco_platform_winit::winit::platform::android::activity::input::{TextInputState, TextSpan};
 use taco_platform_winit::winit::platform::android::activity::AndroidApp;
+use taco_platform_winit::winit::platform::android::activity::input::{TextInputState, TextSpan};
 use taco_ui::{ImeState, ImeWindow, TextInput};
 
 /// Reads without a change after which a pending write is given up.

@@ -48,9 +48,7 @@ fn read_physical(app: &AndroidApp) -> Result<(Rect, Rect)> {
     let bars_mask = mask("systemBars")? | mask("displayCutout")?;
     let ime_mask = mask("ime")?;
     let mut insets = |mask: i32| -> Result<Rect> {
-        let o = env
-            .call_method(&root, "getInsets", "(I)Landroid/graphics/Insets;", &[JValue::Int(mask)])?
-            .l()?;
+        let o = env.call_method(&root, "getInsets", "(I)Landroid/graphics/Insets;", &[JValue::Int(mask)])?.l()?;
         rect_of(&mut env, &o)
     };
     Ok((insets(bars_mask)?, insets(ime_mask)?))

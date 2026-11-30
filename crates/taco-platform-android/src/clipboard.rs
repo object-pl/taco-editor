@@ -37,11 +37,15 @@ impl Clipboard for AndroidClipboard {
             if clip.is_null() || env.call_method(&clip, "getItemCount", "()I", &[])?.i()? == 0 {
                 return Ok(String::new());
             }
-            let item = env
-                .call_method(&clip, "getItemAt", "(I)Landroid/content/ClipData$Item;", &[JValue::Int(0)])?
-                .l()?;
+            let item =
+                env.call_method(&clip, "getItemAt", "(I)Landroid/content/ClipData$Item;", &[JValue::Int(0)])?.l()?;
             let text = env
-                .call_method(&item, "coerceToText", "(Landroid/content/Context;)Ljava/lang/CharSequence;", &[JValue::Object(&activity)])?
+                .call_method(
+                    &item,
+                    "coerceToText",
+                    "(Landroid/content/Context;)Ljava/lang/CharSequence;",
+                    &[JValue::Object(&activity)],
+                )?
                 .l()?;
             if text.is_null() {
                 return Ok(String::new());

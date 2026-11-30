@@ -9,9 +9,7 @@ use std::time::Duration;
 
 use taco_exec::Command;
 use taco_exec::pty::{PtyRun, RunEvent};
-use taco_platform::{
-    App, Clipboard, FileWatcher, Platform, PlatformError, Pty, PtyEvent, PtySpec,
-};
+use taco_platform::{App, Clipboard, FileWatcher, Platform, PlatformError, Pty, PtyEvent, PtySpec};
 use taco_platform_winit::{NotifyWatcher, Options};
 
 /// The system clipboard. The OS handle is opened on first use, so a session without a
@@ -148,5 +146,17 @@ mod tests {
         let mut platform = WindowsPlatform::new();
         let mut watcher = platform.file_watcher().unwrap();
         assert!(watcher.drain().is_empty());
+    }
+}
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+
+    #[test]
+    fn the_system_clipboard_round_trips_text() {
+        let mut clipboard = SystemClipboard::default();
+        clipboard.set_text("zażółć gęślą jaźń").unwrap();
+        assert_eq!(clipboard.get_text().unwrap(), "zażółć gęślą jaźń");
     }
 }
