@@ -44,7 +44,7 @@ pub const TAIL_BYTES: usize = 4096;
 #[derive(Debug, Serialize, Deserialize)]
 enum Request {
     Gossip(NodeState),
-    Announce(Announcement),
+    Announce(Box<Announcement>),
     Award(Task),
     Done(TaskReport),
 }
@@ -294,7 +294,7 @@ impl<T: Transport + 'static> ContractNet<T> {
         let mut calls = JoinSet::new();
         for peer in self.inner.peers.all().into_iter().filter(|p| p.device != self.inner.me) {
             let this = self.clone();
-            let request = Request::Announce(ann.clone());
+            let request = Request::Announce(Box::new(ann.clone()));
             calls.spawn(async move {
                 let answer = this.call(&peer, &request).await;
                 (peer, answer)
@@ -383,7 +383,6 @@ impl Tail {
         String::from_utf8_lossy(&self.0[start..]).into_owned()
     }
 }
-
 
 #[cfg(test)]
 mod tests {

@@ -60,7 +60,7 @@ pub struct Finished {
     pub report: Option<TaskReport>,
 }
 
-type Wire =Reconnecting<Compressed<Logged<taco_net::IrohTransport<Auto>>>>;
+type Wire = Reconnecting<Compressed<Logged<taco_net::IrohTransport<Auto>>>>;
 
 fn say(line: impl AsRef<str>) {
     println!("{}", line.as_ref());
@@ -204,21 +204,31 @@ pub async fn run(config: RunConfig, shutdown: impl Future<Output = ()>) -> std::
                 let (net, agent, repo, name, reports_tx) =
                     (net.clone(), agent.clone(), repo.clone(), name.clone(), reports_tx.clone());
                 tokio::spawn(async move {
-                    say(format!("running {} ({}): {} {}", task.id, task.kind, task.command.program, task.command.args.join(" ")));
+                    say(format!(
+                        "running {} ({}): {} {}",
+                        task.id,
+                        task.kind,
+                        task.command.program,
+                        task.command.args.join(" ")
+                    ));
                     let task_for_run = task.clone();
                     let name_for_run = name.clone();
-                    let report = tokio::task::spawn_blocking(move || run_task(&name_for_run, &task_for_run, repo.as_deref()))
-                        .await
-                        .unwrap_or_else(|e| TaskReport {
-                            task: task.id,
-                            node: name.clone(),
-                            kind: task.kind,
-                            elapsed_ms: 0,
-                            exit_code: -1,
-                            tail: format!("the task thread failed: {e}"),
-                        });
+                    let report =
+                        tokio::task::spawn_blocking(move || run_task(&name_for_run, &task_for_run, repo.as_deref()))
+                            .await
+                            .unwrap_or_else(|e| TaskReport {
+                                task: task.id,
+                                node: name.clone(),
+                                kind: task.kind,
+                                elapsed_ms: 0,
+                                exit_code: -1,
+                                tail: format!("the task thread failed: {e}"),
+                            });
                     lock(&agent).finish(&task, report.exit_code == 0);
-                    say(format!("finished {} with exit code {} in {} ms", task.id, report.exit_code, report.elapsed_ms));
+                    say(format!(
+                        "finished {} with exit code {} in {} ms",
+                        task.id, report.exit_code, report.elapsed_ms
+                    ));
                     if from == me {
                         let _ = reports_tx.send(report);
                     } else if let Err(e) = net.report(&from, report).await {
@@ -314,7 +324,7 @@ async fn announce(
     loop {
         tokio::select! {
             report = reports.recv() => {
-                let Some(report) = report else { return None };
+                let report = report?;
                 if report.task == task_id {
                     lock(&scheduler).finished(task_id);
                     say(format!(

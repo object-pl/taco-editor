@@ -51,18 +51,23 @@ impl SessionHost {
                 Ok(s) => s,
                 Err(e) => return log(format!("session: no store: {e}")),
             };
-            let mut coordinator =
-                match Coordinator::new(Box::new(store), crypto, Arc::new(SystemClock), Settings::new(&config.workdir)) {
-                    Ok(c) => c,
-                    Err(e) => return log(format!("session: cannot start: {e}")),
-                };
+            let mut coordinator = match Coordinator::new(
+                Box::new(store),
+                crypto,
+                Arc::new(SystemClock),
+                Settings::new(&config.workdir),
+            ) {
+                Ok(c) => c,
+                Err(e) => return log(format!("session: cannot start: {e}")),
+            };
             match coordinator.open() {
                 Ok(OpenOutcome::Opened(restored)) => {
                     log(format!("session: open, {} file(s) restored", restored.written.len()))
                 }
-                Ok(OpenOutcome::Busy(info)) => {
-                    log(format!("session: held by device {} (generation {}); not taking over", info.holder, info.generation))
-                }
+                Ok(OpenOutcome::Busy(info)) => log(format!(
+                    "session: held by device {} (generation {}); not taking over",
+                    info.holder, info.generation
+                )),
                 Ok(OpenOutcome::Unreachable(why)) => log(format!("session: remote unreachable: {why}")),
                 Err(e) => log(format!("session: cannot open: {e}")),
             }
@@ -70,7 +75,9 @@ impl SessionHost {
             loop {
                 match rx.recv_timeout(TICK) {
                     Ok(Command::SnapshotNow) => match coordinator.snapshot_now() {
-                        Ok(Some(info)) => log(format!("session: snapshot {} ({} changed)", info.commit.to_hex(), info.changed)),
+                        Ok(Some(info)) => {
+                            log(format!("session: snapshot {} ({} changed)", info.commit.to_hex(), info.changed))
+                        }
                         Ok(None) => log("session: nothing changed since the last snapshot".into()),
                         Err(e) => log(format!("session: snapshot failed: {e}")),
                     },

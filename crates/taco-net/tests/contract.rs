@@ -116,8 +116,7 @@ fn build_task(id: u64) -> Task {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn gossip_bids_and_an_award_over_iroh() {
     // a announces. b has a warm target/. c excludes builds.
-    let mut peers =
-        group(&[("a", "", false), ("b", "", true), ("c", "[[exclude]]\nkind = \"build\"\n", false)]).await;
+    let mut peers = group(&[("a", "", false), ("b", "", true), ("c", "[[exclude]]\nkind = \"build\"\n", false)]).await;
     let a_net = peers[0].net.clone();
     wait_members(&a_net, 3).await;
 
@@ -151,9 +150,10 @@ async fn a_task_whose_node_disappears_is_announced_again() {
 
     let scheduler = Arc::new(Mutex::new(Scheduler::new(a_net.clone(), BiddingProfile::standard())));
     let s = scheduler.clone();
-    let first = tokio::task::spawn_blocking(move || s.lock().unwrap().place(&build_task(7), &ProjectPolicy::default(), None))
-        .await
-        .unwrap();
+    let first =
+        tokio::task::spawn_blocking(move || s.lock().unwrap().place(&build_task(7), &ProjectPolicy::default(), None))
+            .await
+            .unwrap();
     assert_eq!(first.outcome, Outcome::Awarded(NodeId::new("b")));
 
     // b goes away. Its gossip entry expires, and the next reap announces the task again.

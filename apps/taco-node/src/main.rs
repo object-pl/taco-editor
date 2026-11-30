@@ -81,7 +81,10 @@ impl Args {
 }
 
 fn computer_name() -> String {
-    std::env::var("COMPUTERNAME").or_else(|_| std::env::var("HOSTNAME")).unwrap_or_else(|_| "node".into()).to_lowercase()
+    std::env::var("COMPUTERNAME")
+        .or_else(|_| std::env::var("HOSTNAME"))
+        .unwrap_or_else(|_| "node".into())
+        .to_lowercase()
 }
 
 fn run_config(args: &Args) -> Result<RunConfig, String> {
@@ -196,14 +199,17 @@ fn execute(args: &Args) -> Result<(), String> {
         "run" => {
             let config = run_config(args)?;
             let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().map_err(io)?;
-            runtime.block_on(run(config, async {
-                let _ = tokio::signal::ctrl_c().await;
-            }))
-            .map_err(io)
-            .and_then(|finished| match finished.and_then(|f| f.report) {
-                Some(report) if report.exit_code != 0 => Err(format!("the announced task exited with code {}", report.exit_code)),
-                _ => Ok(()),
-            })
+            runtime
+                .block_on(run(config, async {
+                    let _ = tokio::signal::ctrl_c().await;
+                }))
+                .map_err(io)
+                .and_then(|finished| match finished.and_then(|f| f.report) {
+                    Some(report) if report.exit_code != 0 => {
+                        Err(format!("the announced task exited with code {}", report.exit_code))
+                    }
+                    _ => Ok(()),
+                })
         }
         other => Err(format!("unknown command `{other}`; try `taco-node help`")),
     }
