@@ -131,9 +131,12 @@ impl SessionStore for HttpStore {
             Err(why) => {
                 // Name the ref that did not hold its expected value, if that was the reason.
                 // The server has already refused everything, so this only reads.
-                if let Ok(now) = self.advertise() {
-                    if let Some(name) = find_conflict(updates, |n| now.find(n)) {
-                        return Err(StoreError::Conflict(name));
+                // A failed unpack or a protocol error is not a conflict, whatever the refs hold.
+                if why.starts_with("ng ") {
+                    if let Ok(now) = self.advertise() {
+                        if let Some(name) = find_conflict(updates, |n| now.find(n)) {
+                            return Err(StoreError::Conflict(name));
+                        }
                     }
                 }
                 Err(StoreError::Unavailable(why))

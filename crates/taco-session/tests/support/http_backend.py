@@ -2,7 +2,7 @@
 """Serves bare repositories over smart HTTP with `git http-backend`, for the tests.
 
 usage: http_backend.py PROJECT_ROOT
-Listens on 127.0.0.1 on a free port and prints the port as the first line of stdout.
+Listens on 127.0.0.1 (TACO_BIND, TACO_PORT to change) on a free port and prints the port as the first line of stdout.
 Receive-pack is allowed without authentication (the tests run on a loopback socket).
 """
 import os
@@ -68,6 +68,6 @@ class Handler(BaseHTTPRequestHandler):
     do_POST = handle_any
 
 
-server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+server = ThreadingHTTPServer((os.environ.get("TACO_BIND", "127.0.0.1"), int(os.environ.get("TACO_PORT", "0"))), Handler)
 print(server.server_address[1], flush=True)
 server.serve_forever()

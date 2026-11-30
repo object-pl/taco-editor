@@ -154,14 +154,30 @@ pub struct Report {
 pub fn parse_report(body: &[u8]) -> Result<Report, String> {
     let mut report = Report::default();
     let mut terminated = false;
+    let mut lines: Vec<&[u8]> = Vec::new();
     for p in parse_pkts(body)? {
-        let data = match p {
+        match p {
             Pkt::Flush => {
                 terminated = true;
                 break;
             }
-            Pkt::Data(d) => d,
-        };
+            // Not requested, but GitHub wraps the report in side-band 1 when the unpack fails.
+            // Band 1 carries the report as nested pkt-lines, band 2 is progress, band 3 is fatal.
+            Pkt::Data([1, inner @ ..]) => {
+                for q in parse_pkts(inner)? {
+                    if let Pkt::Data(d) = q {
+                        lines.push(d);
+                    }
+                }
+            }
+            Pkt::Data([2, ..]) => {}
+            Pkt::Data([3, msg @ ..]) => {
+                return Err(format!("remote error: {}", String::from_utf8_lossy(msg).trim()));
+            }
+            Pkt::Data(d) => lines.push(d),
+        }
+    }
+    for data in lines {
         let line = std::str::from_utf8(data).map_err(|_| "report line is not UTF-8")?.trim_end_matches('\n');
         if let Some(rest) = line.strip_prefix("unpack ") {
             report.unpack = Some(if rest == "ok" { Ok(()) } else { Err(rest.to_string()) });
@@ -278,6 +294,25 @@ mod tests {
         let mut b = pk("unpack index-pack abnormal exit\n");
         flush(&mut b);
         assert!(judge(&parse_report(&b).unwrap(), &commands()).unwrap_err().contains("unpack failed"));
+    }
+
+    #[test]
+    fn sideband_wrapped_report_is_read() {
+        let mut inner = pk("unpack index-pack failed\n");
+        inner.extend(pk("ng refs/taco/g/lease unpacker error\n"));
+        let mut outer = Vec::new();
+        let mut band1 = vec![1u8];
+        band1.extend(&inner);
+        pkt(&mut outer, &band1);
+        pkt(&mut outer, b"\x02Counting objects\n");
+        flush(&mut outer);
+        let r = parse_report(&outer).unwrap();
+        assert_eq!(r.unpack, Some(Err("index-pack failed".to_string())));
+        assert_eq!(r.refs.len(), 1);
+        let mut fatal = Vec::new();
+        pkt(&mut fatal, b"\x03denied\n");
+        flush(&mut fatal);
+        assert!(parse_report(&fatal).unwrap_err().contains("denied"));
     }
 
     #[test]

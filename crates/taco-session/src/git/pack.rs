@@ -8,8 +8,12 @@ use sha1::{Digest, Sha1};
 
 use super::object::Object;
 
-/// Builds a version 2 pack holding `objects`, each stored whole and deflated.
+/// Builds a version 2 pack holding `objects`, each stored whole and deflated. An object that
+/// occurs twice is stored once: GitHub's index-pack refuses a pack with duplicates, git's own
+/// accepts it.
 pub fn build_pack(objects: &[Object]) -> Vec<u8> {
+    let mut seen = std::collections::HashSet::new();
+    let objects: Vec<&Object> = objects.iter().filter(|o| seen.insert(o.id())).collect();
     let mut out = Vec::new();
     out.extend_from_slice(b"PACK");
     out.extend_from_slice(&2u32.to_be_bytes());
@@ -51,6 +55,12 @@ mod tests {
         assert_eq!(&pack[12..14], &[0xbc, 0x12]);
         let body = &pack[..pack.len() - 20];
         assert_eq!(&pack[pack.len() - 20..], Sha1::digest(body).as_slice());
+    }
+
+    #[test]
+    fn duplicates_are_stored_once() {
+        let o = Object::new(Kind::Blob, vec![1, 2, 3]);
+        assert_eq!(build_pack(&[o.clone(), o.clone()]), build_pack(&[o]));
     }
 
     #[test]
