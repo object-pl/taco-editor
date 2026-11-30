@@ -217,6 +217,17 @@ power probes.
 
 Check: alpha criterion 4.
 
+Local core done on `night/agents` (no UI, no network): `taco-agents` has the ACP version 1 client over
+JSON-RPC on stdio behind a `Dialect` trait, the agent as a child process in its own worktree on
+`agent/<name>`, the status model (status, task, changed files from the protocol and from git, tokens and
+cost where the agent reports them) with a versioned event log, and the approvals inbox: the automatic
+policy (`[agents]` in `.taco/policy.toml`, `taco-policy`) answers first, then a decision signed by a
+device of the group's signed device list, bound to the request by a nonce. Tested with a scripted ACP
+agent and real git worktrees. Left: the agents panel, notifications on the other devices, the diff view
+review, routing an agent's builds and tests through the bidding, placing the agent on a node through the
+filter chain, the ACP version 2 dialect, running the real Claude Code, Codex and Gemini adapters, the
+file system and terminal methods of ACP, the agents of other nodes in one panel (needs `taco-net`).
+
 ## Phase 9: the browser client (M)
 
 - The web build of `taco-app` connecting through the relay to a node session; editing,
