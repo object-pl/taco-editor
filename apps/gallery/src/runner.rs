@@ -84,7 +84,7 @@ impl Host {
             self.ui.set_insets(
                 (r.top.max(0) as f32 / s).max(30.0),
                 (w - r.right).max(0) as f32 / s,
-                (h - r.bottom).max(0) as f32 / s,
+                ((h - r.bottom).max(0) as f32 / s).max(48.0),
                 r.left.max(0) as f32 / s,
             );
         }
