@@ -56,7 +56,8 @@ pub struct Scan {
 }
 
 pub struct LocalRepo {
-    repo: gix::Repository,
+    // Thread safe, so a coordinator can move between threads; each call makes its own handle.
+    safe: gix::ThreadSafeRepository,
     workdir: PathBuf,
 }
 
@@ -64,8 +65,12 @@ impl LocalRepo {
     /// Opens the repository whose working tree is `workdir`.
     pub fn open(workdir: impl AsRef<Path>) -> Result<Self, SessionError> {
         let workdir = workdir.as_ref().to_path_buf();
-        let repo = gix::open(&workdir).map_err(local)?;
-        Ok(Self { repo, workdir })
+        let safe = gix::ThreadSafeRepository::open(&workdir).map_err(local)?;
+        Ok(Self { safe, workdir })
+    }
+
+    fn repo(&self) -> gix::Repository {
+        self.safe.to_thread_local()
     }
 
     pub fn workdir(&self) -> &Path {
@@ -73,15 +78,17 @@ impl LocalRepo {
     }
 
     pub fn head(&self) -> Result<Head, SessionError> {
-        let branch = self.repo.head_name().map_err(local)?.map(|n| n.shorten().to_string());
-        let commit = self.repo.head_id().ok().and_then(|id| ObjectId::from_bytes(id.as_bytes()));
+        let repo = self.repo();
+        let branch = repo.head_name().map_err(local)?.map(|n| n.shorten().to_string());
+        let commit = repo.head_id().ok().and_then(|id| ObjectId::from_bytes(id.as_bytes()));
         Ok(Head { branch, commit })
     }
 
     /// An object of the local repository.
     pub fn read(&self, id: ObjectId) -> Option<Object> {
         let oid = gix::ObjectId::from_hex(id.to_hex().as_bytes()).ok()?;
-        let obj = self.repo.try_find_object(oid).ok()??;
+        let repo = self.repo();
+        let obj = repo.try_find_object(oid).ok()??;
         let kind = match obj.kind {
             gix::object::Kind::Commit => Kind::Commit,
             gix::object::Kind::Tree => Kind::Tree,
@@ -99,7 +106,7 @@ impl LocalRepo {
 
     /// The email address configured for commits, if any.
     pub fn user_email(&self) -> Option<String> {
-        self.repo.config_snapshot().string("user.email").map(|v| v.to_string())
+        self.repo().config_snapshot().string("user.email").map(|v| v.to_string())
     }
 
     pub fn flatten(&self, tree: ObjectId) -> Result<Flat, SessionError> {
