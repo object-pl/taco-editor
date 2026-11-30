@@ -1,0 +1,157 @@
+//! The adapter for desktop machines: it shells out to `git`.
+
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+
+use super::{Auth, GitSessionStore, Object, ObjectId, commands_for, find_conflict};
+use crate::{RefUpdate, SessionStore, StoreError};
+
+/// Pushes with `git push --atomic --force-with-lease=<ref>:<expected>` from a local git
+/// directory that holds the objects. Staged objects are written into that directory with
+/// `git hash-object -w`, so they stay there across failed writes.
+pub struct GitCliStore {
+    url: String,
+    auth: Auth,
+    git_dir: PathBuf,
+    git: String,
+}
+
+impl GitCliStore {
+    /// `git_dir` is a git directory (a bare repository, or `.git` of a project) and is created
+    /// as a bare repository if it does not exist yet.
+    pub fn new(url: impl Into<String>, auth: Auth, git_dir: impl AsRef<Path>) -> Result<Self, StoreError> {
+        let store = Self { url: url.into(), auth, git_dir: git_dir.as_ref().to_path_buf(), git: "git".to_string() };
+        if !store.git_dir.join("HEAD").exists() {
+            let out = Command::new(&store.git)
+                .args(["init", "--bare", "-q"])
+                .arg(&store.git_dir)
+                .output()
+                .map_err(|e| StoreError::Unavailable(format!("cannot run git: {e}")))?;
+            if !out.status.success() {
+                return Err(StoreError::Unavailable(format!("git init: {}", text(&out.stderr))));
+            }
+        }
+        Ok(store)
+    }
+
+    /// Uses another git program, for example a full path.
+    pub fn with_git_program(mut self, program: impl Into<String>) -> Self {
+        self.git = program.into();
+        self
+    }
+
+    fn command(&self) -> Command {
+        let mut cmd = Command::new(&self.git);
+        cmd.arg("--git-dir").arg(&self.git_dir).env("GIT_TERMINAL_PROMPT", "0");
+        if let Some(header) = self.auth.header() {
+            // Through the environment, not the arguments: arguments show up in process lists.
+            cmd.env("GIT_CONFIG_COUNT", "2")
+                .env("GIT_CONFIG_KEY_0", "http.extraHeader")
+                .env("GIT_CONFIG_VALUE_0", format!("Authorization: {header}"))
+                .env("GIT_CONFIG_KEY_1", "credential.helper")
+                .env("GIT_CONFIG_VALUE_1", "");
+        }
+        cmd
+    }
+
+    fn run(&self, mut cmd: Command, what: &str) -> Result<Output, StoreError> {
+        cmd.stdin(Stdio::null()).output().map_err(|e| StoreError::Unavailable(format!("{what}: cannot run git: {e}")))
+    }
+
+    fn ls_remote(&self, pattern: &str) -> Result<Vec<(String, ObjectId)>, StoreError> {
+        let mut cmd = self.command();
+        cmd.args(["ls-remote", "--refs", &self.url, pattern]);
+        let out = self.run(cmd, "ls-remote")?;
+        if !out.status.success() {
+            return Err(StoreError::Unavailable(format!("ls-remote: {}", text(&out.stderr))));
+        }
+        let mut refs = Vec::new();
+        for line in text(&out.stdout).lines() {
+            let (hex, name) =
+                line.split_once('\t').ok_or_else(|| StoreError::Unavailable("odd ls-remote line".into()))?;
+            let id = ObjectId::from_hex(hex).ok_or_else(|| StoreError::Unavailable("odd id in ls-remote".into()))?;
+            refs.push((name.to_string(), id));
+        }
+        Ok(refs)
+    }
+}
+
+fn text(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).trim().to_string()
+}
+
+impl GitSessionStore for GitCliStore {
+    fn stage(&self, objects: &[Object]) -> Result<(), StoreError> {
+        for o in objects {
+            let mut cmd = self.command();
+            cmd.args(["hash-object", "-w", "-t", o.kind.as_str(), "--stdin"])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+            let mut child = cmd.spawn().map_err(|e| StoreError::Unavailable(format!("cannot run git: {e}")))?;
+            child
+                .stdin
+                .take()
+                .expect("piped")
+                .write_all(&o.data)
+                .map_err(|e| StoreError::Unavailable(e.to_string()))?;
+            let out = child.wait_with_output().map_err(|e| StoreError::Unavailable(e.to_string()))?;
+            if !out.status.success() || text(&out.stdout) != o.id().to_hex() {
+                return Err(StoreError::Unavailable(format!("git hash-object: {}", text(&out.stderr))));
+            }
+        }
+        Ok(())
+    }
+
+    fn clear_staged(&self) {
+        // Objects live in the local git directory; `git gc` drops them when nothing refers to them.
+    }
+}
+
+impl SessionStore for GitCliStore {
+    fn read(&self, name: &str) -> Result<Option<Vec<u8>>, StoreError> {
+        let refs = self.ls_remote(name)?;
+        Ok(refs.into_iter().find(|(n, _)| n == name).map(|(_, id)| id.to_vec()))
+    }
+
+    fn list(&self, prefix: &str) -> Result<Vec<String>, StoreError> {
+        let mut names: Vec<String> = self
+            .ls_remote(&format!("{prefix}*"))?
+            .into_iter()
+            .map(|(n, _)| n)
+            .filter(|n| n.starts_with(prefix))
+            .collect();
+        names.sort();
+        Ok(names)
+    }
+
+    fn write(&self, updates: &[RefUpdate]) -> Result<(), StoreError> {
+        let commands = commands_for(updates)?;
+        let mut cmd = self.command();
+        cmd.args(["push", "--atomic", "--porcelain", "--no-verify", &self.url]);
+        // An explicit lease per ref. Git treats a ref with an explicit lease as forced, so no `+`.
+        for c in &commands {
+            let expected = if c.old.is_zero() { String::new() } else { c.old.to_hex() };
+            cmd.arg(format!("--force-with-lease={}:{}", c.name, expected));
+        }
+        for c in &commands {
+            if c.new.is_zero() {
+                cmd.arg(format!(":{}", c.name));
+            } else {
+                cmd.arg(format!("{}:{}", c.new, c.name));
+            }
+        }
+        let out = self.run(cmd, "push")?;
+        if out.status.success() {
+            return Ok(());
+        }
+        if let Ok(now) = self.ls_remote("refs/*") {
+            if let Some(name) = find_conflict(updates, |n| now.iter().find(|(r, _)| r == n).map(|(_, id)| *id)) {
+                return Err(StoreError::Conflict(name));
+            }
+        }
+        let detail = text(&out.stderr);
+        Err(StoreError::Unavailable(format!("git push failed: {}", detail.lines().last().unwrap_or(""))))
+    }
+}
