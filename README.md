@@ -12,11 +12,13 @@ Text editing comes from [Rustaco](https://crates.io/crates/rustaco-core) (`rusta
 | `taco-session` | trait | `SessionStore` (read, atomic conditional write, list), `RefUpdate`, `LeaseState` |
 | `taco-node` | trait | `Workspace`, the node API for the UI; the remote proxy is its second implementation |
 | `taco-exec` | enum | `WorkKind` (build, test, format, agent, lsp), shared by tasks, bid filters and exclusions |
-| `taco-ui`, `taco-render` | docs only | widgets, layout, scene, accessibility tree; wgpu backends |
+| `taco-render` | implemented | scene of batched primitives, glyph atlas, text through parley, wgpu renderer (window or offscreen) |
+| `taco-ui` | implemented | entities, keymaps and actions along the focus path, taffy layout, widgets, AccessKit tree, themes |
+| `apps/gallery` | app | every widget in an editor-like layout; winit host for Windows and Android |
 | `taco-platform-windows`, `-android`, `-web` | docs only | implementations of `Platform` |
 | `taco-app` | docs only | editor application, workspaces, panels |
 | `taco-agents`, `taco-net`, `taco-identity`, `taco-policy` | docs only | ACP adapter, iroh transport, device group keys, project policy and machine exclusions |
-| `spikes/text-area` | spike | winit window, wgpu, Rustaco text area |
+| `spikes/text-area` | spike | winit window, wgpu, Rustaco text area (superseded by `taco-ui`, kept as the reference for the Android setup) |
 
 A crate gets a trait only where the spec plans two implementations. Singletons are not used.
 
@@ -74,3 +76,19 @@ Fonts on Android: the spike asks `fontdb` for a monospace face among the system 
 ## Licenses
 
 MIT. `deny.toml` allows permissive licenses only (MIT, Apache-2.0, BSD-2/3, ISC, Zlib, Unicode-3.0 and a few similar); `cargo deny check` passes. GPUI (Apache-2.0) may be read for ideas, and no code is copied from Zed's GPL crates.
+
+## Phase 2: taco-render, taco-ui and the gallery
+
+`taco-render` draws a `Scene` (quads, borders, glyph runs, clip rectangles, layers) through wgpu. A `Frame` groups the primitives into batches (one pipeline and one scissor rectangle each), glyphs are rasterized by swash into an RGBA atlas on first use (colour emoji included), and text is shaped by parley with the system's font fallback (decision D1 of the roadmap). `Renderer::render_to_image` draws without a window.
+
+`taco-ui` builds an element tree from entity state every frame, lays it out with taffy, paints it into a scene and builds the AccessKit tree from the same elements. Widgets: panel, split, tabs, virtualized list, tree, single-line input, menu and popup anchored to a rectangle, status bar, button, switch and the Rustaco text area. Rustaco's `Painter` and `InputController` do the painting order and the input logic of the text area (`rustaco-view`, `rustaco-input` from the `taco-phase1` branch of https://github.com/object-pl/rustaco, until they are published). `A11yTree` is the test helper: `tree.expect(Role::Tab, "lib.rs")`, `tree.dump()`, `tree.validate()`.
+
+Gallery on Windows:
+
+```
+cargo run -j1 -p taco-gallery --release
+cargo run -j1 -p taco-gallery --example screenshot -- out.png 1280 800 1 [hc] [menu] [type=sa]
+cargo test -j1 -p taco-gallery
+```
+
+Gallery on Android (APK, from `apps/gallery/android` after `cargo ndk -t arm64-v8a -o apps/gallery/android/app/src/main/jniLibs build -p taco-gallery --release`): `./gradlew assembleDebug`. Keys of the gallery: Ctrl+Alt+H toggles high contrast, Ctrl+Alt+M reduced motion.
