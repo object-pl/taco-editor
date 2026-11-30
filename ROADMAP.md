@@ -101,6 +101,8 @@ and draws through the public painter; Rustaco's own browser and desktop tests st
 - AccessKit: every widget builds its node; a test helper asserts on the accessibility tree.
 - High contrast (Rustaco's 7:1 theme) and reduced motion.
 
+Status 2026-11-30: done except the terminal grid, the diff view, NVDA and TalkBack checks, AccessKit adapters (phase 3) and real window insets (phase 3). The gallery runs on Windows and on the Galaxy Tab A9+; 16 tests assert on its accessibility tree.
+
 Check: a gallery app shows every widget on Windows; CI asserts on its accessibility tree;
 NVDA reads the tree, a list and the text area.
 
