@@ -129,7 +129,7 @@ if run_interactive g2.cmd g-up2.txt 240; then
         *) echo "FAIL: the window title does not name a wgpu backend"; fail=1 ;;
     esac
     head -1 "$out/gallery-uia.txt" | tr -d '\r'
-    for want in 'Button|Run' 'Button|Save' 'Text|' 'List'; do
+    for want in 'Button|Run' 'Button|Save' 'StatusBar|' 'List'; do
         grep -q "$want" "$out/gallery-uia.txt" && echo "UIA tree has $want: ok" || { echo "FAIL: UIA tree lacks $want"; fail=1; }
     done
     grep -q "status line now has 'Saved (not really)': True" "$out/gallery-uia.txt" \

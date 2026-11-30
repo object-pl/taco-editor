@@ -10,7 +10,10 @@ Remove-Item $out -ErrorAction SilentlyContinue
 function Dump($root) {
     $all = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
     foreach ($e in $all) {
-        '{0}|{1}' -f $e.Current.ControlType.ProgrammaticName, $e.Current.Name
+        $v = ''
+        $vp = $null
+        if ($e.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$vp)) { $v = $vp.Current.Value }
+        '{0}|{1}|{2}' -f $e.Current.ControlType.ProgrammaticName, $e.Current.Name, $v
     }
 }
 
