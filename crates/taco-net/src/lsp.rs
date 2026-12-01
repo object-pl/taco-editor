@@ -97,6 +97,16 @@ pub fn decode_response(bytes: &[u8]) -> Result<LspResponse> {
     postcard::from_bytes(bytes).map_err(|_| NetError::Frame("lsp response"))
 }
 
+/// The text of an error for the user. The node's own message arrives wrapped once by the
+/// answer encoding and once more by `NetError::Remote`; the second wrapper says nothing.
+fn plain(e: &NetError) -> String {
+    const WRAPPER: &str = "the peer answered with an error: ";
+    match e {
+        NetError::Remote(message) => message.strip_prefix(WRAPPER).unwrap_or(message).to_owned(),
+        other => other.to_string(),
+    }
+}
+
 /// How long a `Poll` waits for output on the node before it answers with nothing.
 const POLL_WAIT: Duration = Duration::from_millis(1500);
 
@@ -247,7 +257,7 @@ impl<T: Transport + 'static> Pump<T> {
                 session
             }
             Ok(_) => return drop(opened.send(Err("the node answered Open with something else".into()))),
-            Err(e) => return drop(opened.send(Err(e.to_string()))),
+            Err(e) => return drop(opened.send(Err(plain(&e)))),
         };
         let this = Arc::new(self);
         let polling = {
@@ -310,6 +320,13 @@ impl<T: Transport + 'static> Pump<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_nodes_message_is_shown_once() {
+        let wrapped = NetError::Remote("the peer answered with an error: cannot start `x`".into());
+        assert_eq!(plain(&wrapped), "cannot start `x`");
+        assert_eq!(plain(&NetError::Io("link".into())), "connection failed: link");
+    }
 
     #[test]
     fn requests_and_responses_round_trip() {
