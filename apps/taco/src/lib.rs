@@ -26,6 +26,7 @@ impl Launch {
         }
         let host = HostPaths {
             group: config_dir.as_ref().map(|d| d.join("group.toml")),
+            identity: config_dir.as_ref().map(|d| d.join("identity")),
             machine: config_dir.map(|d| d.join("machine.toml")),
         };
         Launch { folders, host }
@@ -110,7 +111,11 @@ pub fn android_launch(app: &taco_platform_android::AndroidApp) -> Launch {
     folders.push(workspace);
     Launch {
         folders,
-        host: HostPaths { group: Some(config.join("group.toml")), machine: Some(config.join("machine.toml")) },
+        host: HostPaths {
+            group: Some(config.join("group.toml")),
+            machine: Some(config.join("machine.toml")),
+            identity: Some(config.join("identity")),
+        },
     }
 }
 

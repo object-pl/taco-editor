@@ -283,7 +283,11 @@ fn settings_layers_apply_in_order_and_commands_write_the_machine_layer() {
     config.write("group.toml", "theme = \"dark\"\n[editor]\ntab_size = 2\n");
     config.write("machine.toml", "[editor]\ntab_size = 3\n");
     dir.write(".taco/settings.toml", "[editor]\ntab_size = 8\n");
-    let host = HostPaths { group: Some(config.0.join("group.toml")), machine: Some(config.0.join("machine.toml")) };
+    let host = HostPaths {
+        group: Some(config.0.join("group.toml")),
+        machine: Some(config.0.join("machine.toml")),
+        identity: None,
+    };
     let mut h = Harness::with(&[&dir.0], host);
     assert_eq!(h.app.settings.tab_size, 8, "project beats machine beats group");
     // The toggle writes the machine layer and the theme follows.

@@ -91,6 +91,9 @@ impl App {
         if self.palette.is_some() {
             root = root.child(self.palette_popup(cx));
         }
+        if let Some(dialog) = self.dialog_popup(cx) {
+            root = root.child(dialog);
+        }
         root
     }
 
@@ -464,6 +467,9 @@ impl App {
             }
         }
         let mut right = Vec::new();
+        if let Some(line) = self.session_line() {
+            right.push(line);
+        }
         if let Some(message) = slot.and_then(|s| s.status.last()) {
             right.push(message.to_owned());
         }
