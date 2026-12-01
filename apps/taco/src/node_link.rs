@@ -60,6 +60,9 @@ impl AgentsConnector for Agents {
 pub struct GroupLink {
     pub lsp: Arc<dyn LspConnector>,
     pub agents: Arc<dyn AgentsConnector>,
+    /// The group directory of the node: the device key and the signed device list the editor signs
+    /// its decisions with, when it has no identity folder of its own.
+    pub identity: std::path::PathBuf,
 }
 
 /// Starts the node of this app and returns its connectors, if there is a group to join.
@@ -96,6 +99,7 @@ pub fn connect(host: &HostPaths) -> Option<GroupLink> {
             let agents = node.agents_connector();
             let node = Arc::new(node);
             Some(GroupLink {
+                identity: dir,
                 lsp: Arc::new(Lsp { _link: Link { _node: node.clone() }, connector: lsp }),
                 agents: Arc::new(Agents { _link: Link { _node: node }, connector: agents }),
             })
