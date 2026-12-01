@@ -13,7 +13,9 @@ lz4_flex.workspace = true
 postcard.workspace = true
 serde.workspace = true
 taco-identity = { path = "../taco-identity", version = "0.0.0" }
+taco-exec = { path = "../taco-exec", version = "0.0.0" }
 taco-node = { path = "../taco-node", version = "0.0.0" }
+taco-policy = { path = "../taco-policy", version = "0.0.0" }
 thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true

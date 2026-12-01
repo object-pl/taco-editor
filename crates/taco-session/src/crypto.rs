@@ -1,8 +1,8 @@
 //! The interface the session code needs from device identity (spec 11).
 //!
-//! `taco-identity` implements [`GroupCrypto`] with the device key, the signed device list and
-//! age; wiring it in is the follow-up of this crate. The tests use a fake with the same
-//! contract, so the trait has two implementations.
+//! [`crate::IdentityCrypto`] implements it with `taco-identity` (the device key, the signed device
+//! list, age). The tests also use a fake with the same contract, which stays as the second
+//! implementation: it is fast and has readable device names.
 
 use std::fmt;
 
@@ -38,7 +38,7 @@ impl std::error::Error for CryptoError {}
 
 /// What one device of a group can do with the group's keys.
 pub trait GroupCrypto: Send + Sync {
-    /// The short form of the group's public key. It is the `<group>` in `refs/taco/<group>/...`.
+    /// The group's public key as text (hex with `IdentityCrypto`). It is the `<group>` in `refs/taco/<group>/...`.
     fn group(&self) -> &str;
 
     /// This device.

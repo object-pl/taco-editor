@@ -1,0 +1,21 @@
+[package]
+name = "taco-node-runner"
+description = "The node process: hosts the node, answers bids, runs tasks and keeps session pushes going"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "taco-node"
+path = "src/main.rs"
+
+[dependencies]
+taco-exec = { path = "../../crates/taco-exec", version = "0.0.0" }
+taco-identity = { path = "../../crates/taco-identity", version = "0.0.0" }
+taco-net = { path = "../../crates/taco-net", version = "0.0.0" }
+taco-node = { path = "../../crates/taco-node", version = "0.0.0" }
+taco-policy = { path = "../../crates/taco-policy", version = "0.0.0" }
+taco-session = { path = "../../crates/taco-session", version = "0.0.0" }
+tokio = { workspace = true, features = ["signal"] }

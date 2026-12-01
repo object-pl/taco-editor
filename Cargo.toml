@@ -19,6 +19,7 @@ members = [
     "crates/taco-policy",
     "apps/gallery",
     "apps/taco",
+    "apps/taco-node",
     "spikes/text-area",
 ]
 
