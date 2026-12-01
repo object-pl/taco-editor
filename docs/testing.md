@@ -44,8 +44,8 @@ is used with default features off and the steps are registered with the plain AP
 
 ### The Driver port
 
-Steps know one trait, `Driver` (`tests/acceptance/src/driver.rs`): tree, act (click or focus a
-node by role and label), key, text, screenshot, wait. Two adapters implement it.
+Steps know one trait, `Driver` (`tests/acceptance/src/driver.rs`): tree, act (click, focus or the accessibility action `activate` on a
+node by role and label), traverse (one move of a screen reader through the focused text field, see below), key, text, screenshot, wait. Two adapters implement it.
 
 | Adapter | What it drives | Used for |
 |---------|----------------|----------|
@@ -92,6 +92,20 @@ input "README.md" has the value "..."`, `the status line contains "unsaved"`). E
 assertion polls the tree until it holds or `TACO_WAIT_SECONDS` pass, so a file watcher or a
 terminal that answers late does not need a sleep in the scenario, and a failure prints the
 whole tree.
+
+### Screen readers in a scenario
+
+`tests/acceptance/src/reader_steps.rs` adds the steps of `screen_readers.feature`: `the screen reader moves to the next
+word`, `... selects the previous line`, `... activates the list box option containing "x"`, `the screen reader says "x"`,
+`the multiline text input "x" has 4 text runs` or `has the text "..."` or `has the description "..."`, `the caret of ... is at
+column 4`, `the selection of ... is 0 to 3`, `I note the live regions` and `no live region has changed since I noted them`, `the live
+region contains "x"`, `every node that can be operated has a name`, `the dialog "x" is modal`. A move is not typed keys: `taco_automation::reader`
+builds the `accesskit_consumer` tree of the application and does what `accesskit_android::Adapter::traverse_text` does for
+characters, words and lines, then sends the `SetTextSelection` request that both the Windows and the Android adapter send. The
+tree answer of the endpoint carries what the steps read: the text of a text area (its runs joined), the selection and the column in
+it, the description, the live setting, the actions of each node (`click`, `focus`, `set_text_selection`) and whether a dialog is
+modal. The `value` of a text area in the answer is the line the caret is on, which is what a reader says when the caret arrives.
+`docs/accessibility.md` says what the device scripts add (UI Automation with NVDA's log, `uiautomator`).
 
 ### A language server in a scenario
 
@@ -336,3 +350,9 @@ is a second invocation of the same test binary with `TACO_DRIVER=loopback`, with
 rebuild. Measured on LAPTOP-MZ1 (Linux, warm cache): the headless run takes 9 seconds and the
 loopback run 8 seconds, 18 scenarios each. The first build adds the `cucumber` dependency
 tree (about 40 small crates) and the three new crates to the cached build.
+
+## Accessibility checks on the devices
+
+`scripts/windows-vm-a11y.sh` (UI Automation, optionally NVDA), `scripts/a11y-android.sh` (`uiautomator` after each stage) and
+`tests/web/aria-snapshot.mjs` (the browser mirror in Chromium) check the platform layer for alpha criterion 6; what they prove, how
+to run them and where the evidence of the run of 2026-12-01 is (`docs/a11y-check/`) is in `docs/accessibility.md`.

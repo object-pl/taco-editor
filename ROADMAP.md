@@ -496,6 +496,26 @@ screen reader test of phase 10. A browser job on LAPTOP-MZ1 nightly, with Xvfb f
 - Two weeks of daily use (alpha criterion 1), with every lost-work or wrong-state incident
   fixed before the release.
 
+Update 2026-12-01 (branch `night/a11y`): criterion 6 is ready for the listening, and criterion 1 has its checklist.
+What the machine checks, with the evidence in `docs/a11y-check/`, is in `docs/accessibility.md`; the two weeks are
+`docs/alpha-checklist.md`.
+
+- The text area is a text run per line with the caret as a selection over them (it was the caret's line as the value), with
+  word starts, long lines in linked runs, `SetTextSelection` and `Click` from the reader, the diagnostic at the caret in the
+  description and in a live region, and no line numbers in the text. The completion list is a list box whose active option is
+  the platform's focus and whose options take the click action.
+- The status bar no longer talks when the caret moves: the position is a plain group, the messages (session, agents, the editor's
+  last message) are one polite live region. UI Automation raises its live region event on a change of the name, not of the value,
+  so a live region carries its text in its name (the live regions of the task and test status had the text in the value and were
+  never announced on Windows; found by catching `LiveRegionChanged` with the COM client in the VM).
+- F6 and Shift+F6 between regions, a panel takes the focus when it opens and gives it back (closing it, Escape), popups are
+  modal dialogs, every focused element has a ring. The editor on the desktop writes `%APPDATA%\Taco\taco.log` (it had no log).
+- Windows VM: 51 UI Automation checks true (text pattern, moves, Select, live region events, active option as focus, Invoke), and a
+  portable NVDA 2026.3.1 with the silent synthesizer read the four actions: its log is the evidence. Tablet: `uiautomator` checks
+  and the 11 scenarios pass on the Galaxy Tab A9+. Browser: the mirror pages read by Chromium.
+- Not done: the listening itself (NVDA with a person, TalkBack speech), Narrator, NVDA with Firefox and Chrome, the font scale of
+  Android, a setting for the politeness of live regions, a caret that the browser mirror follows. `docs/accessibility.md` lists the gaps.
+
 Check: all seven alpha criteria.
 
 ## Testing (cross-cutting)
@@ -526,7 +546,7 @@ criterion is executable, with its `@pending` tag removed, on the drivers named i
 | 3. `cargo test` on a node | `remote_cargo_test` | phases 4b and 7 |
 | 4. Agent approvals and review | `agent_approvals` (`@agents`, nodes of the test process), `agent_devices` (by hand on the tablet and the VM) | phase 8 (running) |
 | 5. Browser | `browser` (`@browser`, `TACO_DRIVER=browser`) | phase 9 (running on LAPTOP-MZ1 in Firefox and Chrome) |
-| 6. Screen readers | `screen_readers` (tree assertions run everywhere; NVDA and TalkBack by hand) | phase 10 |
+| 6. Screen readers | `screen_readers` (11 scenarios on the tree and the reader's moves, headless, loopback, Windows VM, tablet; one `@manual` scenario for the listening) | phase 10 (machine part running; the listening is the user's, `docs/accessibility.md`) |
 | 7. No data loss | `external_change` now, `no_data_loss` | phase 6 |
 
 Open items for the test setup itself: a second driver instance for `@multi-device` scenarios, the
