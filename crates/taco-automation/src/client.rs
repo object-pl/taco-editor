@@ -83,6 +83,16 @@ impl Client {
         self.call(&Request::Action { target, kind }).map(|_| ())
     }
 
+    /// One move of a screen reader through the focused text field; see [`crate::reader`].
+    pub fn traverse(
+        &mut self,
+        unit: crate::protocol::Unit,
+        forward: bool,
+        extend: bool,
+    ) -> Result<crate::protocol::Traversal, ClientError> {
+        Ok(serde_json::from_value(self.call(&Request::Traverse { unit, forward, extend })?)?)
+    }
+
     pub fn key(&mut self, keys: &str) -> Result<(), ClientError> {
         self.call(&Request::Key { keys: keys.to_owned() }).map(|_| ())
     }

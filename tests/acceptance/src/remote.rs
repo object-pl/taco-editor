@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use taco_app::{WorkspaceSpec, new_shell};
 use taco_automation::host::Hosted;
-use taco_automation::{ActionKind, Client, Config, Target, TreeSnapshot};
+use taco_automation::{ActionKind, Client, Config, Target, Traversal, TreeSnapshot, Unit};
 use taco_platform::headless::HeadlessWindow;
 use taco_platform::{App, Context};
 use taco_platform_windows::WindowsPlatform;
@@ -101,6 +101,10 @@ impl Driver for RemoteDriver {
 
     fn text(&mut self, text: &str) -> Result<()> {
         Ok(self.client.text(text)?)
+    }
+
+    fn traverse(&mut self, unit: Unit, forward: bool, extend: bool) -> Result<Traversal> {
+        Ok(self.client.traverse(unit, forward, extend)?)
     }
 
     fn screenshot(&mut self) -> Result<Vec<u8>> {

@@ -17,8 +17,11 @@ pub mod protocol;
 pub mod server;
 
 #[cfg(feature = "host")]
+pub mod reader;
+
+#[cfg(feature = "host")]
 pub mod host;
 
 pub use client::{Client, ClientError};
-pub use protocol::{ActionKind, Request, Response, Target, TreeSnapshot};
+pub use protocol::{ActionKind, Request, Response, Target, Traversal, TreeSnapshot, Unit};
 pub use server::{BindError, Config, Job, Server, random_token};

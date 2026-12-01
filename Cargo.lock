@@ -6924,6 +6924,7 @@ name = "taco-automation"
 version = "0.0.0"
 dependencies = [
  "accesskit",
+ "accesskit_consumer",
  "base64 0.22.1",
  "log",
  "png",

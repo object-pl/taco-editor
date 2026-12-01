@@ -11,7 +11,7 @@ publish.workspace = true
 # The host side: wraps the editor's `UiShell` and answers requests on the UI thread. Without it the
 # crate is the protocol, the server socket, the client and the MCP bridge, with no UI dependencies.
 default = ["host"]
-host = ["dep:log", "dep:taco-ui", "dep:taco-platform", "dep:taco-render", "dep:accesskit", "dep:png"]
+host = ["dep:log", "dep:taco-ui", "dep:taco-platform", "dep:taco-render", "dep:accesskit", "dep:accesskit_consumer", "dep:png"]
 
 [dependencies]
 serde.workspace = true
@@ -22,6 +22,8 @@ taco-ui = { path = "../taco-ui", optional = true }
 taco-platform = { path = "../taco-platform", optional = true }
 taco-render = { path = "../taco-render", optional = true }
 accesskit = { version = "0.25", optional = true }
+# The consumer side of AccessKit: what the Windows and Android adapters build their text ranges on.
+accesskit_consumer = { version = "0.39", optional = true }
 png = { version = "0.18", optional = true }
 log = { version = "0.4", optional = true }
 
