@@ -121,6 +121,12 @@ pub trait TaskLauncher: Send + Sync {
     /// Where tasks of this launcher run, for the panel: "this device" or "the group".
     fn place(&self) -> String;
 
+    /// Whether the task runs on a snapshot of the project fetched elsewhere (the editor then asks
+    /// its session for one first) rather than in the project folder as it is.
+    fn needs_snapshot(&self) -> bool {
+        true
+    }
+
     fn launch(&self, spec: LaunchSpec) -> io::Result<LaunchHandle>;
 }
 
@@ -140,6 +146,10 @@ impl LocalLauncher {
 impl TaskLauncher for LocalLauncher {
     fn place(&self) -> String {
         format!("{} (this device)", self.device)
+    }
+
+    fn needs_snapshot(&self) -> bool {
+        false
     }
 
     fn launch(&self, spec: LaunchSpec) -> io::Result<LaunchHandle> {

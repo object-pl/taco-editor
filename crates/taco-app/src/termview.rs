@@ -41,14 +41,14 @@ fn colour(c: Colour, default: Color) -> Color {
 }
 
 /// Foreground and background of a cell after reverse video; `None` for the default background.
-fn colours(a: &Attrs, theme: &Theme) -> (Color, Option<Color>) {
+pub(crate) fn colours(a: &Attrs, theme: &Theme) -> (Color, Option<Color>) {
     let fg = colour(a.fg, theme.text);
     let bg = (a.bg != Colour::Default).then(|| colour(a.bg, theme.paper));
     if a.reverse { (bg.unwrap_or(theme.paper), Some(fg)) } else { (fg, bg) }
 }
 
 /// Cells with the same attributes next to each other, as (first column, columns, text).
-fn runs(row: &[Cell]) -> Vec<(usize, usize, String, Attrs)> {
+pub(crate) fn runs(row: &[Cell]) -> Vec<(usize, usize, String, Attrs)> {
     let mut out: Vec<(usize, usize, String, Attrs)> = Vec::new();
     for (i, cell) in row.iter().enumerate() {
         match out.last_mut() {

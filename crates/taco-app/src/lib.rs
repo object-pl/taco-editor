@@ -31,6 +31,7 @@ pub mod session;
 mod session_app;
 pub mod settings;
 pub mod status;
+mod tasks;
 pub mod syntax;
 pub mod terminal;
 mod termview;
@@ -44,6 +45,7 @@ pub use features::{ExtMsg, HunkOp, completion_option_id};
 pub use logo::{LOGO_PNG, icon_rgba, logo};
 pub use lsp::{FAKE_SERVER, LspHandle};
 pub use session_app::{Dialog, PairDialog, Phase, RestoreSummary, SessionAction, SessionSlot};
+pub use tasks::TaskMsg;
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -74,10 +76,24 @@ pub fn new_shell_with_lsp(
     host: HostPaths,
     lsp: Option<std::sync::Arc<dyn taco_node::lsp::LspConnector>>,
 ) -> UiShell {
+    new_shell_with_group(touch, specs, host, lsp, None)
+}
+
+/// Like [`new_shell_with_lsp`], with the way to run tasks on the group as well (`App::set_task_launcher`).
+pub fn new_shell_with_group(
+    touch: bool,
+    specs: Vec<WorkspaceSpec>,
+    host: HostPaths,
+    lsp: Option<std::sync::Arc<dyn taco_node::lsp::LspConnector>>,
+    tasks: Option<std::sync::Arc<dyn taco_node::launch::TaskLauncher>>,
+) -> UiShell {
     let mut cx = Cx::new(Theme::dark().with_touch(touch));
     let mut app = App::new(&mut cx, specs, host);
     if let Some(connector) = lsp {
         app.set_lsp_connector(connector);
+    }
+    if let Some(launcher) = tasks {
+        app.set_task_launcher(launcher);
     }
     let app = Rc::new(RefCell::new(app));
     let ui = Ui::new(cx, commands::keymap(), "Taco");

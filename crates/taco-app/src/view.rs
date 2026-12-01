@@ -389,6 +389,8 @@ impl App {
             switch(cx, "bottom-terminal", "Terminal", BottomView::Terminal),
             switch(cx, "bottom-problems", &format!("Problems {problems}"), BottomView::Problems),
         ];
+        actions.push(switch(cx, "bottom-tasks", "Tasks", BottomView::Tasks));
+        actions.push(switch(cx, "bottom-tests", &self.tests_title(), BottomView::Tests));
         if let Some(title) = self.references_title(cx) {
             actions.push(switch(cx, "bottom-references", &title, BottomView::References));
         }
@@ -413,6 +415,8 @@ impl App {
             BottomView::Problems => ("Problems", self.problems_body(cx)),
             BottomView::References => ("References", self.references_body(cx)),
             BottomView::Changes => ("Changes", self.changes_body(cx)),
+            BottomView::Tasks => ("Tasks", self.tasks_body(cx)),
+            BottomView::Tests => ("Test explorer", self.tests_body(cx)),
         };
         panel(cx, Id::new("bottom-panel"), title, actions, body)
     }

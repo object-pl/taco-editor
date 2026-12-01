@@ -324,8 +324,7 @@ impl App {
                 self.say("Session released: another device can open it");
             }
             Event::Released(Err(e)) => self.say(format!("Session not released: {e}")),
-            Event::Snapshot(Err(e)) => self.say(format!("Snapshot failed: {e}")),
-            Event::Snapshot(Ok(_)) => {}
+            Event::Snapshot(result) => self.tasks_snapshot(cx, result),
             Event::Log(entry) => self.on_log(cx, entry),
             Event::Status(status) => {
                 if let Some(slot) = self.session_mut() {
@@ -471,6 +470,8 @@ impl App {
             "bottom": self.bottom.and_then(|b| match b {
                 crate::BottomView::Terminal => Some("terminal"),
                 crate::BottomView::Problems => Some("problems"),
+                crate::BottomView::Tasks => Some("tasks"),
+                crate::BottomView::Tests => Some("tests"),
                 crate::BottomView::References | crate::BottomView::Changes => None,
             }),
         });

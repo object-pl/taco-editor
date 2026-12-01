@@ -34,6 +34,16 @@ pub enum Kind {
     Scenario,
 }
 
+/// One step of a scenario, with how it went in the last run.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StepRow {
+    /// The keyword and the text, as printed.
+    pub text: String,
+    /// Its line in the feature file, counting from 1.
+    pub line: usize,
+    pub status: Status,
+}
+
 /// A line in a file of the project; `line` and `column` count from 1.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Location {
@@ -60,6 +70,8 @@ pub struct Case {
     pub failed_at: Option<Location>,
     /// The node that ran it.
     pub place: Option<String>,
+    /// The steps of a scenario.
+    pub steps: Vec<StepRow>,
 }
 
 impl Case {
@@ -163,6 +175,7 @@ impl Model {
             defined: None,
             failed_at: None,
             place: None,
+            steps: Vec::new(),
         });
         self.index.insert(id.to_owned(), i);
         self.touch();
@@ -178,10 +191,11 @@ impl Model {
     }
 
     /// A scenario found in a feature file.
-    pub fn add_scenario(&mut self, feature: &str, scenario: &str, at: Location) {
+    pub fn add_scenario(&mut self, feature: &str, scenario: &str, at: Location, steps: Vec<StepRow>) {
         let id = format!("{}::{scenario}", at.path);
         let i = self.ensure(&id, Kind::Scenario, vec![feature.to_owned()], scenario.to_owned());
         self.cases[i].defined = Some(at);
+        self.cases[i].steps = steps;
         self.touch();
     }
 
@@ -202,6 +216,9 @@ impl Model {
                 c.status = Status::NotRun;
                 c.seconds = None;
                 c.output.clear();
+                for s in &mut c.steps {
+                    s.status = Status::NotRun;
+                }
                 c.failed_at = None;
                 c.place = None;
             }
@@ -262,12 +279,22 @@ impl Model {
     }
 
     /// The result of a scenario of a Gherkin run.
-    pub fn apply_scenario(&mut self, id: &str, status: Status, output: &str, place: Option<&str>) {
+    pub fn apply_scenario(
+        &mut self,
+        id: &str,
+        status: Status,
+        output: &str,
+        place: Option<&str>,
+        steps: &[(String, Status)],
+    ) {
         let Some(&i) = self.index.get(id) else { return };
         let c = &mut self.cases[i];
         c.status = status;
         c.output = output.to_owned();
         c.place = place.map(str::to_owned);
+        for (row, (_, st)) in c.steps.iter_mut().zip(steps) {
+            row.status = *st;
+        }
         self.touch();
     }
 
@@ -278,6 +305,16 @@ impl Model {
             self.apply(e, None);
         }
         self.suite = keep;
+    }
+
+    /// A run ended: what still says running did not finish.
+    pub fn settle_running(&mut self) {
+        for c in &mut self.cases {
+            if c.status == Status::Running {
+                c.status = Status::NotRun;
+            }
+        }
+        self.touch();
     }
 
     pub fn counts(&self) -> Counts {
@@ -366,7 +403,18 @@ impl Model {
             for &i in &dir.cases {
                 let c = &cases[i];
                 let time = c.seconds.map(|s| format!("  {s:.2} s")).unwrap_or_default();
-                out.push(TreeNode::file(&format!("t:{i}"), &format!("{}  {}{time}", c.status.word(), c.leaf)));
+                let label = format!("{}  {}{time}", c.status.word(), c.leaf);
+                if c.steps.is_empty() {
+                    out.push(TreeNode::file(&format!("t:{i}"), &label));
+                } else {
+                    let steps = c
+                        .steps
+                        .iter()
+                        .enumerate()
+                        .map(|(k, s)| TreeNode::file(&format!("s:{i}:{k}"), &format!("{}  {}", s.status.word(), s.text)))
+                        .collect();
+                    out.push(TreeNode::folder(&format!("t:{i}"), &label, steps));
+                }
             }
             out
         }

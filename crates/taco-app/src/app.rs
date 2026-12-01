@@ -96,6 +96,10 @@ pub enum BottomView {
     References,
     /// The files git reports as changed.
     Changes,
+    /// The tasks of the project and their output.
+    Tasks,
+    /// The test explorer.
+    Tests,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -147,6 +151,8 @@ pub enum Msg {
     Ext(ExtMsg),
     /// A button of a session or pairing dialog.
     Session(SessionAction),
+    /// Tasks and the test explorer (see `tasks`).
+    Tasks(crate::tasks::TaskMsg),
 }
 
 /// The message queue, an entity so closures can carry its handle.
@@ -338,6 +344,8 @@ pub struct App {
     pub(crate) identity: Option<Identity>,
     /// The session or pairing dialog on screen.
     pub dialog: Option<Dialog>,
+    /// Tasks and the test explorer.
+    pub(crate) tasks: crate::tasks::TasksState,
 }
 
 /// Height of a terminal row and the font size behind it.
@@ -389,6 +397,7 @@ impl App {
             logo: crate::logo::logo(),
             identity: None,
             dialog: None,
+            tasks: crate::tasks::TasksState::new(cx),
         };
         app.load_host_settings();
         if !app.slots.is_empty() {
@@ -1019,6 +1028,31 @@ impl App {
                     self.bottom = Some(BottomView::Problems);
                 }
             }
+            "view.tasks" => {
+                if self.bottom == Some(BottomView::Tasks) {
+                    self.bottom = None;
+                } else {
+                    self.tasks_load(false);
+                    self.bottom = Some(BottomView::Tasks);
+                }
+            }
+            "view.tests" => {
+                if self.bottom == Some(BottomView::Tests) {
+                    self.bottom = None;
+                } else {
+                    self.tasks_load(false);
+                    if self.tasks.model.is_empty() {
+                        self.tests_discover(cx);
+                    }
+                    self.bottom = Some(BottomView::Tests);
+                }
+            }
+            "task.stop" => self.handle_tasks(cx, crate::tasks::TaskMsg::Stop),
+            "task.build" => self.handle_tasks(cx, crate::tasks::TaskMsg::Run(0)),
+            "tests.run_all" => self.handle_tasks(cx, crate::tasks::TaskMsg::TestsRunAll),
+            "tests.run_failed" => self.handle_tasks(cx, crate::tasks::TaskMsg::TestsRunFailed),
+            "tests.run_caret" => self.handle_tasks(cx, crate::tasks::TaskMsg::TestsRunAtCaret),
+            "tests.refresh" => self.handle_tasks(cx, crate::tasks::TaskMsg::TestsRefresh),
             "terminal.new" => self.restart_terminal(cx),
             "tab.next" => self.step_tab(cx, 1),
             "tab.previous" => self.step_tab(cx, -1),
@@ -1079,6 +1113,7 @@ impl App {
                 }
             }
             Msg::SwitchWorkspace(i) => self.switch_workspace(cx, i),
+            Msg::Tasks(m) => self.handle_tasks(cx, m),
             Msg::ShowMenu(kind, anchor) => {
                 if self.menu.is_none() {
                     self.restore_focus = cx.focused_id();
