@@ -263,7 +263,8 @@ impl Multi {
 
 const DESKTOP: &str = "desktop";
 const TABLET: &str = "tablet";
-const UNSAVED: &str = "// unsaved on the desktop\n";
+/// No line break: the accessibility value of an editor is the line the caret is on.
+const UNSAVED: &str = "// unsaved on the desktop";
 
 fn lib_text() -> String {
     (1..=40).map(|i| format!("pub fn f{i}() -> u32 {{ {i} }}\n")).collect()
@@ -504,7 +505,7 @@ step!(unsaved_and_snapshot, |w, a| {
     switch(w, DESKTOP);
     wait_held(w);
     open_file(w, "src/main.rs");
-    w.driver().text("// unsaved, then the process is killed\n").expect("type text");
+    w.driver().text("// unsaved, then the process is killed").expect("type text");
     all_pushed(w);
 });
 
