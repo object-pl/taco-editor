@@ -42,7 +42,10 @@ impl RemoteDriver {
     pub fn loopback(folder: &Path) -> Result<RemoteDriver> {
         let app = Loopback::start(folder);
         let client = Client::connect(&app.addr, &app.token)?;
-        Ok(RemoteDriver { profile: Profile { name: "loopback", files: true }, client, _loopback: Some(app) })
+        let mut d = RemoteDriver { profile: Profile { name: "loopback", files: true }, client, _loopback: Some(app) };
+        // The same start-state reset as on a device, so the two paths behave alike.
+        d.reset_ui()?;
+        Ok(d)
     }
 
     /// Returns a long-running application to its start state: no palette, no tabs, explorer.
