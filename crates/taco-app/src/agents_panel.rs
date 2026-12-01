@@ -138,6 +138,8 @@ pub(crate) struct AgentsPanel {
     activity: Option<(String, String, u64, Vec<String>)>,
     review: Option<Review>,
     sized: bool,
+    /// The panel was open when a review took its room; it comes back when the review closes.
+    reopen: bool,
 }
 
 impl Default for AgentsPanel {
@@ -157,6 +159,7 @@ impl Default for AgentsPanel {
             activity: None,
             review: None,
             sized: false,
+            reopen: false,
         }
     }
 }
@@ -389,6 +392,11 @@ impl App {
                     .collect();
                 let paths: Vec<String> = files.iter().map(|f| f.path.clone()).collect();
                 self.close_review(cx);
+                // The review gets the room of the panel; closing it brings the panel back.
+                self.agents.reopen = self.bottom == Some(BottomView::Agents);
+                if self.agents.reopen {
+                    self.bottom = None;
+                }
                 self.agents.review = Some(Review {
                     node: node.clone(),
                     agent: agent.clone(),
@@ -671,6 +679,9 @@ impl App {
                 }
             }
             cx.remove(review.list);
+            if std::mem::take(&mut self.agents.reopen) && self.bottom.is_none() {
+                self.bottom = Some(BottomView::Agents);
+            }
         }
     }
 
