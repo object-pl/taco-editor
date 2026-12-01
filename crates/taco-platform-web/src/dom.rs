@@ -562,9 +562,9 @@ impl MirrorDom {
 fn listen<E: wasm_bindgen::convert::FromWasmAbi + 'static>(
     target: &web_sys::EventTarget,
     name: &str,
-    mut handler: impl FnMut(E) + 'static,
+    handler: impl FnMut(E) + 'static,
 ) {
-    let closure = Closure::<dyn FnMut(E)>::new(move |e| handler(e));
+    let closure = Closure::<dyn FnMut(E)>::new(handler);
     let _ = target.add_event_listener_with_callback(name, closure.as_ref().unchecked_ref());
     closure.forget();
 }
@@ -574,9 +574,9 @@ fn listen<E: wasm_bindgen::convert::FromWasmAbi + 'static>(
 fn listen_active<E: wasm_bindgen::convert::FromWasmAbi + 'static>(
     target: &web_sys::EventTarget,
     name: &str,
-    mut handler: impl FnMut(E) + 'static,
+    handler: impl FnMut(E) + 'static,
 ) {
-    let closure = Closure::<dyn FnMut(E)>::new(move |e| handler(e));
+    let closure = Closure::<dyn FnMut(E)>::new(handler);
     let options = web_sys::AddEventListenerOptions::new();
     options.set_passive(false);
     let _ = target.add_event_listener_with_callback_and_add_event_listener_options(

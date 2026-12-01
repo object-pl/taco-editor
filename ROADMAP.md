@@ -402,6 +402,34 @@ file system and terminal methods of ACP, the agents of other nodes in one panel 
 
 Check: alpha criterion 5.
 
+State on 2026-12-01 (branch `night/browser`, `docs/web.md`): the check passes. `apps/taco-web` is
+`taco-app` on `wasm32-unknown-unknown`, drawn by `taco-platform-web` (canvas on WebGPU, with WebGL2 as
+the fallback the browsers of the tests used; pointer, touch and wheel; a hidden `<textarea>` for
+keyboard and IME composition; clipboard events; the ARIA mirror of the accessibility tree), a client of a
+session on a node. The transport is iroh itself: iroh 1.5 builds for the browser (QUIC inside a
+WebSocket to a relay), so the page uses the same signed services as every device and no WebSocket
+bridge was written. It needs a clang for wasm32 at build time (ring). The browser is a device of the
+group: pairing by code over `taco/pair/1` (`--web-pair-secs` on the node writes `pair.code`; a link with
+`?code=` pairs without typing), the device key in `localStorage`. The node serves the session's tree
+(`taco/workspace/1`: `Info`, `Snapshot`, `Write`), runs rust-analyzer in that same directory
+(`taco/lsp/1`, from phase 7), and serves the bundle (`--web-listen`, `--web-assets`). The page keeps
+the tree in memory (`MirrorWorkspace`), because `Workspace` is synchronous and a page cannot block, and
+writes through in the background. Tested: pure parts natively (key rules, the ARIA mapping, the mirror
+workspace against a real `WorkspaceService`, the language server driver against a fake node, the static
+server, the node's directory workspace), the whole flow in headless Firefox and Chrome on LAPTOP-MZ1
+(`browser.feature`, both scenarios, 16 steps each; `scripts/web-smoke.sh`), and by hand on the tablet's
+Chrome over the LAN (paired by link, opened a file by touch, typed with `adb input text`, saved; the
+file on the node had the text). Screenshots: `docs/img/web-firefox.png`, `web-chrome.png`, `web-tablet.png`.
+CI builds the bundle (job `web`).
+
+Left for phase 9: syntax colours in the page (the tree-sitter grammars are C and the page was built
+without them), tasks on the node from the page (`cargo test` and the output panel), the hover,
+completion and definition requests of the language server (the `Session` has them; the other agent's
+work on `LspClient` is where the widgets come from), refreshing the copy of the tree when the node's files
+change, lazy loading for projects larger than the snapshot limits, `navigator.clipboard.readText` for
+the paste command, moving DOM focus to the mirrored element of the focused node, and the manual
+screen reader test of phase 10. A browser job on LAPTOP-MZ1 nightly, with Xvfb for Firefox.
+
 ## Phase 10: alpha (M)
 
 - Manual accessibility tests before the release: NVDA and Narrator on Windows, TalkBack on
@@ -440,7 +468,7 @@ criterion is executable, with its `@pending` tag removed, on the drivers named i
 | 2. Session handover | `session_handover` (`@multi-device`: two app instances) | phase 6 UI for "wait or take" |
 | 3. `cargo test` on a node | `remote_cargo_test` | phases 4b and 7 |
 | 4. Agent approvals and review | `agent_approvals` | phase 8 |
-| 5. Browser | `browser` | phase 9 |
+| 5. Browser | `browser` (`@browser`, `TACO_DRIVER=browser`) | phase 9 (running on LAPTOP-MZ1 in Firefox and Chrome) |
 | 6. Screen readers | `screen_readers` (tree assertions run everywhere; NVDA and TalkBack by hand) | phase 10 |
 | 7. No data loss | `external_change` now, `no_data_loss` | phase 6 |
 
@@ -474,7 +502,9 @@ away.
   work upstream.
 - **iroh relays for the browser.** Every browser session goes through a relay; the public
   relays' limits under steady use are unknown, so an own relay may be needed already in
-  alpha.
+  alpha. A relay is one binary (`iroh-relay`, `--dev` for plain HTTP on a LAN) and the node takes `--relay URL`, which the
+  pairing code carries to the page, so the own relay works today; what stays unknown is the public ones'
+  limits.
 - **Scope.** Taco is an editor, a distributed scheduler, a sync engine and an agent host at
   once. The phase checks are there to stop the next phase from starting on a foundation
   that does not hold.

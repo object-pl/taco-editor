@@ -5,6 +5,10 @@ a canvas by `taco-platform-web`, and a client of a session that a node holds (sp
 phase 9, decision D5). The page has no files, no programs and no git. The node holds the working
 tree, runs the language server and the tasks; the page shows the editor and sends edits.
 
+Screenshots of the flow, with fake data: `docs/img/web-firefox.png` and `web-chrome.png` (headless, the problems
+panel after rust-analyzer on the node reported an error) and `web-tablet.png` (Chrome on the tablet over the LAN,
+after a file was opened by touch, typed into and saved).
+
 ## How a page reaches a node
 
 The page is a device of the node's group. It reaches the node over iroh, through a relay, because a

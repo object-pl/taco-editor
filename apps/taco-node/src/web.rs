@@ -133,6 +133,9 @@ impl Workspace for DirWorkspace {
 // ---------------------------------------------------------------------------------------------
 // Pairing
 
+/// Called with the new group state after a device joined.
+type JoinedHook = Box<dyn Fn(&GroupState, DeviceId) + Send + Sync>;
+
 /// The pairing service with a new code after each join, so one running node can pair a browser
 /// after another. The code is in `pair.code` of the group directory and never goes over HTTP.
 pub struct PairHub {
@@ -143,7 +146,7 @@ pub struct PairHub {
     hints: Vec<String>,
     ttl: u64,
     current: Mutex<Arc<PairingService>>,
-    on_joined: Box<dyn Fn(&GroupState, DeviceId) + Send + Sync>,
+    on_joined: JoinedHook,
     on_code: Box<dyn Fn(&str) + Send + Sync>,
 }
 
