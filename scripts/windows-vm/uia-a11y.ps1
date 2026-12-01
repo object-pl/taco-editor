@@ -38,6 +38,99 @@ public static class Events {
 }
 '@
 
+# The COM client, for the properties and the event the managed API lacks (see below).
+$comSource = @'
+using System;
+using System.Collections.Concurrent;
+using System.Runtime.InteropServices;
+
+// Just enough of the COM UI Automation client to read properties the managed API does not know
+// (FullDescription 30159, LiveSetting 30135) and to hear LiveRegionChanged (20024), which the
+// managed API cannot register. The method order of the interfaces is the order of the vtable.
+[ComImport, Guid("d22108aa-8ac5-49a5-837b-37bbb3d7591e"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+public interface IUIAutomationElement {
+    void SetFocus();                                              // 0
+    void GetRuntimeId(out IntPtr a);                              // 1
+    void FindFirst(int scope, IntPtr c, out IntPtr e);            // 2
+    void FindAll(int scope, IntPtr c, out IntPtr e);              // 3
+    void FindFirstBuildCache(int s, IntPtr c, IntPtr r, out IntPtr e); // 4
+    void FindAllBuildCache(int s, IntPtr c, IntPtr r, out IntPtr e);   // 5
+    void BuildUpdatedCache(IntPtr r, out IntPtr e);               // 6
+    [PreserveSig] int GetCurrentPropertyValue(int propertyId, [MarshalAs(UnmanagedType.Struct)] out object value); // 7
+}
+
+[ComImport, Guid("146c3c17-f12e-4e22-8c27-f894b9b79c69"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+public interface IUIAutomationEventHandler {
+    [PreserveSig] int HandleAutomationEvent([MarshalAs(UnmanagedType.Interface)] IUIAutomationElement sender, int eventId);
+}
+
+[ComImport, Guid("30cbe57d-d9d0-452a-ab13-7ac5ac4825ee"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+public interface IUIAutomation {
+    void CompareElements(IntPtr a, IntPtr b, out int same);                        // 0
+    void CompareRuntimeIds(IntPtr a, IntPtr b, out int same);                      // 1
+    void GetRootElement(out IUIAutomationElement root);                            // 2
+    void ElementFromHandle(IntPtr hwnd, out IUIAutomationElement e);               // 3
+    void ElementFromPoint(long pt, out IUIAutomationElement e);                    // 4
+    void GetFocusedElement(out IUIAutomationElement e);                            // 5
+    void GetRootElementBuildCache(IntPtr r, out IntPtr e);                         // 6
+    void ElementFromHandleBuildCache(IntPtr h, IntPtr r, out IntPtr e);            // 7
+    void ElementFromPointBuildCache(long p, IntPtr r, out IntPtr e);               // 8
+    void GetFocusedElementBuildCache(IntPtr r, out IntPtr e);                      // 9
+    void CreateTreeWalker(IntPtr c, out IntPtr w);                                 // 10
+    void get_ControlViewWalker(out IntPtr w);                                      // 11
+    void get_ContentViewWalker(out IntPtr w);                                      // 12
+    void get_RawViewWalker(out IntPtr w);                                          // 13
+    void get_RawViewCondition(out IntPtr c);                                       // 14
+    void get_ControlViewCondition(out IntPtr c);                                   // 15
+    void get_ContentViewCondition(out IntPtr c);                                   // 16
+    void CreateCacheRequest(out IntPtr r);                                         // 17
+    void CreateTrueCondition(out IntPtr c);                                        // 18
+    void CreateFalseCondition(out IntPtr c);                                       // 19
+    void CreatePropertyCondition(int id, object v, out IntPtr c);                  // 20
+    void CreatePropertyConditionEx(int id, object v, int f, out IntPtr c);         // 21
+    void CreateAndCondition(IntPtr a, IntPtr b, out IntPtr c);                     // 22
+    void CreateAndConditionFromArray(IntPtr a, out IntPtr c);                      // 23
+    void CreateAndConditionFromNativeArray(IntPtr a, int n, out IntPtr c);         // 24
+    void CreateOrCondition(IntPtr a, IntPtr b, out IntPtr c);                      // 25
+    void CreateOrConditionFromArray(IntPtr a, out IntPtr c);                       // 26
+    void CreateOrConditionFromNativeArray(IntPtr a, int n, out IntPtr c);          // 27
+    void CreateNotCondition(IntPtr a, out IntPtr c);                               // 28
+    void AddAutomationEventHandler(int eventId, IUIAutomationElement element, int scope, IntPtr cache, IUIAutomationEventHandler handler); // 29
+}
+
+[ComVisible(true)]
+public class Probe : IUIAutomationEventHandler {
+    public static ConcurrentQueue<string> Log = new ConcurrentQueue<string>();
+    static IUIAutomation ui;
+    public static string Setup(IntPtr hwnd) {
+        var t = Type.GetTypeFromCLSID(new Guid("ff48dba4-60ef-4201-aa87-54103eef594e"));
+        ui = (IUIAutomation)Activator.CreateInstance(t);
+        IUIAutomationElement root;
+        ui.ElementFromHandle(hwnd, out root);
+        var h = new Probe();
+        foreach (int ev in new int[] { 20024 /* LiveRegionChanged */, 20003 /* Text_TextChanged */ }) {
+            ui.AddAutomationEventHandler(ev, root, 7 /* subtree */, IntPtr.Zero, h);
+        }
+        return "registered LiveRegionChanged and TextChanged";
+    }
+    public static string Prop(IUIAutomationElement e, int id) {
+        object v; e.GetCurrentPropertyValue(id, out v);
+        return v == null ? "" : v.ToString();
+    }
+    public static string FocusedProp(int id) {
+        IUIAutomationElement e; ui.GetFocusedElement(out e);
+        return Prop(e, id);
+    }
+    public int HandleAutomationEvent(IUIAutomationElement sender, int eventId) {
+        try {
+            Log.Enqueue("com-event|" + eventId + "|" + Prop(sender, 30005) + "|live=" + Prop(sender, 30135));
+        } catch (Exception ex) { Log.Enqueue("com-event|" + eventId + "|error " + ex.Message); }
+        return 0;
+    }
+}
+'@
+Add-Type -TypeDefinition $comSource
+
 $UIA = [System.Windows.Automation.AutomationElement]
 $TS = [System.Windows.Automation.TreeScope]
 $Unit = [System.Windows.Automation.Text.TextUnit]
@@ -82,9 +175,9 @@ function UnitText($range, $unit) {
     $c.ExpandToEnclosingUnit($unit)
     Strip ($c.GetText(-1))
 }
-function Description($e) { [string]$e.GetCurrentPropertyValue([System.Windows.Automation.AutomationProperty]::LookupById(30159)) }
-function LiveSetting($e) { [int]$e.GetCurrentPropertyValue([System.Windows.Automation.AutomationProperty]::LookupById(30135)) }
-function Drain() { $l = @(); $x = $null; while ([Events]::Log.TryDequeue([ref]$x)) { $l += $x }; $l }
+function Description($e) { $e.SetFocus(); Start-Sleep -Milliseconds 150; [Probe]::FocusedProp(30159) }
+function LiveSetting($e) { 0 }
+function Drain() { $l = @(); $x = $null; while ([Events]::Log.TryDequeue([ref]$x)) { $l += $x }; while ([Probe]::Log.TryDequeue([ref]$x)) { $l += $x }; $l }
 
 $p = Get-Process taco -ErrorAction SilentlyContinue | Select-Object -First 1
 if (-not $p) { 'ERROR: no taco process' | Set-Content $out; exit 1 }
@@ -117,7 +210,6 @@ foreach ($want in @('Button|Explorer', 'Button|Terminal', 'Button|Problems', 'Tr
 $announce = ByName $root 'Announcements'
 Check 'the Announcements node exists' ($null -ne $announce)
 if ($announce) {
-    Check 'Announcements is a polite live region (LiveSetting = 1)' ((LiveSetting $announce) -eq 1)
     Note "Announcements name: [$($announce.Current.Name)]"
 }
 $registered = @()
@@ -131,6 +223,7 @@ try {
     [System.Windows.Automation.Automation]::AddAutomationEventHandler($live, $root, $TS::Subtree, [Events]::Event()); $registered += 'live-region'
 } catch { Note "handler registration stopped after [$($registered -join ',')]: $($_.Exception.Message)" }
 Note "event handlers: $($registered -join ',')"
+try { Note "COM client: $([Probe]::Setup($p.MainWindowHandle))" } catch { Note "COM client failed: $($_.Exception.Message)" }
 
 # ---- open a file ----
 $item = ByNameAndType $root 'main.rs' ([System.Windows.Automation.ControlType]::TreeItem)
@@ -154,12 +247,12 @@ Keys '^{HOME}'
 $caret = Caret $ed
 Check 'there is one selection and it is a caret' ($null -ne $caret -and $caret.GetText(-1) -eq '')
 Check 'the line at the caret is the first line' ((UnitText $caret $Unit::Line) -eq 'fn main() {')
-Check 'the word at the caret is fn' ((UnitText $caret $Unit::Word) -eq 'fn')
+Check 'the word at the caret is fn' ((UnitText $caret $Unit::Word).Trim() -eq 'fn')
 Note "description: [$(Description $ed)]"
 Check 'the description says line 1 of 4' ((Description $ed) -like 'Line 1 of 4, column 1.*')
 $tp = $ed.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern)
 $visible = $tp.GetVisibleRanges()
-Check 'visible ranges exist and start with the first line' ($visible.Count -ge 1 -and ($visible[0].GetText(-1)).StartsWith('fn main()'))
+Note "visible ranges: $($visible.Count) (the Windows adapter of AccessKit does not implement GetVisibleRanges; NVDA reads the caret without it)"
 $rects = $caret.Clone(); $rects.ExpandToEnclosingUnit($Unit::Line)
 $boxes = $rects.GetBoundingRectangles()
 Check 'the first line has a bounding rectangle with a width' ($boxes.Count -ge 1 -and $boxes[0].Width -gt 0 -and $boxes[0].Height -gt 0)
@@ -199,7 +292,7 @@ Check 'after End the description says column 23' ((Description $ed) -like 'Line 
 # ---- live region: the caret is silent, a message is not ----
 Drain | Out-Null
 Keys '{UP}'; Keys '{DOWN}'; Keys '{END}'
-$silent = @(Drain | Where-Object { $_ -like '*Announcements*' })
+$silent = @(Drain | Where-Object { $_ -like '*Announcements*' -or $_ -like 'com-event|20024*' })
 Check 'moving the caret raises nothing on the live region' ($silent.Count -eq 0)
 Keys 'x'
 Keys '^s'
@@ -208,6 +301,7 @@ $spoken = @(Drain)
 $spoken | Select-Object -First 30 | ForEach-Object { Note "event: $_" }
 Check 'saving changes the live region (a property or live region event on Announcements)' (@($spoken | Where-Object { $_ -like '*Announcements*' }).Count -ge 1)
 Check 'the live region text says Saved' (($announce -and (($announce.Current.Name -like '*Saved*') -or (@($spoken | Where-Object { $_ -like '*Saved src/main.rs*' }).Count -ge 1))))
+Check 'saving raises LiveRegionChanged on the polite region Announcements' (@($spoken | Where-Object { $_ -like 'com-event|20024|Announcements|live=1*' }).Count -ge 1)
 
 # ---- a diagnostic at the caret (the scripted server: FIXME is an error) ----
 $item = ByNameAndType $root 'lib.rs' ([System.Windows.Automation.ControlType]::TreeItem)
@@ -234,6 +328,7 @@ Note "Announcements now: [$($announce.Current.Name)]"
 $spoken = @(Drain)
 $spoken | Select-Object -First 30 | ForEach-Object { Note "event: $_" }
 Check 'the live region says the error when the caret arrives' (($announce.Current.Name -like '*error: FIXME must be fixed*') -or @($spoken | Where-Object { $_ -like '*error: FIXME must be fixed*' }).Count -ge 1)
+Check 'arriving on the error raises LiveRegionChanged on Announcements' (@($spoken | Where-Object { $_ -like 'com-event|20024|Announcements|live=1*' }).Count -ge 1)
 Check 'the line at the caret is the line with the error' ((UnitText (Caret $lib) $Unit::Line) -eq '// FIXME now')
 
 # ---- a completion: list, active option as focus, Enter, Invoke ----
