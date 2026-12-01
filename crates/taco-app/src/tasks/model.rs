@@ -227,6 +227,9 @@ impl Model {
     }
 
     pub fn apply(&mut self, event: &TestEvent, place: Option<&str>) {
+        if let Some(p) = place {
+            self.place = Some(p.to_owned());
+        }
         match event {
             TestEvent::Started { name } => {
                 let (path, leaf) = rust_path(&self.suite, name);
