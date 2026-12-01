@@ -285,7 +285,6 @@ impl App {
                     self.dialog = Some(Dialog::Choice);
                     cx.notify();
                 }
-                self.say("Session: held on another device");
             }
             Event::Unreachable(why) => {
                 if let Some(slot) = self.session_mut() {
@@ -866,8 +865,8 @@ impl App {
         let t = cx.theme.clone();
         let q = self.queue;
         let act = move |a: SessionAction| move |cx: &mut Cx| send(cx, q, Msg::Session(a));
-        let line = |s: String| text(&s, t.ui_text(), t.text);
-        let muted = |s: String| text(&s, t.ui_text(), t.text_muted);
+        let line = |s: String| text(&s, t.ui_text(), t.text).wrapped();
+        let muted = |s: String| text(&s, t.ui_text(), t.text_muted).wrapped();
         let mut body = div().col().gap(12.0).p(16.0).w(DIALOG_WIDTH);
         let mut buttons: Vec<Element> = Vec::new();
         let title: &str;
