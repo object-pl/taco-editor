@@ -305,3 +305,19 @@ fn execute_runs_the_task_and_reports_where_it_ran() {
     assert_eq!(done.exit_code, 0);
     assert!(done.to_string().starts_with("test: desk, "), "{done}");
 }
+
+#[test]
+fn a_paused_node_declines_with_the_owner_as_the_reason_and_resumes() {
+    let hub = three_nodes();
+    hub.with_agent("warm", |a| a.paused = true).unwrap();
+    let mut sched = Scheduler::new(hub.clone(), BiddingProfile::standard());
+    let placement = sched.place(&build(1), &ProjectPolicy::default(), None);
+    assert_ne!(placement.outcome, Outcome::Awarded(NodeId::new("warm")));
+    let declined = placement.why.filtered.iter().find(|(n, _)| n == &NodeId::new("warm")).expect("warm dropped out");
+    assert_eq!(declined.1.filter, "owner");
+    assert!(declined.1.reason.contains("paused"), "{}", declined.1.reason);
+
+    hub.with_agent("warm", |a| a.paused = false).unwrap();
+    let again = sched.place(&build(2), &ProjectPolicy::default(), None);
+    assert_eq!(again.outcome, Outcome::Awarded(NodeId::new("warm")));
+}
