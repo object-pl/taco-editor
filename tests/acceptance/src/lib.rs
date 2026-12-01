@@ -9,6 +9,7 @@
 
 pub mod driver;
 pub mod headless;
+pub mod multi;
 pub mod project;
 pub mod remote;
 pub mod steps;
@@ -44,11 +45,12 @@ fn after_scenario<'a>(
         let Some(world) = world else { return };
         let Some(dir) = world.settings.report_dir.clone() else {
             world.driver = None;
+            world.multi = None;
             return;
         };
         let name = format!("{}--{}", steps::slug(&feature.name), steps::slug(&scenario.name));
         let _ = std::fs::create_dir_all(&dir);
-        if let Some(driver) = world.driver.as_deref_mut() {
+        if let Some(driver) = world.active_driver() {
             if let Ok(png) = driver.screenshot() {
                 let _ = std::fs::write(dir.join(format!("{name}.png")), png);
             }
@@ -59,6 +61,7 @@ fn after_scenario<'a>(
             }
         }
         world.driver = None;
+        world.multi = None;
     })
 }
 

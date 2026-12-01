@@ -44,7 +44,7 @@ history in the session, builds on Android, A2A, remote debugging.
 |---|---|---|---|
 | D1 | Text shaping and layout: cosmic-text or parley | parley: it is what the Linebender UI stack builds on, and Rustaco's text grid needs only shaping and fallback from it. Decide with a one-week comparison on the tablet (memory, CJK and emoji fallback, IME preedit). | 2 |
 | D2 | Git for sessions: gix or the git command line | Settled by the spike in `docs/push-spike.md`: two adapters behind the `SessionStore` port. `HttpStore` builds the pack and speaks receive-pack over smart HTTP itself (gix 0.91 has no push); it needs no git binary and ran on the tablet. `GitCliStore` runs `git push --atomic --force-with-lease` on desktop machines. gix stays for reading and fetching. Revisit when gix implements push. | 6 |
-| D3 | The node on Windows: a service or a tray process | A tray process started at login in alpha; a Windows service after alpha. | 7 |
+| D3 | The node on Windows: a service or a tray process | A tray process started at login in alpha; a Windows service after alpha. Built 2026-12-01 (`apps/taco-tray`): see phase 7. | 7 |
 | D4 | Agents: which ones in alpha | Claude Code through its ACP adapter, as the one agent the alpha checks; Codex and Gemini CLI as the second and third once the adapter layer holds. | 8 |
 | D5 | The browser in alpha | Yes, as a client of a node session only (spec 6.4), so it needs no git and no local execution. | 9 |
 
@@ -227,10 +227,34 @@ calls `tick` is `apps/taco-node` (`session_host.rs`). On `night/remote-exec` the
 releases the lease, a host on a second device opens the session and has the file) and the test found a bug: the node
 staged objects in a separate bare repository, so a snapshot whose parent is the project's `HEAD` could not be pushed.
 The host now uses the project's own git directory. `snapshot_now` returns the snapshot's commit id after the push.
-Left in phase 6: the UI for "wait or take" and the private-repository offer; a token for the session
+Wired into the editor on `night/app-sessions` (`taco-app`: `session.rs`, `session_app.rs`, `identity.rs`, `pair.rs`):
+the coordinator runs on its own thread per workspace, fed by the editor (unsaved buffers, tabs, carets,
+scroll and layout as UI state, a snapshot on save and on pause, the idle snapshot from the coordinator's
+tick); an open restores files, unsaved buffers as modified tabs, tab order, carets and scroll, and shows
+conflicts as the session's buffer plus a read-only copy of the local file; the "wait or take or open a fork"
+dialog; a device that was cut turns read-only, saves to `fork/<device>-<date>` and carries on there; status bar
+and palette commands (release, take, open fork, snapshot, state); pairing on the local network with a QR code
+(image) and a typed code (`Pair a device`, `Join a group`). Tests with two application instances against
+`git http-backend` (`crates/taco-app/tests/sessions.rs`): handover with the time measured, the cut-off device
+on a fork branch, pairing through the dialogs.
+
+Left in phase 6: the private-repository offer; a token for the session
 repository in the platform keystore (the runner reads `TACO_SESSION_TOKEN`), SSH remotes and Forgejo
 with the new adapter; pushing `HEAD` to a private session repository that lacks it; node sessions
-(spec 6.4); a run of the check below across a real desktop and the tablet.
+(spec 6.4); the camera on the tablet for pairing (the code is typed for now); a periodic look at the
+lease, so an idle device that was cut off learns it before its next write; the OS credential store for
+the token (an environment variable until then).
+
+Run across real devices on 2026-12-01 (LAPTOP-MZ1: the Windows VM `taco-win11` as the desktop, the Galaxy
+Tab A9+ over adb, a bare repository behind `git http-backend` on the LAN, fake project data; screenshots in
+`docs/session-check/`): pairing by the code typed on the tablet (the VM showed the QR code and the text),
+the tablet asked "wait or take" and waited; the VM window was closed and the tablet showed the same three
+tabs, the unsaved buffers, the caret and the scroll 5.4 s after the close request (the VM's task
+scheduler starting the close, the tablet's 2 s wait poll and the release included); the tablet's Wi-Fi was
+switched off, text typed offline, the VM took the session over, Wi-Fi came back and the tablet's queued
+push met the new lease: it saved its work on `fork/<device>-<date>` 9 s after Wi-Fi returned (the 5 s retry
+included) and the VM's chain had not changed. Criterion 2 and criterion 7 hold in these cases; neither is
+checked across a night of daily use, which the criteria ask for.
 
 Check: the alpha criteria 2 and 7: edit on the desktop, close, continue on the tablet in
 the same state; cut the desktop off the network, take the session on the tablet, reconnect
@@ -299,8 +323,57 @@ itself; Ctrl+C under ConPTY on Windows did not stop `cargo test` on
 its own, the kill after the grace period did; the check between two machines had Ctrl+C from a real keyboard
 path only in the direction Linux announcer, Windows node (a Windows announcer cannot be sent Ctrl+C from a
 non-interactive session; the integration test cancels through the shutdown future); a failed `ssh` read of the peer
-list is retried but each poll is two or three connections; port forwarding, language servers as services, the UI
+list is retried but each poll is two or three connections; port forwarding, the UI
 views, the Windows and Android power probes, pairing from the node binary (QR) instead of `enroll`.
+
+Done on `night/tray-node` (2026-12-01), step 3 of the alpha plan:
+- The node is a library part, `taco_node_runner::node::Node`: it hosts `run` on a thread and runtime of its own and gives
+  a status (group, peers that answered gossip, running tasks with a "why here" line, warm projects, language servers),
+  `set_paused`, `lsp_connector` and `stop`. The runner logs through a `Logger` (standard error, a rotating file, the last
+  lines in memory) instead of printing, and the arguments of `taco-node run` live in `cli` for both binaries. A paused
+  `NodeAgent` declines every announcement with the owner as the reason.
+- Decision D3 is built: `apps/taco-tray` is the node as a tray process on Windows (tray-icon 0.26 over muda, `windows-sys`
+  for the message loop and the per-user `Run` key; no console window in a release build; the programs the node starts itself are started with
+  `CREATE_NO_WINDOW`, because a console of its own, even a hidden one, opens a Windows Terminal window on a default Windows 11). Tooltip and menu show the state; the menu pauses the intake,
+  opens `machine.toml` (exclusions) and the log, switches the start at login on and off (off by default) and quits. One tray
+  per group directory. Off Windows the same binary runs headless; `taco-node run` is what a systemd user unit starts (the unit
+  is in the README, installed by nobody).
+- Language servers as services on a node (spec 7.3): the service `taco/lsp/1` carries the byte stream of the protocol over
+  request and response with offsets (a lost request or answer is repeated without loss or duplication), the node runs the
+  server in the project's warm worktree (the snapshot named by the client, or the worktree as it is), rewrites `file://` URIs
+  and root paths both ways between the client's root and the worktree (a Windows root against a Linux worktree included), answers
+  `initialize` from its copy and replays the last diagnostics to a client that comes back, and stops a server nobody has
+  attached to for two minutes. `lsp.rust = "node:<name>"` or `"node:auto"` in the editor picks a node by name or by bidding for
+  `WorkKind::Lsp` (the warm worktree weighs most; an excluded or paused node sends no offer) through the `LspConnector` port of
+  `taco-node`; desktops fall back to a local process, and on Android `node:auto` is the default once the app hosts a node
+  (`apps/taco/src/node_link.rs`, from `node/` in the app's configuration folder).
+- Tests: unit tests for framing, path rewriting, the wire messages, the log, the menu text and the autostart command line; on
+  two nodes over iroh on loopback with a scripted server (`taco-fake-lsp`): paths and diagnostics in both directions, the file the
+  server reads from the snapshot, an unsaved buffer over `didChange`, reuse of the server by a client that comes back, the
+  idle server being stopped, the node chosen by bidding, a paused or unknown node, a missing program; a link that loses requests
+  and answers (60 edits, none lost, none repeated); the `Node` library without a tray (status with peer, running task, warm
+  project, pause and resume).
+- Checked on real systems (2026-12-01): a headless `taco-node` on a Linux laptop served rust-analyzer 1.100.0 for a crate with a
+  type error to the Galaxy Tab A9+ over the home network: the app hosts its node (group copied in with `adb run-as`), picks the
+  laptop by bidding, and the Problems panel lists "mismatched types" and "expected due to this" at `src/main.rs:2`, in the
+  tablet's paths (the handshake takes 20 to 60 ms; `lsp_probe` from a second device gives the same diagnostics). `taco-tray.exe`
+  in the Windows 11 test VM shows the Rustaco mark in the notification area, the tooltip "Taco node vm: 1 peer online, 1 task
+  running" and the menu with the group, the peer, the running task and its "why here" line; it bid for a task announced from the
+  Linux laptop (which excluded that kind of work), fetched the snapshot over HTTP into a cold worktree, ran a 60 s `ping` under
+  ConPTY, streamed the output back and reported exit code 0. No console window appeared while `git` and ConPTY ran. The checks
+  found five faults, all fixed: no `INTERNET` permission in the Android manifest (the node could not bind), a project folder inside
+  another repository taking that repository's `HEAD` as its snapshot, the reader thread of the client keeping a session open
+  forever, a console allocated by the tray opening a Windows Terminal window (replaced by `CREATE_NO_WINDOW` on the programs the node
+  starts) and the VM lacking `git` (the node needs it on the `PATH`). Under heavy load on the host the QEMU UDP forward to the VM
+  dropped the first handshake, so an announcement got "no answer" within its 3 s call timeout in three of eight runs; the runs with
+  an idle host succeeded.
+
+Left in phase 7 after this: the snapshot a language server sees is the commit the client's folder is at (HEAD), so saved but
+uncommitted changes in files that are not open reach the server only when the session's snapshot is used; the server of
+another device and project is not shared (one server per device, project and program); a server is not moved to another node
+when its node vanishes (the client sees the end of the stream and the editor starts over); the allowlist of language servers
+is closed (only `rust-analyzer` unless `[lsp] programs` in `machine.toml` or `--lsp-program` say more; bare names on the node's `PATH`, no
+arguments from the client), so a server that needs arguments needs an owner's wrapper on the node; the tray has no "why here" history window and no QR pairing; a Windows service.
 
 ## Phase 8: agents (M to L)
 

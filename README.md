@@ -24,10 +24,11 @@ Text editing comes from [Rustaco](https://crates.io/crates/rustaco-core) (`rusta
 | `taco-term` | implemented | terminal model: vte parser into a cell grid with scrollback |
 | `apps/taco` | app | the editor on the platform crates (Windows, Linux, Android), `taco [folder...]` |
 | `taco-agents` | core | ACP version 1 client behind a `Dialect` trait, agent processes in `agent/<name>` worktrees, status model, approvals inbox |
-| `taco-net` | implemented | iroh transport with decorators (compression, reconnection, logging), peer list, pairing, `RemoteWorkspace`, gossip, bidding, live output chunks and cancel requests over iroh (`ContractNet`) |
+| `taco-net` | implemented | iroh transport with decorators (compression, reconnection, logging), peer list, pairing, `RemoteWorkspace`, gossip, bidding, live output chunks and cancel requests over iroh (`ContractNet`), language servers on a node (`taco/lsp/1`: the `RemoteLsp` client, path rewriting, framing) |
 | `taco-identity` | implemented | device and group keys, signed device list, revocation, age encryption to the group's devices, pairing and QR code |
 | `taco-policy` | implemented | project policy, machine settings and exclusions, the bid filter chain, agent approval rules |
-| `apps/taco-node` | app | the node process `taco-node`: answers bids, runs tasks on snapshots in warm worktrees and streams their output, takes the peer list from `refs/taco/<group>/peers`, keeps session pushes going (headless) |
+| `apps/taco-node` | app | the node process `taco-node` and the library `taco_node_runner` behind it: answers bids, runs tasks on snapshots in warm worktrees and streams their output, takes the peer list from `refs/taco/<group>/peers`, keeps session pushes going, runs language servers for other devices; `Node` hosts all of it on a thread with a status (headless binary and tray share it) |
+| `apps/taco-tray` | app | `taco-tray`: the node as a tray process on Windows (icon, tooltip, menu, start at login), the same node headless elsewhere |
 | `spikes/text-area` | spike | winit window, wgpu, Rustaco text area (superseded by `taco-ui`, kept as the reference for the Android setup) |
 
 A crate gets a trait only where the spec plans two implementations. Singletons are not used.
@@ -52,6 +53,87 @@ The output streams back as it is produced, Ctrl+C on the asking machine cancels 
 the exit code comes back. The node keeps a worktree per project under `<group-dir>/work` and leaves `target/` in it.
 Both machines print the "why here" record: who offered, who dropped out and why, and how the offers scored.
 
+## The node in the tray (Windows)
+
+`taco-tray.exe` is the node of decision D3: a process started at login, with no console window in a release build. It
+hosts the same node as `taco-node run` and takes the same arguments; without `--group-dir` the group directory is the
+`node` folder of the Taco configuration folder (`%APPDATA%\Taco\node`, `TACO_CONFIG_DIR` overrides). The group is made
+with `taco-node init` (or `device` and `enroll`) as before; the tray does not create one.
+
+The icon is the Rustaco mark. The tooltip says how many peers are online and how many tasks run; the top of the menu lists
+the group, the peers that answered gossip, each running task with its command, how long it has run and why it is here
+(a warm worktree of the project, the cores, the power state), the warm projects and the language servers that run for
+other devices. Commands:
+
+| Item | What it does |
+|---|---|
+| Pause accepting tasks | the node declines every announcement, with the owner as the reason in the "why here" of the announcer; tasks already running finish |
+| Start at login | writes or removes `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\TacoNode` with the path of this program and the arguments it was started with; off by default |
+| Exclusions | opens `machine.toml` of the group directory in Notepad (a commented template is created if there is none); restart the tray after editing |
+| Open log | opens `node.log` of the group directory (it rotates to `node.log.1` at 2 MB) |
+| Quit | stops the node (the session lease is released, language servers are killed) |
+
+`scripts/windows-vm-tray.sh` builds the tray for Windows, runs it in the test VM, opens its menu for a screenshot and has it bid
+for a task announced from the Linux host (see `scripts/windows-vm/README.md`). Only one tray runs per group directory.
+
+The node needs `git` on the `PATH` to fetch the snapshot of a task (on Windows, Git for Windows or MinGit); a node without it answers bids and
+then fails the task with "cannot run git".
+
+The tray has no console, so every program the node starts for itself (`git`, version probes, language servers) is started with
+`CREATE_NO_WINDOW` (`taco_exec::quiet`). A console of its own, even a hidden one, opens a window when Windows Terminal is the
+default terminal, as the check in the test VM showed.
+
+### Linux: headless, as a systemd user unit
+
+The same node runs without a tray: `taco-node run` (or `taco-tray`, which does the same off Windows). A user unit
+`~/.config/systemd/user/taco-node.service` (documented here, installed by nobody):
+
+```
+[Unit]
+Description=Taco node
+After=network-online.target
+
+[Service]
+ExecStart=%h/.cargo/bin/taco-node run --group-dir %h/.config/taco/node --name %H --form-factor server
+Restart=on-failure
+Environment=TACO_SESSION_TOKEN=
+
+[Install]
+WantedBy=default.target
+```
+
+`systemctl --user enable --now taco-node`, and `loginctl enable-linger $USER` to keep it running without a login. Put the
+session token in a file the unit reads (`EnvironmentFile=`) instead of the unit itself.
+
+## Language servers on a node
+
+A device that cannot run a language server (the tablet, later the browser) asks a node to run it. The node starts the
+server (`rust-analyzer` or any program the client names) in its warm worktree of the project, on the snapshot the client
+is at (the commit of `HEAD` of the client's checkout, fetched like the snapshot of a task), and carries the protocol's byte
+stream over the iroh service `taco/lsp/1`. The node rewrites `file://` URIs and root paths in both directions between the
+client's workspace root and the worktree (a Windows root and a Linux worktree included), so diagnostics, edits and
+locations come back in the client's paths. Files the server reads come from the snapshot; unsaved buffers reach it through
+`didOpen` and `didChange` as with a local server.
+
+A server belongs to one device and one project. A client that disconnects and comes back (a restarted editor, a link that
+dropped) finds it running: `initialize` is answered from the node's copy, the last diagnostics are sent again, and an
+open document the server already has becomes a `didChange`. A server nobody has attached to for two minutes
+(`--lsp-linger-secs`) is stopped. The list of programs a client may start is closed: `[lsp] programs = ["rust-analyzer"]` in `machine.toml` and
+`--lsp-program NAME` (repeatable) add to it, and with neither only `rust-analyzer` is allowed. A client names a bare program
+resolved on the node's `PATH`; a name with a path separator and any argument from the client are refused. A refusal comes back
+to the editor as an error and is a line in the node log (`lsp: this node does not run ...`), which the tray's "Open log" shows.
+
+In the editor, `lsp.rust = "node:auto"` lets the group choose by bidding for the work kind `lsp` (the warm worktree weighs
+most, a machine that excludes `lsp` or is paused sends no offer), `"node:<name>"` names a node. On a desktop the server
+falls back to a local process when no node can be had or this device is the best place; on Android `node:auto` is the
+default once the app has a group connection, and the editor starts no local server. The editor reaches the group through an
+`LspConnector` (`taco-node`); the implementation over iroh is `Node::lsp_connector()` of `taco_node_runner`. The Android app hosts a
+node of its own when its configuration folder has `node/` (`device.key`, `group.state`, `peers.txt`, made with `taco-node` on another
+device); that node excludes every kind of work, so the tablet only gossips and asks.
+
+Without an editor: `cargo run -p taco-node-runner --example lsp_probe -- --group-dir DIR --root PROJECT --file src/main.rs --node NAME`
+joins the group as a tablet-like device, opens the server on the node and prints the diagnostics it publishes.
+
 ## Spike: a Rustaco text area on wgpu
 
 `spikes/text-area` opens a winit window, draws through wgpu (one pipeline, a glyph atlas in an R8 texture, glyphs rasterized by fontdue from the system monospace font) and shows a Rustaco `Document` with a gutter, selection, caret and scrollbar. Keyboard input goes through the Rustaco keymap, IME events and mouse/touch input are wired, and there is no syntax highlighting, no clipboard and no accessibility yet.
@@ -73,6 +155,27 @@ Checked on Windows 11 with Vulkan on an NVIDIA GPU: the window opens, text typed
 5. Syntax highlighting was left out. `rustaco-syntax` with `engine` compiles tree-sitter C code, which needs the NDK on Android. Theme colors and the style table should be usable without the engine.
 
 Rustaco measures cells from a `Metrics { char_width, line_height }`, so a monospace font is assumed. Wide characters are placed on the grid by the spike with `unicode-width`, like the desktop frontend does.
+
+### Sessions and pairing
+
+A session moves a project between devices in the same state: files including unsaved buffers, tabs, carets, scroll and the panel layout (alpha criterion 2). A device that is cut off ends on a `fork/<device>-<date>` branch and overwrites nothing (criterion 7). The engines are `taco-session` and `taco-identity`; `taco-app` wires them in (`session.rs` runs the coordinator on a thread of its own, `session_app.rs` is the editor's side).
+
+Settings (any layer; the project file `.taco/settings.toml` suits a remote that both devices reach):
+
+```toml
+[session]
+remote = "https://git.example/me/project.git"   # the project's own repository, or a private one
+adapter = "http"                                # "git" uses the git command line (desktops)
+token_env = "TACO_SESSION_TOKEN"                # the environment variable that holds the token
+```
+
+The token is read from that environment variable and never shown or written; the platform keystore is still to do. The project must be a git checkout whose `HEAD` the remote has. The identity folder is `identity/` next to `machine.toml` (`device.key`, `group.key`, `group.state`, the layout of `apps/taco-node`).
+
+Palette commands: `Device: Pair a device (QR code)`, `Device: Join a group (type the pairing code)`, `Session: Open`, `Session: Take session`, `Session: Release session`, `Session: Open fork`, `Session: Snapshot now`, `Session: Show state`. The status bar shows the state (held, cut off, on a fork branch, released, offline), whether something waits to be pushed and the age of the last snapshot. When another device holds the session the editor asks: wait, take it (that device turns read-only and saves its work on a fork branch) or open a fork.
+
+Pairing: the first device runs "Pair a device", which creates the group if there is none and shows a QR code and the code as text (`taco-pair:1:...`, one use, five minutes) while it listens on a TCP port of the local network. The second device runs "Join a group" and types or pastes the code; the camera is not wired on the tablet. `TACO_PAIR_HOST` and `TACO_PAIR_PORT` set the advertised address and port (a device behind a port forward), `TACO_PAIR_CODE_FILE` writes the code to a file for scripts.
+
+Tests: `cargo test -p taco-app --test sessions` runs two instances of the application against a bare repository served by `git http-backend` (needs `git` and `python3`; `TACO_REQUIRE_GIT=1` turns a skip into a failure): handover with unsaved buffers, tabs, carets and scroll with the time measured, a device cut off by a TCP proxy ending on a fork branch, and pairing through the dialogs.
 
 ### Android
 
@@ -133,9 +236,9 @@ cargo test -j1 -p taco-app -p taco-term
 
 Keys: Ctrl+P go to file, Ctrl+Shift+P commands, Ctrl+Shift+F find in files, Ctrl+S save, Ctrl+W close tab, Ctrl+B side bar, Ctrl+J terminal, Ctrl+Shift+[ and ] fold and unfold, Ctrl+Alt+H high contrast.
 
-Settings are three TOML files and the more specific one wins: the group file (`group.toml`) and the machine file (`machine.toml`) in `%APPDATA%\Taco` or `~/.config/taco` (`TACO_CONFIG_DIR` overrides), and `.taco/settings.toml` in the workspace. Keys: `theme` (`dark`, `high-contrast`), `reduced_motion`, `editor.tab_size`, `files.exclude`, `terminal.shell`, `lsp.rust` (a program, or `off`). Settings commands open the files in tabs and apply them on save.
+Settings are three TOML files and the more specific one wins: the group file (`group.toml`) and the machine file (`machine.toml`) in `%APPDATA%\Taco` or `~/.config/taco` (`TACO_CONFIG_DIR` overrides), and `.taco/settings.toml` in the workspace. Keys: `theme` (`dark`, `high-contrast`), `reduced_motion`, `editor.tab_size`, `files.exclude`, `terminal.shell`, `lsp.rust` (a program, `off`, `node:auto` or `node:<name>`). Settings commands open the files in tabs and apply them on save.
 
-The language server for Rust is rust-analyzer when the workspace has a `Cargo.toml` and it is installed. On Android the editor starts no language server and says nothing about it: rust-analyzer is to run on a node (roadmap phase 7). Syntax highlighting needs no server.
+The language server for Rust is rust-analyzer when the workspace has a `Cargo.toml` and it is installed. On Android the editor starts no local language server: it asks a node (`lsp.rust = "node:auto"`, see "Language servers on a node") once it has a group connection, and says nothing when it has none. Syntax highlighting needs no server.
 
 What the server gives the text, with the keys:
 
@@ -155,7 +258,7 @@ What the editor takes from the platform (`taco-platform`):
 - Clipboard: Ctrl+C, Ctrl+X and Ctrl+V in the text area and in every input use the system clipboard; the terminal pastes with Ctrl+Shift+V or Shift+Insert.
 - Files: the folders of the tree are watched. A file or folder created, removed or renamed outside updates the tree. An open file without unsaved changes is reloaded when it changes on disk. An open file with unsaved changes keeps its text, its tab says "changed on disk", the first Ctrl+S refuses and the second overwrites; "File: Reload from disk" takes the disk's text. Folders hidden by `files.exclude` (`target`, `.git`) are not watched. When the app comes back from the background it compares the tree and the open files with the disk once more.
 - Terminal: the shell runs on the platform PTY (ConPTY on Windows, a Unix PTY on Linux) and the PTY follows the size of the panel. Android has no PTY.
-- Lifecycle: pausing and resuming appear as lines in the status stream (sessions will take their snapshot there).
+- Lifecycle: pausing (focus lost, Android's `onPause`) takes a session snapshot and appears as a line in the status stream; resuming rescans the tree.
 - Insets and the soft keyboard: from `taco-platform-android`; the keyboard keeps its copy of the focused text area in step with the document.
 
 ### Android

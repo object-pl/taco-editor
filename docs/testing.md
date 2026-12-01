@@ -73,7 +73,7 @@ The adapter is chosen by environment variables:
 |-----|---------|
 | `@headless`, `@windows`, `@android` | the drivers or platforms the scenario runs on; loopback runs `@headless` scenarios |
 | `@files` | the scenario writes or reads the project folder; skipped where the driver cannot reach it (the tablet) |
-| `@multi-device` | needs two app instances, for example session handover |
+| `@multi-device` | needs two app instances, for example session handover; see "Two devices" below |
 | `@pending` | the steps are not defined yet; the scenario is listed and skipped |
 
 A scenario without a tag for the current driver is not run. Feature-level tags apply to all
@@ -104,6 +104,20 @@ device scripts install have it and no other build does. For a running applicatio
 has to be seeded before the app starts: `cargo run -p taco-acceptance --example seed -- <folder>
 --fake-lsp` (both device scripts do it). The answers of the scripted server are listed in the
 header of `crates/taco-fake-lsp/src/lib.rs`.
+
+### Two devices
+
+`tests/acceptance/src/multi.rs` adds the steps of `session_handover.feature` and
+`no_data_loss.feature`. `Given the desktop and the tablet belong to one group` starts a session
+remote (a bare repository behind `git http-backend`, served by the Python wrapper of the
+`taco-session` tests on a loopback port), makes one project with a checkout per device, and a
+group of two devices (own identity folder and machine settings each). The desktop reaches the
+remote through a TCP proxy that a scenario can cut and restore. `I am on the tablet` makes a
+device the one the other steps act on and starts its application, so every existing step works
+on either device. Both devices are `HeadlessDriver`s, also when `TACO_DRIVER=loopback`. The
+scenarios need `git` and `python3` and fail without them. "The app process is killed" forgets the
+application without running its destructors: nothing is released or saved, and the next instance
+of the same device opens the session from what the remote has.
 
 ### Adding a scenario
 

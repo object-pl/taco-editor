@@ -17,15 +17,24 @@ pub struct GitCliStore {
     git: String,
 }
 
+/// Keeps git from opening a console window when the process has no console (the tray on
+/// Windows). Nothing elsewhere.
+fn quiet(command: &mut Command) -> &mut Command {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000);
+    }
+    command
+}
+
 impl GitCliStore {
     /// `git_dir` is a git directory (a bare repository, or `.git` of a project) and is created
     /// as a bare repository if it does not exist yet.
     pub fn new(url: impl Into<String>, auth: Auth, git_dir: impl AsRef<Path>) -> Result<Self, StoreError> {
         let store = Self { url: url.into(), auth, git_dir: git_dir.as_ref().to_path_buf(), git: "git".to_string() };
         if !store.git_dir.join("HEAD").exists() {
-            let out = Command::new(&store.git)
-                .args(["init", "--bare", "-q"])
-                .arg(&store.git_dir)
+            let out = quiet(Command::new(&store.git).args(["init", "--bare", "-q"]).arg(&store.git_dir))
                 .output()
                 .map_err(|e| StoreError::Unavailable(format!("cannot run git: {e}")))?;
             if !out.status.success() {
@@ -43,6 +52,7 @@ impl GitCliStore {
 
     fn command(&self) -> Command {
         let mut cmd = Command::new(&self.git);
+        quiet(&mut cmd);
         cmd.arg("--git-dir").arg(&self.git_dir).env("GIT_TERMINAL_PROMPT", "0");
         if let Some(header) = self.auth.header() {
             // Through the environment, not the arguments: arguments show up in process lists.
@@ -109,6 +119,23 @@ impl GitSessionStore for GitCliStore {
     }
 
     fn fetch(&self, refs: &[String], have: &[ObjectId]) -> Result<Fetched, StoreError> {
+        // A push between the list of refs and the request for objects makes the server refuse the
+        // old tip ("not our ref"). That is a ref that moved: list again, a few times.
+        for _ in 1..FETCH_ATTEMPTS {
+            match self.fetch_once(refs, have) {
+                Err(StoreError::Conflict(_)) => continue,
+                other => return other,
+            }
+        }
+        self.fetch_once(refs, have)
+    }
+}
+
+/// How often a fetch starts over when a ref moved while it ran.
+const FETCH_ATTEMPTS: usize = 3;
+
+impl GitCliStore {
+    fn fetch_once(&self, refs: &[String], have: &[ObjectId]) -> Result<Fetched, StoreError> {
         let remote = self.ls_remote("refs/*")?;
         let mut tips = Vec::new();
         for name in refs {
@@ -121,7 +148,7 @@ impl GitSessionStore for GitCliStore {
         }
         // Fetch into scratch refs, so the objects are in the local directory, then list and read them.
         let scratch: Vec<String> = (0..tips.len()).map(|i| format!("refs/taco-fetch/{i}")).collect();
-        let result = self.fetch_into(&tips, &scratch, have);
+        let result = self.fetch_into(&mut tips, &scratch, have);
         for r in &scratch {
             let mut cmd = self.command();
             cmd.args(["update-ref", "-d", r]);
@@ -134,7 +161,7 @@ impl GitSessionStore for GitCliStore {
 impl GitCliStore {
     fn fetch_into(
         &self,
-        tips: &[(String, ObjectId)],
+        tips: &mut [(String, ObjectId)],
         scratch: &[String],
         have: &[ObjectId],
     ) -> Result<Vec<Object>, StoreError> {
@@ -145,7 +172,22 @@ impl GitCliStore {
         }
         let out = self.run(cmd, "fetch")?;
         if !out.status.success() {
-            return Err(StoreError::Unavailable(format!("git fetch: {}", text(&out.stderr))));
+            let why = text(&out.stderr);
+            return Err(if why.contains("not our ref") {
+                StoreError::Conflict(format!("a ref moved while it was fetched ({})", why.trim()))
+            } else {
+                StoreError::Unavailable(format!("git fetch: {why}"))
+            });
+        }
+        // `git fetch` listed the refs itself: what it brought is the tip as of that list, which
+        // can be newer than the one `ls-remote` showed.
+        for ((_, id), dest) in tips.iter_mut().zip(scratch) {
+            let mut cmd = self.command();
+            cmd.args(["rev-parse", "--verify", "-q", dest]);
+            let out = self.run(cmd, "rev-parse")?;
+            if let Some(now) = ObjectId::from_hex(text(&out.stdout).trim()) {
+                *id = now;
+            }
         }
         let mut list = self.command();
         list.args(["rev-list", "--objects"]);

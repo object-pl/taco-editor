@@ -288,5 +288,5 @@ pub fn collection() -> Collection<TacoWorld> {
     for (pattern, run) in checks {
         c = c.then(None, re(pattern), run);
     }
-    c
+    crate::multi::add(c)
 }

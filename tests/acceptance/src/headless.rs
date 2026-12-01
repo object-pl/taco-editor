@@ -29,8 +29,14 @@ pub struct HeadlessDriver {
 
 impl HeadlessDriver {
     pub fn start(folder: &Path) -> HeadlessDriver {
+        HeadlessDriver::start_with(folder, crate::project::quiet_host())
+    }
+
+    /// The editor on `folder` with the given host settings: a device of a multi-device scenario
+    /// has its own identity folder and machine settings.
+    pub fn start_with(folder: &Path, host: taco_app::HostPaths) -> HeadlessDriver {
         let specs = vec![WorkspaceSpec::local(folder).expect("the project folder")];
-        let shell = new_shell(false, specs, crate::project::quiet_host());
+        let shell = new_shell(false, specs, host);
         let mut d = HeadlessDriver {
             profile: Profile { name: "headless", files: true },
             shell,

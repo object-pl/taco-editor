@@ -10,10 +10,12 @@ pub mod artifacts;
 pub mod diagnostics;
 pub mod env;
 pub mod pty;
+pub mod quiet;
 pub mod run;
 pub mod task;
 pub mod testevents;
 
+pub use quiet::quiet;
 pub use task::{
     ArtifactSpec, Command, Os, Requirements, SnapshotId, SnapshotSource, Task, TaskId, Toolchain, WorkKind,
 };

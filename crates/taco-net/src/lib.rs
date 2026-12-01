@@ -9,6 +9,7 @@
 //! - [`workspace`] (Proxy): [`RemoteWorkspace`] and [`WorkspaceService`].
 //! - [`messages`] and [`join`]: signed messages and pairing over the transport.
 //! - [`contract`]: gossip and Contract Net bidding for `taco-node` (its second `Transport`).
+//! - [`lsp`] and [`lsp_proxy`]: a language server on a node, proxied with path rewriting (`taco/lsp/1`).
 //! - [`config`]: relay choice, public relays by default.
 
 pub mod access;
@@ -17,6 +18,8 @@ pub mod contract;
 pub mod error;
 pub mod join;
 pub mod layers;
+pub mod lsp;
+pub mod lsp_proxy;
 pub mod messages;
 pub mod node;
 pub mod peers;
@@ -29,6 +32,7 @@ pub use config::{NetConfig, RelayChoice};
 pub use contract::{Awarded, ContractNet, ContractService, GossipCache, NODE_ALPN, PeerBook, TaskOutput, TaskReport};
 pub use error::NetError;
 pub use layers::{Compressed, Logged, Reconnecting};
+pub use lsp::{LSP_ALPN, OpenSpec, RemoteLsp};
 pub use node::{IrohTransport, Node, ServerBuilder, ServerHandle};
 pub use peers::{PeerAddr, PeerList, PeerRecord, peers_ref};
 pub use strategy::{Auto, Direct, PathStrategy, RelayOnly};

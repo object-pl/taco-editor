@@ -20,6 +20,11 @@
 //!
 //! [lsp]
 //! rust = "rust-analyzer"         # or "off"
+//!
+//! [session]
+//! remote = "https://git.example/me/project.git"   # where `refs/taco/<group>/...` live
+//! adapter = "http"               # or "git" (the command line, desktops only)
+//! token_env = "TACO_SESSION_TOKEN"  # the environment variable that holds the remote's token
 //! ```
 
 use toml::{Table, Value};
@@ -74,6 +79,12 @@ pub struct Settings {
     /// The language server for Rust: a program name, or "off". Unset means rust-analyzer in a
     /// workspace that has a Cargo.toml.
     pub lsp_rust: Option<String>,
+    /// The git remote that keeps the session; sessions are off without it.
+    pub session_remote: Option<String>,
+    pub session_adapter: crate::session::Adapter,
+    /// The environment variable the remote's token is read from. The token itself is never a
+    /// setting: the platform keystore comes later (spec 11), the variable until then.
+    pub session_token_env: String,
 }
 
 impl Default for Settings {
@@ -85,6 +96,9 @@ impl Default for Settings {
             exclude: vec![".git".into(), "target".into(), "node_modules".into()],
             shell: None,
             lsp_rust: None,
+            session_remote: None,
+            session_adapter: crate::session::Adapter::Http,
+            session_token_env: "TACO_SESSION_TOKEN".into(),
         }
     }
 }
@@ -140,6 +154,25 @@ impl Settings {
             match v.as_str() {
                 Some(p) => s.lsp_rust = Some(p.to_owned()),
                 None => bad("lsp.rust", "a program name or \"off\""),
+            }
+        }
+        if let Some(v) = get(table, "session.remote") {
+            match v.as_str() {
+                Some(u) if !u.trim().is_empty() => s.session_remote = Some(u.trim().to_owned()),
+                _ => bad("session.remote", "a git URL"),
+            }
+        }
+        if let Some(v) = get(table, "session.adapter") {
+            match v.as_str() {
+                Some("http") => s.session_adapter = crate::session::Adapter::Http,
+                Some("git") => s.session_adapter = crate::session::Adapter::GitCli,
+                _ => bad("session.adapter", "\"http\" or \"git\""),
+            }
+        }
+        if let Some(v) = get(table, "session.token_env") {
+            match v.as_str() {
+                Some(n) if !n.is_empty() => s.session_token_env = n.to_owned(),
+                _ => bad("session.token_env", "the name of an environment variable"),
             }
         }
         (s, problems)
@@ -262,6 +295,40 @@ mod tests {
         assert_eq!(s, Settings::default());
         assert!(p.is_empty());
         assert!(s.exclude.contains(&"target".to_owned()));
+    }
+
+    #[test]
+    fn the_session_remote_comes_from_the_most_specific_layer_that_names_it() {
+        let mut l = SettingsLayers::new();
+        l.set_text(
+            Layer::Group,
+            "[session]
+remote = \"http://group/x.git\"
+adapter = \"git\"
+",
+        )
+        .unwrap();
+        l.set_text(
+            Layer::Project,
+            "[session]
+remote = \"http://project/x.git\"
+",
+        )
+        .unwrap();
+        let (s, problems) = l.resolved();
+        assert!(problems.is_empty(), "{problems:?}");
+        assert_eq!(s.session_remote.as_deref(), Some("http://project/x.git"));
+        assert_eq!(s.session_adapter, crate::session::Adapter::GitCli);
+        assert_eq!(s.session_token_env, "TACO_SESSION_TOKEN");
+        assert_eq!(Settings::default().session_remote, None);
+        l.set_text(
+            Layer::Machine,
+            "[session]
+adapter = \"ftp\"
+",
+        )
+        .unwrap();
+        assert_eq!(l.resolved().1.len(), 1);
     }
 
     #[test]

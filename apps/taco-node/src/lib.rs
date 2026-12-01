@@ -1,14 +1,24 @@
-//! The node process (decision D3 of the roadmap: a tray process in alpha, headless for now).
+//! The node process (decision D3 of the roadmap: a tray process on Windows, headless elsewhere;
+//! both host the [`node::Node`] of this library).
 //!
 //! - [`groupdir`]: the group directory, one device's keys, group state and peers.
 //! - [`session_host`]: the session coordinator on its own thread, ticked a few times a second.
 //! - [`worktree`]: warm worktrees, where a task runs on the snapshot it names.
 //! - [`executor`]: runs a task in a PTY, streams its output, cancels it, reports.
 //! - [`peerlist`]: the signed peer list in `refs/taco/<group>/peers`.
+//! - [`node`]: [`node::Node`], the runner on a thread with a status, for the tray and for tests.
+//! - [`lsp_host`] and [`lsp_client`]: language servers on this node for other devices, and the
+//!   editor's connector to them.
+//! - [`log`] and [`cli`]: log destinations and the arguments of `run`.
 //! - [`runner`]: the endpoint, gossip, bidding, task execution and the optional announcement.
 
+pub mod cli;
 pub mod executor;
 pub mod groupdir;
+pub mod log;
+pub mod lsp_client;
+pub mod lsp_host;
+pub mod node;
 pub mod peerlist;
 pub mod runner;
 pub mod session_host;

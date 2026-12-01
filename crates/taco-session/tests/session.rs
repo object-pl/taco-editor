@@ -301,6 +301,27 @@ fn a_cut_off_device_ends_on_a_fork_branch_with_its_work() {
 }
 
 #[test]
+fn taking_over_works_while_the_holder_keeps_renewing_its_lease() {
+    let Some(fx) = fixture("renew") else { return };
+    let group = TestGroup::new(&["tab-a", "tab-b"]);
+    let mut a = device(&fx, &group, "tab-a", false);
+    let mut b = device(&fx, &group, "tab-b", false);
+    opened(a.coord.open().unwrap());
+    assert!(matches!(b.coord.open().unwrap(), OpenOutcome::Busy(_)));
+    // While B's user reads the choice, A pushes a snapshot: the lease ref moves, the holder and the
+    // generation do not.
+    let lease = format!("refs/taco/{}/lease", group.id());
+    let before = wgit(&fx.bare, &["rev-parse", &lease]);
+    write(&a.dir, "renewal.txt", "a keeps working\n");
+    a.coord.snapshot_now().unwrap().unwrap();
+    assert_ne!(before, wgit(&fx.bare, &["rev-parse", &lease]));
+    // The user's decision stands: B takes the session instead of being asked again.
+    opened(b.coord.take_over().unwrap());
+    assert_eq!(b.coord.status().generation, 2);
+    assert_eq!(read(&b.dir, "renewal.txt").as_deref(), Some("a keeps working\n"));
+}
+
+#[test]
 fn a_conditional_write_racing_a_takeover_changes_nothing() {
     let Some(fx) = fixture("race") else { return };
     let group = TestGroup::new(&["tab-a", "tab-b"]);

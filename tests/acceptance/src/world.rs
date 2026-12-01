@@ -79,6 +79,10 @@ pub struct TacoWorld {
     pub driver: Option<Box<dyn Driver>>,
     /// The scenario wants the scripted language server in the project it opens.
     pub fake_lsp: bool,
+    /// The devices of a multi-device scenario, once `Given the desktop and the tablet belong to
+    /// one group` has made them, and the one the steps act on.
+    pub multi: Option<crate::multi::Multi>,
+    pub current_device: Option<usize>,
 }
 
 impl std::fmt::Debug for TacoWorld {
@@ -91,7 +95,14 @@ impl World for TacoWorld {
     type Error = std::convert::Infallible;
 
     async fn new() -> Result<Self, Self::Error> {
-        Ok(TacoWorld { settings: Settings::from_env(), project: None, driver: None, fake_lsp: false })
+        Ok(TacoWorld {
+            settings: Settings::from_env(),
+            project: None,
+            driver: None,
+            fake_lsp: false,
+            multi: None,
+            current_device: None,
+        })
     }
 }
 
@@ -138,7 +149,19 @@ impl TacoWorld {
     }
 
     pub fn driver(&mut self) -> &mut dyn Driver {
-        self.driver.as_deref_mut().expect("a step must start the application first: Given the demo project is open")
+        self.active_driver().expect("a step must start the application first: Given the demo project is open")
+    }
+
+    /// The driver the steps act on: the current device of a multi-device scenario, else the one
+    /// application of the scenario.
+    pub fn active_driver(&mut self) -> Option<&mut (dyn Driver + '_)> {
+        if let (Some(m), Some(i)) = (self.multi.as_mut(), self.current_device) {
+            return m.driver(i);
+        }
+        match self.driver.as_mut() {
+            Some(d) => Some(&mut **d),
+            None => None,
+        }
     }
 
     pub fn tree(&mut self) -> TreeSnapshot {

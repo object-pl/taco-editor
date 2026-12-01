@@ -26,8 +26,10 @@ use toml::Value;
 use crate::commands::{self, Command};
 use crate::features::{EditorExt, ExtMsg};
 use crate::fs::{LocalWorkspace, Scan, scan};
+use crate::identity::Identity;
 use crate::lsp::LspHandle;
 use crate::search::{SearchOptions, SearchResults, find_in_files, rank};
+use crate::session_app::{Dialog, SessionAction, SessionSlot};
 use crate::settings::{Layer, Settings, SettingsLayers, ThemeChoice};
 use crate::status::StatusStream;
 use crate::syntax::{FileSyntax, language_id, style_table};
@@ -143,6 +145,8 @@ pub enum Msg {
     RestoreFocus,
     /// Completion, hover, definitions and the like (see `features`).
     Ext(ExtMsg),
+    /// A button of a session or pairing dialog.
+    Session(SessionAction),
 }
 
 /// The message queue, an entity so closures can carry its handle.
@@ -159,6 +163,8 @@ pub enum BufferKind {
     File,
     /// A settings file of this device or group, outside the workspace.
     Host(Layer),
+    /// A read-only copy of a file as it is on this device, next to the session's version of it.
+    Compare,
 }
 
 pub struct Buffer {
@@ -246,6 +252,8 @@ pub struct Slot {
     pub root: Option<PathBuf>,
     pub status: StatusStream,
     pub live: Option<Live>,
+    /// The session of this workspace, once the settings name a remote and the device is in a group.
+    pub session: Option<SessionSlot>,
 }
 
 /// A workspace to open.
@@ -267,6 +275,9 @@ impl WorkspaceSpec {
 pub struct HostPaths {
     pub group: Option<PathBuf>,
     pub machine: Option<PathBuf>,
+    /// The group directory of this device (`device.key`, `group.key`, `group.state`); sessions
+    /// and pairing need it.
+    pub identity: Option<PathBuf>,
 }
 
 impl HostPaths {
@@ -319,8 +330,14 @@ pub struct App {
     /// A buffer whose save was refused because the file changed on disk; saving it again
     /// overwrites the file.
     pub(crate) overwrite_armed: Option<String>,
+    /// The way to a language server on another node, when the host has a group connection.
+    pub(crate) lsp_connector: Option<std::sync::Arc<dyn taco_node::lsp::LspConnector>>,
     /// The mark in the top bar; the text "TACO" stands in when it did not decode.
     pub(crate) logo: Option<taco_render::Image>,
+    /// This device's identity, loaded when a session or a pairing needs it.
+    pub(crate) identity: Option<Identity>,
+    /// The session or pairing dialog on screen.
+    pub dialog: Option<Dialog>,
 }
 
 /// Height of a terminal row and the font size behind it.
@@ -343,7 +360,14 @@ impl App {
             menu_state: cx.new_entity(MenuState::default()),
             slots: specs
                 .into_iter()
-                .map(|s| Slot { name: s.name, ws: s.ws, root: s.root, status: StatusStream::default(), live: None })
+                .map(|s| Slot {
+                    name: s.name,
+                    ws: s.ws,
+                    root: s.root,
+                    status: StatusStream::default(),
+                    live: None,
+                    session: None,
+                })
                 .collect(),
             active: 0,
             side: SideView::Explorer,
@@ -360,8 +384,11 @@ impl App {
             cell: (cw, TERMINAL_LINE),
             touch,
             services: Default::default(),
+            lsp_connector: None,
             overwrite_armed: None,
             logo: crate::logo::logo(),
+            identity: None,
+            dialog: None,
         };
         app.load_host_settings();
         if !app.slots.is_empty() {
@@ -414,6 +441,7 @@ impl App {
             self.say(format!("Cannot read the workspace folder: {e}{hint}"));
         }
         self.start_language_server();
+        self.ensure_session();
     }
 
     /// Drops the active workspace's `Live`. Unsaved buffers are the caller's to check.
@@ -583,7 +611,7 @@ impl App {
         items
     }
 
-    fn make_buffer(&self, cx: &mut Cx, id: &str, label: &str, kind: BufferKind, text: &str) -> Buffer {
+    pub(crate) fn make_buffer(&self, cx: &mut Cx, id: &str, label: &str, kind: BufferKind, text: &str) -> Buffer {
         let editor = {
             let mut ed = RustacoEditor::new(text, id, &mut cx.text, &cx.theme);
             ed.set_syntax_styles(style_table(&cx.theme));
@@ -660,7 +688,7 @@ impl App {
         self.activate_tab(cx, &id);
     }
 
-    fn activate_tab(&mut self, cx: &mut Cx, id: &str) {
+    pub(crate) fn activate_tab(&mut self, cx: &mut Cx, id: &str) {
         let Some(live) = self.live() else { return };
         let tabs = live.tabs;
         cx.update(&tabs, |t, _| t.active = id.to_owned());
@@ -715,6 +743,7 @@ impl App {
             BufferKind::File => {
                 self.slots[self.active].ws.write(Path::new(id), text.as_bytes()).map_err(|e| e.to_string())
             }
+            BufferKind::Compare => Err("this is a copy for comparing; it cannot be saved".to_owned()),
             BufferKind::Host(layer) => {
                 // Check that it parses before it replaces the file.
                 let mut probe = self.layers.clone();
@@ -737,7 +766,11 @@ impl App {
                         self.read_project_settings();
                         self.apply_settings(cx);
                     }
-                    BufferKind::File => self.lsp_did_save(id),
+                    BufferKind::File => {
+                        self.lsp_did_save(id);
+                        self.session_saved(id);
+                    }
+                    BufferKind::Compare => {}
                 }
             }
             Err(e) => self.say(format!("Could not save {id}: {e}")),
@@ -999,6 +1032,7 @@ impl App {
             }),
             "editor.fold_all" => self.with_active_editor(cx, |e| e.view.fold_all(e.doc.model())),
             "editor.unfold_all" => self.with_active_editor(cx, |e| e.view.unfold_all(e.doc.model())),
+            c if self.session_command(cx, c) => {}
             "settings.open_project" => self.open_file(cx, PROJECT_SETTINGS),
             "settings.open_machine" => self.open_host_settings(cx, Layer::Machine),
             "settings.open_group" => self.open_host_settings(cx, Layer::Group),
@@ -1068,6 +1102,7 @@ impl App {
             }
             Msg::RestoreFocus => {}
             Msg::Ext(m) => self.handle_ext(cx, m),
+            Msg::Session(action) => self.session_action(cx, action),
         }
     }
 
