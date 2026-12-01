@@ -7,6 +7,8 @@ use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 
 use parley::FontData;
+
+use crate::Image;
 use swash::FontRef;
 use swash::scale::image::Content;
 use swash::scale::{Render, ScaleContext, Source, StrikeWith};
@@ -69,6 +71,8 @@ pub struct Upload {
 pub struct GlyphAtlas {
     size: u32,
     slots: HashMap<GlyphKey, Option<Slot>>,
+    /// Images at the sizes they were drawn at: identity, width, height in physical pixels.
+    images: HashMap<(u64, u32, u32), Slot>,
     cursor_x: u32,
     cursor_y: u32,
     row_height: u32,
@@ -89,6 +93,7 @@ impl GlyphAtlas {
         GlyphAtlas {
             size,
             slots: HashMap::new(),
+            images: HashMap::new(),
             cursor_x: 0,
             cursor_y: 0,
             row_height: 0,
@@ -114,6 +119,7 @@ impl GlyphAtlas {
     /// Forgets every glyph.
     pub fn reset(&mut self) {
         self.slots.clear();
+        self.images.clear();
         self.uploads.clear();
         self.cursor_x = 0;
         self.cursor_y = 0;
@@ -151,6 +157,15 @@ impl GlyphAtlas {
             self.slots.insert(key, None);
             return Ok(None);
         }
+        let (x, y) = self.place(w, h)?;
+        let slot = Slot { x, y, w, h, left, top, color };
+        self.uploads.push(Upload { x, y, w, h, rgba });
+        self.slots.insert(key, Some(slot));
+        Ok(Some(slot))
+    }
+
+    /// Finds room for a `w` by `h` bitmap on the current shelf or the next.
+    fn place(&mut self, w: u32, h: u32) -> Result<(u32, u32), AtlasFull> {
         if self.cursor_x + w + 1 > self.size {
             self.cursor_x = 0;
             self.cursor_y += self.row_height + 1;
@@ -159,11 +174,26 @@ impl GlyphAtlas {
         if self.cursor_y + h + 1 > self.size {
             return Err(AtlasFull);
         }
-        let slot = Slot { x: self.cursor_x, y: self.cursor_y, w, h, left, top, color };
-        self.uploads.push(Upload { x: slot.x, y: slot.y, w, h, rgba });
+        let at = (self.cursor_x, self.cursor_y);
         self.cursor_x += w + 1;
         self.row_height = self.row_height.max(h);
-        self.slots.insert(key, Some(slot));
+        Ok(at)
+    }
+
+    /// The slot of `image` resampled to `w` by `h` physical pixels, made on first use. `Ok(None)`
+    /// when it is larger than the atlas.
+    pub fn image(&mut self, image: &Image, w: u32, h: u32) -> Result<Option<Slot>, AtlasFull> {
+        let key = (image.id(), w, h);
+        if let Some(slot) = self.images.get(&key) {
+            return Ok(Some(*slot));
+        }
+        if w + 2 > self.size || h + 2 > self.size {
+            return Ok(None);
+        }
+        let (x, y) = self.place(w, h)?;
+        let slot = Slot { x, y, w, h, left: 0, top: 0, color: true };
+        self.uploads.push(Upload { x, y, w, h, rgba: image.resized(w, h) });
+        self.images.insert(key, slot);
         Ok(Some(slot))
     }
 

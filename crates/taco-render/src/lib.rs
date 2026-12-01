@@ -1,7 +1,7 @@
 //! Rendering for Taco: a scene of primitives grouped into batches, a glyph atlas, text shaped
 //! with parley and one wgpu backend for every platform.
 //!
-//! - [`Scene`] is plain data in logical pixels: quads, borders and glyph runs, with clip
+//! - [`Scene`] is plain data in logical pixels: quads, borders, images and glyph runs, with clip
 //!   rectangles and layers. It needs no GPU, so widget tests can inspect it.
 //! - [`TextSystem`] shapes and lays out text (parley, with system font fallback including
 //!   emoji) and measures it for layout.
@@ -19,6 +19,7 @@ mod color;
 mod frame;
 mod geometry;
 mod gpu;
+mod image;
 mod scene;
 mod text;
 
@@ -27,5 +28,6 @@ pub use color::Color;
 pub use frame::{Batch, BatchKind, Frame};
 pub use geometry::Rect;
 pub use gpu::{RenderError, Renderer, RgbaImage, WindowSurface};
+pub use image::{Image, ImageError};
 pub use scene::{Primitive, Scene};
 pub use text::{Family, ShapedGlyph, ShapedRun, ShapedText, TextStyle, TextSystem};
