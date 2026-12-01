@@ -37,33 +37,7 @@ done
 # setting in .cargo/config.toml, so the flag is repeated here and any flags of the caller are kept.
 export RUSTFLAGS="${RUSTFLAGS:-} --cfg getrandom_backend=\"wasm_js\""
 
-# The tree-sitter grammars (syntax colours and folds) are C and need the libc subset that
-# tree-sitter-language ships. `WEB_GRAMMARS=0` builds the page without them (about 5 MB smaller).
-features=()
-if [ "${WEB_GRAMMARS:-1}" != "0" ]; then
-    cargo fetch --locked --target wasm32-unknown-unknown -q
-    ts_dir=$(find "${CARGO_HOME:-$HOME/.cargo}/registry/src" -maxdepth 2 -type d -name 'tree-sitter-language-*' 2>/dev/null | sort | tail -1)
-    if [ -n "$ts_dir" ]; then
-        # The shim's stdint.h would replace clang's and break ring (UINT32_C), but its other headers (stdlib.h,
-        # string.h, ...) take size_t from it. So the folder gets the other headers and a stdint.h that is
-        # clang's own plus size_t.
-        libc="${CARGO_TARGET_DIR:-target}/wasm-libc-subset"
-        rm -rf "$libc"
-        mkdir -p "$libc"
-        for h in "$ts_dir"/wasm/include/*.h; do
-            case "$(basename "$h")" in stdint.h) ;; *) cp "$h" "$libc/" ;; esac
-        done
-        printf '#include_next <stdint.h>
-#include <stddef.h>
-' > "$libc/stdint.h"
-        export CFLAGS_wasm32_unknown_unknown="-I$libc"
-        features=(--features grammars)
-    else
-        echo "tree-sitter-language not found: building without the grammars" >&2
-    fi
-fi
-
-cargo build --profile web --target wasm32-unknown-unknown -p taco-web "${features[@]}" ${CARGO_JOBS:+-j "$CARGO_JOBS"}
+cargo build --profile web --target wasm32-unknown-unknown -p taco-web ${CARGO_JOBS:+-j "$CARGO_JOBS"}
 
 target_dir="${CARGO_TARGET_DIR:-target}"
 rm -rf "$out"

@@ -99,9 +99,15 @@ the `wasm32-unknown-unknown` target and a clang that can target wasm32 (`CC_wasm
 artifact.
 
 The tree-sitter grammars are C code and are left out of the web build (`taco-app` without its default
-feature `grammars`): files open without colours or folds. Adding them needs the same clang and the
-libc subset of `tree-sitter-language` (`CFLAGS_wasm32_unknown_unknown=-I.../tree-sitter-language/wasm/include`,
-as `scripts/wasm-env.sh` of Rustaco does); the editing rules (indent after a brace) work already.
+feature `grammars`): files open without colours or folds, and the editing rules (indent after a brace) work.
+Tried on 2026-12-01 and not finished: the clang is there, but the libc subset that `tree-sitter-language` 0.1.9
+ships for wasm32 collides with ring when it is given to every C build through `CFLAGS_wasm32_unknown_unknown`
+(its `stdint.h` replaces clang's and ring loses `UINT32_C`), and with a `stdint.h` of clang's plus `size_t` the
+grammars compile up to `tree-sitter-css 0.25`, whose build script pulls in
+`wasm/unsupported/tree-sitter-0.26/stdio.c` of that crate and stops with "tree-sitter 0.26 is incompatible with this
+version of tree-sitter-language". Rustaco's own web build (`scripts/wasm-env.sh`) builds one grammar crate at a time
+with its own lock; Taco would need the grammar crates and `tree-sitter-language` at matching versions, or a build
+of the grammars to separate wasm modules as Rustaco does.
 
 ## Fonts
 

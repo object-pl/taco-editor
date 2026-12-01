@@ -422,8 +422,8 @@ Chrome over the LAN (paired by link, opened a file by touch, typed with `adb inp
 file on the node had the text). Screenshots: `docs/img/web-firefox.png`, `web-chrome.png`, `web-tablet.png`.
 CI builds the bundle (job `web`).
 
-Left for phase 9: syntax colours in the page (the tree-sitter grammars are C and the page was built
-without them), tasks on the node from the page (`cargo test` and the output panel), the hover,
+Left for phase 9: syntax colours in the page (the tree-sitter grammars are C; building them for wasm32 got as far as
+a libc subset that ring tolerates and stopped at the `tree-sitter-css` build script, see `docs/web.md`), tasks on the node from the page (`cargo test` and the output panel), the hover,
 completion and definition requests of the language server (the `Session` has them; the other agent's
 work on `LspClient` is where the widgets come from), refreshing the copy of the tree when the node's files
 change, lazy loading for projects larger than the snapshot limits, `navigator.clipboard.readText` for
