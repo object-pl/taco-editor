@@ -1,0 +1,4 @@
+task-1796115266784: profile standard, scoring weighted
+chosen: laptop score 0.38 (about 85 s; warm cache 0.00, free cores 0.10, power 0.10, transfer 0.08, availability 0.10)
+dropped out: tablet: the machine is excluded from test for all projects (work-kind exclusion)
+task-1796115266784 runs on laptop
