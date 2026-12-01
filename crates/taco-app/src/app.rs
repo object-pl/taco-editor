@@ -383,12 +383,21 @@ impl App {
         let slot = &self.slots[index];
         let scan = scan(&*slot.ws, &self.settings.exclude, SCAN_LIMIT);
         let (files, truncated) = (scan.files.len(), scan.truncated);
+        let unreadable = self.slots[index].ws.list(Path::new("")).err();
         self.slots[index].live = Some(Live::open(cx, scan));
         self.say(if truncated {
             format!("Opened workspace, {files} files (the tree is cut at {SCAN_LIMIT} entries)")
         } else {
             format!("Opened workspace, {files} files")
         });
+        if let Some(e) = unreadable {
+            let hint = if cfg!(target_os = "android") {
+                " (a folder made by adb needs `adb shell chmod -R a+rwX <folder>`)"
+            } else {
+                ""
+            };
+            self.say(format!("Cannot read the workspace folder: {e}{hint}"));
+        }
         self.start_language_server();
     }
 

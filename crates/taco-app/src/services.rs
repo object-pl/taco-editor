@@ -34,6 +34,9 @@ pub(crate) struct Watch {
     canonical: Option<PathBuf>,
     /// Folders under watch, as paths relative to the root (`""` is the root).
     folders: HashSet<String>,
+    /// Folders the system refused to watch (no permission, no room for another watch). They are
+    /// tried again when the app comes back from the background.
+    refused: HashSet<String>,
 }
 
 #[derive(Default)]
@@ -154,7 +157,7 @@ impl App {
             match platform.file_watcher() {
                 Ok(watcher) => {
                     let canonical = root.canonicalize().ok().filter(|c| *c != root);
-                    self.services.watch = Some(Watch { watcher, root, canonical, folders: HashSet::new() });
+                    self.services.watch = Some(Watch { watcher, root, canonical, folders: HashSet::new(), refused: HashSet::new() });
                 }
                 Err(e) => {
                     self.services.watch_failed = Some(active);
@@ -177,22 +180,23 @@ impl App {
         wanted.insert(String::new());
         folders_of(&live.scan.nodes, &mut wanted);
         let Some(watch) = &mut self.services.watch else { return };
-        if watch.folders == wanted {
+        let known: HashSet<String> = watch.folders.union(&watch.refused).cloned().collect();
+        if known == wanted {
             return;
         }
+        watch.refused.retain(|f| wanted.contains(f));
         let mut failure = None;
         for gone in watch.folders.difference(&wanted).cloned().collect::<Vec<_>>() {
             let _ = watch.watcher.unwatch(&watch.root.join(&gone));
             watch.folders.remove(&gone);
         }
-        for new in wanted.difference(&watch.folders.clone()) {
+        for new in wanted.difference(&known) {
             match watch.watcher.watch(&watch.root.join(new), false) {
                 Ok(()) => {
                     watch.folders.insert(new.clone());
                 }
                 Err(e) => {
-                    // Remember it as handled so one failing folder does not repeat every frame.
-                    watch.folders.insert(new.clone());
+                    watch.refused.insert(new.clone());
                     failure.get_or_insert(e.to_string());
                 }
             }
@@ -248,6 +252,9 @@ impl App {
 
     /// Everything again: the tree and every open file. For when events may have been missed.
     fn resync(&mut self, cx: &mut Cx) {
+        if let Some(w) = &mut self.services.watch {
+            w.refused.clear();
+        }
         self.rescan(cx);
         let ids: Vec<String> = self
             .live()
