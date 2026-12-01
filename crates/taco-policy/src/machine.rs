@@ -1,7 +1,7 @@
 //! What the filters know about a machine: its labels, rules and exclusions, and the facts a
 //! node reports about itself (system, toolchains, power).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
@@ -64,6 +64,33 @@ pub struct LspSettings {
     pub programs: Vec<String>,
 }
 
+/// One agent a device may start on this machine: the program and its arguments, as the owner
+/// wrote them. A device names the kind and never sends a program or an argument.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentKindSettings {
+    pub program: String,
+    #[serde(default)]
+    pub args: Vec<String>,
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
+}
+
+/// The agents this machine hosts for the group (`[agents]` in `machine.toml`). Hosting is on when
+/// at least one repository and one kind are listed.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentSettings {
+    /// Where the worktrees of agents go; a folder next to the group directory when empty.
+    #[serde(default)]
+    pub worktrees: Option<String>,
+    /// Repositories agents may work in: name to the path of a checkout on this machine.
+    #[serde(default)]
+    pub repos: BTreeMap<String, String>,
+    #[serde(default)]
+    pub kinds: BTreeMap<String, AgentKindSettings>,
+}
+
 /// Settings the owner gives a machine, read from a TOML file.
 ///
 /// ```toml
@@ -75,6 +102,11 @@ pub struct LspSettings {
 /// project = "taco"   # leave out for all projects
 /// [lsp]
 /// programs = ["rust-analyzer"]   # language servers clients may start here
+/// [agents.repos]
+/// demo = "/home/me/demo"      # repositories agents may work in
+/// [agents.kinds.claude]
+/// program = "node"             # what a device may start by name
+/// args = ["/opt/acp/claude-agent-acp.js"]
 /// ```
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -87,6 +119,8 @@ pub struct MachineSettings {
     pub exclusions: Vec<Exclusion>,
     #[serde(default)]
     pub lsp: LspSettings,
+    #[serde(default)]
+    pub agents: AgentSettings,
 }
 
 impl MachineSettings {
@@ -161,5 +195,18 @@ project = "taco"
     fn a_typo_in_settings_is_an_error_and_not_ignored() {
         assert!(MachineSettings::from_toml("[rules]\nonly_on_main = true\n").is_err());
         assert!(MachineSettings::from_toml("[[exclude]]\nkind = \"deploy\"\n").is_err());
+    }
+
+    #[test]
+    fn agents_are_listed_by_kind_and_repository() {
+        let m = MachineSettings::from_toml(
+            "[agents.repos]\ndemo = \"/srv/demo\"\n[agents.kinds.claude]\nprogram = \"node\"\nargs = [\"acp.js\"]\n",
+        )
+        .unwrap();
+        assert_eq!(m.agents.repos["demo"], "/srv/demo");
+        assert_eq!(m.agents.kinds["claude"].args, ["acp.js"]);
+        assert!(m.agents.kinds["claude"].env.is_empty());
+        assert!(MachineSettings::default().agents.kinds.is_empty());
+        assert!(MachineSettings::from_toml("[agents.kinds.x]\nprogam = \"typo\"\n").is_err());
     }
 }

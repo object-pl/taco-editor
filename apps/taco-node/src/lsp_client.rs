@@ -23,7 +23,7 @@ use crate::runner::NodeHandles;
 
 /// Announces like the real transport and awards nothing: opening the server on the node is the
 /// award. It lets the scheduler's scoring, filter chain and "why here" record decide the node.
-struct BidOnly<T>(T);
+pub(crate) struct BidOnly<T>(pub(crate) T);
 
 impl<T: NodeTransport> NodeTransport for BidOnly<T> {
     fn members(&self) -> Vec<NodeState> {

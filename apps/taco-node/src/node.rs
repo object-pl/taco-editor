@@ -139,6 +139,11 @@ impl Node {
         }
     }
 
+    /// The editor's way to the agents of the group: hosts on this node and on others.
+    pub fn agents_connector(&self) -> Arc<dyn taco_agents::AgentsConnector> {
+        Arc::new(crate::agents_client::NodeAgentsConnector::new(self.handles.clone()))
+    }
+
     /// The editor's way to a language server on another node.
     pub fn lsp_connector(&self) -> Arc<dyn LspConnector> {
         Arc::new(NodeLspConnector::new(self.handles.clone()))

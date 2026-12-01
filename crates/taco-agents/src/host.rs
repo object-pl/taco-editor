@@ -185,6 +185,17 @@ impl AgentHost {
         &self.shared.config.node
     }
 
+    /// Ends every agent's session, for a node that is shutting down. The worktrees and branches stay: the
+    /// work of an agent is never thrown away by a restart.
+    pub fn shutdown(&self) {
+        let now = (self.shared.config.clock)();
+        let mut state = lock(&self.shared.state);
+        let State { slots, inbox } = &mut *state;
+        for slot in slots.values_mut() {
+            let _ = slot.agent.stop(inbox, now, Duration::from_millis(500));
+        }
+    }
+
     /// Answers one request. Never panics on a bad one; the answer is `Error` with the reason.
     pub fn handle(&self, request: AgentRequest) -> AgentResponse {
         match self.run(request) {
