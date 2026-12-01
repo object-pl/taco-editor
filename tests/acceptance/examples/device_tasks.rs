@@ -32,7 +32,7 @@ fn wait_for(d: &mut RemoteDriver, what: &str, secs: u64, check: impl Fn(&TreeSna
     }
 }
 
-fn shot(d: &mut RemoteDriver, dir: &PathBuf, name: &str) {
+fn shot(d: &mut RemoteDriver, dir: &std::path::Path, name: &str) {
     let png = d.screenshot().expect("a screenshot");
     std::fs::write(dir.join(format!("{name}.png")), png).expect("write the screenshot");
     println!("screenshot {name}");
