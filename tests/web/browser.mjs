@@ -23,7 +23,18 @@ export function chord(keys) {
 
 export async function launch(kind) {
   if (kind === "firefox") {
-    return firefox.launch({ headless: true });
+    // Headless Firefox on a machine without a GPU blocklist-checks WebGL away; the software rasterizer is
+    // what a CI runner has, so ask for it.
+    return firefox.launch({
+      headless: true,
+      firefoxUserPrefs: {
+        "webgl.force-enabled": true,
+        "webgl.disabled": false,
+        "webgl.enable-webgl2": true,
+        "gfx.webrender.software": true,
+        "layers.acceleration.disabled": true,
+      },
+    });
   }
   if (kind === "chromium" || kind === "chrome") {
     return chromium.launch({
