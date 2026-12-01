@@ -335,7 +335,7 @@ step!(tablet_shows_edit, |w, a| {
     tablet_panel(w);
     w.eventually("the Show diff button", |t| t.find("button", "Show diff").map(|_| ()));
     w.driver().act(&Target::find("button", "Show diff"), ActionKind::Click).expect("click Show diff");
-    w.eventually(&format!("the proposed file {path}"), |t| t.find("list item", &format!("added: {path}")).map(|_| ()));
+    w.eventually(&format!("the proposed file {path}"), |t| t.find("list box option", &format!("added: {path}")).map(|_| ()));
     w.eventually("the diff of the proposal", |t| {
         t.by_role("region").iter().any(|n| n.label.as_deref().is_some_and(|l| l.starts_with("Proposed edit of")))
             .then_some(())
@@ -420,7 +420,7 @@ step!(two_files_changed, |w, a| {
 
 step!(open_review, |w, a| {
     tablet_panel(w);
-    w.eventually("the agent in the panel", |t| t.by_role("list item").iter().any(|n| {
+    w.eventually("the agent in the panel", |t| t.by_role("list box option").iter().any(|n| {
         n.label.as_deref().is_some_and(|l| l.starts_with("example on desktop"))
     }).then_some(()));
     w.driver().act(&Target::find("button", "Review changes"), ActionKind::Click).expect("click Review changes");
@@ -428,7 +428,7 @@ step!(open_review, |w, a| {
 
 step!(diff_lists_files, |w, a| {
     for path in ["src/first.rs", "src/second.rs"] {
-        w.eventually(&format!("{path} in the review"), |t| t.find("list item", &format!("added: {path}")).map(|_| ()));
+        w.eventually(&format!("{path} in the review"), |t| t.find("list box option", &format!("added: {path}")).map(|_| ()));
     }
     w.eventually("the review panel", |t| {
         t.by_role("region").iter().any(|n| {
