@@ -228,6 +228,11 @@ impl AgentHost {
             })),
             AgentRequest::List => {
                 let mut state = lock(&self.shared.state);
+                // An agent that has ended and whose worktree was removed is not listed any more.
+                state.slots.retain(|_, s| {
+                    let ended = matches!(s.agent.status(), AgentStatus::Stopped | AgentStatus::Error(_));
+                    !(ended && !s.agent.worktree().path.exists())
+                });
                 let mut out = Vec::new();
                 for slot in state.slots.values_mut() {
                     if slot.refreshed.elapsed() >= FILES_EVERY {
