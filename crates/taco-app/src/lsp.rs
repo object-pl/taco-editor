@@ -3,8 +3,9 @@
 //! The server is a child process on stdio. Starting it (the handshake of rust-analyzer takes
 //! seconds) runs on a thread; the application polls for the result every frame. Open buffers of
 //! the server's language are opened on it and kept in sync from the editor's edit log, and the
-//! diagnostics it publishes become the problems list. Everything else the protocol offers
-//! (hover, completion, definitions) is in `LspClient` and not wired to widgets yet.
+//! diagnostics it publishes become the problems list. Completion, hover, definitions and
+//! references are requested through `requests` (without waiting on the UI thread) and shown by
+//! `features`; rename, code actions and formatting are in `LspClient` and not in the UI yet.
 //!
 //! The same client can sit on a connection to a server on another node, which is why the
 //! application holds an [`LspHandle`] and not a process.
@@ -169,8 +170,9 @@ impl App {
     /// Starts the server for the workspace's language when the workspace is local and the
     /// setting does not turn it off. Rust is the language with a server by default.
     ///
-    /// Android never starts one: rust-analyzer runs on a node and the editor reaches it through
-    /// `set_language_server` (roadmap phase 7), so there is nothing to report as missing.
+    /// Android never starts one, except the scripted in-process one of tests (`FAKE_SERVER`):
+    /// rust-analyzer runs on a node and the editor reaches it through `set_language_server`
+    /// (roadmap phase 7), so there is nothing to report as missing.
     pub(crate) fn start_language_server(&mut self) {
         if cfg!(target_os = "android") && self.settings.lsp_rust.as_deref() != Some(FAKE_SERVER) {
             return;

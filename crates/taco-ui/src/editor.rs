@@ -424,6 +424,24 @@ impl Painter for ScenePainter<'_> {
         }
     }
 
+    /// A stepped wave of 2 px quads for style 2 (diagnostics), a line otherwise: a quad per
+    /// pixel, as the default does, is too many for a long underlined range.
+    fn underline(&mut self, r: &ViewRect, style: u8, c: Rgba) {
+        let y = r.y + r.height - 3.0;
+        if style != 2 {
+            self.rect(&ViewRect { x: r.x, y: y + 1.0, width: r.width, height: 1.0 }, c);
+            return;
+        }
+        let mut x = 0.0;
+        let mut up = false;
+        while x < r.width {
+            let width = (r.width - x).min(2.0);
+            self.rect(&ViewRect { x: r.x + x, y: if up { y } else { y + 1.0 }, width, height: 1.0 }, c);
+            x += 2.0;
+            up = !up;
+        }
+    }
+
     fn clip(&mut self, r: &ViewRect) {
         self.scene.push_clip(Rect::new(self.origin.0 + r.x, self.origin.1 + r.y, r.width, r.height));
     }

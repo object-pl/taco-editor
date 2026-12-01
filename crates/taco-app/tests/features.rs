@@ -163,6 +163,7 @@ fn typing_opens_completion_that_narrows_and_inserts_a_snippet() {
     assert!(labels.iter().any(|l| l.starts_with("println!")), "{labels:?}");
     assert!(labels.iter().any(|l| l.starts_with("print!")), "{labels:?}");
     assert!(!labels.iter().any(|l| l.starts_with("main")), "{labels:?}");
+    tree.validate().expect("the tree with the list is consistent");
     // The keyboard focus stays in the text area while the list is open.
     assert!(tree.focused().label() == Some("src/lib.rs"), "focus is on {:?}", tree.focused().label());
 
@@ -250,6 +251,7 @@ fn hover_shows_the_markdown_as_text_and_closes_on_a_key() {
     assert!(label.contains("fn answer() -> u32"), "{label}");
     assert!(label.contains("Returns the demo answer, see the docs and main."), "markup is reduced to text: {label}");
     assert!(!label.contains("**") && !label.contains("https://"), "{label}");
+    tree.validate().expect("the tree with the card is consistent");
     h.key("arrowright");
     assert!(h.tree().by_role(Role::Tooltip).is_empty(), "a key closes the card");
 }
@@ -369,6 +371,7 @@ fn compare_with_saved_lists_the_changes_and_a_hunk_can_be_reverted() {
     let lines = lines_of(&h);
     assert!(lines.iter().any(|l| l == "added: // note"), "{lines:?}");
     assert!(lines.iter().any(|l| l == "unchanged: mod util;"), "{lines:?}");
+    tree.validate().expect("the tree of the diff is consistent");
     assert!(h.tree().find(Role::Status, "No differences").is_none());
 
     // Revert puts the saved lines back in the buffer and the diff has nothing to show.

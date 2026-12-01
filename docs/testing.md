@@ -90,6 +90,21 @@ assertion polls the tree until it holds or `TACO_WAIT_SECONDS` pass, so a file w
 terminal that answers late does not need a sleep in the scenario, and a failure prints the
 whole tree.
 
+### A language server in a scenario
+
+The features that need a server (completion, hover, definitions, references, diagnostics) run
+against `taco-fake-lsp`, a scripted server that answers from the words of the open file, so every
+answer can be predicted from fake data. `Given the demo project is open with the fake language
+server` adds `src/lib.rs` (it calls `answer`, which the server knows) and writes
+`[lsp] rust = "taco-fake-lsp:in-process"` into the project settings; the application then starts
+the server on a thread of its own process, which needs no program on the device and works on
+Android. The setting exists in builds with the cargo feature `fake-lsp` of `taco-app`: the
+acceptance crate turns it on, and `apps/taco` turns it on with `automation`, so the builds the
+device scripts install have it and no other build does. For a running application the project
+has to be seeded before the app starts: `cargo run -p taco-acceptance --example seed -- <folder>
+--fake-lsp` (both device scripts do it). The answers of the scripted server are listed in the
+header of `crates/taco-fake-lsp/src/lib.rs`.
+
 ### Adding a scenario
 
 1. Pick the feature file for the criterion or flow, or add one named after it.
@@ -219,6 +234,21 @@ A window on a Windows desktop works the same way: start `taco.exe` built with th
 - Search keeps its query between uses; a scenario that types into it clears it first.
 - The Android manifest gets `android.permission.INTERNET`, which a loopback socket needs (and
   sessions will).
+
+## Findings of the editor feature runs (2026-12-01, branch `night/editor-work`)
+
+- Headless and loopback: 32 scenarios, 316 steps pass (14 scenarios added for completion, hover,
+  definitions and references, problems and the diff view).
+- Windows VM: 25 scenarios, 257 steps pass. The device reset between scenarios had to learn two
+  things the new features made visible: a diff tab is a tab that Ctrl+W must close when it is the
+  only one left, and the Problems panel stays open between scenarios (a key that toggles it
+  would close it), so the reset closes it the way it closes the terminal.
+- A step defined only for `When` does not match after a `Then` ("And I take a screenshot"):
+  cucumber gives an `And` the keyword of the step before it. The screenshot step is defined for
+  `Given`, `When` and `Then`.
+- Screenshots of the scenarios (`I take a screenshot "name"`) are written into
+  `TACO_REPORT_DIR`: the completion list, the hover card, the references panel, an underlined
+  diagnostic and the diff in both layouts.
 
 ## CI notes
 
