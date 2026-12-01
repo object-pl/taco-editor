@@ -336,6 +336,7 @@ impl WebLsp {
                 match params["uri"].as_str().and_then(path_of) {
                     Some(path) => {
                         let problems = problems_of(&path, params);
+                        log::info!("lsp: {} diagnostics for {path}", problems.len());
                         self.diagnostics.insert(path, problems);
                         true
                     }
@@ -373,6 +374,7 @@ impl WebLsp {
                     let session = &self.session;
                     let (doc, params) = cx.read(&b.editor, |e| session.open(&uri, "rust", e.doc.model()));
                     self.docs.insert(b.id.clone(), doc);
+                    log::info!("lsp: opened {}", b.id);
                     self.notify("textDocument/didOpen", params);
                 }
             }
@@ -391,6 +393,7 @@ impl WebLsp {
         if all == self.published {
             return;
         }
+        log::info!("lsp: {} problems published", all.len());
         let Some(live) = app.slots.get_mut(app.active).and_then(|s| s.live.as_mut()) else { return };
         live.problems = all.clone();
         self.published = all;
