@@ -46,6 +46,48 @@ $first = @(Dump $root)
 $first | Add-Content $out
 
 Check 'tree item README.md' (Has $root '*TreeItem|README.md|*')
+Check 'button Minimize' (Has $root '*Button|Minimize|*')
+Check 'button Maximize' (Has $root '*Button|Maximize|*')
+Check 'button Close' (Has $root '*Button|Close|*')
+Check 'image Taco' (Has $root '*Image|Taco|*')
+
+# The window buttons act on the window: Maximize changes to Restore and back.
+$max = Find $root 'Maximize'
+if ($max) {
+    "pressed Maximize with: $(Press $max)" | Add-Content $out
+    Check 'Maximize turns into Restore' (WaitFor $root '*Button|Restore|*' 6)
+    $res = Find $root 'Restore'
+    if ($res) { "pressed Restore with: $(Press $res)" | Add-Content $out }
+    Check 'Restore turns into Maximize' (WaitFor $root '*Button|Maximize|*' 6)
+}
+
+# A real pointer: with the File menu open, moving over View opens the View menu without a click.
+function CentreOf($e) {
+    $r = $e.Current.BoundingRectangle
+    @([int]($r.X + $r.Width / 2), [int]($r.Y + $r.Height / 2))
+}
+$fileButton = Find $root 'File'
+$viewButton = Find $root 'View'
+if ($fileButton -and $viewButton) {
+    $c = CentreOf $fileButton
+    [System.Windows.Forms.Cursor]::Position = New-Object System.Drawing.Point($c[0], $c[1])
+    Start-Sleep -Milliseconds 300
+    Add-Type -MemberDefinition '[DllImport("user32.dll")] public static extern void mouse_event(uint f, uint x, uint y, uint d, System.UIntPtr e);' -Name Mouse -Namespace Win32 -ErrorAction SilentlyContinue
+    [Win32.Mouse]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); [Win32.Mouse]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero)
+    Check 'a click on File opens the File menu' (WaitFor $root '*Menu|File|*' 6)
+    $c = CentreOf $viewButton
+    [System.Windows.Forms.Cursor]::Position = New-Object System.Drawing.Point(($c[0] - 3), $c[1])
+    Start-Sleep -Milliseconds 200
+    [System.Windows.Forms.Cursor]::Position = New-Object System.Drawing.Point($c[0], $c[1])
+    Check 'hovering View switches to the View menu' (WaitFor $root '*Menu|View|*' 6)
+    Check 'the File menu is gone' (-not (Has $root '*Menu|File|*'))
+    Add-Type -AssemblyName System.Drawing
+    $bmp = New-Object System.Drawing.Bitmap ([System.Windows.Forms.Screen]::PrimaryScreen.Bounds.Width), ([System.Windows.Forms.Screen]::PrimaryScreen.Bounds.Height)
+    [System.Drawing.Graphics]::FromImage($bmp).CopyFromScreen(0, 0, 0, 0, $bmp.Size)
+    $bmp.Save('C:\taco\menu-hover.png')
+    [System.Windows.Forms.SendKeys]::SendWait('{ESC}')
+    Check 'Escape closes the menu' (-not (WaitFor $root '*Menu|View|*' 2))
+}
 Check 'tree item src' (Has $root '*TreeItem|src|*')
 Check 'button File' (Has $root '*Button|File|*')
 
@@ -78,6 +120,27 @@ if ($editor) {
     $clip = Get-Clipboard -Raw
     "clipboard after Ctrl+C: [$clip]" | Add-Content $out
     Check 'Ctrl+C reaches the system clipboard' ($clip -like 'from-the-system-clipboard*')
+
+    # Word keys through the real keyboard path: Ctrl+Delete deletes the word to the right.
+    Set-Clipboard -Value 'alpha beta gamma'
+    [System.Windows.Forms.SendKeys]::SendWait('^{HOME}')
+    [System.Windows.Forms.SendKeys]::SendWait('+{END}')
+    [System.Windows.Forms.SendKeys]::SendWait('^v')
+    Check 'the line is "alpha beta gamma"' (WaitFor $root '*|*README.md|alpha beta gamma*' 6)
+    [System.Windows.Forms.SendKeys]::SendWait('^{HOME}')
+    [System.Windows.Forms.SendKeys]::SendWait('^{DEL}')
+    Check 'Ctrl+Delete deletes a word to the right' (WaitFor $root '*|*README.md| beta gamma*' 6)
+    [System.Windows.Forms.SendKeys]::SendWait('^{RIGHT}^{BS}')
+    Check 'Ctrl+Right and Ctrl+Backspace delete a word to the left' (WaitFor $root '*|*README.md|  gamma*' 6)
+    # The older clipboard keys.
+    [System.Windows.Forms.SendKeys]::SendWait('^{HOME}+{END}^{INS}')
+    Start-Sleep -Milliseconds 800
+    Check 'Ctrl+Insert copies' ((Get-Clipboard -Raw) -like '  gamma*')
+    Set-Clipboard -Value 'X'
+    [System.Windows.Forms.SendKeys]::SendWait('+{INS}')
+    Check 'Shift+Insert pastes over the selection' (WaitFor $root '*|*README.md|X*' 6)
+    [System.Windows.Forms.SendKeys]::SendWait('+{HOME}+{DEL}')
+    Check 'Shift+Delete cuts' (WaitFor $root '*|*README.md|' 6)
 } else {
     'ERROR: no editor element' | Add-Content $out
 }
