@@ -15,6 +15,12 @@ name = "acceptance"
 harness = false
 
 [dependencies]
+taco-agents = { path = "../../crates/taco-agents" }
+taco-identity = { path = "../../crates/taco-identity" }
+taco-net = { path = "../../crates/taco-net" }
+taco-node = { path = "../../crates/taco-node" }
+taco-node-runner = { path = "../../apps/taco-node" }
+taco-policy = { path = "../../crates/taco-policy" }
 taco-app = { path = "../../crates/taco-app", features = ["fake-lsp"] }
 taco-platform = { path = "../../crates/taco-platform" }
 taco-platform-windows = { path = "../../crates/taco-platform-windows" }

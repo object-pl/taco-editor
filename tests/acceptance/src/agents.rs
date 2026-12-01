@@ -1,0 +1,493 @@
+//! Scenarios about agents on a node (alpha criterion 4). The desktop is a real node of this
+//! process (`taco_node_runner::node::Node`, iroh on loopback) that hosts the scripted ACP agent of
+//! `taco-agents` on a fake crate in its own git repository; no editor window is open on it. The
+//! tablet is a second node of the same group plus an application instance whose agents connector
+//! is that node's, so every request and every signed decision of a scenario travels over the same
+//! service a real tablet uses.
+//!
+//! | Step | Meaning |
+//! |------|---------|
+//! | `Given an agent runs on a node on the branch "agent/x"` | the nodes, the repository, the agent `x` |
+//! | `Given no editor window is open on the desktop` | there is only the node on the desktop |
+//! | `When the agent asks for permission to run a command` | prompts the agent; the request waits |
+//! | `When the agent asks for permission to edit "src/a.rs"` | the same for an edit with a diff |
+//! | `Then the tablet shows the request in the approval inbox` | starts the tablet's application, opens the panel |
+//! | `Then approving it from the tablet lets the agent continue` | clicks Allow once; the turn ends |
+//! | `When a device outside the group signs an approval for it` | a decision of a key no one enrolled |
+//! | `Then the node refuses it and the request still waits` | the node's answer and the inbox |
+//! | `Given the agent has changed two files on its branch` | two edits, both allowed by the tablet's key |
+//! | `When the user opens the review on the tablet` | the panel's Review changes button |
+//! | `Then the diff view lists the two files as changes` | the review's file list |
+//! | `Then accepting a change merges it into the working branch` | the two presses, then the repository |
+
+use std::net::UdpSocket;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use cucumber::step::Context;
+use futures::future::LocalBoxFuture;
+use taco_agents::model::OptionKind;
+use taco_agents::{AgentRequest, AgentResponse, AgentStatus, AgentsConnector, Outcome, PendingView, StartSpec};
+use taco_app::HostPaths;
+use taco_automation::{ActionKind, Target};
+use taco_identity::DeviceKey;
+use taco_net::RelayChoice;
+use taco_node::caps::FormFactor;
+use taco_node_runner::groupdir::GroupDir;
+use taco_node_runner::log::Logger;
+use taco_node_runner::node::Node;
+use taco_node_runner::runner::RunConfig;
+use taco_policy::MachineSettings;
+
+use crate::headless::HeadlessDriver;
+use crate::project::Project;
+use crate::world::TacoWorld;
+
+const NODE: &str = "desktop";
+
+/// A temporary folder, removed on drop.
+struct Temp(PathBuf);
+
+impl Temp {
+    fn new(tag: &str) -> Temp {
+        static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("taco-agents-acc-{tag}-{}-{n}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("a temporary folder");
+        Temp(dir)
+    }
+}
+
+impl Drop for Temp {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false"])
+        .args(args)
+        .output()
+        .expect("git is needed for the agent scenarios");
+    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    String::from_utf8_lossy(&out.stdout).trim().to_owned()
+}
+
+fn free_port() -> u16 {
+    UdpSocket::bind("127.0.0.1:0").and_then(|s| s.local_addr()).map(|a| a.port()).expect("a free port")
+}
+
+/// The scripted agent: `TACO_FAKE_ACP_AGENT`, else the binary beside the test binaries, built
+/// on demand with the cargo that runs the tests.
+fn fake_agent() -> PathBuf {
+    if let Some(p) = std::env::var_os("TACO_FAKE_ACP_AGENT") {
+        return PathBuf::from(p);
+    }
+    let exe = std::env::current_exe().expect("the path of the test binary");
+    let profile_dir = exe.parent().and_then(Path::parent).expect("the target directory").to_owned();
+    let name = if cfg!(windows) { "taco-fake-acp-agent.exe" } else { "taco-fake-acp-agent" };
+    let path = profile_dir.join(name);
+    if !path.exists() {
+        let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_owned());
+        let status = Command::new(cargo)
+            .args(["build", "-q", "-p", "taco-agents", "--bin", "taco-fake-acp-agent"])
+            .env("CARGO_TARGET_DIR", profile_dir.parent().expect("the target directory"))
+            .status()
+            .expect("cargo builds the scripted agent");
+        assert!(status.success(), "building taco-fake-acp-agent failed");
+    }
+    path
+}
+
+/// Everything of an agent scenario: the two nodes, the repository and the tablet's key.
+pub struct Rig {
+    connector: Arc<dyn AgentsConnector>,
+    tablet_key: DeviceKey,
+    tablet_dir: PathBuf,
+    repo: PathBuf,
+    agent: String,
+    /// What the node answered to the last decision of an outsider.
+    refused: Option<String>,
+    // The nodes go before the folders they use.
+    _tablet_node: Node,
+    _desktop_node: Node,
+    _root: Temp,
+}
+
+fn config(dir: &Path, name: &str, port: u16, machine: &str, form: FormFactor) -> RunConfig {
+    let mut c = RunConfig::new(GroupDir::new(dir), name);
+    c.bind = Some(format!("127.0.0.1:{port}").parse().expect("an address"));
+    c.relay = RelayChoice::None;
+    c.form_factor = form;
+    c.machine = MachineSettings::from_toml(machine).expect("machine settings");
+    c.gossip_interval = Duration::from_millis(150);
+    c.peers_poll = Duration::from_millis(300);
+    c.log = Logger::silent();
+    c
+}
+
+impl Rig {
+    fn start() -> Rig {
+        let root = Temp::new("rig");
+        let (d_dir, t_dir) = (root.0.join("desktop"), root.0.join("tablet"));
+        let (desktop, tablet) = (GroupDir::new(&d_dir), GroupDir::new(&t_dir));
+        let d_id = desktop.init(NODE).expect("a group");
+        let t_id = tablet.new_device().expect("a device key");
+        desktop.enroll(t_id, "tablet").expect("enroll the tablet");
+        std::fs::copy(d_dir.join("group.state"), t_dir.join("group.state")).expect("the signed device list");
+        let (d_port, t_port) = (free_port(), free_port());
+        std::fs::write(d_dir.join("peers.txt"), format!("{t_id} addr=127.0.0.1:{t_port}\n")).expect("peers");
+        std::fs::write(t_dir.join("peers.txt"), format!("{d_id} addr=127.0.0.1:{d_port}\n")).expect("peers");
+
+        // The repository the agent works in: the demo crate, committed on `main`.
+        let repo = root.0.join("demo");
+        std::fs::create_dir_all(&repo).expect("the repository folder");
+        for (path, text) in crate::project::DEMO.iter().filter(|(p, _)| !p.starts_with("target")) {
+            let full = repo.join(path);
+            std::fs::create_dir_all(full.parent().expect("a parent")).expect("a folder");
+            std::fs::write(full, text).expect("a file");
+        }
+        git(&repo, &["init", "-q", "-b", "main"]);
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-q", "-m", "demo"]);
+
+        let fake = fake_agent();
+        let machine = format!(
+            "[agents.repos]\ndemo = {repo:?}\n[agents.kinds.fake]\nprogram = {fake:?}\n",
+            repo = repo.to_string_lossy(),
+            fake = fake.to_string_lossy()
+        );
+        let desktop_node = Node::start(config(&d_dir, NODE, d_port, &machine, FormFactor::Desktop)).expect("the node");
+        let tablet_node =
+            Node::start(config(&t_dir, "tablet", t_port, "[[exclude]]\nkind = \"agent\"\n", FormFactor::Tablet))
+                .expect("the tablet's node");
+        let connector = tablet_node.agents_connector();
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while connector.nodes().is_empty() {
+            assert!(Instant::now() < deadline, "the tablet never heard of a node that hosts agents");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        let tablet_key = tablet.load().expect("the tablet's identity").device;
+        Rig {
+            connector,
+            tablet_key,
+            tablet_dir: t_dir,
+            repo,
+            agent: String::new(),
+            refused: None,
+            _tablet_node: tablet_node,
+            _desktop_node: desktop_node,
+            _root: root,
+        }
+    }
+
+    fn call(&self, request: AgentRequest) -> AgentResponse {
+        self.connector.call(NODE, &request).unwrap_or_else(|e| panic!("calling the node: {e}"))
+    }
+
+    fn snapshot(&self) -> Option<taco_agents::AgentSnapshot> {
+        let AgentResponse::Agents(all) = self.call(AgentRequest::List) else { return None };
+        all.into_iter().find(|a| a.name == self.agent)
+    }
+
+    fn pending(&self) -> Vec<PendingView> {
+        match self.call(AgentRequest::Approvals) {
+            AgentResponse::Approvals(p) => p,
+            other => panic!("not approvals: {other:?}"),
+        }
+    }
+
+    fn wait<T>(&self, what: &str, mut check: impl FnMut(&Rig) -> Option<T>) -> T {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            if let Some(v) = check(self) {
+                return v;
+            }
+            assert!(Instant::now() < deadline, "timed out waiting for {what}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    fn prompt(&self, text: &str) {
+        let done = self.call(AgentRequest::Prompt { agent: self.agent.clone(), text: text.to_owned() });
+        assert_eq!(done, AgentResponse::Done, "prompting the agent");
+    }
+
+    /// The tablet's decision on every request that waits, until the agent is idle.
+    fn allow_everything(&self) {
+        self.wait("the agent to finish", |rig| {
+            for p in rig.pending() {
+                let option = p.option(OptionKind::AllowOnce).expect("an allow option").id.clone();
+                let signed = p.sign(&rig.tablet_key, Outcome::Selected(option)).expect("a signed decision");
+                let _ = rig.call(AgentRequest::Decide { signed });
+            }
+            rig.snapshot().filter(|s| s.status == AgentStatus::Idle).map(|_| ())
+        });
+    }
+
+    fn worktree(&self) -> PathBuf {
+        self._root.0.join("desktop/work/agents/demo").join(&self.agent)
+    }
+}
+
+fn rig(w: &mut TacoWorld) -> &mut Rig {
+    w.agents.as_mut().expect("Given an agent runs on a node on the branch ...")
+}
+
+macro_rules! step {
+    ($name:ident, |$w:ident, $a:ident| $body:block) => {
+        fn $name<'a>($w: &'a mut TacoWorld, ctx: Context) -> LocalBoxFuture<'a, ()> {
+            Box::pin(async move {
+                let $a: Vec<String> =
+                    ctx.matches.iter().skip(1).map(|(_, m)| m.replace("\\n", "\n").replace("\\\"", "\"")).collect();
+                let _ = &$a;
+                $body
+            })
+        }
+    };
+}
+
+/// The tablet's application, started once, with the agents panel open.
+fn tablet_panel(w: &mut TacoWorld) {
+    if w.driver.is_none() {
+        let (connector, dir) = {
+            let r = rig(w);
+            (r.connector.clone(), r.tablet_dir.clone())
+        };
+        let project = Project::demo_in_temp();
+        let host = HostPaths { group: None, machine: None, identity: Some(dir) };
+        let driver = HeadlessDriver::start_with_agents(project.dir(), host, connector);
+        w.project = Some(project);
+        w.driver = Some(Box::new(driver));
+        w.eventually("the file tree to list README.md", |t| t.find("tree item", "README.md").map(|_| ()));
+        w.driver().key("ctrl-shift-a").expect("open the agents panel");
+    }
+}
+
+step!(agent_runs, |w, a| {
+    let branch = &a[0];
+    let name = branch.strip_prefix("agent/").unwrap_or(branch).to_owned();
+    let mut rig = Rig::start();
+    let started = rig.call(AgentRequest::Start(StartSpec {
+        name: name.clone(),
+        kind: "fake".into(),
+        repo: "demo".into(),
+        base: String::new(),
+        task: String::new(),
+    }));
+    assert_eq!(started, AgentResponse::Done, "starting the agent");
+    rig.agent = name;
+    let snap = rig.wait("the agent", |r| r.snapshot());
+    assert_eq!(snap.branch, *branch);
+    w.agents = Some(rig);
+});
+
+step!(no_editor_window, |w, a| {
+    // The agent runs on a node. The only application instance is the tablet's, and it starts later.
+    assert!(w.driver.is_none(), "an editor window is open");
+    assert!(rig(w).snapshot().is_some());
+});
+
+step!(asks_to_run, |w, a| {
+    let r = rig(w);
+    r.prompt("run cargo test");
+    r.wait("a request to wait", |r| r.pending().first().map(|_| ()));
+});
+
+step!(asks_to_edit, |w, a| {
+    let r = rig(w);
+    r.prompt(&format!("edit {} pub fn made_by_the_agent() {{}}", a[0]));
+    r.wait("a request to wait", |r| r.pending().first().map(|_| ()));
+});
+
+step!(tablet_shows_request, |w, a| {
+    tablet_panel(w);
+    w.eventually("the request in the approval inbox", |t| {
+        t.by_role("group")
+            .iter()
+            .any(|n| n.label.as_deref().is_some_and(|l| l.starts_with("Approval request:")))
+            .then_some(())
+    });
+    w.eventually("the badge in the status bar", |t| {
+        t.by_role("status")
+            .iter()
+            .any(|n| n.value.as_deref().is_some_and(|v| v.contains("Agents: 1 request to answer")))
+            .then_some(())
+    });
+});
+
+step!(tablet_shows_edit, |w, a| {
+    let path = a[0].to_owned();
+    tablet_panel(w);
+    w.eventually("the Show diff button", |t| t.find("button", "Show diff").map(|_| ()));
+    w.driver().act(&Target::find("button", "Show diff"), ActionKind::Click).expect("click Show diff");
+    w.eventually(&format!("the proposed file {path}"), |t| t.find("list item", &format!("added: {path}")).map(|_| ()));
+    w.eventually("the diff of the proposal", |t| {
+        t.by_role("region").iter().any(|n| n.label.as_deref().is_some_and(|l| l.starts_with("Proposed edit of")))
+            .then_some(())
+    });
+    w.driver().act(&Target::find("button", "Close proposal"), ActionKind::Click).expect("close the proposal");
+    w.eventually("the proposal to close", |t| t.find("button", "Allow once").map(|_| ()));
+});
+
+fn click_allow(w: &mut TacoWorld) {
+    w.eventually("the Allow once button", |t| t.find("button", "Allow once").map(|_| ()));
+    w.driver().act(&Target::find("button", "Allow once"), ActionKind::Click).expect("click Allow once");
+}
+
+step!(approve_on_tablet, |w, a| {
+    click_allow(w);
+});
+
+step!(agent_continues, |w, a| {
+    click_allow(w);
+    let r = rig(w);
+    r.wait("the turn to end after the approval", |r| {
+        let s = r.snapshot()?;
+        (s.status == AgentStatus::Idle && s.pending_approvals == 0).then_some(())
+    });
+    assert!(r.pending().is_empty());
+    let AgentResponse::Activity { lines, .. } = r.call(AgentRequest::Activity { agent: r.agent.clone(), since: 0 })
+    else {
+        panic!("not activity")
+    };
+    assert!(lines.iter().any(|l| l.contains("tool done")), "the tool call did not complete: {lines:?}");
+    w.eventually("the badge to go", |t| {
+        t.by_role("status").iter().all(|n| !n.value.as_deref().unwrap_or("").contains("to answer")).then_some(())
+    });
+});
+
+step!(file_not_yet, |w, a| {
+    let r = rig(w);
+    assert!(!r.worktree().join(&a[0]).exists(), "{} exists before the approval", a[0]);
+});
+
+step!(file_on_branch, |w, a| {
+    let r = rig(w);
+    r.wait("the agent to finish", |r| r.snapshot().filter(|s| s.status == AgentStatus::Idle).map(|_| ()));
+    let text = std::fs::read_to_string(r.worktree().join(&a[0])).expect("the file in the agent's worktree");
+    assert!(text.contains("made_by_the_agent"), "{text}");
+});
+
+step!(repo_lacks_file, |w, a| {
+    let r = rig(w);
+    assert!(!r.repo.join(&a[0]).exists(), "{} is already in the repository", a[0]);
+});
+
+step!(outsider_signs, |w, a| {
+    let r = rig(w);
+    let view = r.pending().into_iter().next().expect("a request that waits");
+    let outsider = DeviceKey::generate();
+    let option = view.option(OptionKind::AllowOnce).expect("an allow option").id.clone();
+    let signed = view.sign(&outsider, Outcome::Selected(option)).expect("a signed decision");
+    r.refused = match r.call(AgentRequest::Decide { signed }) {
+        AgentResponse::Error(e) => Some(e),
+        other => panic!("the node took the decision of a device outside the group: {other:?}"),
+    };
+});
+
+step!(node_refused, |w, a| {
+    let r = rig(w);
+    let why = r.refused.clone().expect("a refused decision");
+    assert!(why.contains("not valid"), "{why}");
+    assert_eq!(r.pending().len(), 1, "the request must still wait");
+    assert_eq!(r.snapshot().expect("the agent").status, AgentStatus::WaitingForApproval);
+});
+
+step!(two_files_changed, |w, a| {
+    let r = rig(w);
+    r.prompt("edit src/first.rs pub fn first() {}");
+    r.allow_everything();
+    r.prompt("edit src/second.rs pub fn second() {}");
+    r.allow_everything();
+    let snap = r.snapshot().expect("the agent");
+    assert_eq!(snap.changed_files, ["src/first.rs", "src/second.rs"]);
+});
+
+step!(open_review, |w, a| {
+    tablet_panel(w);
+    w.eventually("the agent in the panel", |t| t.by_role("list item").iter().any(|n| {
+        n.label.as_deref().is_some_and(|l| l.starts_with("example on desktop"))
+    }).then_some(()));
+    w.driver().act(&Target::find("button", "Review changes"), ActionKind::Click).expect("click Review changes");
+});
+
+step!(diff_lists_files, |w, a| {
+    for path in ["src/first.rs", "src/second.rs"] {
+        w.eventually(&format!("{path} in the review"), |t| t.find("list item", &format!("added: {path}")).map(|_| ()));
+    }
+    w.eventually("the review panel", |t| {
+        t.by_role("region").iter().any(|n| {
+            n.label.as_deref().is_some_and(|l| l.starts_with("Review agent/example against main"))
+        })
+        .then_some(())
+    });
+    if let Some(dir) = w.settings.report_dir.clone() {
+        let _ = std::fs::create_dir_all(&dir);
+        if let Ok(png) = w.driver().screenshot() {
+            let _ = std::fs::write(dir.join("agents-review-diff-view.png"), png);
+        }
+    }
+});
+
+step!(accept_merges, |w, a| {
+    w.driver().act(&Target::find("button", "Accept changes"), ActionKind::Click).expect("first press");
+    w.eventually("the confirmation", |t| t.find("button", "Confirm merge into main").map(|_| ()));
+    // Nothing is merged before the second press.
+    assert!(!rig(w).repo.join("src/first.rs").exists());
+    w.driver()
+        .act(&Target::find("button", "Confirm merge into main"), ActionKind::Click)
+        .expect("second press");
+    w.eventually("the status line to say it was accepted", |t| {
+        t.by_role("status")
+            .iter()
+            .any(|n| n.value.as_deref().is_some_and(|v| v.contains("accepted: merged agent/example into main")))
+            .then_some(())
+    });
+    let r = rig(w);
+    assert_eq!(std::fs::read_to_string(r.repo.join("src/first.rs")).expect("first.rs in the repository"), "pub fn first() {}\n");
+    assert!(r.repo.join("src/second.rs").exists());
+    assert!(git(&r.repo, &["log", "--format=%s", "-3"]).contains("Merge agent/example into main"));
+    // The review closed; the branch is still there.
+    git(&r.repo, &["rev-parse", "--verify", "agent/example"]);
+    w.eventually("the review to close", |t| t.find("button", "Accept changes").is_none().then_some(()));
+});
+
+/// The step definitions of the agent scenarios, added to the library's collection.
+pub fn add(c: cucumber::step::Collection<TacoWorld>) -> cucumber::step::Collection<TacoWorld> {
+    use regex::Regex;
+    type Run = for<'a> fn(&'a mut TacoWorld, Context) -> LocalBoxFuture<'a, ()>;
+    let re = |p: &str| Regex::new(p).unwrap_or_else(|e| panic!("{p}: {e}"));
+    let steps: [(&str, Run); 16] = [
+        (r#"^an agent runs on a node on the branch "([^"]*)"$"#, agent_runs),
+        (r"^no editor window is open on the desktop$", no_editor_window),
+        (r"^the agent asks for permission to run a command$", asks_to_run),
+        (r#"^the agent asks for permission to edit "([^"]*)"$"#, asks_to_edit),
+        (r"^the tablet shows the request in the approval inbox$", tablet_shows_request),
+        (r#"^the tablet shows the request with the proposed edit of "([^"]*)"$"#, tablet_shows_edit),
+        (r"^the user allows it once on the tablet$", approve_on_tablet),
+        (r"^approving it from the tablet lets the agent continue$", agent_continues),
+        (r#"^the file "([^"]*)" does not exist in the agent's worktree yet$"#, file_not_yet),
+        (r#"^the file "([^"]*)" is in the agent's worktree$"#, file_on_branch),
+        (r#"^the repository's working branch does not have "([^"]*)"$"#, repo_lacks_file),
+        (r"^a device outside the group signs an approval for it$", outsider_signs),
+        (r"^the node refuses it and the request still waits$", node_refused),
+        (r"^the agent has changed two files on its branch$", two_files_changed),
+        (r"^the user opens the review on the tablet$", open_review),
+        (r"^the diff view lists the two files as changes$", diff_lists_files),
+    ];
+    let mut c = c;
+    for (pattern, run) in steps {
+        c = c.given(None, re(pattern), run).when(None, re(pattern), run).then(None, re(pattern), run);
+    }
+    let last = re(r"^accepting a change merges it into the working branch$");
+    c.given(None, last.clone(), accept_merges as Run)
+        .when(None, last.clone(), accept_merges as Run)
+        .then(None, last, accept_merges as Run)
+}

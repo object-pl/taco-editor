@@ -874,7 +874,7 @@ impl App {
                 send(cx, q, Msg::Agents(AgentsMsg::Accept))
             }));
         }
-        let close = if r.into.is_some() { "Keep branch, close" } else { "Close" };
+        let close = if r.into.is_some() { "Keep branch, close" } else { "Close proposal" };
         actions.push(button(cx, Id::new("review-close"), close, ButtonKind::Ghost, move |cx| {
             send(cx, q, Msg::Agents(AgentsMsg::CloseReview))
         }));
