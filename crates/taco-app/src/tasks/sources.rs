@@ -122,7 +122,9 @@ pub fn scan_rust(path: &str, text: &str) -> Vec<RustTest> {
         let opens = code.matches('{').count() as i64;
         let closes = code.matches('}').count() as i64;
         let opens_module = trimmed.contains('{')
-            && (trimmed.starts_with("mod ") || trimmed.starts_with("pub mod ") || trimmed.starts_with("pub(crate) mod "));
+            && (trimmed.starts_with("mod ")
+                || trimmed.starts_with("pub mod ")
+                || trimmed.starts_with("pub(crate) mod "));
         if opens_module && let Some(name) = word_after(trimmed, "mod") {
             stack.push((name.to_owned(), before));
         }
@@ -299,7 +301,7 @@ mod tests {
 
     #[test]
     fn tests_are_found_with_their_modules_and_lines() {
-        let src = r#"
+        let src = r##"
 pub fn helper() { let _ = "#[test] fn fake() {"; }
 
 #[cfg(test)]
@@ -320,7 +322,7 @@ mod tests {
 
     fn not_a_test() {}
 }
-"#;
+"##;
         let found = scan_rust("crates/demo/src/math.rs", src);
         let ids: Vec<&str> = found.iter().map(|t| t.id.as_str()).collect();
         assert_eq!(ids, ["math::tests::adds", "math::tests::panics", "math::tests::nested::deep"]);
@@ -342,7 +344,10 @@ mod tests {
         let s = &f.scenarios[0];
         assert_eq!((s.name.as_str(), s.line, s.steps.len()), ("Open one", 7, 4));
         assert_eq!(s.tags, ["fast", "files"]);
-        assert_eq!((s.steps[1].keyword.as_str(), s.steps[1].text.as_str(), s.steps[1].line), ("When", "I open \"a.rs\" from the file tree", 9));
+        assert_eq!(
+            (s.steps[1].keyword.as_str(), s.steps[1].text.as_str(), s.steps[1].line),
+            ("When", "I open \"a.rs\" from the file tree", 9)
+        );
         assert_eq!(f.scenarios[1].steps.len(), 1, "the examples table adds no step");
         assert!(parse_feature("nothing").is_none());
     }

@@ -125,11 +125,7 @@ pub fn panic_location(output: &str) -> Option<Location> {
     let line = rest.lines().next()?.trim().trim_end_matches(':');
     let (head, column) = line.rsplit_once(':')?;
     let (path, line_no) = head.rsplit_once(':')?;
-    Some(Location {
-        path: path.replace('\\', "/"),
-        line: line_no.parse().ok()?,
-        column: column.parse().ok()?,
-    })
+    Some(Location { path: path.replace('\\', "/"), line: line_no.parse().ok()?, column: column.parse().ok()? })
 }
 
 impl Model {
@@ -411,7 +407,9 @@ impl Model {
                         .steps
                         .iter()
                         .enumerate()
-                        .map(|(k, s)| TreeNode::file(&format!("s:{i}:{k}"), &format!("{}  {}", s.status.word(), s.text)))
+                        .map(|(k, s)| {
+                            TreeNode::file(&format!("s:{i}:{k}"), &format!("{}  {}", s.status.word(), s.text))
+                        })
                         .collect();
                     out.push(TreeNode::folder(&format!("t:{i}"), &label, steps));
                 }
@@ -521,7 +519,10 @@ mod tests {
         m.apply(&finished("tests::y", TestStatus::Failed, Some("panicked at src/lib.rs:10:5:\n")), None);
         assert_eq!(m.cases().len(), 2, "the run did not duplicate the defined tests");
         m.begin(Some(&["tests::y".to_owned()]), None, Some("n"));
-        assert_eq!((m.find("tests::x").unwrap().status, m.find("tests::y").unwrap().status), (Status::Passed, Status::NotRun));
+        assert_eq!(
+            (m.find("tests::x").unwrap().status, m.find("tests::y").unwrap().status),
+            (Status::Passed, Status::NotRun)
+        );
         assert_eq!(m.find("tests::y").unwrap().target().unwrap().line, 9, "back to the definition");
     }
 

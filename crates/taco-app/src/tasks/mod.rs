@@ -813,7 +813,8 @@ impl App {
     fn find_step_definition(&self, text: &str) -> Option<Location> {
         let slot = self.slots.get(self.active)?;
         let live = slot.live.as_ref()?;
-        for path in live.scan.files.iter().filter(|p| p.ends_with(".rs") && (p.contains("tests/") || p.contains("step")))
+        for path in
+            live.scan.files.iter().filter(|p| p.ends_with(".rs") && (p.contains("tests/") || p.contains("step")))
         {
             let Ok(bytes) = slot.ws.read(Path::new(path)) else { continue };
             if let Some(line) = sources::find_step_definition(text, &String::from_utf8_lossy(&bytes)) {

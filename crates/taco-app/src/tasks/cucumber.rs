@@ -131,7 +131,10 @@ mod tests {
         }
         results.extend(p.finish());
         assert_eq!(results.len(), 3);
-        assert_eq!((results[0].feature.as_str(), results[0].name.as_str(), results[0].status), ("Command palette", "Open it", Status::Passed));
+        assert_eq!(
+            (results[0].feature.as_str(), results[0].name.as_str(), results[0].status),
+            ("Command palette", "Open it", Status::Passed)
+        );
         assert_eq!(results[0].steps.len(), 2);
         assert_eq!(results[1].status, Status::Failed);
         assert!(results[1].output.contains("Defined: tests/steps.rs:36:1"), "{:?}", results[1].output);

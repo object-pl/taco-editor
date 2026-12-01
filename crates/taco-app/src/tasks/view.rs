@@ -104,9 +104,8 @@ pub(crate) fn output_view(
     let t = cx.theme.clone();
     let value = tail_text(&term.borrow(), 80);
     let (painter, scroll_back) = (Rc::clone(term), Rc::clone(back));
-    let surface = canvas(move |rect, scene, cx| paint(scene, cx, rect, &painter.borrow(), &scroll_back, cell))
-        .w_full()
-        .h_full();
+    let surface =
+        canvas(move |rect, scene, cx| paint(scene, cx, rect, &painter.borrow(), &scroll_back, cell)).w_full().h_full();
     let (for_keys, for_wheel) = (Rc::clone(back), Rc::clone(back));
     let lh = cell.1;
     div()
@@ -244,7 +243,8 @@ impl App {
         let Some(node) = node else {
             return col.child(text("Select a test to see its output.", t.ui_text(), t.text_muted));
         };
-        let index = node.strip_prefix("t:").or_else(|| node.strip_prefix("s:")).and_then(|r| r.split(':').next()?.parse().ok());
+        let index =
+            node.strip_prefix("t:").or_else(|| node.strip_prefix("s:")).and_then(|r| r.split(':').next()?.parse().ok());
         let Some(case) = index.and_then(|i| model.case(i)) else {
             return col.child(text("A group: Run selected runs every test in it.", t.ui_text(), t.text_muted));
         };
@@ -255,10 +255,15 @@ impl App {
         if let Some(p) = &case.place {
             head.push_str(&format!(", ran on {p}"));
         }
-        col = col.child(text(&head, t.ui_text(), if case.status == Status::Failed { t.error } else { t.text }).wrapped());
+        col =
+            col.child(text(&head, t.ui_text(), if case.status == Status::Failed { t.error } else { t.text }).wrapped());
         if let Some(at) = case.target() {
             let where_ = if case.failed_at.is_some() { "failed at" } else { "defined at" };
-            col = col.child(text(format!("{where_} {}:{}", at.path, at.line), t.code_text().line_height(16.0), t.text_muted));
+            col = col.child(text(
+                format!("{where_} {}:{}", at.path, at.line),
+                t.code_text().line_height(16.0),
+                t.text_muted,
+            ));
         }
         let output = strip_escapes(&case.output);
         if !output.trim().is_empty() {
