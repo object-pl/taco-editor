@@ -155,7 +155,8 @@ shot() { # name
     if command -v magick >/dev/null; then magick "$ppm" "$out/$1-$stamp.png" && rm -f "$ppm"; fi
 }
 # uia-tray.ps1 must run in the interactive session to see the notification area: a scheduled task.
-printf '@echo off\r\npowershell -NoProfile -ExecutionPolicy Bypass -File C:\taco\uia-tray.ps1\r\n' > "$work/uia-tray.cmd"
+printf '%s
+' '@echo off' 'powershell -NoProfile -ExecutionPolicy Bypass -File C:\taco\uia-tray.ps1' > "$work/uia-tray.cmd"
 vmscp "$work/uia-tray.cmd" "taco@127.0.0.1:C:/taco/uia-tray.cmd" || { echo "FAIL: scp uia-tray.cmd"; exit 1; }
 vmssh 'Remove-Item C:\taco\uia-tray.txt -ErrorAction SilentlyContinue' >/dev/null 2>&1
 shot tray-before
@@ -166,7 +167,7 @@ for _ in $(seq 1 30); do
 done
 sleep 6
 shot tray-menu
-vmscp "taco@127.0.0.1:C:/taco/uia-tray.txt" "$out/tray-uia.txt" 2>/dev/null
+rm -f "$out/tray-uia.txt"; vmscp "taco@127.0.0.1:C:/taco/uia-tray.txt" "$out/tray-uia.txt" 2>/dev/null
 vmssh 'schtasks /Delete /TN taco-uia /F | Out-Null' >/dev/null 2>&1
 
 echo "== wait for the task"
