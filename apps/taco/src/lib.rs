@@ -9,13 +9,16 @@
 use std::path::PathBuf;
 
 use taco_app::{HostPaths, WorkspaceSpec};
-use taco_platform::UiShell;
 use taco_platform_winit::{Options, WindowIcon};
 
 /// What to open: the folders and where the settings files of this device are.
 pub struct Launch {
     pub folders: Vec<PathBuf>,
     pub host: HostPaths,
+    /// The automation endpoint: address and token, set by the environment (`TACO_AUTOMATION`,
+    /// `TACO_AUTOMATION_TOKEN`) or on Android by the intent extras `automation` and
+    /// `automation_token`. Used only by a build with the `automation` feature.
+    pub automation: Option<(String, Option<String>)>,
 }
 
 impl Launch {
@@ -28,7 +31,11 @@ impl Launch {
             group: config_dir.as_ref().map(|d| d.join("group.toml")),
             machine: config_dir.map(|d| d.join("machine.toml")),
         };
-        Launch { folders, host }
+        let automation = std::env::var("TACO_AUTOMATION")
+            .ok()
+            .filter(|a| !a.trim().is_empty())
+            .map(|a| (a, std::env::var("TACO_AUTOMATION_TOKEN").ok().filter(|t| !t.is_empty())));
+        Launch { folders, host, automation }
     }
 
     /// The workspaces that could be opened; a folder that cannot be is reported and skipped.
@@ -62,8 +69,17 @@ pub fn config_dir() -> Option<PathBuf> {
 }
 
 /// The editor as an app for a platform host; `touch` makes rows and controls larger.
-pub fn new_app(touch: bool, launch: Launch) -> UiShell {
+#[cfg(not(feature = "automation"))]
+pub fn new_app(touch: bool, launch: Launch) -> taco_platform::UiShell {
     taco_app::new_shell(touch, launch.specs(), launch.host)
+}
+
+/// The same, wrapped for the automation endpoint, which starts when the launch asks for it.
+#[cfg(feature = "automation")]
+pub fn new_app(touch: bool, launch: Launch) -> impl taco_platform::App {
+    let shell = taco_app::new_shell(touch, launch.specs(), launch.host);
+    let config = launch.automation.map(|(addr, token)| taco_automation::Config { addr, token });
+    taco_automation::host::Hosted::new(shell, config)
 }
 
 /// The window: the application draws its own title bar on Windows; the other hosts keep the
@@ -108,9 +124,12 @@ pub fn android_launch(app: &taco_platform_android::AndroidApp) -> Launch {
         None => {}
     }
     folders.push(workspace);
+    let automation = taco_platform_android::intent_extra(app, "automation")
+        .map(|a| (a, taco_platform_android::intent_extra(app, "automation_token")));
     Launch {
         folders,
         host: HostPaths { group: Some(config.join("group.toml")), machine: Some(config.join("machine.toml")) },
+        automation,
     }
 }
 

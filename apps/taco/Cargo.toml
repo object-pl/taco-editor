@@ -15,7 +15,13 @@ crate-type = ["lib", "cdylib"]
 name = "taco"
 path = "src/main.rs"
 
+[features]
+# The automation endpoint for tests and agents (docs/testing.md). Off unless asked for: a build
+# without it has no endpoint code. Even with it, nothing listens until TACO_AUTOMATION is set.
+automation = ["dep:taco-automation"]
+
 [dependencies]
+taco-automation = { path = "../../crates/taco-automation", optional = true }
 taco-app = { path = "../../crates/taco-app" }
 taco-ui = { path = "../../crates/taco-ui" }
 taco-render = { path = "../../crates/taco-render" }
