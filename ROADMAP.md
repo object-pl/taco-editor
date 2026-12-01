@@ -305,7 +305,20 @@ Done on `night/tray-node` (2026-12-01), step 3 of the alpha plan:
   idle server being stopped, the node chosen by bidding, a paused or unknown node, a missing program; a link that loses requests
   and answers (60 edits, none lost, none repeated); the `Node` library without a tray (status with peer, running task, warm
   project, pause and resume).
-- Checked on real systems: see the update below.
+- Checked on real systems (2026-12-01): a headless `taco-node` on a Linux laptop served rust-analyzer 1.100.0 for a crate with a
+  type error to the Galaxy Tab A9+ over the home network: the app hosts its node (group copied in with `adb run-as`), picks the
+  laptop by bidding, and the Problems panel lists "mismatched types" and "expected due to this" at `src/main.rs:2`, in the
+  tablet's paths (the handshake takes 20 to 60 ms; `lsp_probe` from a second device gives the same diagnostics). `taco-tray.exe`
+  in the Windows 11 test VM shows the Rustaco mark in the notification area, the tooltip "Taco node vm: 1 peer online, 1 task
+  running" and the menu with the group, the peer, the running task and its "why here" line; it bid for a task announced from the
+  Linux laptop (which excluded that kind of work), fetched the snapshot over HTTP into a cold worktree, ran a 60 s `ping` under
+  ConPTY, streamed the output back and reported exit code 0. No console window appeared while `git` and ConPTY ran. The checks
+  found five faults, all fixed: no `INTERNET` permission in the Android manifest (the node could not bind), a project folder inside
+  another repository taking that repository's `HEAD` as its snapshot, the reader thread of the client keeping a session open
+  forever, a console allocated by the tray opening a Windows Terminal window (replaced by `CREATE_NO_WINDOW` on the programs the node
+  starts) and the VM lacking `git` (the node needs it on the `PATH`). Under heavy load on the host the QEMU UDP forward to the VM
+  dropped the first handshake, so an announcement got "no answer" within its 3 s call timeout in three runs out of ten; the runs with
+  an idle host succeeded.
 
 Left in phase 7 after this: the snapshot a language server sees is the commit the client's folder is at (HEAD), so saved but
 uncommitted changes in files that are not open reach the server only when the session's snapshot is used; the server of
