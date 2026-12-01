@@ -260,8 +260,7 @@ impl App {
         let mut details = head.clone();
         if let Some(at) = case.target() {
             let where_ = if case.failed_at.is_some() { "failed at" } else { "defined at" };
-            details.push_str(&format!("
-{where_} {}:{}", at.path, at.line));
+            details.push_str(&format!("\n{where_} {}:{}", at.path, at.line));
             col = col.child(text(
                 format!("{where_} {}:{}", at.path, at.line),
                 t.code_text().line_height(16.0),
@@ -269,8 +268,7 @@ impl App {
             ));
         }
         let output = strip_escapes(&case.output);
-        details.push('
-');
+        details.push('\n');
         details.push_str(&output);
         if !output.trim().is_empty() {
             col = col.child(
