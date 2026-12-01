@@ -90,7 +90,12 @@ fn fake_agent() -> PathBuf {
         return PathBuf::from(p);
     }
     let exe = std::env::current_exe().expect("the path of the test binary");
-    let profile_dir = exe.parent().and_then(Path::parent).expect("the target directory").to_owned();
+    // The profile directory is the ancestor that holds `.fingerprint` (`target/debug`).
+    let profile_dir = exe
+        .ancestors()
+        .find(|p| p.join(".fingerprint").is_dir())
+        .expect("the target directory of the test binary")
+        .to_owned();
     let name = if cfg!(windows) { "taco-fake-acp-agent.exe" } else { "taco-fake-acp-agent" };
     let path = profile_dir.join(name);
     if !path.exists() {
