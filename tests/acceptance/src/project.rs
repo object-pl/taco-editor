@@ -45,7 +45,9 @@ impl Project {
             self.write(path, text);
         }
         // A plain shell, so the terminal scenarios do not depend on a user's profile.
-        let shell = if cfg!(windows) { "cmd.exe" } else { "sh" };
+        // `TACO_DEMO_SHELL` names the shell of the machine the project is copied to.
+        let shell = std::env::var("TACO_DEMO_SHELL")
+            .unwrap_or_else(|_| if cfg!(windows) { "cmd.exe" } else { "sh" }.to_owned());
         self.write(".taco/settings.toml", &format!("[terminal]\nshell = \"{shell}\"\n"));
     }
 
