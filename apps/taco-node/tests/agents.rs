@@ -88,6 +88,7 @@ fn an_agent_on_another_node_asks_the_tablet_and_its_work_is_accepted() {
     let repo = root.join("demo");
     std::fs::create_dir_all(repo.join("src")).unwrap();
     git(&repo, &["init", "-q", "-b", "main"]);
+    git(&repo, &["config", "core.autocrlf", "false"]);
     std::fs::write(repo.join("Cargo.toml"), "[package]\nname = \"demo\"\n").unwrap();
     std::fs::write(repo.join("src/lib.rs"), "pub fn answer() -> u32 { 42 }\n").unwrap();
     git(&repo, &["add", "."]);

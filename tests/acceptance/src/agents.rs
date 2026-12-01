@@ -161,6 +161,8 @@ impl Rig {
             std::fs::write(full, text).expect("a file");
         }
         git(&repo, &["init", "-q", "-b", "main"]);
+        // The bytes the agent wrote are what the repository holds, on a runner with core.autocrlf=true too.
+        git(&repo, &["config", "core.autocrlf", "false"]);
         git(&repo, &["add", "."]);
         git(&repo, &["commit", "-q", "-m", "demo"]);
 

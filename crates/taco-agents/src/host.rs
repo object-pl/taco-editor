@@ -135,6 +135,8 @@ struct State {
 struct Shared {
     config: HostConfig,
     state: Mutex<State>,
+    /// One git operation on a worktree at a time: `git add -A` of two requests would fight over the index lock.
+    review: Mutex<()>,
 }
 
 pub struct AgentHost {
@@ -172,8 +174,11 @@ fn describe(event: &AgentEvent, activity: &mut Activity) {
 impl AgentHost {
     /// Creates the host and starts the thread that drives its agents.
     pub fn start(config: HostConfig) -> Arc<AgentHost> {
-        let shared =
-            Arc::new(Shared { config, state: Mutex::new(State { slots: BTreeMap::new(), inbox: Inbox::new() }) });
+        let shared = Arc::new(Shared {
+            config,
+            state: Mutex::new(State { slots: BTreeMap::new(), inbox: Inbox::new() }),
+            review: Mutex::new(()),
+        });
         let stop = Arc::new(AtomicBool::new(false));
         let thread = {
             let (shared, stop) = (shared.clone(), stop.clone());
@@ -285,10 +290,12 @@ impl AgentHost {
                 Ok(AgentResponse::Decided(id.0))
             }
             AgentRequest::Review { agent } => {
+                let _one = self.shared.review.lock().unwrap_or_else(|e| e.into_inner());
                 let (repo, worktree, branch) = self.paths_of(&agent)?;
                 Ok(AgentResponse::Review(review::summary(&repo, &worktree, &branch)?))
             }
             AgentRequest::ReviewFile { agent, path } => {
+                let _one = self.shared.review.lock().unwrap_or_else(|e| e.into_inner());
                 let (repo, worktree, branch) = self.paths_of(&agent)?;
                 Ok(AgentResponse::File(review::sides(&repo, &worktree, &branch, &path)?))
             }
@@ -303,6 +310,7 @@ impl AgentHost {
                     }
                 }
                 let (repo, worktree, branch) = self.paths_of(&agent)?;
+                let _one = self.shared.review.lock().unwrap_or_else(|e| e.into_inner());
                 let message = if message.trim().is_empty() { format!("Work of agent {agent}") } else { message };
                 let done = review::accept(&repo, &worktree, &branch, &message)?;
                 let mut state = lock(&self.shared.state);

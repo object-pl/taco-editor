@@ -61,6 +61,7 @@ impl Fixture {
         let repo = root.join("repo");
         std::fs::create_dir_all(repo.join("src")).unwrap();
         git(&repo, &["init", "-q", "-b", "main"]);
+        git(&repo, &["config", "core.autocrlf", "false"]);
         std::fs::write(repo.join("README.md"), "demo\n").unwrap();
         std::fs::write(repo.join("src/lib.rs"), "pub fn one() -> u32 { 1 }\n").unwrap();
         git(&repo, &["add", "."]);
