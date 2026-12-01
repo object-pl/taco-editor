@@ -1,0 +1,30 @@
+[package]
+name = "taco-automation"
+description = "The automation endpoint of Taco: a token-protected JSON protocol on localhost for tests and agents, a client, and an MCP bridge"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[features]
+# The host side: wraps the editor's `UiShell` and answers requests on the UI thread. Without it the
+# crate is the protocol, the server socket, the client and the MCP bridge, with no UI dependencies.
+default = ["host"]
+host = ["dep:log", "dep:taco-ui", "dep:taco-platform", "dep:taco-render", "dep:accesskit", "dep:png"]
+
+[dependencies]
+serde.workspace = true
+serde_json = "1"
+rand.workspace = true
+base64.workspace = true
+taco-ui = { path = "../taco-ui", optional = true }
+taco-platform = { path = "../taco-platform", optional = true }
+taco-render = { path = "../taco-render", optional = true }
+accesskit = { version = "0.25", optional = true }
+png = { version = "0.18", optional = true }
+log = { version = "0.4", optional = true }
+
+[[bin]]
+name = "taco-mcp"
+path = "src/bin/taco-mcp.rs"

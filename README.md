@@ -1,6 +1,6 @@
 # Taco
 
-Taco is a code editor written in Rust for Windows, Android and the browser, whose devices share one pool of compute: a session moves between machines in the same state, and builds, tests, language servers and agents run on whichever machine suits them best. The design is in `docs/spec.md` (Polish), the plan to an alpha in `ROADMAP.md`, and the review checklist in `docs/review.md`. This repository is at the start: the crate skeleton and the first spike, which runs on Windows and on an Android tablet.
+Taco is a code editor written in Rust for Windows, Android and the browser, whose devices share one pool of compute: a session moves between machines in the same state, and builds, tests, language servers and agents run on whichever machine suits them best. The design is in `docs/spec.md` (Polish), the plan to an alpha in `ROADMAP.md`, the review checklist in `docs/review.md` and the test strategy in `docs/testing.md`. This repository is at the start: the crate skeleton and the first spike, which runs on Windows and on an Android tablet.
 
 Text editing comes from [Rustaco](https://crates.io/crates/rustaco-core) (`rustaco-core`, `rustaco-view` 1.x, MIT). Taco uses it as a library.
 
