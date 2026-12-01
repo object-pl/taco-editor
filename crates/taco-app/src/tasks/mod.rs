@@ -33,6 +33,7 @@ use taco_exec::stream::{Item, StructuredStream};
 use taco_exec::testevents::parse_junit;
 use taco_exec::{Command, WorkKind};
 use taco_node::launch::{LaunchEvent, LaunchHandle, LaunchSpec, LocalLauncher, RunReport, Snapshot, TaskLauncher};
+use taco_session::GroupCrypto as _;
 use taco_term::Terminal;
 use taco_ui::widgets::{InputState, TreeState};
 use taco_ui::{Cx, Entity};
