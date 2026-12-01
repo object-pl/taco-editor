@@ -128,6 +128,11 @@ impl Drop for SessionClient {
     }
 }
 
+/// Milliseconds since the unix epoch, for the log lines that device checks compare across machines.
+pub fn epoch_ms() -> u128 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0)
+}
+
 fn build(config: SessionConfig) -> Result<Coordinator, String> {
     let auth = config.token.map_or(Auth::None, |t| Auth::basic("taco", t));
     let spec = match config.adapter {
@@ -189,7 +194,12 @@ fn run(config: SessionConfig, commands: Receiver<Wire>, events: Sender<Event>) {
         publish(&coordinator, &mut seen, &mut last_status, &events);
     }
     let _ = coordinator.notify(LifecycleEvent::Close);
-    let _ = coordinator.release();
+    let released = coordinator.release();
+    log::info!(
+        "session thread: final release {} at {} ms",
+        if released.is_ok() { "done" } else { "failed" },
+        epoch_ms()
+    );
     publish(&coordinator, &mut seen, &mut last_status, &events);
 }
 

@@ -255,6 +255,7 @@ impl App {
     }
 
     fn on_session_event(&mut self, cx: &mut Cx, event: Event) {
+        log::info!("session event at {} ms: {}", crate::session::epoch_ms(), event_name(&event));
         match event {
             Event::Opened(restored) => {
                 let summary = self.apply_restore(cx, &restored);
@@ -1074,4 +1075,24 @@ fn apply_tab(e: &mut taco_ui::RustacoEditor, tab: &UiTab) {
         tab.scroll.top_line as f64 * m.line_height as f64,
         tab.scroll.left_col as f32 * m.char_width,
     );
+}
+
+/// What a log line says about an event: the kind, never the text of a buffer.
+fn event_name(event: &Event) -> String {
+    match event {
+        Event::Opened(r) => format!(
+            "opened ({} files written, {} unsaved buffers, {} conflicts)",
+            r.written.len(),
+            r.buffers.len(),
+            r.conflicts.len()
+        ),
+        Event::Busy(i) => format!("busy (held by {}, generation {})", i.holder.short(), i.generation),
+        Event::Unreachable(w) => format!("unreachable ({w})"),
+        Event::Failed(w) => format!("failed ({w})"),
+        Event::Forked(b) => format!("forked on {b}"),
+        Event::Released(r) => format!("released ({})", if r.is_ok() { "ok" } else { "failed" }),
+        Event::Snapshot(r) => format!("snapshot ({})", if r.is_ok() { "ok" } else { "failed" }),
+        Event::Log(e) => format!("log {}", format!("{e:?}").chars().take(120).collect::<String>()),
+        Event::Status(s) => format!("status {:?} online={} unpushed={}", s.state, s.online, s.unpushed),
+    }
 }
