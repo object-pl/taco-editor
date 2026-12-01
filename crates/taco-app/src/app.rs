@@ -690,8 +690,10 @@ impl App {
         let was_active = cx.read(&tabs, |t| t.active == id);
         if was_active {
             cx.update(&tabs, |t, _| t.active = next.clone().unwrap_or_default());
-            if let Some(n) = &next {
-                cx.request_focus(ids::editor(n));
+            // The keys need somewhere to go: the next tab, or the explorer when none is left.
+            match &next {
+                Some(n) => cx.request_focus(ids::editor(n)),
+                None => cx.request_focus(ids::tree()),
             }
         }
         self.lsp_did_close(id);

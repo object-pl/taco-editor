@@ -52,6 +52,9 @@ impl RemoteDriver {
     /// A tab with unsaved text is closed by the second Ctrl+W, which drops the text.
     pub fn reset_ui(&mut self) -> Result<()> {
         self.client.key("escape")?;
+        // Chords need a focused element to travel from (a fresh start on the tablet has none,
+        // and a closed tab takes its focus with it).
+        self.client.act(Target::find("tree", "Project files"), ActionKind::Focus)?;
         for _ in 0..40 {
             let tree = self.client.tree()?;
             if tree.by_role("tab").is_empty() {

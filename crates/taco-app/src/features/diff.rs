@@ -360,9 +360,7 @@ impl App {
         if self.displayed_tab(cx).is_none_or(|shown| shown == id) || cx.read(&tabs_entity, |t| t.active == id) {
             let next = self.live().and_then(|l| l.buffers.first().map(|b| b.id.clone())).unwrap_or_default();
             cx.update(&tabs_entity, |t, _| t.active = next.clone());
-            if !next.is_empty() {
-                cx.request_focus(ids::editor(&next));
-            }
+            cx.request_focus(if next.is_empty() { ids::tree() } else { ids::editor(&next) });
         }
         true
     }

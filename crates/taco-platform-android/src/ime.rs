@@ -26,6 +26,11 @@ pub struct ImeSync {
     pending: Option<(ImeState, u32)>,
     /// The keyboard's text at the last read, for single-line fields.
     last_text: String,
+    /// What the keyboard served at the last sync.
+    target: Option<ImeTarget>,
+    /// The text an editor left in the keyboard when a field took over, until the keyboard shows
+    /// the empty state written over it: reads that still show it are not the user's typing.
+    left_over: Option<(String, u32)>,
 }
 
 fn byte_of(text: &str, chars: usize) -> usize {
@@ -59,16 +64,31 @@ fn to_android(s: &ImeState) -> TextInputState {
 
 impl ImeSync {
     pub fn sync(&mut self, app: &AndroidApp, client: &mut dyn ImeClient) {
-        match client.ime_target() {
+        let target = client.ime_target();
+        let before = self.target.replace(target);
+        match target {
             ImeTarget::Editor => self.sync_editor(app, client),
             ImeTarget::Field => {
                 self.window = None;
                 self.pending = None;
+                if before != Some(ImeTarget::Field) {
+                    // A field starts empty. The keyboard still holds the text of the editor that
+                    // had the focus (or of the field before), and reading that as typing would
+                    // paste the whole document into the field.
+                    let old = app.text_input_state().text;
+                    if !old.is_empty() {
+                        app.set_text_input_state(to_android(&ImeState::default()));
+                        self.left_over = Some((old, PENDING_POLLS));
+                    }
+                    self.last_text.clear();
+                    return;
+                }
                 self.sync_field(app, client);
             }
             ImeTarget::None => {
                 self.window = None;
                 self.pending = None;
+                self.left_over = None;
                 self.last_text.clear();
             }
         }
@@ -103,6 +123,13 @@ impl ImeSync {
 
     fn sync_field(&mut self, app: &AndroidApp, client: &mut dyn ImeClient) {
         let text = app.text_input_state().text;
+        if let Some((old, polls)) = &mut self.left_over {
+            *polls -= 1;
+            if text == *old && *polls > 0 {
+                return;
+            }
+            self.left_over = None;
+        }
         if text == self.last_text {
             return;
         }
