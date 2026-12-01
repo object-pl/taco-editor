@@ -248,7 +248,7 @@ fn a_client_that_comes_back_finds_the_server_running_and_an_idle_server_is_stopp
 
     let log = pair.log_text();
     assert_eq!(log.lines().filter(|l| l.starts_with("start ")).count(), 1, "one server process: {log}");
-    assert_eq!(log.lines().filter(|l| l.starts_with("recv initialize")).count(), 1, "initialized once: {log}");
+    assert_eq!(log.lines().filter(|l| l.starts_with("recv initialize ")).count(), 1, "initialized once: {log}");
     assert_eq!(log.lines().filter(|l| l.starts_with("recv textDocument/didOpen")).count(), 1, "{log}");
     assert!(log.contains("recv textDocument/didChange"), "the second open became a change: {log}");
     assert_eq!(pair.server.status().language_servers[0].pid.to_string(), pid);

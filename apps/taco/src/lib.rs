@@ -8,6 +8,8 @@
 
 use std::path::PathBuf;
 
+mod node_link;
+
 use taco_app::{HostPaths, WorkspaceSpec};
 use taco_platform::UiShell;
 use taco_platform_winit::{Options, WindowIcon};
@@ -63,7 +65,8 @@ pub fn config_dir() -> Option<PathBuf> {
 
 /// The editor as an app for a platform host; `touch` makes rows and controls larger.
 pub fn new_app(touch: bool, launch: Launch) -> UiShell {
-    taco_app::new_shell(touch, launch.specs(), launch.host)
+    let lsp = node_link::connect(&launch.host);
+    taco_app::new_shell_with_lsp(touch, launch.specs(), launch.host, lsp)
 }
 
 /// The window: the application draws its own title bar on Windows; the other hosts keep the
