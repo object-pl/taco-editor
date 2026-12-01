@@ -808,7 +808,7 @@ struct Hooks<'a> {
     output: &'a OutputSink,
     cancel: &'a Notify,
     /// Called when a node was chosen, and again when the task was announced again.
-    placed: &'a dyn Fn(Option<String>, String),
+    placed: &'a (dyn Fn(Option<String>, String) + Send + Sync),
 }
 
 fn node_of(outcome: &Outcome) -> Option<String> {
