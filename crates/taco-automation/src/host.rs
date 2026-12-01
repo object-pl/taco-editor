@@ -16,7 +16,7 @@ use std::collections::{HashMap, VecDeque};
 use accesskit::{Action, ActionRequest, NodeId, TreeId};
 use taco_platform::{App, Context, Event, ImeClient, UiShell};
 use taco_render::{Color, Rect, Renderer, Scene};
-use taco_ui::{Button, Keystroke, Modifiers, TextInput};
+use taco_ui::{Button, Keystroke, Modifiers, TextInput, Ui};
 
 use crate::protocol::{
     ActionKind, Hello, NodeInfo, Request, Response, Screenshot, StatusEntry, StatusLog, Target, TreeSnapshot,
@@ -92,33 +92,7 @@ impl Hosted {
     }
 
     fn snapshot(&self) -> (TreeSnapshot, Option<String>) {
-        let update = self.shell.ui.accessibility_update();
-        let scale = self.shell.ui.scale() as f64;
-        let by_id: HashMap<NodeId, &accesskit::Node> = update.nodes.iter().map(|(i, n)| (*i, n)).collect();
-        let root = update.tree.as_ref().map_or(NodeId(1), |t| t.root);
-        let mut nodes = Vec::with_capacity(update.nodes.len());
-        let mut stack = vec![(root, 0usize)];
-        while let Some((id, depth)) = stack.pop() {
-            let Some(n) = by_id.get(&id) else { continue };
-            nodes.push(NodeInfo {
-                id: format!("{:x}", id.0),
-                depth,
-                role: format!("{:?}", n.role()),
-                label: n.label().map(str::to_owned),
-                value: n.value().map(str::to_owned),
-                focused: id == update.focus,
-                selected: n.is_selected(),
-                expanded: n.is_expanded(),
-                toggled: n.toggled().map(|t| format!("{t:?}").to_lowercase()),
-                disabled: n.is_disabled(),
-                bounds: n.bounds().map(|b| [b.x0, b.y0, b.x1, b.y1]),
-            });
-            for &c in n.children().iter().rev() {
-                stack.push((c, depth + 1));
-            }
-        }
-        let status = nodes.iter().find(|n| n.role == "Status").and_then(|n| n.value.clone());
-        (TreeSnapshot { nodes, focus: format!("{:x}", update.focus.0), scale }, status)
+        snapshot(&self.shell.ui)
     }
 
     fn record_status(&mut self, status: Option<String>) {
@@ -135,42 +109,7 @@ impl Hosted {
 
     /// Applies an input request through the host's event path. `Err` answers at once.
     fn apply(&mut self, cx: &mut Context<'_>, request: &Request) -> Result<(), String> {
-        match request {
-            Request::Key { keys } => {
-                let keystroke = Keystroke::parse(keys).map_err(|e| format!("key {keys:?}: {e}"))?;
-                self.shell.event(cx, Event::Key { keystroke, text: None });
-            }
-            Request::Text { text } => self.shell.event(cx, Event::Text(TextInput::Insert(text.clone()))),
-            Request::Action { target, kind } => {
-                let (tree, _) = self.snapshot();
-                let node = tree.resolve(target).ok_or_else(|| format!("no node matches {}", describe(target)))?;
-                match kind {
-                    ActionKind::Click => {
-                        let b = node.bounds.ok_or("the node has no bounds")?;
-                        let (x, y) =
-                            (((b[0] + b[2]) / 2.0 / tree.scale) as f32, ((b[1] + b[3]) / 2.0 / tree.scale) as f32);
-                        let mods = Modifiers::NONE;
-                        self.shell.event(cx, Event::PointerMove { x, y, mods });
-                        self.shell.event(cx, Event::PointerDown { x, y, button: Button::Primary, mods });
-                        self.shell.event(cx, Event::PointerUp { x, y, button: Button::Primary, mods });
-                    }
-                    ActionKind::Focus => {
-                        let id = u64::from_str_radix(&node.id, 16).map_err(|e| e.to_string())?;
-                        let request = ActionRequest {
-                            action: Action::Focus,
-                            target_tree: TreeId::ROOT,
-                            target_node: NodeId(id),
-                            data: None,
-                        };
-                        if !self.shell.ui.accessibility_action(&request) {
-                            return Err(format!("{} cannot take focus", describe(target)));
-                        }
-                    }
-                }
-            }
-            _ => return Err("not an input request".into()),
-        }
-        Ok(())
+        apply_input(&mut self.shell, cx, request)
     }
 
     fn read(&mut self, request: &Request) -> Response {
@@ -195,26 +134,111 @@ impl Hosted {
     }
 
     fn screenshot(&mut self) -> Result<Screenshot, String> {
-        use base64::Engine;
-        if self.renderer.is_none() {
-            self.renderer = Some(Renderer::headless().map_err(|e| format!("no GPU for a screenshot: {e}"))?);
-        }
         let (scene, clear) = self.shell.scene();
-        let renderer = self.renderer.as_mut().expect("created above");
-        let img = renderer.render_to_image(scene, self.size, self.scale, clear).map_err(|e| e.to_string())?;
-        let mut bytes = Vec::new();
-        {
-            let mut enc = png::Encoder::new(&mut bytes, img.width, img.height);
-            enc.set_color(png::ColorType::Rgba);
-            enc.set_depth(png::BitDepth::Eight);
-            enc.write_header().and_then(|mut w| w.write_image_data(&img.pixels)).map_err(|e| e.to_string())?;
-        }
-        Ok(Screenshot {
-            width: img.width,
-            height: img.height,
-            png_base64: base64::engine::general_purpose::STANDARD.encode(bytes),
-        })
+        render_png(&mut self.renderer, scene, clear, self.size, self.scale)
     }
+}
+
+pub fn snapshot(ui: &Ui) -> (TreeSnapshot, Option<String>) {
+    let update = ui.accessibility_update();
+    let scale = ui.scale() as f64;
+    let by_id: HashMap<NodeId, &accesskit::Node> = update.nodes.iter().map(|(i, n)| (*i, n)).collect();
+    let root = update.tree.as_ref().map_or(NodeId(1), |t| t.root);
+    let mut nodes = Vec::with_capacity(update.nodes.len());
+    let mut stack = vec![(root, 0usize)];
+    while let Some((id, depth)) = stack.pop() {
+        let Some(n) = by_id.get(&id) else { continue };
+        nodes.push(NodeInfo {
+            id: format!("{:x}", id.0),
+            depth,
+            role: format!("{:?}", n.role()),
+            label: n.label().map(str::to_owned),
+            value: n.value().map(str::to_owned),
+            focused: id == update.focus,
+            selected: n.is_selected(),
+            expanded: n.is_expanded(),
+            toggled: n.toggled().map(|t| format!("{t:?}").to_lowercase()),
+            disabled: n.is_disabled(),
+            bounds: n.bounds().map(|b| [b.x0, b.y0, b.x1, b.y1]),
+        });
+        for &c in n.children().iter().rev() {
+            stack.push((c, depth + 1));
+        }
+    }
+    let status = nodes.iter().find(|n| n.role == "Status").and_then(|n| n.value.clone());
+    (TreeSnapshot { nodes, focus: format!("{:x}", update.focus.0), scale }, status)
+}
+
+/// Applies an input request (`key`, `text`, `action`) through the event path of a real window.
+/// `Err` is the text of an error answer.
+pub fn apply_input(shell: &mut UiShell, cx: &mut Context<'_>, request: &Request) -> Result<(), String> {
+    match request {
+        Request::Key { keys } => {
+            let keystroke = Keystroke::parse(keys).map_err(|e| format!("key {keys:?}: {e}"))?;
+            shell.event(cx, Event::Key { keystroke, text: None });
+        }
+        Request::Text { text } => shell.event(cx, Event::Text(TextInput::Insert(text.clone()))),
+        Request::Action { target, kind } => {
+            let (tree, _) = snapshot(&shell.ui);
+            let node = tree.resolve(target).ok_or_else(|| format!("no node matches {}", describe(target)))?;
+            match kind {
+                ActionKind::Click => {
+                    let b = node.bounds.ok_or("the node has no bounds")?;
+                    let (x, y) = (((b[0] + b[2]) / 2.0 / tree.scale) as f32, ((b[1] + b[3]) / 2.0 / tree.scale) as f32);
+                    let mods = Modifiers::NONE;
+                    shell.event(cx, Event::PointerMove { x, y, mods });
+                    shell.event(cx, Event::PointerDown { x, y, button: Button::Primary, mods });
+                    shell.event(cx, Event::PointerUp { x, y, button: Button::Primary, mods });
+                }
+                ActionKind::Focus => {
+                    let id = u64::from_str_radix(&node.id, 16).map_err(|e| e.to_string())?;
+                    let request = ActionRequest {
+                        action: Action::Focus,
+                        target_tree: TreeId::ROOT,
+                        target_node: NodeId(id),
+                        data: None,
+                    };
+                    if !shell.ui.accessibility_action(&request) {
+                        return Err(format!("{} cannot take focus", describe(target)));
+                    }
+                }
+            }
+        }
+        _ => return Err("not an input request".into()),
+    }
+    Ok(())
+}
+
+/// Draws a scene offscreen and encodes the frame as PNG. The renderer is created on first use, so
+/// a program that never takes a screenshot never asks for a GPU.
+pub fn render_png(
+    renderer: &mut Option<Renderer>,
+    scene: &Scene,
+    clear: Color,
+    size: (u32, u32),
+    scale: f32,
+) -> Result<Screenshot, String> {
+    use base64::Engine;
+    if renderer.is_none() {
+        *renderer = Some(Renderer::headless().map_err(|e| format!("no GPU for a screenshot: {e}"))?);
+    }
+    let img = renderer
+        .as_mut()
+        .expect("created above")
+        .render_to_image(scene, size, scale, clear)
+        .map_err(|e| e.to_string())?;
+    let mut bytes = Vec::new();
+    {
+        let mut enc = png::Encoder::new(&mut bytes, img.width, img.height);
+        enc.set_color(png::ColorType::Rgba);
+        enc.set_depth(png::BitDepth::Eight);
+        enc.write_header().and_then(|mut w| w.write_image_data(&img.pixels)).map_err(|e| e.to_string())?;
+    }
+    Ok(Screenshot {
+        width: img.width,
+        height: img.height,
+        png_base64: base64::engine::general_purpose::STANDARD.encode(bytes),
+    })
 }
 
 fn ok<T: serde::Serialize>(value: &T) -> Response {

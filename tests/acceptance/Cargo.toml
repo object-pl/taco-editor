@@ -1,0 +1,18 @@
+[package]
+name = "taco-acceptance"
+description = "Acceptance tests of Taco in Gherkin, over a Driver port with a headless and a remote adapter"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[[test]]
+name = "acceptance"
+harness = false
+
+[dependencies]
+cucumber = { version = "0.23", default-features = false }
