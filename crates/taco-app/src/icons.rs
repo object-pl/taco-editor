@@ -1,9 +1,18 @@
-//! Thin line icons for the activity rail, drawn from 1 px quads. The design system uses thin
-//! outline icons; the fonts in use have none, and a bundled icon font would add a licence to
-//! track, so the few icons the shell needs are geometry.
+//! Icons of the activity rail: glyphs of Phosphor Icons, thin weight (`ph-thin`, the icon set of
+//! the design system; MIT, see `assets/fonts`). They are drawn as text, so the renderer
+//! antialiases them as vector shapes at any scale, which 1 px quads could not do at the
+//! fractional scales of a Windows desktop.
 
-use taco_render::{Color, Rect, Scene};
-use taco_ui::{Element, canvas};
+use taco_render::{Color, Family, TextStyle};
+use taco_ui::{Cx, Element, canvas};
+
+/// The font file, registered with the text system when the application starts.
+pub const PHOSPHOR_THIN: &[u8] = include_bytes!("../../../assets/fonts/Phosphor-Thin.ttf");
+
+const FAMILY: &str = "Phosphor-Thin";
+
+/// Logical size of an icon; Phosphor glyphs fill an em square.
+const SIZE: f32 = 20.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Icon {
@@ -13,55 +22,56 @@ pub enum Icon {
     Problems,
 }
 
-/// A 16 by 16 element that draws `kind` in `color`.
+impl Icon {
+    /// The private-use code point of the `ph-thin` glyph.
+    fn glyph(self) -> char {
+        match self {
+            // ph-files
+            Icon::Files => '\u{e710}',
+            // ph-magnifying-glass
+            Icon::Search => '\u{e30c}',
+            // ph-terminal-window
+            Icon::Terminal => '\u{eae8}',
+            // ph-warning-circle
+            Icon::Problems => '\u{e4e2}',
+        }
+    }
+}
+
+/// Makes the icon font known to the text system. Call once, before the first frame.
+pub fn register(cx: &mut Cx) {
+    cx.text.register_font(PHOSPHOR_THIN.to_vec());
+}
+
+fn style() -> TextStyle {
+    TextStyle { family: Family::Named(FAMILY.into()), ..TextStyle::sans(SIZE) }.line_height(SIZE)
+}
+
+/// A square element that draws `kind` in `color`.
 pub fn icon(kind: Icon, color: Color) -> Element {
-    canvas(move |rect, scene, _| draw(scene, rect, kind, color)).size(16.0, 16.0)
+    canvas(move |rect, scene, cx| {
+        let mut buf = [0u8; 4];
+        let shaped = cx.text.shape(kind.glyph().encode_utf8(&mut buf), &style(), None);
+        // Centre the glyph's advance in the element; the font puts the em square on the line.
+        scene.text(&shaped, (rect.x + (rect.w - shaped.width) / 2.0, rect.y + (rect.h - SIZE) / 2.0), color);
+    })
+    .size(SIZE, SIZE)
 }
 
-fn dot(scene: &mut Scene, x: f32, y: f32, c: Color) {
-    scene.quad(Rect::new(x.round(), y.round(), 1.0, 1.0), c);
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use taco_render::TextSystem;
 
-/// A 1 px line by stepping along the longer axis.
-fn line(scene: &mut Scene, (x0, y0): (f32, f32), (x1, y1): (f32, f32), c: Color) {
-    let steps = (x1 - x0).abs().max((y1 - y0).abs()).max(1.0) as usize;
-    for i in 0..=steps {
-        let t = i as f32 / steps as f32;
-        dot(scene, x0 + (x1 - x0) * t, y0 + (y1 - y0) * t, c);
-    }
-}
-
-fn circle(scene: &mut Scene, (cx, cy): (f32, f32), r: f32, c: Color) {
-    let n = (r * 8.0) as usize;
-    for i in 0..n {
-        let a = i as f32 / n as f32 * std::f32::consts::TAU;
-        dot(scene, cx + r * a.cos(), cy + r * a.sin(), c);
-    }
-}
-
-fn draw(scene: &mut Scene, r: Rect, kind: Icon, c: Color) {
-    let (x, y) = (r.x, r.y);
-    match kind {
-        Icon::Files => {
-            scene.border(Rect::new(x + 3.0, y + 1.0, 10.0, 14.0), c, 1.0);
-            for (dy, w) in [(5.0, 6.0), (8.0, 6.0), (11.0, 4.0)] {
-                scene.quad(Rect::new(x + 5.0, y + dy, w, 1.0), c);
-            }
-        }
-        Icon::Search => {
-            circle(scene, (x + 6.5, y + 6.5), 4.5, c);
-            line(scene, (x + 10.0, y + 10.0), (x + 14.0, y + 14.0), c);
-        }
-        Icon::Terminal => {
-            scene.border(Rect::new(x + 1.0, y + 2.0, 14.0, 12.0), c, 1.0);
-            line(scene, (x + 4.0, y + 5.0), (x + 7.0, y + 8.0), c);
-            line(scene, (x + 7.0, y + 8.0), (x + 4.0, y + 11.0), c);
-            scene.quad(Rect::new(x + 9.0, y + 11.0, 4.0, 1.0), c);
-        }
-        Icon::Problems => {
-            circle(scene, (x + 8.0, y + 8.0), 6.5, c);
-            scene.quad(Rect::new(x + 7.5, y + 4.0, 1.0, 5.0), c);
-            scene.quad(Rect::new(x + 7.5, y + 10.5, 1.0, 1.0), c);
+    #[test]
+    fn the_icon_font_registers_and_every_icon_has_a_glyph_of_one_em() {
+        let mut text = TextSystem::new();
+        assert!(text.register_font(PHOSPHOR_THIN.to_vec()) >= 1);
+        for kind in [Icon::Files, Icon::Search, Icon::Terminal, Icon::Problems] {
+            let mut buf = [0u8; 4];
+            let shaped = text.shape(kind.glyph().encode_utf8(&mut buf), &style(), None);
+            // A missing glyph would fall back to another font with another advance.
+            assert!((shaped.width - SIZE).abs() < 0.5, "{kind:?} is {} wide", shaped.width);
         }
     }
 }

@@ -19,10 +19,23 @@
 mod clipboard;
 mod ime;
 mod insets;
+mod intent;
 
 use taco_platform::{App, Clipboard, FileWatcher, Insets, Platform, PlatformError, Pty, PtySpec};
 pub use taco_platform_winit::winit::platform::android::activity::AndroidApp;
 use taco_platform_winit::{NotifyWatcher, Options};
+
+/// The string extra `name` of the intent that started the activity, such as `adb shell am start
+/// --es folder /path`.
+pub fn intent_extra(app: &AndroidApp, name: &str) -> Option<String> {
+    intent::string_extra(app, name)
+}
+
+/// Sends `log` to logcat. Idempotent; `run` calls it too, call it earlier to log from `android_main`
+/// before the loop starts.
+pub fn init_logger() {
+    android_logger::init_once(android_logger::Config::default().with_max_level(log::LevelFilter::Info));
+}
 
 pub struct AndroidPlatform {
     app: AndroidApp,
@@ -82,7 +95,7 @@ pub fn run(android: AndroidApp, app: impl App + 'static, options: Options) -> Re
     use taco_platform_winit::winit::event_loop::EventLoop;
     use taco_platform_winit::winit::platform::android::EventLoopBuilderExtAndroid;
 
-    android_logger::init_once(android_logger::Config::default().with_max_level(log::LevelFilter::Info));
+    init_logger();
     let event_loop = EventLoop::<UserEvent>::with_user_event()
         .with_android_app(android.clone())
         .build()

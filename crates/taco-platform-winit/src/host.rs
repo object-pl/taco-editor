@@ -66,6 +66,7 @@ pub fn run<P: Platform + 'static>(
         gpu: None,
         converter: Converter::default(),
         insets: Insets::default(),
+        text_input: None,
         start: Instant::now(),
         frames: 0,
         exit_after,
@@ -84,6 +85,9 @@ struct Host<P: Platform> {
     gpu: Option<(Renderer, WindowSurface)>,
     converter: Converter,
     insets: Insets,
+    /// What the window was last told about text input, so a frame that changes nothing does not
+    /// ask the system again (every ask can show or hide the soft keyboard).
+    text_input: Option<Option<Rect>>,
     start: Instant,
     frames: u32,
     exit_after: Option<u32>,
@@ -184,7 +188,11 @@ impl<P: Platform> Host<P> {
         }
         let tree = &*self.app;
         w.update_accessibility(&mut || tree.accessibility());
-        w.set_text_input(self.app.text_input_area());
+        let area = self.app.text_input_area();
+        if self.text_input != Some(area) {
+            self.text_input = Some(area);
+            w.set_text_input(area);
+        }
         self.frames += 1;
         if self.exit_after.is_some_and(|n| self.frames >= n) {
             self.exit = true;

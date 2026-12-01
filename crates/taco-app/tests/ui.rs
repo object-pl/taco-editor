@@ -5,6 +5,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use taco_app::{App, HostPaths, WorkspaceSpec, ids, new_app};
+use taco_platform::Platform;
+use taco_platform::headless::HeadlessPlatform;
 use taco_ui::{A11yTree, Button, Id, Keystroke, Modifiers, Role, TextInput, Toggled, Ui};
 
 struct TempDir(PathBuf);
@@ -48,14 +50,19 @@ struct Harness {
     ui: Ui,
     app: App,
     now: f64,
+    platform: Box<dyn Platform>,
 }
 
 impl Harness {
     fn with(folders: &[&Path], host: HostPaths) -> Harness {
+        Harness::on(folders, host, Box::new(HeadlessPlatform::default()))
+    }
+
+    fn on(folders: &[&Path], host: HostPaths, platform: Box<dyn Platform>) -> Harness {
         let specs = folders.iter().map(|f| WorkspaceSpec::local(f).unwrap()).collect();
         let (mut ui, app) = new_app(false, specs, host);
         ui.set_viewport(1280.0, 800.0, 1.0);
-        let mut h = Harness { ui, app, now: 0.0 };
+        let mut h = Harness { ui, app, now: 0.0, platform };
         h.frames(4);
         h
     }
@@ -68,6 +75,7 @@ impl Harness {
         for _ in 0..n {
             self.now += 0.05;
             self.ui.set_time(self.now);
+            self.app.service(&mut self.ui.cx, &mut *self.platform);
             let app = &mut self.app;
             self.ui.frame(self.now, &mut |cx| app.view(cx));
         }
@@ -348,7 +356,8 @@ fn the_terminal_runs_a_program_on_the_local_pty() {
     let dir = project("terminal");
     let shell = if cfg!(windows) { "cmd.exe" } else { "sh" };
     dir.write(".taco/settings.toml", &format!("[terminal]\nshell = \"{shell}\"\n"));
-    let mut h = Harness::new(&dir);
+    let platform = Box::new(taco_platform_windows::WindowsPlatform::new());
+    let mut h = Harness::on(&[&dir.0], HostPaths::default(), platform);
     h.key("ctrl-j");
     assert!(h.tree().expect(Role::Terminal, "Terminal").is_focused(), "{}", h.tree().dump());
     h.type_text("echo taco-pty-works");
@@ -377,4 +386,123 @@ fn every_command_is_reachable_from_the_palette() {
     // The list is virtualized: the set size says how many items there are.
     let results = h.tree().expect(Role::ListBox, "Results").size_of_set();
     assert_eq!(results, Some(taco_app::commands::COMMANDS.len().min(50)));
+}
+
+/// A harness on the real platform, so the file watcher is the system's.
+fn on_disk(dir: &TempDir) -> Harness {
+    Harness::on(&[&dir.0], HostPaths::default(), Box::new(taco_platform_windows::WindowsPlatform::new()))
+}
+
+/// Runs frames until `done` holds; the watcher delivers from another thread.
+fn wait_for(h: &mut Harness, what: &str, done: impl Fn(&Harness) -> bool) {
+    for _ in 0..200 {
+        if done(h) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+        h.frames(1);
+    }
+    panic!("timed out waiting for {what}\n{}", h.tree().dump());
+}
+
+fn first_line(h: &Harness, label: &str) -> String {
+    h.tree().expect(Role::MultilineTextInput, label).value().unwrap_or("").to_owned()
+}
+
+fn status(h: &Harness) -> String {
+    h.tree().expect(Role::Status, "Status").value().unwrap_or("").to_owned()
+}
+
+#[test]
+fn an_external_change_reloads_an_open_buffer_without_changes() {
+    let dir = project("watch-reload");
+    let mut h = on_disk(&dir);
+    h.open_from_tree("README.md");
+    assert_eq!(first_line(&h, "README.md"), "# Demo");
+    dir.write("README.md", "# Changed outside\n");
+    wait_for(&mut h, "the reload", |h| first_line(h, "README.md") == "# Changed outside");
+    assert!(!h.tree().expect(Role::Status, "Status").value().unwrap().contains("unsaved"));
+    assert!(h.tree().find(Role::Tab, "README.md").is_some(), "the tab is not marked");
+}
+
+#[test]
+fn an_external_change_to_a_modified_buffer_is_a_conflict_not_an_overwrite() {
+    let dir = project("watch-conflict");
+    let mut h = on_disk(&dir);
+    h.open_from_tree("README.md");
+    h.type_text("mine ");
+    dir.write("README.md", "# Theirs\n");
+    wait_for(&mut h, "the conflict", |h| h.tree().find(Role::Tab, "README.md (changed on disk)").is_some());
+    assert_eq!(first_line(&h, "README.md"), "mine # Demo", "the buffer keeps its text");
+    assert_eq!(dir.read("README.md"), "# Theirs\n");
+    // The first save is refused, the second overwrites.
+    h.key("ctrl-s");
+    assert_eq!(dir.read("README.md"), "# Theirs\n");
+    assert!(status(&h).contains("save again"), "{}", status(&h));
+    h.key("ctrl-s");
+    assert_eq!(dir.read("README.md"), "mine # Demo\n\nA small project.\n");
+    assert!(h.tree().find(Role::Tab, "README.md").is_some());
+}
+
+#[test]
+fn reload_from_disk_takes_the_disk_text_and_clears_the_conflict() {
+    let dir = project("watch-reload-cmd");
+    let mut h = on_disk(&dir);
+    h.open_from_tree("README.md");
+    h.type_text("mine ");
+    dir.write("README.md", "# Theirs\n");
+    wait_for(&mut h, "the conflict", |h| h.tree().find(Role::Tab, "README.md (changed on disk)").is_some());
+    h.key("ctrl-shift-p");
+    h.type_text("reload from");
+    h.key("enter");
+    wait_for(&mut h, "the reload", |h| first_line(h, "README.md") == "# Theirs");
+    assert!(h.tree().find(Role::Tab, "README.md").is_some());
+}
+
+#[test]
+fn files_created_and_removed_outside_show_up_in_the_tree() {
+    let dir = project("watch-tree");
+    let mut h = on_disk(&dir);
+    assert!(h.tree().find(Role::TreeItem, "notes.md").is_none());
+    dir.write("notes.md", "# Notes\n");
+    wait_for(&mut h, "the new file", |h| h.tree().find(Role::TreeItem, "notes.md").is_some());
+    std::fs::remove_file(dir.0.join("notes.md")).unwrap();
+    wait_for(&mut h, "the removal", |h| h.tree().find(Role::TreeItem, "notes.md").is_none());
+    // Build output is excluded: no rescan for it, and the tree does not change.
+    dir.write("target/debug/more.txt", "x");
+    h.frames(10);
+    assert!(h.tree().find(Role::TreeItem, "target").is_none());
+}
+
+#[test]
+fn the_terminal_is_a_platform_pty_sized_to_the_panel() {
+    let dir = project("terminal-size");
+    let mut h = Harness::new(&dir);
+    h.key("ctrl-j");
+    let live = h.app.live().expect("live");
+    let session = live.terminal.as_ref().expect("a terminal").borrow();
+    // The headless PTY echoes; the model follows the panel, not the 100x24 it started with.
+    let (cols, rows) = (session.term.cols(), session.term.rows());
+    assert!((cols, rows) != (100, 24), "{cols}x{rows}");
+    assert!(cols > 20 && rows > 3);
+}
+
+#[test]
+fn a_pause_is_a_status_event() {
+    let dir = project("lifecycle");
+    let mut h = Harness::new(&dir);
+    h.app.lifecycle(taco_platform::Lifecycle::Paused);
+    h.frames(2);
+    assert!(status(&h).starts_with("Paused"), "{}", status(&h));
+}
+
+#[test]
+fn the_explorer_is_the_side_view_at_the_start() {
+    let dir = project("start-view");
+    let h = Harness::new(&dir);
+    let t = h.tree();
+    assert_eq!(t.expect(Role::Button, "Explorer").toggled(), Some(Toggled::True), "{}", t.dump());
+    assert_eq!(t.expect(Role::Button, "Search").toggled(), Some(Toggled::False));
+    t.expect(Role::Tree, "Project files");
+    assert!(t.find(Role::Region, "Search").is_none(), "{}", t.dump());
 }

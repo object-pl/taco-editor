@@ -19,9 +19,9 @@ Text editing comes from [Rustaco](https://crates.io/crates/rustaco-core) (`rusta
 | `taco-platform-windows` | implemented | clipboard (arboard), ConPTY (through `taco-exec`), UI Automation through AccessKit; also builds on Linux for development |
 | `taco-platform-android` | implemented | window insets, clipboard and soft keyboard text model over JNI, TalkBack through AccessKit's Android adapter |
 | `taco-platform-web` | skeleton | compiles for wasm32; canvas, hidden input and ARIA mirror are listed in the crate docs |
-| `taco-app` | implemented | editor application as a mediator: workspaces, file tree, tabs, command palette, find in files, settings layers, syntax, terminal panel, LSP client |
+| `taco-app` | implemented | editor application as a mediator: workspaces, file tree, tabs, command palette, find in files, settings layers, syntax, terminal panel on the platform PTY, file watching with conflicts, LSP client |
 | `taco-term` | implemented | terminal model: vte parser into a cell grid with scrollback |
-| `apps/taco` | app | the editor: its own winit host for Windows, Linux and Android, `taco [folder...]`; to move onto the platform crates |
+| `apps/taco` | app | the editor on the platform crates (Windows, Linux, Android), `taco [folder...]` |
 | `taco-agents` | core | ACP version 1 client behind a `Dialect` trait, agent processes in `agent/<name>` worktrees, status model, approvals inbox |
 | `taco-net` | implemented | iroh transport with decorators (compression, reconnection, logging), peer list, pairing, `RemoteWorkspace`, gossip and bidding over iroh (`ContractNet`) |
 | `taco-identity` | implemented | device and group keys, signed device list, revocation, age encryption to the group's devices, pairing and QR code |
@@ -114,6 +114,34 @@ Keys: Ctrl+P go to file, Ctrl+Shift+P commands, Ctrl+Shift+F find in files, Ctrl
 
 Settings are three TOML files and the more specific one wins: the group file (`group.toml`) and the machine file (`machine.toml`) in `%APPDATA%\Taco` or `~/.config/taco` (`TACO_CONFIG_DIR` overrides), and `.taco/settings.toml` in the workspace. Keys: `theme` (`dark`, `high-contrast`), `reduced_motion`, `editor.tab_size`, `files.exclude`, `terminal.shell`, `lsp.rust` (a program, or `off`). Settings commands open the files in tabs and apply them on save.
 
-The language server for Rust is rust-analyzer when the workspace has a `Cargo.toml` and it is installed. Syntax highlighting needs no server. The terminal panel starts the platform shell on the local PTY; Ctrl+P and the other editor keys are taken by the editor before the shell sees them.
+The language server for Rust is rust-analyzer when the workspace has a `Cargo.toml` and it is installed. On Android the editor starts no language server and says nothing about it: rust-analyzer is to run on a node (roadmap phase 7). Syntax highlighting needs no server.
 
-Android: `cargo ndk -t arm64-v8a -o apps/taco/android/app/src/main/jniLibs build -p taco-editor --release`, then `./gradlew assembleDebug` in `apps/taco/android`. The workspace there is `files/workspace` in the app's external storage folder.
+What the editor takes from the platform (`taco-platform`):
+
+- Clipboard: Ctrl+C, Ctrl+X and Ctrl+V in the text area and in every input use the system clipboard; the terminal pastes with Ctrl+Shift+V or Shift+Insert.
+- Files: the folders of the tree are watched. A file or folder created, removed or renamed outside updates the tree. An open file without unsaved changes is reloaded when it changes on disk. An open file with unsaved changes keeps its text, its tab says "changed on disk", the first Ctrl+S refuses and the second overwrites; "File: Reload from disk" takes the disk's text. Folders hidden by `files.exclude` (`target`, `.git`) are not watched. When the app comes back from the background it compares the tree and the open files with the disk once more.
+- Terminal: the shell runs on the platform PTY (ConPTY on Windows, a Unix PTY on Linux) and the PTY follows the size of the panel. Android has no PTY.
+- Lifecycle: pausing and resuming appear as lines in the status stream (sessions will take their snapshot there).
+- Insets and the soft keyboard: from `taco-platform-android`; the keyboard keeps its copy of the focused text area in step with the document.
+
+### Android
+
+```
+cargo ndk -t arm64-v8a -o apps/taco/android/app/src/main/jniLibs build -p taco-editor --release
+cd apps/taco/android && gradle assembleDebug
+adb install -r app/build/outputs/apk/debug/app-debug.apk
+```
+
+The app creates its workspace folder when it starts: `/sdcard/Android/data/pl.taco.editor/files/workspace`. Start the app once before pushing files, then:
+
+```
+adb push my-project/. /sdcard/Android/data/pl.taco.editor/files/workspace/
+```
+
+A folder made by `adb shell mkdir` before the first start belongs to the shell user, and the app may not see what is in it; the app's own folder is the one to use. To open another folder the app can read, start it with the intent extra `folder` (the first start after a stop; a running app does not read a new intent):
+
+```
+adb shell am start -S -n pl.taco.editor/.MainActivity --es folder /sdcard/Android/data/pl.taco.editor/files/my-project
+```
+
+The folder named by the extra is the active workspace and the default workspace folder is the second one (Workspace: Switch workspace in the palette).

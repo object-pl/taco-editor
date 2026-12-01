@@ -6674,8 +6674,9 @@ dependencies = [
  "rustaco-syntax",
  "rustaco-view",
  "serde_json",
- "taco-exec",
  "taco-node",
+ "taco-platform",
+ "taco-platform-windows",
  "taco-render",
  "taco-term",
  "taco-ui",
@@ -6687,13 +6688,15 @@ dependencies = [
 name = "taco-editor"
 version = "0.0.0"
 dependencies = [
- "android_logger",
  "log",
  "png",
  "taco-app",
+ "taco-platform",
+ "taco-platform-android",
+ "taco-platform-windows",
+ "taco-platform-winit",
  "taco-render",
  "taco-ui",
- "winit",
 ]
 
 [[package]]
@@ -6781,6 +6784,7 @@ name = "taco-platform"
 version = "0.0.0"
 dependencies = [
  "accesskit",
+ "log",
  "taco-render",
  "taco-ui",
 ]

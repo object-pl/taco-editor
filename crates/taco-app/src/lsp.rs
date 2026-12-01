@@ -124,7 +124,13 @@ fn problems_of(path: &str, params: &JsonValue) -> Vec<Problem> {
 impl App {
     /// Starts the server for the workspace's language when the workspace is local and the
     /// setting does not turn it off. Rust is the language with a server by default.
+    ///
+    /// Android never starts one: rust-analyzer runs on a node and the editor reaches it through
+    /// `set_language_server` (roadmap phase 7), so there is nothing to report as missing.
     pub(crate) fn start_language_server(&mut self) {
+        if cfg!(target_os = "android") {
+            return;
+        }
         let Some(slot) = self.slots.get(self.active) else { return };
         let Some(root) = slot.root.clone() else { return };
         let has_cargo = slot.live.as_ref().is_some_and(|l| l.scan.files.iter().any(|f| f == "Cargo.toml"));

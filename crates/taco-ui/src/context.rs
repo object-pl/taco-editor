@@ -64,8 +64,10 @@ pub struct Cx {
     frame_at: Option<f64>,
     rects: HashMap<Id, Rect>,
     focused: Option<Id>,
-    /// A stand-in clipboard for text fields until `taco-platform` provides the system one.
-    pub clipboard: String,
+    /// The app's copy of the text clipboard. The platform shell loads the system clipboard into
+    /// it before a paste and writes it back after a copy (see `set_clipboard`).
+    clipboard: String,
+    clipboard_writes: u64,
 }
 
 impl Cx {
@@ -82,7 +84,30 @@ impl Cx {
             rects: HashMap::new(),
             focused: None,
             clipboard: String::new(),
+            clipboard_writes: 0,
         }
+    }
+
+    /// The text a paste inserts.
+    pub fn clipboard(&self) -> &str {
+        &self.clipboard
+    }
+
+    /// A copy or cut by the user: the text goes to the clipboard, and the counter moves so the
+    /// shell knows the system clipboard has to follow, even when the text is the same as before.
+    pub fn set_clipboard(&mut self, text: String) {
+        self.clipboard = text;
+        self.clipboard_writes += 1;
+    }
+
+    /// How many times the user copied; the shell writes the system clipboard when it changes.
+    pub fn clipboard_writes(&self) -> u64 {
+        self.clipboard_writes
+    }
+
+    /// Fills the clipboard from the system's, without counting as a copy.
+    pub fn load_clipboard(&mut self, text: String) {
+        self.clipboard = text;
     }
 
     /// Stores `value` and returns its handle.

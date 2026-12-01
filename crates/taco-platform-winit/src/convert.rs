@@ -44,6 +44,28 @@ pub fn key_name(key: &Key) -> Option<String> {
 }
 
 impl Converter {
+    /// Follows the modifier keys from the key events themselves. winit 0.30 on Android sends no
+    /// `ModifiersChanged`, so without this Ctrl+C on a hardware keyboard arrives as a plain `c`.
+    #[cfg(any(target_os = "android", test))]
+    fn track_modifier(&mut self, key: &Key, state: ElementState) {
+        let flag = match key {
+            Key::Named(NamedKey::Control) => ModifiersState::CONTROL,
+            Key::Named(NamedKey::Shift) => ModifiersState::SHIFT,
+            Key::Named(NamedKey::Alt) => ModifiersState::ALT,
+            Key::Named(NamedKey::Super | NamedKey::Meta) => ModifiersState::SUPER,
+            _ => return,
+        };
+        self.mods.set(flag, state == ElementState::Pressed);
+    }
+
+    #[cfg(target_os = "android")]
+    fn is_modifier(&self, key: &Key) -> bool {
+        matches!(
+            key,
+            Key::Named(NamedKey::Control | NamedKey::Shift | NamedKey::Alt | NamedKey::Super | NamedKey::Meta)
+        )
+    }
+
     pub fn modifiers(&self) -> Modifiers {
         Modifiers {
             ctrl: self.mods.control_key(),
@@ -80,6 +102,11 @@ impl Converter {
             WindowEvent::Focused(on) => Event::FocusChanged(*on),
             WindowEvent::ModifiersChanged(m) => {
                 self.mods = m.state();
+                return None;
+            }
+            #[cfg(target_os = "android")]
+            WindowEvent::KeyboardInput { event, .. } if self.is_modifier(&event.logical_key) => {
+                self.track_modifier(&event.logical_key, event.state);
                 return None;
             }
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => match self.key(event) {
@@ -128,5 +155,23 @@ impl Converter {
             }
             _ => return None,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn modifier_keys_set_and_clear_the_state_without_modifiers_changed() {
+        let mut c = Converter::default();
+        c.track_modifier(&Key::Named(NamedKey::Control), ElementState::Pressed);
+        assert!(c.modifiers().ctrl && !c.modifiers().shift);
+        c.track_modifier(&Key::Named(NamedKey::Shift), ElementState::Pressed);
+        assert!(c.modifiers().ctrl && c.modifiers().shift);
+        c.track_modifier(&Key::Named(NamedKey::Control), ElementState::Released);
+        assert!(!c.modifiers().ctrl && c.modifiers().shift);
+        c.track_modifier(&Key::Character("a".into()), ElementState::Pressed);
+        assert!(c.modifiers().shift);
     }
 }

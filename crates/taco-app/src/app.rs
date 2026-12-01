@@ -30,13 +30,13 @@ use crate::search::{SearchOptions, SearchResults, find_in_files, rank};
 use crate::settings::{Layer, Settings, SettingsLayers, ThemeChoice};
 use crate::status::StatusStream;
 use crate::syntax::{FileSyntax, language_id, style_table};
-use crate::terminal::{TerminalSession, shell_command};
+use crate::terminal::TerminalSession;
 
 /// Where a project's own settings live inside its workspace.
 pub const PROJECT_SETTINGS: &str = ".taco/settings.toml";
 
 /// Entries the file tree walk visits before it stops.
-const SCAN_LIMIT: usize = 20_000;
+pub(crate) const SCAN_LIMIT: usize = 20_000;
 
 pub mod ids {
     use taco_ui::Id;
@@ -161,6 +161,9 @@ pub struct Buffer {
     pub editor: Entity<RustacoEditor>,
     /// The document version that is on disk.
     pub saved: u64,
+    /// The file changed on disk while the buffer had unsaved changes. The buffer keeps its text;
+    /// saving asks twice, and "File: Reload from disk" takes the disk's version.
+    pub conflict: bool,
     pub(crate) syntax: Option<FileSyntax>,
     pub language: Option<&'static str>,
 }
@@ -299,6 +302,12 @@ pub struct App {
     /// The terminal's cell size in logical pixels.
     pub(crate) cell: (f32, f32),
     pub(crate) touch: bool,
+    /// What the platform services keep for the app: the file watcher, a terminal that was asked
+    /// for and the events not yet applied (see `services`).
+    pub(crate) services: crate::services::Services,
+    /// A buffer whose save was refused because the file changed on disk; saving it again
+    /// overwrites the file.
+    pub(crate) overwrite_armed: Option<String>,
 }
 
 /// Height of a terminal row and the font size behind it.
@@ -307,6 +316,7 @@ const TERMINAL_LINE: f32 = 18.0;
 impl App {
     /// Opens the first workspace of `specs` and keeps the others as inactive slots.
     pub fn new(cx: &mut Cx, specs: Vec<WorkspaceSpec>, host: HostPaths) -> App {
+        crate::icons::register(cx);
         let queue = cx.new_entity(Queue::default());
         let touch = cx.theme.touch;
         let style = taco_render::TextStyle::mono(12.5).line_height(TERMINAL_LINE);
@@ -336,6 +346,8 @@ impl App {
             close_armed: None,
             cell: (cw, TERMINAL_LINE),
             touch,
+            services: Default::default(),
+            overwrite_armed: None,
         };
         app.load_host_settings();
         if !app.slots.is_empty() {
@@ -372,12 +384,21 @@ impl App {
         let slot = &self.slots[index];
         let scan = scan(&*slot.ws, &self.settings.exclude, SCAN_LIMIT);
         let (files, truncated) = (scan.files.len(), scan.truncated);
+        let unreadable = self.slots[index].ws.list(Path::new("")).err();
         self.slots[index].live = Some(Live::open(cx, scan));
         self.say(if truncated {
             format!("Opened workspace, {files} files (the tree is cut at {SCAN_LIMIT} entries)")
         } else {
             format!("Opened workspace, {files} files")
         });
+        if let Some(e) = unreadable {
+            let hint = if cfg!(target_os = "android") {
+                " (a folder made by adb needs `adb shell chmod -R a+rwX <folder>`)"
+            } else {
+                ""
+            };
+            self.say(format!("Cannot read the workspace folder: {e}{hint}"));
+        }
         self.start_language_server();
     }
 
@@ -538,7 +559,8 @@ impl App {
         live.buffers
             .iter()
             .map(|b| {
-                let t = Tab::new(&b.id, &b.label);
+                let label = if b.conflict { format!("{} (changed on disk)", b.label) } else { b.label.clone() };
+                let t = Tab::new(&b.id, &label);
                 if cx.read(&b.editor, |e| e.doc.model().version()) != b.saved { t.modified() } else { t }
             })
             .collect()
@@ -566,6 +588,7 @@ impl App {
             kind,
             editor: cx.new_entity(ed),
             saved,
+            conflict: false,
             syntax: language.and_then(FileSyntax::new),
             language,
         }
@@ -660,6 +683,12 @@ impl App {
         let Some(buffer) = live.buffer(id) else { return };
         let (kind, editor) = (buffer.kind.clone(), buffer.editor);
         let (text, version) = cx.read(&editor, |e| (e.doc.text(), e.doc.model().version()));
+        if buffer.conflict && self.overwrite_armed.as_deref() != Some(id) {
+            self.overwrite_armed = Some(id.to_owned());
+            self.say(format!("{id} changed on disk: save again to overwrite it, or use File: Reload from disk"));
+            return;
+        }
+        self.overwrite_armed = None;
         let result = match &kind {
             BufferKind::File => {
                 self.slots[self.active].ws.write(Path::new(id), text.as_bytes()).map_err(|e| e.to_string())
@@ -674,6 +703,7 @@ impl App {
             Ok(()) => {
                 if let Some(b) = self.live_mut().and_then(|l| l.buffers.iter_mut().find(|b| b.id == id)) {
                     b.saved = version;
+                    b.conflict = false;
                 }
                 self.say(format!("Saved {id}"));
                 match kind {
@@ -843,23 +873,16 @@ impl App {
         }
     }
 
+    /// Asks for the terminal of the active workspace; the platform starts it at the next
+    /// frame (`services`), because starting a program needs the platform.
     fn ensure_terminal(&mut self, _cx: &mut Cx) {
         let Some(slot) = self.slots.get(self.active) else { return };
-        let Some(root) = slot.root.clone() else {
+        if slot.root.is_none() {
             self.say("The terminal runs on this device only; this workspace is remote");
             return;
-        };
-        let shell = shell_command(self.settings.shell.as_deref());
-        let Some(live) = self.live_mut() else { return };
-        if live.terminal.is_some() {
-            return;
         }
-        match TerminalSession::spawn(&shell, &root, 100, 24) {
-            Ok(session) => {
-                live.terminal = Some(Rc::new(RefCell::new(session)));
-                self.say("Terminal started");
-            }
-            Err(e) => self.say(format!("Could not start {}: {e}", shell.program)),
+        if self.live().is_some_and(|l| l.terminal.is_none()) {
+            self.services.want_terminal = true;
         }
     }
 
@@ -900,6 +923,11 @@ impl App {
                 }
             }
             "file.save_all" => self.save_all(cx),
+            "file.reload" => {
+                if let Some(b) = self.active_buffer_id(cx) {
+                    self.reload_buffer(cx, &b);
+                }
+            }
             "file.close" => {
                 if let Some(b) = self.active_buffer_id(cx) {
                     self.close_buffer(cx, &b);
@@ -1030,14 +1058,6 @@ impl App {
     pub(crate) fn upkeep(&mut self, cx: &mut Cx) {
         let active = self.active_buffer_id(cx);
         let Some(live) = self.slots.get_mut(self.active).and_then(|s| s.live.as_mut()) else { return };
-        if let Some(term) = &live.terminal {
-            if term.borrow_mut().pump() {
-                cx.notify();
-            }
-            // Output arrives from another thread, so ask to look again soon.
-            let at = cx.now() + 0.03;
-            cx.request_frame_at(at);
-        }
         let mut more = false;
         if let Some(buffer) = live.buffers.iter_mut().find(|b| Some(&b.id) == active.as_ref())
             && let Some(syntax) = buffer.syntax.as_mut()

@@ -1,18 +1,16 @@
-//! The Taco editor as a program: the winit host around `taco-app`.
+//! The Taco editor as a program: `taco-app` on the platform crates (`taco-platform-windows` on
+//! the desktop, `taco-platform-android` in the GameActivity), like the gallery.
 //!
 //! `taco folder...` opens the folders as workspaces. The group and machine settings are
 //! `group.toml` and `machine.toml` in the configuration folder (`%APPDATA%\Taco`, or
 //! `$XDG_CONFIG_HOME/taco`, or `~/.config/taco`); `TACO_CONFIG_DIR` overrides it. The project
 //! settings are `.taco/settings.toml` inside a workspace.
 
-#[cfg(target_os = "android")]
-mod android_ime;
-mod runner;
-
 use std::path::PathBuf;
 
-pub use runner::run;
 use taco_app::{HostPaths, WorkspaceSpec};
+use taco_platform::UiShell;
+use taco_platform_winit::Options;
 
 /// What to open: the folders and where the settings files of this device are.
 pub struct Launch {
@@ -63,8 +61,56 @@ pub fn config_dir() -> Option<PathBuf> {
     std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config").join("taco"))
 }
 
+/// The editor as an app for a platform host; `touch` makes rows and controls larger.
+pub fn new_app(touch: bool, launch: Launch) -> UiShell {
+    taco_app::new_shell(touch, launch.specs(), launch.host)
+}
+
+fn options() -> Options {
+    Options { title: "Taco".to_owned(), ..Options::default() }
+}
+
+/// Runs the editor on the desktop until the window closes.
+#[cfg(not(target_os = "android"))]
+pub fn run() {
+    let launch = Launch::from_args(std::env::args().skip(1), config_dir());
+    if let Err(e) = taco_platform_windows::run(new_app(false, launch), options()) {
+        log::error!("{e}");
+        eprintln!("{e}");
+    }
+}
+
+/// The folders to open on Android: the workspace folder of the app (created here, in the app's
+/// external files folder, where `adb push` can reach it), after the folder named by the intent
+/// extra `folder` when there is one:
+/// `adb shell am start -S -n pl.taco.editor/.MainActivity --es folder /sdcard/Android/data/pl.taco.editor/files/project`.
+#[cfg(target_os = "android")]
+pub fn android_launch(app: &taco_platform_android::AndroidApp) -> Launch {
+    taco_platform_android::init_logger();
+    let dir = |p: Option<std::path::PathBuf>| p.unwrap_or_else(|| PathBuf::from("."));
+    let workspace = dir(app.external_data_path().map(|p| p.to_path_buf())).join("workspace");
+    if let Err(e) = std::fs::create_dir_all(&workspace) {
+        log::error!("{}: {e}", workspace.display());
+    }
+    let config = dir(app.internal_data_path().map(|p| p.to_path_buf()));
+    let mut folders = Vec::new();
+    match taco_platform_android::intent_extra(app, "folder") {
+        Some(f) if std::path::Path::new(&f).is_dir() => folders.push(PathBuf::from(f)),
+        Some(f) => log::error!("the intent asks for {f}, which is not a folder this app can read"),
+        None => {}
+    }
+    folders.push(workspace);
+    Launch {
+        folders,
+        host: HostPaths { group: Some(config.join("group.toml")), machine: Some(config.join("machine.toml")) },
+    }
+}
+
 #[cfg(target_os = "android")]
 #[unsafe(no_mangle)]
-fn android_main(app: winit::platform::android::activity::AndroidApp) {
-    runner::run_android(app);
+fn android_main(app: taco_platform_android::AndroidApp) {
+    let launch = android_launch(&app);
+    if let Err(e) = taco_platform_android::run(app, new_app(true, launch), options()) {
+        log::error!("{e}");
+    }
 }

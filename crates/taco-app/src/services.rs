@@ -1,0 +1,353 @@
+//! What the application does with the platform's services: the file watcher, the terminal's
+//! PTY and the lifecycle. The platform is passed in once per frame ([`App::service`], called by
+//! the shell before the view is built); everything else in the application only sets a flag or
+//! reads what was delivered, so no handler needs the platform.
+//!
+//! The watcher keeps one non-recursive watch per folder of the file tree, so the folders the
+//! `exclude` setting hides (`target`, `.git`) cost no watches. External changes then do this:
+//!
+//! - a created, removed or renamed entry rescans the tree;
+//! - a modified open file whose buffer has no unsaved changes is reloaded;
+//! - a modified open file whose buffer has unsaved changes is marked as a conflict and keeps
+//!   its text (saving asks twice, "File: Reload from disk" takes the disk's text);
+//! - a change that leaves the disk equal to the buffer (the app's own save) is ignored.
+
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+
+use taco_platform::{FileWatcher, FsEvent, FsEventKind, Lifecycle, Platform};
+use taco_ui::Cx;
+
+use crate::app::{App, BufferKind, SCAN_LIMIT};
+use crate::fs::{excluded, scan};
+use crate::terminal::{TerminalSession, shell_spec};
+
+/// How soon to look again while something may arrive from another thread or process.
+const POLL: f64 = 0.25;
+
+/// A watcher on the folders of one workspace.
+pub(crate) struct Watch {
+    watcher: Box<dyn FileWatcher>,
+    root: PathBuf,
+    /// The root as the file system names it, for events that arrive with another spelling
+    /// (`\\?\C:\...` on Windows).
+    canonical: Option<PathBuf>,
+    /// Folders under watch, as paths relative to the root (`""` is the root).
+    folders: HashSet<String>,
+    /// Folders the system refused to watch (no permission, no room for another watch). They are
+    /// tried again when the app comes back from the background.
+    refused: HashSet<String>,
+}
+
+#[derive(Default)]
+pub(crate) struct Services {
+    pub(crate) watch: Option<Watch>,
+    /// The workspace index the watch belongs to.
+    watched_slot: Option<usize>,
+    /// Watching failed for this workspace; the reason was said once.
+    watch_failed: Option<usize>,
+    pub(crate) want_terminal: bool,
+    /// Look at everything again at the next frame: the app came back from the background.
+    pub(crate) resync: bool,
+}
+
+impl Watch {
+    fn relative(&self, path: &Path) -> Option<String> {
+        let rel = path
+            .strip_prefix(&self.root)
+            .ok()
+            .or_else(|| self.canonical.as_deref().and_then(|c| path.strip_prefix(c).ok()))?;
+        Some(crate::fs::node_id(rel))
+    }
+}
+
+fn folders_of(nodes: &[taco_ui::widgets::TreeNode], out: &mut HashSet<String>) {
+    for n in nodes {
+        if n.folder {
+            out.insert(n.id.clone());
+            folders_of(&n.children, out);
+        }
+    }
+}
+
+impl App {
+    /// The per-frame work that needs the platform. Call it before [`App::view`].
+    pub fn service(&mut self, cx: &mut Cx, platform: &mut dyn Platform) {
+        self.start_terminal(cx, platform);
+        self.pump_terminal(cx);
+        self.keep_watch(cx, platform);
+        if std::mem::take(&mut self.services.resync) {
+            self.resync(cx);
+        }
+        self.apply_fs_events(cx);
+    }
+
+    /// The platform's lifecycle changed. For now this is a line in the status stream; a session
+    /// takes its snapshot here once sessions exist (spec 6).
+    pub fn lifecycle(&mut self, state: Lifecycle) {
+        match state {
+            Lifecycle::Paused => {
+                let unsaved = self.live().map_or(0, |l| l.buffers.len());
+                self.say(format!("Paused, {unsaved} buffers open"));
+            }
+            Lifecycle::Resumed => {
+                self.say("Resumed");
+                // A watcher can miss what happened while the app was in the background.
+                self.services.resync = true;
+            }
+            Lifecycle::Suspended => {}
+            Lifecycle::LowMemory => self.say("The system is short of memory"),
+        }
+    }
+
+    // ---- terminal ----
+
+    fn start_terminal(&mut self, cx: &mut Cx, platform: &mut dyn Platform) {
+        if !std::mem::take(&mut self.services.want_terminal) {
+            return;
+        }
+        let Some(root) = self.slots.get(self.active).and_then(|s| s.root.clone()) else { return };
+        let mut spec = shell_spec(self.settings.shell.as_deref());
+        spec.cwd = root;
+        let program = spec.program.clone();
+        let Some(live) = self.live_mut() else { return };
+        if live.terminal.is_some() {
+            return;
+        }
+        match TerminalSession::spawn(platform, spec, 100, 24) {
+            Ok(session) => {
+                live.terminal = Some(std::rc::Rc::new(std::cell::RefCell::new(session)));
+                self.say("Terminal started");
+                // The panel asked for focus before the terminal existed.
+                cx.request_focus(crate::app::ids::terminal());
+            }
+            Err(e) => self.say(format!("Could not start {program}: {e}")),
+        }
+        cx.notify();
+    }
+
+    fn pump_terminal(&mut self, cx: &mut Cx) {
+        let Some(live) = self.slots.get(self.active).and_then(|s| s.live.as_ref()) else { return };
+        let Some(term) = &live.terminal else { return };
+        if term.borrow_mut().pump() {
+            cx.notify();
+        }
+        // Output arrives from another thread, so ask to look again soon.
+        let at = cx.now() + 0.03;
+        cx.request_frame_at(at);
+    }
+
+    // ---- watching ----
+
+    /// Makes the watcher follow the active workspace and its folders.
+    fn keep_watch(&mut self, cx: &mut Cx, platform: &mut dyn Platform) {
+        let active = self.active;
+        let root = self.slots.get(active).filter(|s| s.live.is_some()).and_then(|s| s.root.clone());
+        let Some(root) = root else {
+            self.services.watch = None;
+            self.services.watched_slot = None;
+            return;
+        };
+        if self.services.watched_slot != Some(active) {
+            self.services.watch = None;
+            self.services.watched_slot = Some(active);
+            if self.services.watch_failed == Some(active) {
+                return;
+            }
+            match platform.file_watcher() {
+                Ok(watcher) => {
+                    let canonical = root.canonicalize().ok().filter(|c| *c != root);
+                    self.services.watch =
+                        Some(Watch { watcher, root, canonical, folders: HashSet::new(), refused: HashSet::new() });
+                }
+                Err(e) => {
+                    self.services.watch_failed = Some(active);
+                    self.say(format!("Files are not watched: {e}"));
+                    return;
+                }
+            }
+        }
+        self.sync_watches();
+        if self.services.watch.is_some() {
+            let at = cx.now() + POLL;
+            cx.request_frame_at(at);
+        }
+    }
+
+    /// Watches the folders of the current tree and drops watches of folders that are gone.
+    fn sync_watches(&mut self) {
+        let Some(live) = self.slots.get(self.active).and_then(|s| s.live.as_ref()) else { return };
+        let mut wanted = HashSet::new();
+        wanted.insert(String::new());
+        folders_of(&live.scan.nodes, &mut wanted);
+        let Some(watch) = &mut self.services.watch else { return };
+        let known: HashSet<String> = watch.folders.union(&watch.refused).cloned().collect();
+        if known == wanted {
+            return;
+        }
+        watch.refused.retain(|f| wanted.contains(f));
+        let mut failure = None;
+        for gone in watch.folders.difference(&wanted).cloned().collect::<Vec<_>>() {
+            let _ = watch.watcher.unwatch(&watch.root.join(&gone));
+            watch.folders.remove(&gone);
+        }
+        for new in wanted.difference(&known) {
+            match watch.watcher.watch(&watch.root.join(new), false) {
+                Ok(()) => {
+                    watch.folders.insert(new.clone());
+                }
+                Err(e) => {
+                    watch.refused.insert(new.clone());
+                    failure.get_or_insert(e.to_string());
+                }
+            }
+        }
+        if let Some(e) = failure {
+            self.say(format!("Some folders are not watched: {e}"));
+        }
+    }
+
+    fn apply_fs_events(&mut self, cx: &mut Cx) {
+        let Some(watch) = &mut self.services.watch else { return };
+        let events: Vec<FsEvent> = watch.watcher.drain();
+        if events.is_empty() {
+            return;
+        }
+        // Something changed, maybe the permission that made a folder unwatchable.
+        if let Some(w) = &mut self.services.watch {
+            w.refused.clear();
+        }
+        let mut rescan = false;
+        let mut changed: Vec<String> = Vec::new();
+        for event in &events {
+            let Some(rel) = self.services.watch.as_ref().and_then(|w| w.relative(&event.path)) else { continue };
+            if rel.is_empty() || rel.split('/').any(|part| excluded(part, &self.settings.exclude)) {
+                continue;
+            }
+            match event.kind {
+                FsEventKind::Created | FsEventKind::Removed | FsEventKind::Renamed => {
+                    rescan = true;
+                    changed.push(rel);
+                }
+                FsEventKind::Modified => changed.push(rel),
+            }
+        }
+        if rescan {
+            self.rescan(cx);
+        }
+        changed.sort();
+        changed.dedup();
+        for id in changed {
+            if self.live().is_some_and(|l| l.buffer(&id).is_some_and(|b| b.kind == BufferKind::File)) {
+                self.check_buffer(cx, &id);
+            }
+        }
+    }
+
+    /// Reads the tree again after a change on disk.
+    fn rescan(&mut self, cx: &mut Cx) {
+        let Some(slot) = self.slots.get(self.active) else { return };
+        let fresh = scan(&*slot.ws, &self.settings.exclude, SCAN_LIMIT);
+        if let Some(live) = self.live_mut() {
+            live.scan = fresh;
+        }
+        self.sync_watches();
+        cx.notify();
+    }
+
+    /// Everything again: the tree and every open file. For when events may have been missed.
+    fn resync(&mut self, cx: &mut Cx) {
+        if let Some(w) = &mut self.services.watch {
+            w.refused.clear();
+        }
+        self.rescan(cx);
+        let ids: Vec<String> = self
+            .live()
+            .map(|l| l.buffers.iter().filter(|b| b.kind == BufferKind::File).map(|b| b.id.clone()).collect())
+            .unwrap_or_default();
+        for id in ids {
+            self.check_buffer(cx, &id);
+        }
+    }
+
+    // ---- open buffers against the disk ----
+
+    /// Compares the open file `id` with the disk and reloads it, marks a conflict or does
+    /// nothing.
+    fn check_buffer(&mut self, cx: &mut Cx, id: &str) {
+        let Some(slot) = self.slots.get(self.active) else { return };
+        let disk = slot.ws.read(Path::new(id));
+        let Some(buffer) = self.live().and_then(|l| l.buffer(id)) else { return };
+        let (editor, saved, was_conflict) = (buffer.editor, buffer.saved, buffer.conflict);
+        let (text, version) = cx.read(&editor, |e| (e.doc.text(), e.doc.model().version()));
+        let dirty = version != saved;
+        let disk_text = match disk {
+            Ok(bytes) => match String::from_utf8(bytes) {
+                Ok(t) => Some(t),
+                Err(_) => {
+                    self.say(format!("{id} changed on disk and is not UTF-8 text"));
+                    return;
+                }
+            },
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(_) => return,
+        };
+        match disk_text {
+            Some(t) if t == text => {
+                // Disk and buffer agree: nothing to load, and no conflict any more.
+                if let Some(b) = self.buffer_mut(id) {
+                    b.saved = version;
+                    b.conflict = false;
+                }
+            }
+            Some(t) if !dirty => {
+                self.load_into(cx, id, &t);
+                self.say(format!("{id} changed on disk and was reloaded"));
+            }
+            other => {
+                if !was_conflict {
+                    let what = if other.is_some() { "changed" } else { "was deleted" };
+                    self.say(format!("{id} {what} on disk and the buffer is kept: save twice to overwrite"));
+                }
+                if let Some(b) = self.buffer_mut(id) {
+                    b.conflict = true;
+                }
+                cx.notify();
+            }
+        }
+    }
+
+    fn buffer_mut(&mut self, id: &str) -> Option<&mut crate::app::Buffer> {
+        self.live_mut()?.buffers.iter_mut().find(|b| b.id == id)
+    }
+
+    fn load_into(&mut self, cx: &mut Cx, id: &str, text: &str) {
+        let Some(buffer) = self.live().and_then(|l| l.buffer(id)) else { return };
+        let editor = buffer.editor;
+        let version = cx.update(&editor, |e, _| {
+            e.doc.set_text(text);
+            e.doc.model().version()
+        });
+        if let Some(b) = self.buffer_mut(id) {
+            b.saved = version;
+            b.conflict = false;
+        }
+    }
+
+    /// "File: Reload from disk": takes the disk's text and drops the unsaved changes.
+    pub(crate) fn reload_buffer(&mut self, cx: &mut Cx, id: &str) {
+        let Some(slot) = self.slots.get(self.active) else { return };
+        if self.live().and_then(|l| l.buffer(id)).is_none_or(|b| b.kind != BufferKind::File) {
+            self.say("Only files of the workspace can be reloaded");
+            return;
+        }
+        match slot.ws.read(Path::new(id)).map(String::from_utf8) {
+            Ok(Ok(text)) => {
+                self.load_into(cx, id, &text);
+                self.say(format!("Reloaded {id} from disk"));
+            }
+            Ok(Err(_)) => self.say(format!("{id} is not UTF-8 text")),
+            Err(e) => self.say(format!("Cannot reload {id}: {e}")),
+        }
+    }
+}
