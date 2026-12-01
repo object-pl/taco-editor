@@ -104,13 +104,9 @@ virsh qemu-monitor-command "$vm" --hmp "hostfwd_remove hn0 udp:127.0.0.1:$vm_por
 virsh qemu-monitor-command "$vm" --hmp "hostfwd_add hn0 udp:127.0.0.1:$vm_port-:$vm_port" || { echo "FAIL: hostfwd"; exit 1; }
 
 echo "== tray"
-cat > "$work/tray.cmd" <<EOF
-@echo off
-start "" C:\\taco\\taco-tray.exe run --group-dir C:\\taco\\node --name vm --relay none --bind 0.0.0.0:$vm_port --form-factor desktop
-EOF
-sed -i 's/$/\r/' "$work/tray.cmd"
-vmscp "$work/tray.cmd" "taco@127.0.0.1:C:/taco/tray.cmd" || { echo "FAIL: scp tray.cmd"; exit 1; }
-vmssh "schtasks /Create /TN taco-tray /TR 'C:\\taco\\tray.cmd' /SC ONCE /ST 00:00 /RU taco /IT /F | Out-Null; schtasks /Run /TN taco-tray | Out-Null" >/dev/null 2>&1
+# The task starts the tray directly (a .cmd wrapper would leave a console window on the screen).
+tray_cmd="C:\taco\taco-tray.exe run --group-dir C:\taco\node --name vm --relay none --bind 0.0.0.0:$vm_port --form-factor desktop"
+vmssh "schtasks /Create /TN taco-tray /TR '$tray_cmd' /SC ONCE /ST 00:00 /RU taco /IT /F | Out-Null; schtasks /Run /TN taco-tray | Out-Null" >/dev/null 2>&1
 for _ in $(seq 1 60); do
     vmssh 'if (Test-Path C:\taco\node\node.log) { exit 0 } else { exit 1 }' 2>/dev/null && break
     sleep 1
