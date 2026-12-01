@@ -2,16 +2,25 @@
 //! stream of byte chunks on a channel, Ctrl+C is the byte 0x03 written to the terminal, and the
 //! end of the run is an exit code.
 
+#[cfg(not(target_arch = "wasm32"))]
 use std::io::{self, Read, Write};
+#[cfg(not(target_arch = "wasm32"))]
 use std::path::Path;
+#[cfg(not(target_arch = "wasm32"))]
 use std::sync::atomic::{AtomicU64, Ordering};
+#[cfg(not(target_arch = "wasm32"))]
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+#[cfg(not(target_arch = "wasm32"))]
 use std::sync::{Arc, Mutex};
+#[cfg(not(target_arch = "wasm32"))]
 use std::thread::{self, JoinHandle};
+#[cfg(not(target_arch = "wasm32"))]
 use std::time::{Duration, Instant};
 
+#[cfg(not(target_arch = "wasm32"))]
 use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
 
+#[cfg(not(target_arch = "wasm32"))]
 use crate::task::Command;
 
 /// How a run ended. `code` is the process exit code; a process killed by a signal reports the
@@ -35,6 +44,7 @@ pub enum RunEvent {
     Exit(ExitInfo),
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 /// A handle that interrupts or kills a run from another thread while the owner waits for its
 /// output.
 pub struct Interrupter {
@@ -42,6 +52,7 @@ pub struct Interrupter {
     killer: Mutex<Box<dyn ChildKiller + Send + Sync>>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Interrupter {
     /// Ctrl+C: see [`PtyRun::ctrl_c`].
     pub fn ctrl_c(&self) -> io::Result<()> {
@@ -56,6 +67,7 @@ impl Interrupter {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub struct PtyRun {
     events: Receiver<RunEvent>,
     writer: Arc<Mutex<Box<dyn Write + Send>>>,
@@ -78,6 +90,7 @@ impl Collected {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl PtyRun {
     /// Starts `command` with `cwd` resolved against `worktree`.
     pub fn spawn(command: &Command, worktree: &Path) -> io::Result<PtyRun> {
@@ -233,6 +246,7 @@ impl PtyRun {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Drop for PtyRun {
     fn drop(&mut self) {
         if let Some(w) = self.waiter.take() {
@@ -244,9 +258,84 @@ impl Drop for PtyRun {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn to_io<E: std::fmt::Display>(e: E) -> io::Error {
     io::Error::other(e.to_string())
 }
+
+/// The browser runs no programs. These stand in for the PTY types so the crates above still
+/// compile for `wasm32-unknown-unknown`; every start fails with `Unsupported`.
+#[cfg(target_arch = "wasm32")]
+mod unsupported {
+    use super::{Collected, ExitInfo, RunEvent};
+    use crate::task::Command;
+    use std::io;
+    use std::path::Path;
+    use std::time::Duration;
+
+    pub struct Interrupter;
+
+    impl Interrupter {
+        pub fn ctrl_c(&self) -> io::Result<()> {
+            Err(no_pty())
+        }
+
+        pub fn kill(&self) -> io::Result<()> {
+            Err(no_pty())
+        }
+    }
+
+    pub struct PtyRun;
+
+    impl PtyRun {
+        pub fn spawn(_: &Command, _: &Path) -> io::Result<PtyRun> {
+            Err(no_pty())
+        }
+
+        pub fn spawn_sized(_: &Command, _: &Path, _: u16, _: u16) -> io::Result<PtyRun> {
+            Err(no_pty())
+        }
+
+        pub fn recv_timeout(&self, _: Duration) -> io::Result<Option<RunEvent>> {
+            Err(no_pty())
+        }
+
+        pub fn recv(&self) -> Option<RunEvent> {
+            None
+        }
+
+        pub fn interrupter(&self) -> Interrupter {
+            Interrupter
+        }
+
+        pub fn write_input(&self, _: &[u8]) -> io::Result<()> {
+            Err(no_pty())
+        }
+
+        pub fn ctrl_c(&self) -> io::Result<()> {
+            Err(no_pty())
+        }
+
+        pub fn resize(&self, _: u16, _: u16) -> io::Result<()> {
+            Err(no_pty())
+        }
+
+        pub fn kill(&mut self) -> io::Result<()> {
+            Err(no_pty())
+        }
+
+        pub fn collect(self) -> Collected {
+            Collected { output: Vec::new(), exit: ExitInfo { code: 1 } }
+        }
+    }
+
+    fn no_pty() -> io::Error {
+        io::Error::new(io::ErrorKind::Unsupported, "a PTY is not available in the browser")
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+pub use unsupported::{Interrupter, PtyRun};
 
 /// Splits a byte stream into lines on `\n`, dropping `\r`, so structured output can be parsed
 /// line by line from PTY chunks.

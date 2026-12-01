@@ -23,6 +23,13 @@ enum Request {
     List(String),
     Read(String),
     Write(String, Vec<u8>),
+    /// The name of the workspace.
+    Info,
+    /// The whole tree in one answer, for a client that cannot ask file by file (the browser).
+    Snapshot {
+        max_file: u64,
+        max_total: u64,
+    },
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -31,6 +38,20 @@ enum Response {
     Data(Vec<u8>),
     Done,
     Failed(Kind, String),
+    Info(String),
+    Tree(Vec<TreeEntry>),
+}
+
+/// One file or folder of a [`Request::Snapshot`] answer. Paths are relative with `/`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TreeEntry {
+    Dir(String),
+    /// A file and its bytes; `None` when it is binary or over the limits, with its size.
+    File {
+        path: String,
+        size: u64,
+        data: Option<Vec<u8>>,
+    },
 }
 
 /// The `io::ErrorKind`s that survive the trip. Anything else arrives as `Other`.
@@ -111,15 +132,22 @@ fn encode<T: Serialize>(value: &T) -> Result<Vec<u8>> {
 /// Runs workspace requests of admitted devices against a local `Workspace`.
 pub struct WorkspaceService<W> {
     workspace: Arc<W>,
+    name: String,
 }
 
 impl<W> WorkspaceService<W> {
     pub fn new(workspace: Arc<W>) -> Self {
-        Self { workspace }
+        Self { workspace, name: String::new() }
+    }
+
+    /// The name clients show for the workspace (the project).
+    pub fn named(mut self, name: impl Into<String>) -> Self {
+        self.name = name.into();
+        self
     }
 }
 
-fn run<W: Workspace>(workspace: &W, request: Request) -> io::Result<Response> {
+fn run<W: Workspace>(workspace: &W, name: &str, request: Request) -> io::Result<Response> {
     Ok(match request {
         Request::List(dir) => {
             let entries = workspace.list(&from_wire(&dir)?)?;
@@ -131,7 +159,51 @@ fn run<W: Workspace>(workspace: &W, request: Request) -> io::Result<Response> {
             workspace.write(&from_wire(&path)?, &data)?;
             Response::Done
         }
+        Request::Info => Response::Info(name.to_owned()),
+        Request::Snapshot { max_file, max_total } => Response::Tree(snapshot(workspace, max_file, max_total)?),
     })
+}
+
+/// Folders a snapshot leaves out: version control, build output and dependency folders.
+const SKIPPED: &[&str] = &[".git", ".hg", "target", "node_modules"];
+
+/// Walks the tree through the `Workspace` trait. Text files within `max_file` bytes carry their
+/// bytes until `max_total` is used up; the rest is listed with its size only.
+fn snapshot<W: Workspace>(workspace: &W, max_file: u64, max_total: u64) -> io::Result<Vec<TreeEntry>> {
+    let mut out = Vec::new();
+    let mut total = 0u64;
+    let mut pending = vec![PathBuf::new()];
+    while let Some(dir) = pending.pop() {
+        let mut entries = workspace.list(&dir)?;
+        entries.sort();
+        for path in entries {
+            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            if SKIPPED.contains(&name) {
+                continue;
+            }
+            let wire = to_wire(&path)?;
+            if workspace.is_dir(&path) {
+                out.push(TreeEntry::Dir(wire));
+                pending.push(path);
+                continue;
+            }
+            let (size, data) = match workspace.read(&path) {
+                Ok(bytes) => {
+                    let size = bytes.len() as u64;
+                    let text = size <= max_file && !bytes.contains(&0) && std::str::from_utf8(&bytes).is_ok();
+                    if text && total + size <= max_total {
+                        total += size;
+                        (size, Some(bytes))
+                    } else {
+                        (size, None)
+                    }
+                }
+                Err(_) => (0, None),
+            };
+            out.push(TreeEntry::File { path: wire, size, data });
+        }
+    }
+    Ok(out)
 }
 
 impl<W: Workspace + Send + Sync + 'static> Handler for WorkspaceService<W> {
@@ -139,7 +211,8 @@ impl<W: Workspace + Send + Sync + 'static> Handler for WorkspaceService<W> {
         let request: Request = postcard::from_bytes(&request).map_err(|_| NetError::Frame("workspace request"))?;
         let workspace = self.workspace.clone();
         // The Workspace trait is blocking, so it runs off the async threads.
-        let response = tokio::task::spawn_blocking(move || run(&*workspace, request))
+        let name = self.name.clone();
+        let response = tokio::task::spawn_blocking(move || run(&*workspace, &name, request))
             .await
             .map_err(|e| NetError::Io(e.to_string()))?
             .unwrap_or_else(|e| Response::Failed(e.kind().into(), e.to_string()));
@@ -206,6 +279,60 @@ impl<T: Transport> Workspace for RemoteWorkspace<T> {
 
     fn write(&self, path: &Path, contents: &[u8]) -> io::Result<()> {
         match self.call(&Request::Write(to_wire(path)?, contents.to_vec()))? {
+            Response::Done => Ok(()),
+            _ => Err(unexpected()),
+        }
+    }
+}
+
+/// The calling side for a client that cannot block (the browser): the same requests as
+/// [`RemoteWorkspace`], as async calls.
+pub struct WorkspaceClient<T> {
+    transport: T,
+    peer: PeerAddr,
+}
+
+impl<T: Transport> WorkspaceClient<T> {
+    pub fn new(transport: T, peer: PeerAddr) -> Self {
+        Self { transport, peer }
+    }
+
+    async fn call(&self, request: &Request) -> io::Result<Response> {
+        let bytes = encode(request).map_err(to_io)?;
+        let answer = self.transport.call(&self.peer, bytes).await.map_err(to_io)?;
+        match postcard::from_bytes(&answer)
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "workspace response"))?
+        {
+            Response::Failed(kind, message) => Err(io::Error::new(kind.into(), message)),
+            ok => Ok(ok),
+        }
+    }
+
+    /// The name of the workspace on the node.
+    pub async fn info(&self) -> io::Result<String> {
+        match self.call(&Request::Info).await? {
+            Response::Info(name) => Ok(name),
+            _ => Err(unexpected()),
+        }
+    }
+
+    /// The tree with the contents of its text files (see [`Request::Snapshot`]).
+    pub async fn snapshot(&self, max_file: u64, max_total: u64) -> io::Result<Vec<TreeEntry>> {
+        match self.call(&Request::Snapshot { max_file, max_total }).await? {
+            Response::Tree(entries) => Ok(entries),
+            _ => Err(unexpected()),
+        }
+    }
+
+    pub async fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
+        match self.call(&Request::Read(to_wire(path)?)).await? {
+            Response::Data(data) => Ok(data),
+            _ => Err(unexpected()),
+        }
+    }
+
+    pub async fn write(&self, path: &Path, contents: &[u8]) -> io::Result<()> {
+        match self.call(&Request::Write(to_wire(path)?, contents.to_vec())).await? {
             Response::Done => Ok(()),
             _ => Err(unexpected()),
         }

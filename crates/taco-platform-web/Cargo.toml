@@ -1,6 +1,6 @@
 [package]
 name = "taco-platform-web"
-description = "Browser implementation of taco-platform (skeleton)"
+description = "Browser implementation of taco-platform: canvas, input element, clipboard events, ARIA mirror"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -9,3 +9,40 @@ publish.workspace = true
 
 [dependencies]
 taco-platform = { path = "../taco-platform" }
+taco-render = { path = "../taco-render" }
+taco-ui = { path = "../taco-ui" }
+accesskit = "0.25"
+log = "0.4"
+
+# The browser side. MIT or Apache-2.0, like the rest of the wasm-bindgen family.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen = "=0.2.130"
+wasm-bindgen-futures = "0.4"
+js-sys = "0.3"
+web-sys = { version = "0.3", features = [
+    "AddEventListenerOptions",
+    "Clipboard",
+    "ClipboardEvent",
+    "CompositionEvent",
+    "CssStyleDeclaration",
+    "DataTransfer",
+    "Document",
+    "DomRect",
+    "Element",
+    "Event",
+    "EventTarget",
+    "FocusEvent",
+    "HtmlCanvasElement",
+    "HtmlElement",
+    "HtmlTextAreaElement",
+    "InputEvent",
+    "KeyboardEvent",
+    "MouseEvent",
+    "Navigator",
+    "Node",
+    "Performance",
+    "PointerEvent",
+    "VisibilityState",
+    "WheelEvent",
+    "Window",
+] }

@@ -60,18 +60,19 @@ The adapter is chosen by environment variables:
 
 | Variable | Meaning |
 |----------|---------|
-| `TACO_DRIVER` | `headless` (default), `loopback` or `remote` |
+| `TACO_DRIVER` | `headless` (default), `loopback`, `remote` or `browser` |
 | `TACO_REMOTE_ADDR`, `TACO_REMOTE_TOKEN` | the endpoint of the running app (remote) |
 | `TACO_PLATFORM` | `windows` (default) or `android`, which scenarios the remote driver runs |
 | `TACO_PROJECT_DIR` | the folder the remote app has open, if this machine can write to it; its content is replaced by the demo project |
 | `TACO_REPORT_DIR` | screenshots and tree dumps of failed scenarios are written here |
 | `TACO_WAIT_SECONDS` | how long a `Then` step polls before it fails (10) |
+| `TACO_BROWSER`, `TACO_WEB_NODE`, `TACO_WEB_RELAY`, `TACO_WEB_DIST`, `TACO_WEB_TOOLS`, `TACO_WEB_KEEP` | the browser driver, see "The browser" below |
 
 ### Tags
 
 | Tag | Meaning |
 |-----|---------|
-| `@headless`, `@windows`, `@android` | the drivers or platforms the scenario runs on; loopback runs `@headless` scenarios |
+| `@headless`, `@windows`, `@android`, `@browser` | the drivers or platforms the scenario runs on; loopback runs `@headless` scenarios |
 | `@files` | the scenario writes or reads the project folder; skipped where the driver cannot reach it (the tablet) |
 | `@multi-device` | needs two app instances, for example session handover; see "Two devices" below |
 | `@pending` | the steps are not defined yet; the scenario is listed and skipped |
@@ -104,6 +105,36 @@ device scripts install have it and no other build does. For a running applicatio
 has to be seeded before the app starts: `cargo run -p taco-acceptance --example seed -- <folder>
 --fake-lsp` (both device scripts do it). The answers of the scripted server are listed in the
 header of `crates/taco-fake-lsp/src/lib.rs`.
+
+### The browser
+
+`BrowserDriver` (`tests/acceptance/src/browser.rs`) drives the web build in a headless Firefox or
+Chrome. A scenario with `@browser` starts with `Given a node hosts a session of the demo project`,
+which starts `iroh-relay --dev` (plain HTTP on a loopback port) and a `taco-node` with
+`--web-workspace`, `--web-listen` and `--web-pair-secs`, and `When the session is opened in a browser
+through the relay`, which starts `tests/web/driver.mjs`. The driver script is a Playwright session
+that answers the Driver port's questions on stdin and stdout, one JSON object per line: the tree
+is the ARIA mirror of the page (`data-role` is the AccessKit role, `data-bounds` the box in physical
+pixels, so the steps and the labels are the ones of every other platform), a click lands in the middle
+of a node's box, keys and text are typed into the page, the screenshot is the browser's. The browser
+automation stays in `tests/web`; nothing of it is shipped. The project folder of the scenario is the
+folder the node serves, so `the project file "x" equals "..."` reads what reached the node.
+
+What the run needs: the `taco-node` binary (`TACO_WEB_NODE`), `iroh-relay` (`TACO_WEB_RELAY`, or on the
+`PATH`; `cargo install iroh-relay --version 1.5.0 --features server`), the bundle (`TACO_WEB_DIST`,
+`scripts/build-web.sh`, default `web/dist`), `node` with `npm install` done in `tests/web` (Playwright
+1.62 and its browsers), `rust-analyzer` for the diagnostics scenario, and for Firefox a display, because
+headless Firefox has no WebGL without one (`Xvfb :97 +extension GLX` and `DISPLAY=:97` is enough; Chrome
+falls back to WebGL2 on SwiftShader and needs nothing). Set `TACO_WAIT_SECONDS` to 60 or more: a cold
+rust-analyzer takes its time. `TACO_WEB_KEEP=1` keeps the logs of the node and the relay and the project
+folder after the scenario. `scripts/web-smoke.sh` does the same flow outside Cucumber (pair, open a file,
+type, wait for a diagnostic, save, compare the file on the node) and writes screenshots; `scripts/web-session.sh`
+starts the relay and the node by hand. `tests/web/webgl-probe.mjs` says which browsers on a machine have
+WebGL2 or WebGPU.
+
+The browser scenarios are not part of `cargo test --workspace`: they need the things above and are
+skipped where `TACO_DRIVER` is not `browser`. They ran on LAPTOP-MZ1 for this phase (the numbers are in
+`ROADMAP.md`); a nightly job there is the place for them.
 
 ### Two devices
 

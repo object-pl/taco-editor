@@ -18,17 +18,18 @@ Text editing comes from [Rustaco](https://crates.io/crates/rustaco-core) (`rusta
 | `taco-platform-winit` | implemented | winit host shared by Windows and Android: window, wgpu surface, event conversion, AccessKit adapter, `notify` file watcher |
 | `taco-platform-windows` | implemented | clipboard (arboard), ConPTY (through `taco-exec`), UI Automation through AccessKit; also builds on Linux for development |
 | `taco-platform-android` | implemented | window insets, clipboard and soft keyboard text model over JNI, TalkBack through AccessKit's Android adapter |
-| `taco-platform-web` | skeleton | compiles for wasm32; canvas, hidden input and ARIA mirror are listed in the crate docs |
+| `taco-platform-web` | implemented | the browser host on wasm32: canvas on WebGPU or WebGL2, pointer, touch and wheel, a hidden input for keyboard and IME, clipboard events, the ARIA mirror of the accessibility tree (the mapping is tested natively) |
 | `taco-app` | implemented | editor application as a mediator: workspaces, file tree, tabs, command palette, find in files, settings layers, syntax, terminal panel on the platform PTY, file watching with conflicts, LSP client with completion, hover, definitions, references and underlined diagnostics, diff tabs (saved, git) |
 | `taco-fake-lsp` | implemented | a scripted language server for tests and device runs, over stdio or inside the process |
 | `taco-term` | implemented | terminal model: vte parser into a cell grid with scrollback |
 | `apps/taco` | app | the editor on the platform crates (Windows, Linux, Android), `taco [folder...]` |
 | `taco-agents` | core | ACP version 1 client behind a `Dialect` trait, agent processes in `agent/<name>` worktrees, status model, approvals inbox |
-| `taco-net` | implemented | iroh transport with decorators (compression, reconnection, logging), peer list, pairing, `RemoteWorkspace`, gossip, bidding, live output chunks and cancel requests over iroh (`ContractNet`), language servers on a node (`taco/lsp/1`: the `RemoteLsp` client, path rewriting, framing) |
+| `taco-net` | implemented | iroh transport with decorators (compression, reconnection, logging), peer list, pairing, `RemoteWorkspace`, gossip, bidding, live output chunks and cancel requests over iroh (`ContractNet`), language servers on a node (`taco/lsp/1`: the `RemoteLsp` client, path rewriting, framing), `MirrorWorkspace` and `WorkspaceClient` for a client that cannot block, builds for wasm32 |
 | `taco-identity` | implemented | device and group keys, signed device list, revocation, age encryption to the group's devices, pairing and QR code |
 | `taco-policy` | implemented | project policy, machine settings and exclusions, the bid filter chain, agent approval rules |
 | `apps/taco-node` | app | the node process `taco-node` and the library `taco_node_runner` behind it: answers bids, runs tasks on snapshots in warm worktrees and streams their output, takes the peer list from `refs/taco/<group>/peers`, keeps session pushes going, runs language servers for other devices; `Node` hosts all of it on a thread with a status (headless binary and tray share it) |
 | `apps/taco-tray` | app | `taco-tray`: the node as a tray process on Windows (icon, tooltip, menu, start at login), the same node headless elsewhere |
+| `apps/taco-web` | app | the web build (`wasm32-unknown-unknown`): `taco-app` as a client of a session on a node, pairing by code, the tree mirrored in memory, rust-analyzer from the node; `scripts/build-web.sh` makes the bundle, `docs/web.md` says how it works |
 | `spikes/text-area` | spike | winit window, wgpu, Rustaco text area (superseded by `taco-ui`, kept as the reference for the Android setup) |
 
 A crate gets a trait only where the spec plans two implementations. Singletons are not used.
@@ -133,6 +134,25 @@ device); that node excludes every kind of work, so the tablet only gossips and a
 
 Without an editor: `cargo run -p taco-node-runner --example lsp_probe -- --group-dir DIR --root PROJECT --file src/main.rs --node NAME`
 joins the group as a tablet-like device, opens the server on the node and prints the diagnostics it publishes.
+
+## The editor in the browser
+
+The web build opens a session that a node holds, in Firefox or Chrome, with editing and rust-analyzer from the node.
+The browser is a device of the group: it pairs once with a code the node writes, keeps its key in `localStorage`, and
+reaches the node through an iroh relay (a page cannot send UDP). How it works, how to serve it on a LAN and from
+outside, and what is not done yet: `docs/web.md`.
+
+```
+scripts/build-web.sh                  # web/dist; needs wasm-bindgen 0.2.130 and a clang for wasm32
+taco-node init --group-dir G
+taco-node run --group-dir G --relay http://192.168.1.10:3340 \
+    --web-workspace demo=/path/to/project --web-listen 0.0.0.0:8099 --web-assets web/dist --web-pair-secs 3600
+# open http://192.168.1.10:8099/ and paste the code from G/pair.code
+```
+
+`scripts/web-session.sh` starts a relay and a node on a fake project, `scripts/web-smoke.sh` runs headless Firefox and Chrome
+through the whole flow (pair, open, type, diagnostic, save). The acceptance feature `tests/features/browser.feature` runs the
+same on the Driver port with `TACO_DRIVER=browser` (`docs/testing.md`).
 
 ## Spike: a Rustaco text area on wgpu
 

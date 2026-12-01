@@ -288,5 +288,5 @@ pub fn collection() -> Collection<TacoWorld> {
     for (pattern, run) in checks {
         c = c.then(None, re(pattern), run);
     }
-    crate::multi::add(c)
+    crate::browser_steps::add(crate::multi::add(c))
 }

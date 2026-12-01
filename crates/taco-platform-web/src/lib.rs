@@ -1,38 +1,61 @@
 //! The browser implementation of `taco_platform::Platform` for WASM: canvas, hidden text input
 //! for keyboard and IME, clipboard, and an ARIA mirror of the accessibility tree in a hidden
 //! DOM tree, because AccessKit has no web adapter (spec 5.1). JS is limited to loading the WASM
-//! module, the hidden input and the accessibility mirror (spec 1.5).
+//! module (spec 1.5); the input element and the mirror are DOM elements this crate makes itself.
 //!
-//! Pattern: Adapter. This is a skeleton that compiles for `wasm32-unknown-unknown`: the services
-//! that need no DOM exist, the rest is listed below.
+//! Pattern: Adapter. The pure parts are [`aria`] (the tree update into DOM operations) and
+//! [`keys`] (the fields of a `keydown` into a keystroke); both are tested natively. `dom` (only on
+//! `wasm32`) is the host: the canvas drawn with `wgpu` on WebGPU or WebGL2, a
+//! `requestAnimationFrame` loop that runs an `App`, pointer, touch and wheel events, the hidden
+//! `<textarea>` that receives keyboard and IME text (`compositionstart`, `compositionupdate` and
+//! `compositionend` become `TextInput::Preedit` and `Insert`), the clipboard events, and the
+//! mirror in the DOM.
 //!
-//! Missing, in the order it would be built:
-//!
-//! 1. The window: a `<canvas>` with `wgpu` on WebGL2 (`taco-render` enables only the native
-//!    backends today and needs a `webgl` feature), a `requestAnimationFrame` loop that drives an
-//!    `App`, pointer and wheel events converted to `taco_platform::Event`.
-//! 2. The hidden `<input>`/`<textarea>` that receives keyboard and IME text (`compositionstart`,
-//!    `compositionupdate`, `compositionend` become `TextInput::Preedit` and `Insert`).
-//! 3. The ARIA mirror: `Window::update_accessibility` turns the `accesskit::TreeUpdate` into
-//!    hidden DOM elements with `role`, `aria-label`, `aria-selected`, `aria-activedescendant`
-//!    and forwards `click` and `focus` back as `Event::Accessibility`.
-//! 4. The clipboard events (`copy`, `cut`, `paste`) and `navigator.clipboard`, which is
-//!    asynchronous and so needs a queue between the event and `Clipboard::get_text`.
+//! Not here: files, file watching and programs. The browser is a client of a node session
+//! (spec 6.4), so its workspace is a remote one and a PTY is an error.
+
+pub mod aria;
+pub mod keys;
+
+#[cfg(target_arch = "wasm32")]
+mod dom;
+
+#[cfg(target_arch = "wasm32")]
+pub use dom::{WebHandle, WebOptions, start};
 
 use taco_platform::{Clipboard, FileWatcher, Platform, PlatformError, Pty, PtySpec};
 
-/// A clipboard inside the page: text set by the app, read back by the app. The system clipboard
-/// joins when the paste and copy events are wired (item 4 above).
+/// A clipboard inside the page: the text the app copied and the text of the last paste event.
+/// The page moves text between it and the system clipboard when the browser's copy, cut and
+/// paste events fire (a page may not read the system clipboard at any other time).
 #[derive(Default)]
-pub struct PageClipboard(String);
+pub struct PageClipboard {
+    text: String,
+    /// The app wrote after the page last handed the text to the system.
+    dirty: bool,
+}
+
+impl PageClipboard {
+    /// The text and whether the app wrote it since the last call, clearing the mark.
+    pub fn take_dirty(&mut self) -> Option<String> {
+        std::mem::take(&mut self.dirty).then(|| self.text.clone())
+    }
+
+    /// Text from the system clipboard (a paste event); the app reads it next.
+    pub fn load(&mut self, text: String) {
+        self.text = text;
+        self.dirty = false;
+    }
+}
 
 impl Clipboard for PageClipboard {
     fn get_text(&mut self) -> Result<String, PlatformError> {
-        Ok(self.0.clone())
+        Ok(self.text.clone())
     }
 
     fn set_text(&mut self, text: &str) -> Result<(), PlatformError> {
-        self.0 = text.to_owned();
+        self.text = text.to_owned();
+        self.dirty = true;
         Ok(())
     }
 }
@@ -45,6 +68,11 @@ pub struct WebPlatform {
 impl WebPlatform {
     pub fn new() -> WebPlatform {
         WebPlatform::default()
+    }
+
+    /// The page's own clipboard, for the host's copy and paste handlers.
+    pub fn page_clipboard(&mut self) -> &mut PageClipboard {
+        &mut self.clipboard
     }
 }
 
@@ -78,5 +106,17 @@ mod tests {
         assert!(p.file_watcher().is_err());
         p.clipboard().set_text("a").unwrap();
         assert_eq!(p.clipboard().get_text().unwrap(), "a");
+    }
+
+    #[test]
+    fn the_page_hands_copied_text_to_the_system_once() {
+        let mut p = WebPlatform::new();
+        assert_eq!(p.page_clipboard().take_dirty(), None);
+        p.clipboard().set_text("copied").unwrap();
+        assert_eq!(p.page_clipboard().take_dirty().as_deref(), Some("copied"));
+        assert_eq!(p.page_clipboard().take_dirty(), None);
+        p.page_clipboard().load("pasted".into());
+        assert_eq!(p.clipboard().get_text().unwrap(), "pasted");
+        assert_eq!(p.page_clipboard().take_dirty(), None);
     }
 }

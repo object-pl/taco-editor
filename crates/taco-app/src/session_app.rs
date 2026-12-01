@@ -18,7 +18,9 @@
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::mpsc::{self, Receiver};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use web_time::Instant;
 
 use taco_platform::Lifecycle;
 use taco_render::Rect;

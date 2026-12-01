@@ -21,6 +21,7 @@ pub mod layers;
 pub mod lsp;
 pub mod lsp_proxy;
 pub mod messages;
+pub mod mirror;
 pub mod node;
 pub mod peers;
 pub mod strategy;
@@ -33,8 +34,9 @@ pub use contract::{Awarded, ContractNet, ContractService, GossipCache, NODE_ALPN
 pub use error::NetError;
 pub use layers::{Compressed, Logged, Reconnecting};
 pub use lsp::{LSP_ALPN, OpenSpec, RemoteLsp};
+pub use mirror::MirrorWorkspace;
 pub use node::{IrohTransport, Node, ServerBuilder, ServerHandle};
 pub use peers::{PeerAddr, PeerList, PeerRecord, peers_ref};
 pub use strategy::{Auto, Direct, PathStrategy, RelayOnly};
 pub use transport::{Handler, Loopback, MAX_MESSAGE, Transport};
-pub use workspace::{RemoteWorkspace, WORKSPACE_ALPN, WorkspaceService};
+pub use workspace::{RemoteWorkspace, TreeEntry, WORKSPACE_ALPN, WorkspaceClient, WorkspaceService};
