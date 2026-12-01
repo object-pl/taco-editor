@@ -44,10 +44,13 @@ impl Node {
         customize: impl FnOnce(Builder) -> Builder,
     ) -> Result<Self> {
         let secret = SecretKey::from_bytes(&key.secret_bytes());
-        let mut builder = Endpoint::builder(presets::Minimal).secret_key(secret).relay_mode(config.relay_mode()?);
-        if let Some(addr) = config.bind {
-            builder = builder.bind_addr(addr).map_err(|e| NetError::Config(e.to_string()))?;
-        }
+        let builder = Endpoint::builder(presets::Minimal).secret_key(secret).relay_mode(config.relay_mode()?);
+        // A page cannot choose its local address.
+        #[cfg(not(target_arch = "wasm32"))]
+        let builder = match config.bind {
+            Some(addr) => builder.bind_addr(addr).map_err(|e| NetError::Config(e.to_string()))?,
+            None => builder,
+        };
         let endpoint = customize(builder).bind().await.map_err(|e| NetError::Bind(e.to_string()))?;
         Ok(Self { endpoint, id: key.id(), relay_enabled: config.relay != RelayChoice::None })
     }
@@ -60,7 +63,7 @@ impl Node {
     /// five seconds for the connection to the relay, so that the relay URL is included.
     pub async fn addr(&self) -> PeerAddr {
         if self.relay_enabled {
-            let _ = tokio::time::timeout(Duration::from_secs(5), self.endpoint.online()).await;
+            let _ = n0_future::time::timeout(Duration::from_secs(5), self.endpoint.online()).await;
         }
         let addr = self.endpoint.addr();
         let mut peer = PeerAddr::new(self.id);
@@ -106,7 +109,7 @@ impl<S: PathStrategy> IrohTransport<S> {
         }
         let addr = self.strategy.plan(peer)?;
         let connecting = self.endpoint.connect(addr, self.alpn);
-        let conn = tokio::time::timeout(CONNECT_TIMEOUT, connecting)
+        let conn = n0_future::time::timeout(CONNECT_TIMEOUT, connecting)
             .await
             .map_err(|_| NetError::Connect { peer: peer.device.short(), reason: "timed out".into() })?
             .map_err(|e| NetError::Connect { peer: peer.device.short(), reason: e.to_string() })?;
@@ -146,7 +149,7 @@ impl<S: PathStrategy> Transport for IrohTransport<S> {
                 self.forget(peer).await;
                 // A refusal arrives as a closed connection. Give the close frame a moment.
                 if conn.close_reason().is_none() {
-                    let _ = tokio::time::timeout(Duration::from_millis(200), conn.closed()).await;
+                    let _ = n0_future::time::timeout(Duration::from_millis(200), conn.closed()).await;
                 }
                 Err(refused_by_peer(&conn).unwrap_or(NetError::Io(reason)))
             }

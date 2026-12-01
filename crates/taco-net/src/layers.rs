@@ -98,7 +98,7 @@ impl<T: Transport> Transport for Reconnecting<T> {
                 Ok(answer) => return Ok(answer),
                 Err(e) if e.is_retryable() && attempt < self.attempts => {
                     tracing::debug!(peer = %peer.device.short(), attempt, error = %e, "retrying");
-                    tokio::time::sleep(wait).await;
+                    n0_future::time::sleep(wait).await;
                     wait = wait.saturating_mul(2);
                     last = Some(e);
                 }

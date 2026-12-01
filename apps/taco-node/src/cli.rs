@@ -34,7 +34,8 @@ run options:
                           under DIR/work, not here)
   --name NAME             name of this node in bids (default: the computer name)
   --bind IP:PORT          local address of the endpoint (default 0.0.0.0, random port)
-  --relay none|public     relays to use (default public)
+  --relay none|public|URL relays to use: the public ones (default), none, or the URL of your own relay
+                          (several separated by commas)
   --form-factor KIND      desktop, laptop, server or tablet (default laptop)
   --machine FILE          machine settings (default DIR/machine.toml if present)
   --gossip-ms N           gossip interval in milliseconds (default 1000)
@@ -55,6 +56,12 @@ run options:
                           resolved on the PATH; clients cannot give paths or arguments. The node serves
                           language servers to other devices (service taco/lsp/1) in the warm worktree.
   --lsp-linger-secs N     how long a server without a client stays alive (default 120)
+  --web-workspace P=DIR   serve DIR as the working tree of project P to the browser (and to any device of the
+                          group): files, and the language server of P runs in DIR
+  --web-listen IP:PORT    serve the web bundle on this address (needs --web-assets)
+  --web-assets DIR        the built bundle (scripts/build-web.sh writes web/dist)
+  --web-pair-secs N       write a pairing code that works N seconds to DIR/pair.code (a new one after each
+                          join); the browser pastes it to become a device of the group
 
 The peers come from the signed list in refs/taco/<group>/peers on the session or peers remote
 (every node publishes its address there) and from DIR/peers.txt, which is a bootstrap and wins for
@@ -133,7 +140,11 @@ pub fn run_config(args: &Args) -> Result<RunConfig, String> {
     let relay = match args.get("relay").unwrap_or("public") {
         "none" => RelayChoice::None,
         "public" => RelayChoice::Public,
-        other => return Err(format!("unknown relay choice `{other}`")),
+        // Anything else is the URL of a relay of your own; several are separated by commas.
+        urls if urls.starts_with("http://") || urls.starts_with("https://") => {
+            RelayChoice::Own(urls.split(',').map(|u| u.trim().to_owned()).collect())
+        }
+        other => return Err(format!("unknown relay choice `{other}`: none, public or a relay URL")),
     };
     let bind: Option<SocketAddr> =
         args.get("bind").map(|b| b.parse().map_err(|e| format!("--bind: {e}"))).transpose()?;
@@ -179,6 +190,22 @@ pub fn run_config(args: &Args) -> Result<RunConfig, String> {
         lsp.linger = Duration::from_secs(secs.parse().map_err(|e| format!("--lsp-linger-secs: {e}"))?);
     }
     lsp.programs.extend(args.all("lsp-program").into_iter().map(str::to_owned));
+    let web = match args.get("web-workspace") {
+        None => None,
+        Some(pair) => {
+            let (project, dir) =
+                pair.split_once('=').ok_or_else(|| format!("--web-workspace needs PROJECT=DIR, got `{pair}`"))?;
+            let mut web = crate::web::WebConfig::new(dir, project);
+            web.listen =
+                args.get("web-listen").map(|a| a.parse().map_err(|e| format!("--web-listen: {e}"))).transpose()?;
+            web.assets = args.get("web-assets").map(PathBuf::from);
+            web.pair_ttl = args
+                .get("web-pair-secs")
+                .map(|s| s.parse().map_err(|e| format!("--web-pair-secs: {e}")))
+                .transpose()?;
+            Some(web)
+        }
+    };
     Ok(RunConfig {
         group_dir,
         repo,
@@ -198,6 +225,7 @@ pub fn run_config(args: &Args) -> Result<RunConfig, String> {
         exit_when_done: args.switches.iter().any(|s| s == "exit-when-done"),
         output: stdout_sink(),
         log: Logger::stderr(),
+        web,
         lsp,
     })
 }

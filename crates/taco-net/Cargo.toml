@@ -9,6 +9,7 @@ publish.workspace = true
 
 [dependencies]
 lz4_flex.workspace = true
+n0-future = "0.3"
 postcard.workspace = true
 serde.workspace = true
 serde_json = "1"
@@ -19,16 +20,16 @@ taco-policy = { path = "../taco-policy", version = "0.0.0" }
 thiserror.workspace = true
 tracing.workspace = true
 
-# The browser build (apps/taco-web) is a client: iroh with no native TLS stack (the page speaks to the
-# relay through the browser), and the part of tokio that exists on wasm32.
+# The browser build (apps/taco-web) is a client: iroh without port mapping and metrics, reaching
+# peers through a relay over the page's WebSocket. The QUIC handshake is still ring, built for
+# wasm32 with clang. Tokio is the part that exists on wasm32.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 iroh.workspace = true
 tokio.workspace = true
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-iroh = { version = "1.5", default-features = false }
+iroh = { version = "1.5", default-features = false, features = ["tls-ring"] }
 tokio = { version = "1", default-features = false, features = ["sync", "rt", "macros", "time"] }
-n0-future = "0.3"
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }

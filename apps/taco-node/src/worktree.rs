@@ -36,6 +36,8 @@ pub struct WarmWorktrees {
     remotes: BTreeMap<String, String>,
     token: Option<String>,
     locks: Mutex<BTreeMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    /// Projects whose working tree is a directory served to a browser (`web`), not a warm worktree.
+    served: BTreeMap<String, PathBuf>,
 }
 
 fn project_dir_name(project: &str) -> String {
@@ -50,11 +52,21 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 
 impl WarmWorktrees {
     pub fn new(root: impl Into<PathBuf>, remotes: BTreeMap<String, String>, token: Option<String>) -> Self {
-        Self { root: root.into(), remotes, token, locks: Mutex::new(BTreeMap::new()) }
+        Self { root: root.into(), remotes, token, locks: Mutex::new(BTreeMap::new()), served: BTreeMap::new() }
+    }
+
+    /// Names a directory as the working tree of `project`: a language server for that project runs
+    /// there, in the tree the browser edits.
+    pub fn with_served(mut self, project: &str, dir: impl Into<PathBuf>) -> Self {
+        self.served.insert(project.to_owned(), dir.into());
+        self
     }
 
     pub fn path_of(&self, project: &str) -> PathBuf {
-        self.root.join(project_dir_name(project))
+        match self.served.get(project) {
+            Some(dir) => dir.clone(),
+            None => self.root.join(project_dir_name(project)),
+        }
     }
 
     /// Whether the project has a `target/` here already.
