@@ -196,7 +196,11 @@ Wired on `night/wiring`: `IdentityCrypto` (`taco-session/src/identity.rs`) is `G
 decides who counts and who is revoked, age encrypts to the current members). The fake stays as the
 second implementation of the trait; `tests/identity_session.rs` runs handover, the cut device's fork
 branch and a revoked device on real keys. The runner that hosts the coordinator on its own thread and
-calls `tick` is `apps/taco-node` (`session_host.rs`).
+calls `tick` is `apps/taco-node` (`session_host.rs`). On `night/remote-exec` the host got its first test
+(`apps/taco-node/tests/session_host.rs`: real keys, a bare repository as the remote; one host pushes a snapshot and
+releases the lease, a host on a second device opens the session and has the file) and the test found a bug: the node
+staged objects in a separate bare repository, so a snapshot whose parent is the project's `HEAD` could not be pushed.
+The host now uses the project's own git directory. `snapshot_now` returns the snapshot's commit id after the push.
 Left in phase 6: the UI for "wait or take" and the private-repository offer; a token for the session
 repository in the platform keystore (the runner reads `TACO_SESSION_TOKEN`), SSH remotes and Forgejo
 with the new adapter; pushing `HEAD` to a private session repository that lacks it; node sessions
@@ -235,10 +239,42 @@ the peers that answered within the gossip time to live, so `Scheduler::reap` ann
 node that vanished (tested with three nodes in one process over real endpoints, `tests/contract.rs`).
 `apps/taco-node` is the headless process of decision D3: it binds the endpoint, gossips, answers bids, runs
 awarded tasks through `taco-exec` in the `--repo` checkout and keeps session pushes going.
-Left: the warm worktree with sccache, fetching snapshots (a node runs the task in its own checkout, which has
-to hold the snapshot), streaming output and Ctrl+C from the announcer (the report carries the last 4 KB), port
-forwarding, language servers as services, the UI views, the Windows and Android power probes, the peer list
-from `refs/taco/<group>/peers` instead of `peers.txt`, pairing from the node binary (QR) instead of `enroll`.
+Done on `night/remote-exec` (tests with two and three nodes in one process over real iroh endpoints on loopback,
+`apps/taco-node/tests/`, and a check between a Windows laptop and a Linux laptop on the LAN with relays off):
+- Tasks run on immutable snapshots. A task carries the commit id and a `SnapshotSource` (the project's session
+  remote and, for the session's snapshot chain, `refs/taco/<group>/wip/<branch>`); a node may map a project to a
+  remote of its own (`--project-remote P=URL`, a path that is valid on that machine). The node fetches the commit
+  into a worktree per project under its group directory (`work/<project>`), checks it out detached, removes what
+  the snapshot does not have and keeps ignored files, so `target/` survives between runs; sccache is used as
+  `RUSTC_WRAPPER` when it is on the `PATH`. `--snapshot wip` asks the announcer's session host for a snapshot of
+  the working state first (unsaved buffers included) and runs that.
+- Output streams to the announcer as it is produced: raw PTY or ConPTY bytes in numbered chunks (batched while a
+  call is in flight, resent unchanged if not acknowledged, repeats dropped by number), escape sequences included;
+  the client decides what to do with them (the node binary writes them to its terminal, the UI would feed the vte
+  model of `taco-term`). Ctrl+C on the announcer sends `Cancel`; the node writes Ctrl+C to the terminal and kills
+  the process after a grace period (5 s by default); the report carries the exit code and `cancelled`. A node that
+  cannot reach the announcer for 30 s cancels the task.
+- Peers come from the signed list in `refs/taco/<group>/peers` (`apps/taco-node/src/peerlist.rs`, on `taco-net`'s
+  `PeerList`): every node publishes its own record, reads the others' every 5 s and drops records that do not
+  verify against the group's device list. `peers.txt` stays as a bootstrap and wins for a device in both.
+- The cold-cache estimate rests on measured history: the announcer keeps samples per project and kind of work
+  (`taco_node::history`, `history.txt` in the group directory), normalised to the 8-core reference machine, and puts
+  a warm baseline and a measured cold factor into the announcement. Without a history the old defaults apply.
+- Criterion 3 on two real machines (a Windows laptop and a Linux laptop, LAN, relays off, an `ssh` remote for the
+  snapshot): `cargo test` of a small crate ran on the Linux node from a pushed snapshot and from the session's wip
+  snapshot with an unsaved edit, one line of output per second arrived one second apart, the second run found a
+  warm worktree, and a Ctrl+C typed on the Linux announcer ended the run on the Windows node. Not yet from the
+  tablet, and not with failed tests listed (the UI part).
+
+Left: the worktree is per project, not per project and session; the snapshot commit is not checked against the
+announcer's signature (any group member may announce, and the task is a command anyway); the executor does not collect artifacts, and the
+structured events (test events, diagnostics) are not forwarded: the announcer gets the bytes and can parse them
+itself; Ctrl+C under ConPTY on Windows did not stop `cargo test` on
+its own, the kill after the grace period did; the check between two machines had Ctrl+C from a real keyboard
+path only in the direction Linux announcer, Windows node (a Windows announcer cannot be sent Ctrl+C from a
+non-interactive session; the integration test cancels through the shutdown future); a failed `ssh` read of the peer
+list is retried but each poll is two or three connections; port forwarding, language servers as services, the UI
+views, the Windows and Android power probes, pairing from the node binary (QR) instead of `enroll`.
 
 ## Phase 8: agents (M to L)
 

@@ -197,6 +197,16 @@ pub struct ArtifactSpec {
     pub path: String,
 }
 
+/// Where a node fetches the snapshot of a task from: a git remote that holds it (the session
+/// remote of the project) and, when the snapshot is the tip of a ref such as
+/// `refs/taco/<group>/wip/<branch>`, that ref. A node may map the project to a remote of its own
+/// (a path or a host name that is valid on that machine); the announcer's value is the default.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SnapshotSource {
+    pub remote: String,
+    pub refname: Option<String>,
+}
+
 /// A command on an immutable snapshot. The snapshot never changes, so running the task twice
 /// gives the same result and a task whose node vanished can be announced again (spec 7.3).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -209,6 +219,8 @@ pub struct Task {
     pub command: Command,
     pub requirements: Requirements,
     pub artifacts: Vec<ArtifactSpec>,
+    /// Where to fetch the snapshot from; `None` when every node is expected to have it.
+    pub source: Option<SnapshotSource>,
 }
 
 impl Task {
@@ -221,7 +233,13 @@ impl Task {
             command,
             requirements: Requirements::default(),
             artifacts: Vec::new(),
+            source: None,
         }
+    }
+
+    pub fn with_source(mut self, source: SnapshotSource) -> Self {
+        self.source = Some(source);
+        self
     }
 }
 

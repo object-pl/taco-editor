@@ -12,6 +12,7 @@
 
 pub mod bid;
 pub mod caps;
+pub mod history;
 pub mod sched;
 pub mod score;
 pub mod transport;

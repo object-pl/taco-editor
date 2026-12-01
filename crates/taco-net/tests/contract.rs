@@ -109,6 +109,17 @@ async fn wait_members(net: &NetOverIroh, count: usize) {
     }
 }
 
+/// Waits until the gossip no longer lists `name` (a count alone can be met by another node
+/// dropping out for a moment).
+async fn wait_gone(net: &NetOverIroh, name: &str) {
+    use taco_node::transport::Transport;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while net.members().iter().any(|m| m.id.0 == name) {
+        assert!(Instant::now() < deadline, "{name} is still listed");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
 fn build_task(id: u64) -> Task {
     Task::new(id, "demo", "abc123", WorkKind::Build, Command::new("cargo", &["build"]))
 }
@@ -158,7 +169,7 @@ async fn a_task_whose_node_disappears_is_announced_again() {
 
     // b goes away. Its gossip entry expires, and the next reap announces the task again.
     peers[1].disappear().await;
-    wait_members(&a_net, 2).await;
+    wait_gone(&a_net, "b").await;
     let s = scheduler.clone();
     let again = tokio::task::spawn_blocking(move || s.lock().unwrap().reap()).await.unwrap();
     assert_eq!(again.len(), 1, "one task was lost");

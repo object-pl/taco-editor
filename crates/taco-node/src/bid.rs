@@ -27,6 +27,9 @@ pub struct Announcement {
     pub baseline_secs: f64,
     /// Size of the snapshot a node without it must fetch.
     pub snapshot_mb: f64,
+    /// How many times longer the task takes without a warm `target/`, as measured on earlier
+    /// runs of this project; `None` until there is a history (the node then assumes a default).
+    pub cold_factor: Option<f64>,
 }
 
 /// Step 2: an offer with the estimated time.
@@ -109,7 +112,8 @@ impl NodeAgent {
         let free_cores = (f64::from(self.state.caps.cores) * (1.0 - load)).max(0.5);
         let speed = (REFERENCE_CORES / free_cores).clamp(0.25, 8.0);
         let estimated_secs =
-            ann.baseline_secs * if warm { 1.0 } else { COLD_FACTOR } * speed + transfer_mb / TRANSFER_MB_PER_SEC;
+            ann.baseline_secs * if warm { 1.0 } else { ann.cold_factor.unwrap_or(COLD_FACTOR) } * speed
+                + transfer_mb / TRANSFER_MB_PER_SEC;
 
         Bid::Offer(Offer {
             node: self.state.id.clone(),
