@@ -75,7 +75,6 @@ The adapter is chosen by environment variables:
 | `@headless`, `@windows`, `@android`, `@browser` | the drivers or platforms the scenario runs on; loopback runs `@headless` scenarios |
 | `@files` | the scenario writes or reads the project folder; skipped where the driver cannot reach it (the tablet) |
 | `@multi-device` | needs two app instances, for example session handover; see "Two devices" below |
-| `@unix` | the scenario starts cargo or talks to a node through a PTY; skipped on Windows (the VM checks it) |
 | `@agents`, `@agents-device` | nodes that host the scripted agent in the test process; a real agent on a real device (by hand); see "Agents on a node" |
 | `@pending` | the steps are not defined yet; the scenario is listed and skipped |
 

@@ -48,10 +48,6 @@ impl Profile {
         if has("files") && !self.files {
             return false;
         }
-        // Scenarios that start cargo and reach a node through a PTY: on Windows the VM checks them.
-        if has("unix") && cfg!(windows) {
-            return false;
-        }
         // The loopback driver is the headless application behind the endpoint.
         has(self.name) || (self.name == "loopback" && has("headless"))
     }

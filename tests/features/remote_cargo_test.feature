@@ -1,4 +1,4 @@
-@headless @multi-device @unix
+@headless @multi-device
 Feature: cargo test on a node
   Alpha criterion 3: from the tablet, cargo test runs on the desktop or the Linux server with
   the output streamed back, Ctrl+C working and failed tests listed. Two application instances
