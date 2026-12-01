@@ -18,6 +18,24 @@ use taco_render::{Rect, TextSystem};
 use crate::element::Id;
 use crate::theme::{Settings, Theme};
 
+/// What the app asks of its window; the platform shell carries it out after the event.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WindowRequest {
+    Minimize,
+    ToggleMaximize,
+    /// The pointer went down on a title bar area: the system moves the window.
+    Drag,
+    Close,
+}
+
+/// What the host says about the frame of its window.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct WindowChrome {
+    /// The app draws the title bar and the window buttons itself.
+    pub client_decorations: bool,
+    pub maximized: bool,
+}
+
 /// A handle to a value of type `T` in a [`Cx`]. Cloning copies the handle, not the value.
 pub struct Entity<T> {
     index: usize,
@@ -68,6 +86,8 @@ pub struct Cx {
     /// it before a paste and writes it back after a copy (see `set_clipboard`).
     clipboard: String,
     clipboard_writes: u64,
+    chrome: WindowChrome,
+    window_requests: Vec<WindowRequest>,
 }
 
 impl Cx {
@@ -85,7 +105,30 @@ impl Cx {
             focused: None,
             clipboard: String::new(),
             clipboard_writes: 0,
+            chrome: WindowChrome::default(),
+            window_requests: Vec::new(),
         }
+    }
+
+    /// The frame of the window as the host reported it last.
+    pub fn chrome(&self) -> WindowChrome {
+        self.chrome
+    }
+
+    pub fn set_chrome(&mut self, chrome: WindowChrome) {
+        if self.chrome != chrome {
+            self.chrome = chrome;
+            self.changes += 1;
+        }
+    }
+
+    /// Asks the host to do something with the window (minimize, drag...).
+    pub fn request_window(&mut self, request: WindowRequest) {
+        self.window_requests.push(request);
+    }
+
+    pub fn take_window_requests(&mut self) -> Vec<WindowRequest> {
+        std::mem::take(&mut self.window_requests)
     }
 
     /// The text a paste inserts.

@@ -1,7 +1,13 @@
 use taco_render::{Color, Rect, Scene};
-use taco_ui::{Cx, Element, Entity, ImeState, ImeWindow, RustacoEditor, TextInput, Ui};
+use taco_ui::{
+    Button, Cx, Element, Entity, ImeState, ImeWindow, RustacoEditor, TextInput, Ui, WindowChrome, WindowRequest,
+};
 
-use crate::{App, Context, Event, ImeClient, ImeTarget, Lifecycle, Platform};
+use crate::{App, Context, CursorIcon, Event, ImeClient, ImeTarget, Lifecycle, Platform, ResizeEdge, Window};
+
+/// How far from the border of a window without a system frame a press resizes it, in logical
+/// pixels.
+const RESIZE_BAND: f32 = 5.0;
 
 type View = Box<dyn FnMut(&mut Cx) -> Element>;
 type EditorFinder = Box<dyn FnMut(&mut Cx) -> Option<Entity<RustacoEditor>>>;
@@ -19,11 +25,21 @@ pub struct UiShell {
     services: Option<ServicesHook>,
     /// How many copies the UI had made when the system clipboard was last written.
     clipboard_writes: u64,
+    /// The cursor the window shows now, so it is set only when it changes.
+    cursor: CursorIcon,
 }
 
 impl UiShell {
     pub fn new(ui: Ui, view: impl FnMut(&mut Cx) -> Element + 'static) -> UiShell {
-        UiShell { ui, view: Box::new(view), editor: None, on_lifecycle: None, services: None, clipboard_writes: 0 }
+        UiShell {
+            ui,
+            view: Box::new(view),
+            editor: None,
+            on_lifecycle: None,
+            services: None,
+            clipboard_writes: 0,
+            cursor: CursorIcon::Default,
+        }
     }
 
     /// How to find the Rustaco text area that has keyboard focus, so a soft keyboard that keeps
@@ -50,6 +66,44 @@ impl UiShell {
         self
     }
 
+    /// Tells the UI how the window is framed, so it draws the title bar only when the system
+    /// does not.
+    fn sync_chrome(&mut self, window: &dyn Window) {
+        self.ui.cx.set_chrome(WindowChrome {
+            client_decorations: window.client_decorations(),
+            maximized: window.is_maximized(),
+        });
+    }
+
+    /// The border of a frameless window that resizes it, under the pointer at (`x`, `y`).
+    fn edge_at(window: &dyn Window, x: f32, y: f32) -> Option<ResizeEdge> {
+        if !window.client_decorations() || window.is_maximized() {
+            return None;
+        }
+        let (w, h) = window.size();
+        let scale = window.scale();
+        ResizeEdge::at(x, y, w as f32 / scale, h as f32 / scale, RESIZE_BAND)
+    }
+
+    fn show_cursor(&mut self, window: &mut dyn Window, cursor: CursorIcon) {
+        if self.cursor != cursor {
+            self.cursor = cursor;
+            window.set_cursor(cursor);
+        }
+    }
+
+    /// Carries out what the app asked of the window during the event.
+    fn carry_out_window_requests(&mut self, window: &mut dyn Window) {
+        for request in self.ui.cx.take_window_requests() {
+            match request {
+                WindowRequest::Minimize => window.minimize(),
+                WindowRequest::ToggleMaximize => window.toggle_maximize(),
+                WindowRequest::Drag => window.drag_window(),
+                WindowRequest::Close => window.exit(),
+            }
+        }
+    }
+
     fn focused_editor(&mut self) -> Option<Entity<RustacoEditor>> {
         let finder = self.editor.as_mut()?;
         finder(&mut self.ui.cx)
@@ -59,6 +113,7 @@ impl UiShell {
 impl App for UiShell {
     fn event(&mut self, cx: &mut Context<'_>, event: Event) {
         self.ui.set_time(cx.now);
+        self.sync_chrome(&*cx.window);
         // The UI pastes from its own copy of the clipboard, so fill it just before a paste key.
         if let Event::Key { keystroke, .. } = &event
             && is_paste(keystroke)
@@ -77,8 +132,16 @@ impl App for UiShell {
             Event::Text(input) => {
                 self.ui.text_input(&input);
             }
-            Event::PointerMove { x, y, mods } => self.ui.pointer_move(x, y, mods, false),
-            Event::PointerDown { x, y, button, mods } => self.ui.pointer_down(x, y, button, mods, false),
+            Event::PointerMove { x, y, mods } => {
+                let edge = Self::edge_at(&*cx.window, x, y);
+                self.show_cursor(&mut *cx.window, edge.map_or(CursorIcon::Default, ResizeEdge::cursor));
+                self.ui.pointer_move(x, y, mods, false)
+            }
+            Event::PointerDown { x, y, button, mods } => match Self::edge_at(&*cx.window, x, y) {
+                // A press on the border of a frameless window resizes it and goes no further.
+                Some(edge) if button == Button::Primary => cx.window.drag_resize(edge),
+                _ => self.ui.pointer_down(x, y, button, mods, false),
+            },
             Event::PointerUp { x, y, button, mods } => self.ui.pointer_up(x, y, button, mods, false),
             Event::PointerLeft => self.ui.pointer_left(),
             Event::Scroll { x, y, dx, dy } => self.ui.scroll(x, y, dx, dy),
@@ -94,6 +157,8 @@ impl App for UiShell {
                 self.ui.accessibility_action(&request);
             }
         }
+        self.carry_out_window_requests(&mut *cx.window);
+        self.sync_chrome(&*cx.window);
         let writes = self.ui.cx.clipboard_writes();
         if writes != self.clipboard_writes {
             self.clipboard_writes = writes;
@@ -108,6 +173,7 @@ impl App for UiShell {
 
     fn frame(&mut self, cx: &mut Context<'_>) {
         self.ui.set_time(cx.now);
+        self.sync_chrome(&*cx.window);
         if let Some(hook) = &mut self.services {
             hook(&mut self.ui.cx, &mut *cx.platform);
         }

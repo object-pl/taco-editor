@@ -91,6 +91,8 @@ pub struct Behavior {
     pub on_text: Option<TextFn>,
     pub on_key: Option<KeyFn>,
     pub on_layout: Option<LayoutFn>,
+    /// The pointer came onto this element (or one of its children) from outside it.
+    pub on_enter: Option<ActionFn>,
     /// Pointer events pass through to what is below.
     pub hit_transparent: bool,
 }
@@ -445,6 +447,13 @@ impl Element {
     /// size (a virtualized list needs its height to know which rows to build).
     pub fn on_layout(mut self, f: impl Fn(&mut Cx, Rect) + 'static) -> Self {
         self.behavior.on_layout = Some(Rc::new(f));
+        self
+    }
+
+    /// Called when the pointer comes onto this element from outside it (not on every move). The
+    /// element needs an id.
+    pub fn on_hover_enter(mut self, f: impl Fn(&mut Cx) + 'static) -> Self {
+        self.behavior.on_enter = Some(Rc::new(f));
         self
     }
 

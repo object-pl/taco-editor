@@ -22,6 +22,18 @@ pub trait Window {
     /// Asks the system for text input: `Some(area)` shows the soft keyboard and places the IME
     /// candidate window at `area` (logical pixels), `None` hides the keyboard.
     fn set_text_input(&mut self, area: Option<Rect>);
+    /// Whether the app draws the title bar and the window buttons (the system frame is off).
+    fn client_decorations(&self) -> bool;
+    fn is_maximized(&self) -> bool;
+    /// Starts moving the window with the pointer, the way a system title bar does. Call it
+    /// while the primary button is down.
+    fn drag_window(&mut self);
+    /// Starts resizing the window from `edge`, with the primary button down.
+    fn drag_resize(&mut self, edge: ResizeEdge);
+    fn minimize(&mut self);
+    /// Maximizes the window, or restores it when it is maximized.
+    fn toggle_maximize(&mut self);
+    fn set_cursor(&mut self, cursor: CursorIcon);
     /// Ends the event loop.
     fn exit(&mut self);
     /// Gives the accessibility adapter a new tree. `build` runs only when an assistive
@@ -66,4 +78,77 @@ pub trait App {
     /// The accessibility tree of the last frame.
     fn accessibility(&self) -> accesskit::TreeUpdate;
     fn ime(&mut self) -> &mut dyn ImeClient;
+}
+
+/// A side or a corner of the window that can be dragged to resize it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ResizeEdge {
+    North,
+    South,
+    East,
+    West,
+    NorthEast,
+    NorthWest,
+    SouthEast,
+    SouthWest,
+}
+
+impl ResizeEdge {
+    /// The edge a point at (`x`, `y`) in a window of `width` by `height` falls on, within `band`
+    /// pixels of the border; `None` inside. All in the same unit.
+    pub fn at(x: f32, y: f32, width: f32, height: f32, band: f32) -> Option<ResizeEdge> {
+        let (west, east) = (x < band, x >= width - band);
+        let (north, south) = (y < band, y >= height - band);
+        match (west, east, north, south) {
+            (true, _, true, _) => Some(ResizeEdge::NorthWest),
+            (_, true, true, _) => Some(ResizeEdge::NorthEast),
+            (true, _, _, true) => Some(ResizeEdge::SouthWest),
+            (_, true, _, true) => Some(ResizeEdge::SouthEast),
+            (true, ..) => Some(ResizeEdge::West),
+            (_, true, ..) => Some(ResizeEdge::East),
+            (_, _, true, _) => Some(ResizeEdge::North),
+            (_, _, _, true) => Some(ResizeEdge::South),
+            _ => None,
+        }
+    }
+
+    pub fn cursor(self) -> CursorIcon {
+        match self {
+            ResizeEdge::North | ResizeEdge::South => CursorIcon::ResizeVertical,
+            ResizeEdge::East | ResizeEdge::West => CursorIcon::ResizeHorizontal,
+            ResizeEdge::NorthWest | ResizeEdge::SouthEast => CursorIcon::ResizeNwSe,
+            ResizeEdge::NorthEast | ResizeEdge::SouthWest => CursorIcon::ResizeNeSw,
+        }
+    }
+}
+
+/// The mouse cursors the app asks for.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CursorIcon {
+    #[default]
+    Default,
+    ResizeHorizontal,
+    ResizeVertical,
+    ResizeNwSe,
+    ResizeNeSw,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_border_band_names_edges_and_corners() {
+        let at = |x, y| ResizeEdge::at(x, y, 100.0, 80.0, 5.0);
+        assert_eq!(at(50.0, 40.0), None);
+        assert_eq!(at(2.0, 40.0), Some(ResizeEdge::West));
+        assert_eq!(at(98.0, 40.0), Some(ResizeEdge::East));
+        assert_eq!(at(50.0, 1.0), Some(ResizeEdge::North));
+        assert_eq!(at(50.0, 79.0), Some(ResizeEdge::South));
+        assert_eq!(at(1.0, 1.0), Some(ResizeEdge::NorthWest));
+        assert_eq!(at(99.0, 1.0), Some(ResizeEdge::NorthEast));
+        assert_eq!(at(1.0, 79.0), Some(ResizeEdge::SouthWest));
+        assert_eq!(at(99.0, 79.0), Some(ResizeEdge::SouthEast));
+        assert_eq!(ResizeEdge::NorthWest.cursor(), CursorIcon::ResizeNwSe);
+    }
 }
