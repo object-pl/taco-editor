@@ -65,6 +65,10 @@ impl RemoteDriver {
             self.client.key("ctrl-j")?;
         }
         self.client.key("ctrl-shift-e")?;
+        // On the tablet a fresh start has no focused element and chords do nothing until
+        // something is focused (found by this suite, see docs/testing.md); the file tree is the
+        // natural place for the keyboard to start.
+        self.client.act(Target::find("tree", "Project files"), ActionKind::Focus)?;
         Ok(())
     }
 }
