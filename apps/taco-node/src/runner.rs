@@ -327,10 +327,12 @@ pub async fn run_with(
     log.say(format!("node {} listening as device {}", config.name, me.short()));
     log.say(format!("peer line: {}", peer_line(&addr)));
 
-    let mut caps = Capabilities::gather_local(&config.machine, config.form_factor, &SystemPower);
-    if hosts_agents(&config.machine) {
-        caps.labels.insert(AGENTS_LABEL.to_owned());
+    // A node that hosts agents says so in its labels, which gossip carries to the other devices.
+    let mut machine = config.machine.clone();
+    if hosts_agents(&machine) {
+        machine.labels.insert(AGENTS_LABEL.to_owned());
     }
+    let caps = Capabilities::gather_local(&machine, config.form_factor, &SystemPower);
     log.say(format!(
         "capabilities: {} {}, {} cores, {} MB, form factor {}",
         caps.os.map_or("unknown", |o| o.as_str()),
@@ -340,7 +342,7 @@ pub async fn run_with(
         caps.form_factor
     ));
     let cores = caps.cores;
-    let agent = Arc::new(Mutex::new(NodeAgent::new(NodeState::new(&config.name, caps), config.machine.clone())));
+    let agent = Arc::new(Mutex::new(NodeAgent::new(NodeState::new(&config.name, caps), machine)));
     let cache = Arc::new(GossipCache::new(config.gossip_interval * 4));
     let (awards_tx, mut awards_rx) = mpsc::unbounded_channel::<Awarded>();
     let (reports_tx, mut reports_rx) = mpsc::unbounded_channel::<TaskReport>();

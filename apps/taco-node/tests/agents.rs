@@ -12,7 +12,7 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 use taco_agents::model::OptionKind;
-use taco_agents::{AgentRequest, AgentResponse, AgentStatus, AgentsConnector, Outcome, StartSpec};
+use taco_agents::{AgentRequest, AgentResponse, AgentStatus, Outcome, StartSpec};
 use taco_net::RelayChoice;
 use taco_node::caps::FormFactor;
 use taco_node_runner::groupdir::GroupDir;
