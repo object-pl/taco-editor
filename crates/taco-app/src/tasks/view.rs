@@ -210,6 +210,8 @@ impl App {
             col = col.child(div().px(12.0).py(2.0).no_shrink().child(text(n, t.ui_text(), t.error).wrapped()));
         }
         let why = self.why_text();
+        let output = output_view(cx, q, &self.tasks.grid, &self.tasks.back, self.cell);
+        let mut main = div().row().gap(4.0).child(output.grow(1.0));
         if !why.is_empty() {
             let open = self.tasks.why_open;
             let toggle = button(
@@ -219,7 +221,7 @@ impl App {
                 ButtonKind::Ghost,
                 move |cx| send(cx, q, Msg::Tasks(TaskMsg::ToggleWhy)),
             );
-            let mut block = div().col().px(8.0).no_shrink().child(toggle);
+            let mut block = div().col().w(if open { 380.0 } else { 120.0 }).no_shrink().px(4.0).clip().child(toggle);
             if open {
                 block = block.child(
                     div()
@@ -230,10 +232,9 @@ impl App {
                         .access(Access::new(Role::Group).label("Why here").value(why.clone())),
                 );
             }
-            col = col.child(block);
+            main = main.child(block);
         }
-        let output = output_view(cx, q, &self.tasks.grid, &self.tasks.back, self.cell);
-        col.child(output.grow(1.0))
+        col.child(main.grow(1.0))
     }
 
     fn detail_of(&self, cx: &mut Cx, node: Option<&str>) -> Element {
