@@ -725,7 +725,13 @@ impl App {
             }
         }
         let identity = self.identity.as_ref().expect("loaded");
-        let host = PairHost::start(identity, pair::lan_address(), 0, pair::CODE_TTL_SECS).map_err(|e| e.to_string());
+        // TACO_PAIR_PORT fixes the port, for a device behind a port forward (the Windows VM check).
+        let port = std::env::var("TACO_PAIR_PORT").ok().and_then(|p| p.trim().parse().ok()).unwrap_or(0);
+        let host = PairHost::start(identity, pair::lan_address(), port, pair::CODE_TTL_SECS).map_err(|e| e.to_string());
+        if let (Ok(h), Some(path)) = (&host, std::env::var_os("TACO_PAIR_CODE_FILE")) {
+            // For scripts and device checks: the one-time code as a file, while the dialog is open.
+            let _ = std::fs::write(path, h.code());
+        }
         self.dialog = Some(Dialog::Pair(PairDialog { host, joined: None }));
         cx.notify();
         // A device that was waiting for a group can start its session now.

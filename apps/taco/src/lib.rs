@@ -101,7 +101,12 @@ pub fn android_launch(app: &taco_platform_android::AndroidApp) -> Launch {
     if let Err(e) = std::fs::create_dir_all(&workspace) {
         log::error!("{}: {e}", workspace.display());
     }
-    let config = dir(app.internal_data_path().map(|p| p.to_path_buf()));
+    // The settings, the identity and the session's keys live in the app's private folder. The intent
+    // extra `config` moves them to a folder `adb` can reach, which is how the device checks put the
+    // machine settings and read the pairing code (never for a device in daily use).
+    let config = taco_platform_android::intent_extra(app, "config")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| dir(app.internal_data_path().map(|p| p.to_path_buf())));
     let mut folders = Vec::new();
     match taco_platform_android::intent_extra(app, "folder") {
         Some(f) if std::path::Path::new(&f).is_dir() => folders.push(PathBuf::from(f)),

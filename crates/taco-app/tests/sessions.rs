@@ -481,7 +481,10 @@ fn a_device_cut_off_mid_session_ends_on_a_fork_branch_and_nothing_is_overwritten
     assert!(!b.text_of("src/main.rs").contains("typed offline"), "the offline text never reached the remote");
     b.type_text("// B: written after taking the session\n");
     let b_text = b.text_of("src/main.rs");
-    b.wait("B's snapshot", 15, |h| !h.unpushed());
+    let wip_ref = format!("refs/taco/{group_id}/wip/main");
+    b.wait("B's snapshot on the remote", 20, |_| {
+        git(&remote.bare, &["show", &format!("{wip_ref}:src/main.rs")]).contains("B: written after")
+    });
     let wip_before = git(&remote.bare, &["rev-parse", &format!("refs/taco/{group_id}/wip/main")]);
 
     // The network of A comes back. A's queued push meets a changed lease: A is cut, its work is
@@ -553,7 +556,9 @@ fn a_second_device_pairs_by_its_code_and_both_can_open_the_session() {
     assert_eq!(dev_a.identity().load().unwrap().members().len(), 2);
     assert_eq!(dev_b.identity().load().unwrap().members().len(), 2);
 
-    // A releases, and B, now in the group, opens the session and has A's unsaved buffer.
+    // B, now in the group, finds the session held by A and waits for it.
+    b.wait("B to find the session held", 20, |h| matches!(h.phase(), Some(Phase::Busy(_))));
+    b.click(Id::new("session-wait"));
     a.click(Id::new("session-close"));
     a.command("session.release");
     a.wait("A's release", 15, |h| h.phase() == Some(Phase::Released));

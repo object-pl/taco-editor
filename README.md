@@ -73,6 +73,27 @@ Checked on Windows 11 with Vulkan on an NVIDIA GPU: the window opens, text typed
 
 Rustaco measures cells from a `Metrics { char_width, line_height }`, so a monospace font is assumed. Wide characters are placed on the grid by the spike with `unicode-width`, like the desktop frontend does.
 
+### Sessions and pairing
+
+A session moves a project between devices in the same state: files including unsaved buffers, tabs, carets, scroll and the panel layout (alpha criterion 2). A device that is cut off ends on a `fork/<device>-<date>` branch and overwrites nothing (criterion 7). The engines are `taco-session` and `taco-identity`; `taco-app` wires them in (`session.rs` runs the coordinator on a thread of its own, `session_app.rs` is the editor's side).
+
+Settings (any layer; the project file `.taco/settings.toml` suits a remote that both devices reach):
+
+```toml
+[session]
+remote = "https://git.example/me/project.git"   # the project's own repository, or a private one
+adapter = "http"                                # "git" uses the git command line (desktops)
+token_env = "TACO_SESSION_TOKEN"                # the environment variable that holds the token
+```
+
+The token is read from that environment variable and never shown or written; the platform keystore is still to do. The project must be a git checkout whose `HEAD` the remote has. The identity folder is `identity/` next to `machine.toml` (`device.key`, `group.key`, `group.state`, the layout of `apps/taco-node`).
+
+Palette commands: `Device: Pair a device (QR code)`, `Device: Join a group (type the pairing code)`, `Session: Open`, `Session: Take session`, `Session: Release session`, `Session: Open fork`, `Session: Snapshot now`, `Session: Show state`. The status bar shows the state (held, cut off, on a fork branch, released, offline), whether something waits to be pushed and the age of the last snapshot. When another device holds the session the editor asks: wait, take it (that device turns read-only and saves its work on a fork branch) or open a fork.
+
+Pairing: the first device runs "Pair a device", which creates the group if there is none and shows a QR code and the code as text (`taco-pair:1:...`, one use, five minutes) while it listens on a TCP port of the local network. The second device runs "Join a group" and types or pastes the code; the camera is not wired on the tablet. `TACO_PAIR_HOST` and `TACO_PAIR_PORT` set the advertised address and port (a device behind a port forward), `TACO_PAIR_CODE_FILE` writes the code to a file for scripts.
+
+Tests: `cargo test -p taco-app --test sessions` runs two instances of the application against a bare repository served by `git http-backend` (needs `git` and `python3`; `TACO_REQUIRE_GIT=1` turns a skip into a failure): handover with unsaved buffers, tabs, carets and scroll with the time measured, a device cut off by a TCP proxy ending on a fork branch, and pairing through the dialogs.
+
 ### Android
 
 The spike library builds as a `cdylib` with an `android_main` entry for winit with the `android-game-activity` feature (GameActivity, not NativeActivity). `spikes/text-area/android/` holds a Gradle project whose `MainActivity` extends `GameActivity` from `androidx.games:games-activity`. **No APK has been built, and nothing was tested on a device.**
@@ -141,7 +162,7 @@ What the editor takes from the platform (`taco-platform`):
 - Clipboard: Ctrl+C, Ctrl+X and Ctrl+V in the text area and in every input use the system clipboard; the terminal pastes with Ctrl+Shift+V or Shift+Insert.
 - Files: the folders of the tree are watched. A file or folder created, removed or renamed outside updates the tree. An open file without unsaved changes is reloaded when it changes on disk. An open file with unsaved changes keeps its text, its tab says "changed on disk", the first Ctrl+S refuses and the second overwrites; "File: Reload from disk" takes the disk's text. Folders hidden by `files.exclude` (`target`, `.git`) are not watched. When the app comes back from the background it compares the tree and the open files with the disk once more.
 - Terminal: the shell runs on the platform PTY (ConPTY on Windows, a Unix PTY on Linux) and the PTY follows the size of the panel. Android has no PTY.
-- Lifecycle: pausing and resuming appear as lines in the status stream (sessions will take their snapshot there).
+- Lifecycle: pausing (focus lost, Android's `onPause`) takes a session snapshot and appears as a line in the status stream; resuming rescans the tree.
 - Insets and the soft keyboard: from `taco-platform-android`; the keyboard keeps its copy of the focused text area in step with the document.
 
 ### Android
