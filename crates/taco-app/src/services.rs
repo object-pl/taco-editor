@@ -115,6 +115,8 @@ impl App {
             Ok(session) => {
                 live.terminal = Some(std::rc::Rc::new(std::cell::RefCell::new(session)));
                 self.say("Terminal started");
+                // The panel asked for focus before the terminal existed.
+                cx.request_focus(crate::app::ids::terminal());
             }
             Err(e) => self.say(format!("Could not start {program}: {e}")),
         }
