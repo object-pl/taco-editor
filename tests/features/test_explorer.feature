@@ -25,7 +25,7 @@ Feature: Test explorer
     When I focus the text input "Filter tests"
     And I type "failed"
     Then a tree item containing "FAILED  fails_on_purpose" is shown
-    When I click a tree item containing "fails_on_purpose"
+    When I open the test containing "fails_on_purpose"
     Then the tab "lib.rs" is shown
     And the status line contains "Ln 33,"
     And the group "Test details" has a value containing "failed at src/lib.rs:33"

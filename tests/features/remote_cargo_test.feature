@@ -27,6 +27,6 @@ Feature: cargo test on a node
     When I click a button containing "Tests"
     Then within 10 seconds a tree item containing "FAILED  fails_on_purpose" is shown
     And a tree item containing "passed  adds" is shown
-    When I click a tree item containing "fails_on_purpose"
+    When I open the test containing "fails_on_purpose"
     Then the group "Test details" has a value containing "failed at src/lib.rs:33"
     And the status line contains "Ln 33,"

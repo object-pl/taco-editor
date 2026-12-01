@@ -282,7 +282,7 @@ step!(press_ctrl_c, |w, a| {
 step!(within_value, |w, a| {
     let secs: u64 = a[0].parse().expect("seconds");
     with_wait(w, secs, |w| {
-        w.eventually(&format!("the {} {:?} to have a value containing {:?}", &a[1], &a[2], &a[3]), |t| {
+        w.eventually(&format!("the {} {:?} to have a value containing {:?}", a[1], a[2], a[3]), |t| {
             t.find(&a[1], &a[2]).filter(|n| n.value.as_deref().is_some_and(|v| v.contains(&a[3]))).map(|_| ())
         });
     });
@@ -291,7 +291,7 @@ step!(within_value, |w, a| {
 step!(within_shown, |w, a| {
     let secs: u64 = a[0].parse().expect("seconds");
     with_wait(w, secs, |w| {
-        w.eventually(&format!("a {} containing {:?}", &a[1], &a[2]), |t| {
+        w.eventually(&format!("a {} containing {:?}", a[1], a[2]), |t| {
             t.by_role(&a[1]).iter().find(|n| n.label.as_deref().is_some_and(|l| l.contains(&a[2]))).map(|_| ())
         });
     });
@@ -310,6 +310,30 @@ step!(explorer_project, |w, a| {
     w.project = Some(project);
     w.driver = Some(Box::new(d));
     w.eventually("the file tree to list README.md", |t| t.find("tree item", "README.md").map(|_| ()));
+});
+
+step!(open_test, |w, a| {
+    // A click that lands while the panel is still being laid out selects nothing: click again.
+    let want = a[0].clone();
+    for _ in 0..6 {
+        let id = w.eventually(&format!("a tree item containing {want:?}"), |t| {
+            t.by_role("tree item")
+                .iter()
+                .find(|n| n.label.as_deref().is_some_and(|l| l.contains(&want)))
+                .map(|n| n.id.clone())
+        });
+        w.driver().act(&Target::id(id), ActionKind::Click).expect("click the test");
+        let keep = w.settings.wait;
+        w.settings.wait = Duration::from_secs(2);
+        let opened = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            w.eventually("the details of the test", |t| t.find("group", "Test details").map(|_| ()));
+        }));
+        w.settings.wait = keep;
+        if opened.is_ok() {
+            return;
+        }
+    }
+    panic!("the test {want:?} could not be selected");
 });
 
 step!(file_lists, |w, a| {
@@ -346,6 +370,7 @@ pub fn add(c: cucumber::step::Collection<TacoWorld>) -> cucumber::step::Collecti
         (format!(r#"^within (\d+) seconds the (.+?) "{q}" has a value containing "{q}"$"#), within_value),
         (format!(r#"^within (\d+) seconds a (.+?) containing "{q}" is shown$"#), within_shown),
         (r"^a project with Rust tests and a feature file is open$".into(), explorer_project),
+        (format!(r#"^I open the test containing "{q}"$"#), open_test),
         (format!(r#"^the project file "{q}" lists "{q}" (\d+) times?$"#), file_lists),
     ];
     let mut c = c;
