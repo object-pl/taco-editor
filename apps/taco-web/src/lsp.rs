@@ -137,7 +137,7 @@ async fn send_loop<T: Transport>(wire: &T, peer: &PeerAddr, session: u64, shared
         match call(wire, peer, &LspRequest::Send { session, offset: sent, bytes: chunk.clone() }).await {
             Ok(LspResponse::Received(upto)) => {
                 failures = 0;
-                log::info!("lsp: sent {} bytes at {sent}, the node has {upto}", chunk.len());
+                log::debug!("lsp: sent {} bytes at {sent}, the node has {upto}", chunk.len());
                 // The node has the bytes up to `upto`; what was added meanwhile stays queued.
                 let taken = (upto.saturating_sub(sent) as usize).min(chunk.len());
                 shared.outbox.borrow_mut().drain(..taken);
@@ -162,7 +162,7 @@ async fn poll_loop<T: Transport>(wire: &T, peer: &PeerAddr, session: u64, shared
             Ok(LspResponse::Data { offset, bytes, ended }) => {
                 failures = 0;
                 if !bytes.is_empty() || ended.is_some() {
-                    log::info!("lsp: {} bytes from the server at {offset}, ended {ended:?}", bytes.len());
+                    log::debug!("lsp: {} bytes from the server at {offset}, ended {ended:?}", bytes.len());
                 }
                 // A repeated answer starts before what was already taken in.
                 let skip = (acked.saturating_sub(offset) as usize).min(bytes.len());
@@ -321,7 +321,7 @@ impl WebLsp {
     fn take(&mut self, message: Value) -> bool {
         let method = message.get("method").and_then(Value::as_str).map(str::to_owned);
         let id = message.get("id").cloned();
-        log::info!("lsp: message {} id {:?}", method.as_deref().unwrap_or("(response)"), id);
+        log::debug!("lsp: message {} id {:?}", method.as_deref().unwrap_or("(response)"), id);
         match (method, id) {
             (None, Some(id)) if id.as_i64() == Some(self.init_id) && self.phase == Phase::Starting => {
                 match message.get("error") {
