@@ -237,35 +237,35 @@ fn re(pattern: &str) -> Regex {
 pub fn collection() -> Collection<TacoWorld> {
     let mut c = Collection::new().given(None, re(r#"^the demo project is open$"#), open_demo as Run);
     let actions: [(&str, Run); 8] = [
-        (r#"^I open "((?:[^"\]|\.)*)" from the file tree$"#, open_from_tree),
-        (r#"^I type "((?:[^"\]|\.)*)"$"#, type_text),
-        (r#"^I press "((?:[^"\]|\.)*)"$"#, press),
-        (r#"^I click the (.+?) "((?:[^"\]|\.)*)"$"#, click),
-        (r#"^I click a (.+?) containing "((?:[^"\]|\.)*)"$"#, click_containing),
-        (r#"^I focus the (.+?) "((?:[^"\]|\.)*)"$"#, focus),
-        (r#"^the file "((?:[^"\]|\.)*)" changes outside the editor to "((?:[^"\]|\.)*)"$"#, change_outside),
-        (r#"^the file "((?:[^"\]|\.)*)" is removed outside the editor$"#, remove_outside),
+        (r#"^I open "((?:[^"\\]|\\.)*)" from the file tree$"#, open_from_tree),
+        (r#"^I type "((?:[^"\\]|\\.)*)"$"#, type_text),
+        (r#"^I press "((?:[^"\\]|\\.)*)"$"#, press),
+        (r#"^I click the (.+?) "((?:[^"\\]|\\.)*)"$"#, click),
+        (r#"^I click a (.+?) containing "((?:[^"\\]|\\.)*)"$"#, click_containing),
+        (r#"^I focus the (.+?) "((?:[^"\\]|\\.)*)"$"#, focus),
+        (r#"^the file "((?:[^"\\]|\\.)*)" changes outside the editor to "((?:[^"\\]|\\.)*)"$"#, change_outside),
+        (r#"^the file "((?:[^"\\]|\\.)*)" is removed outside the editor$"#, remove_outside),
     ];
     for (pattern, run) in actions {
         c = c.given(None, re(pattern), run).when(None, re(pattern), run);
     }
-    c = c.when(None, re(r#"^I take a screenshot "((?:[^"\]|\.)*)"$"#), screenshot as Run);
+    c = c.when(None, re(r#"^I take a screenshot "((?:[^"\\]|\\.)*)"$"#), screenshot as Run);
     let checks: [(&str, Run); 15] = [
-        (r#"^the (.+?) "((?:[^"\]|\.)*)" is shown$"#, shown),
-        (r#"^the (.+?) "((?:[^"\]|\.)*)" is not shown$"#, not_shown),
-        (r#"^the (.+?) "((?:[^"\]|\.)*)" is selected$"#, is_selected),
-        (r#"^the (.+?) "((?:[^"\]|\.)*)" is focused$"#, is_focused),
-        (r#"^the (.+?) "((?:[^"\]|\.)*)" is toggled (on|off)$"#, is_toggled),
-        (r#"^the (.+?) "((?:[^"\]|\.)*)" has the value "((?:[^"\]|\.)*)"$"#, has_value),
-        (r#"^the (.+?) "((?:[^"\]|\.)*)" has a value containing "((?:[^"\]|\.)*)"$"#, value_contains),
-        (r#"^the status line contains "((?:[^"\]|\.)*)"$"#, status_contains),
-        (r#"^the status line does not contain "((?:[^"\]|\.)*)"$"#, status_lacks),
-        (r#"^there (?:is|are) (\d+) nodes? with the role "((?:[^"\]|\.)*)"$"#, count_nodes),
-        (r#"^the first (.+?) starts with "((?:[^"\]|\.)*)"$"#, first_label_starts),
-        (r#"^a (.+?) containing "((?:[^"\]|\.)*)" is shown$"#, some_label_contains),
-        (r#"^the terminal shows the line "((?:[^"\]|\.)*)"$"#, terminal_line),
-        (r#"^the project file "((?:[^"\]|\.)*)" equals "((?:[^"\]|\.)*)"$"#, file_equals),
-        (r#"^the project file "((?:[^"\]|\.)*)" is missing$"#, file_missing),
+        (r#"^the (.+?) "((?:[^"\\]|\\.)*)" is shown$"#, shown),
+        (r#"^the (.+?) "((?:[^"\\]|\\.)*)" is not shown$"#, not_shown),
+        (r#"^the (.+?) "((?:[^"\\]|\\.)*)" is selected$"#, is_selected),
+        (r#"^the (.+?) "((?:[^"\\]|\\.)*)" is focused$"#, is_focused),
+        (r#"^the (.+?) "((?:[^"\\]|\\.)*)" is toggled (on|off)$"#, is_toggled),
+        (r#"^the (.+?) "((?:[^"\\]|\\.)*)" has the value "((?:[^"\\]|\\.)*)"$"#, has_value),
+        (r#"^the (.+?) "((?:[^"\\]|\\.)*)" has a value containing "((?:[^"\\]|\\.)*)"$"#, value_contains),
+        (r#"^the status line contains "((?:[^"\\]|\\.)*)"$"#, status_contains),
+        (r#"^the status line does not contain "((?:[^"\\]|\\.)*)"$"#, status_lacks),
+        (r#"^there (?:is|are) (\d+) nodes? with the role "((?:[^"\\]|\\.)*)"$"#, count_nodes),
+        (r#"^the first (.+?) starts with "((?:[^"\\]|\\.)*)"$"#, first_label_starts),
+        (r#"^a (.+?) containing "((?:[^"\\]|\\.)*)" is shown$"#, some_label_contains),
+        (r#"^the terminal shows the line "((?:[^"\\]|\\.)*)"$"#, terminal_line),
+        (r#"^the project file "((?:[^"\\]|\\.)*)" equals "((?:[^"\\]|\\.)*)"$"#, file_equals),
+        (r#"^the project file "((?:[^"\\]|\\.)*)" is missing$"#, file_missing),
     ];
     for (pattern, run) in checks {
         c = c.then(None, re(pattern), run);
