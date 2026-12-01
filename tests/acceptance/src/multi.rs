@@ -437,12 +437,15 @@ step!(tablet_shows, |w, a| {
         w.eventually(&format!("the tab {tab}"), |t| t.find("tab", tab).map(|_| ()));
     }
     w.eventually("exactly two tabs", |t| (t.by_role("tab").len() == 2).then_some(()));
+    // The tab that was active on the desktop is the active one here, with the caret where it was.
+    w.eventually("the caret on line 12", |t| status_text(t).contains("Ln 12,").then_some(()));
+    w.eventually("lib.rs to be the selected tab", |t| t.find("tab", "lib.rs").filter(|n| n.selected == Some(true)).map(|_| ()));
+    w.driver().act(&Target::find("tab", "main.rs"), ActionKind::Click).expect("click the tab");
     w.eventually("the unsaved text on the tablet", |t| {
         t.find("multiline text input", "src/main.rs")
             .filter(|n| n.value.as_deref().is_some_and(|v| v.contains("// unsaved on the desktop")))
             .map(|_| ())
     });
-    w.eventually("the caret on line 12", |t| status_text(t).contains("Ln 12,").then_some(()));
     if let Some(took) = took {
         eprintln!("handover: the desktop closed, the tablet showed the state {took:?} later");
         assert!(took < Duration::from_secs(10), "the handover took {took:?}");
@@ -532,7 +535,6 @@ step!(same_file_open, |w, a| {
     switch(w, DESKTOP);
     wait_held(w);
     open_file(w, "README.md");
-    w.driver().act(&Target::find("tab", "README.md"), ActionKind::Click).expect("click the tab");
     // The tablet takes the session: the desktop is not told until its next write.
     tablet_takes_steps(w);
     open_file(w, "README.md");
