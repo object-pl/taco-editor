@@ -90,12 +90,6 @@ pub struct Counts {
     pub running: usize,
 }
 
-impl Counts {
-    pub fn total(&self) -> usize {
-        self.passed + self.failed + self.ignored + self.not_run + self.running
-    }
-}
-
 #[derive(Default)]
 pub struct Model {
     cases: Vec<Case>,
@@ -143,11 +137,6 @@ impl Model {
 
     pub fn is_empty(&self) -> bool {
         self.cases.is_empty()
-    }
-
-    pub fn clear(&mut self) {
-        *self = Model::default();
-        self.version = 1;
     }
 
     fn touch(&mut self) {
