@@ -1044,6 +1044,7 @@ impl App {
                     if self.tasks.model.is_empty() {
                         self.tests_discover(cx);
                     }
+                    self.show_tests_room(cx);
                     self.bottom = Some(BottomView::Tests);
                 }
             }

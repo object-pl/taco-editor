@@ -251,6 +251,7 @@ impl App {
         match msg {
             TaskMsg::Run(i) => {
                 let Some(def) = self.task_defs().get(i).cloned() else { return };
+                self.tasks.model.elapsed_ms = None;
                 self.bottom = Some(BottomView::Tasks);
                 let what = if def.kind == WorkKind::Test { What::Rust(None) } else { What::Task };
                 let planned = Planned {
@@ -365,6 +366,8 @@ impl App {
 
     fn begin_plan(&mut self, cx: &mut Cx, mut plan: Vec<Planned>) {
         self.bottom = Some(BottomView::Tests);
+        self.tasks.model.elapsed_ms = None;
+        self.show_tests_room(cx);
         if plan.is_empty() {
             return;
         }
@@ -653,7 +656,8 @@ impl App {
             apply_scenario(&mut self.tasks.model, &s, run.place.as_deref());
         }
         let node = report.node.clone().or_else(|| run.place.clone());
-        self.tasks.model.elapsed_ms = Some(report.elapsed_ms);
+        let before = self.tasks.model.elapsed_ms.unwrap_or(0);
+        self.tasks.model.elapsed_ms = Some(before + report.elapsed_ms);
         if node.is_some() {
             self.tasks.model.place.clone_from(&node);
         }
@@ -749,6 +753,11 @@ impl App {
         self.say(format!("Test explorer: {found} tests and scenarios in {scanned} files"));
         self.open_folders(cx);
         cx.notify();
+    }
+
+    /// Gives the bottom panel room for a tree of tests.
+    pub(crate) fn show_tests_room(&mut self, cx: &mut Cx) {
+        cx.update(&self.bottom_split, |s, _| s.size = s.size.max(380.0));
     }
 
     /// Opens the folders (suites and modules) of a small tree, so the results are in view.
@@ -899,6 +908,45 @@ pub(crate) fn regex_escape(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The first project the explorer has to read is this repository.
+    #[test]
+    fn this_repository_is_read_by_its_own_explorer() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let text = std::fs::read_to_string(root.join(".taco/tasks.toml")).expect("the repository's tasks file");
+        let (file, problems) = config::parse(&text);
+        assert!(problems.is_empty(), "{problems:?}");
+        assert_eq!(file.tests.features, "tests/features");
+        let command = file.tests.gherkin_command(Some("^Open$"), None).expect("a Gherkin runner");
+        assert_eq!(command.program, "cargo");
+        assert!(command.args.iter().any(|a| a == "taco-acceptance"), "{:?}", command.args);
+
+        let mut scenarios = 0;
+        let mut declared = 0;
+        for entry in std::fs::read_dir(root.join("tests/features")).expect("the features").flatten() {
+            let path = entry.path();
+            if path.extension().is_none_or(|e| e != "feature") {
+                continue;
+            }
+            let text = std::fs::read_to_string(&path).expect("a feature");
+            declared += text.lines().filter(|l| l.trim_start().starts_with("Scenario:")).count();
+            let feature = sources::parse_feature(&text).unwrap_or_else(|| panic!("{} has no Feature:", path.display()));
+            for s in &feature.scenarios {
+                assert!(!s.steps.is_empty(), "{}: {} has no steps", path.display(), s.name);
+                scenarios += 1;
+            }
+        }
+        assert_eq!(scenarios, declared, "every scenario of every feature is read");
+        assert!(scenarios > 40, "{scenarios} scenarios");
+
+        let model_rs = std::fs::read_to_string(root.join("crates/taco-app/src/tasks/model.rs")).expect("a source file");
+        let tests = sources::scan_rust("crates/taco-app/src/tasks/model.rs", &model_rs);
+        assert!(
+            tests.iter().any(|t| t.id == "tasks::model::tests::the_filter_keeps_matching_tests_and_the_folders_above_them"),
+            "{:?}",
+            tests.iter().map(|t| &t.id).collect::<Vec<_>>()
+        );
+    }
 
     #[test]
     fn scenario_names_are_escaped_for_the_name_filter() {

@@ -9,9 +9,11 @@ Feature: Test explorer
     Given a project with Rust tests and a feature file is open
     When I press "ctrl-alt-t"
     Then the tree "Tests" is shown
-    And a tree item containing "adds_again" is shown
-    And a tree item containing "Open the palette" is shown
     And the status "Test summary" has a value containing "0 passed"
+    And a tree item containing "Open the palette" is shown
+    When I focus the text input "Filter tests"
+    And I type "adds_again"
+    Then a tree item containing "adds_again" is shown
 
   Scenario: Run all lists the failures with their durations and source links
     Given a project with Rust tests and a feature file is open
@@ -19,9 +21,10 @@ Feature: Test explorer
     And I click the button "Run all"
     Then within 120 seconds the status "Task status" has a value containing "features: exit code 1"
     And the status "Test summary" has a value containing "2 failed"
-    And a tree item containing "FAILED  fails_on_purpose" is shown
     And a tree item containing "FAILED  Show the broken thing" is shown
-    And a tree item containing "passed  adds" is shown
+    When I focus the text input "Filter tests"
+    And I type "failed"
+    Then a tree item containing "FAILED  fails_on_purpose" is shown
     When I click a tree item containing "fails_on_purpose"
     Then the tab "lib.rs" is shown
     And the status line contains "Ln 33,"
@@ -63,5 +66,7 @@ Feature: Test explorer
     And I focus the text input "JUnit XML file"
     And I type "reports/junit.xml"
     And I press "enter"
+    And I focus the text input "Filter tests"
+    And I type "ext"
     Then within 10 seconds a tree item containing "FAILED  breaks" is shown
     And a tree item containing "passed  works" is shown

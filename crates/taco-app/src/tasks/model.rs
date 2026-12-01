@@ -210,7 +210,6 @@ impl Model {
         }
         self.suite.clear();
         self.place = place.map(str::to_owned);
-        self.elapsed_ms = None;
         self.touch();
     }
 
