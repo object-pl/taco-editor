@@ -212,7 +212,9 @@ struct Device {
 impl Device {
     fn new(tag: &str, remote_url: &str) -> Device {
         let config = TempDir::new(tag);
-        std::fs::write(config.0.join("machine.toml"), format!("[session]\nremote = \"{remote_url}\"\n")).unwrap();
+        std::fs::write(config.0.join("machine.toml"), format!("[lsp]
+rust = \"off\"
+[session]\nremote = \"{remote_url}\"\n")).unwrap();
         Device { config }
     }
 
