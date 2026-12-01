@@ -46,6 +46,16 @@ fn project(tag: &str) -> TempDir {
     d
 }
 
+/// Host settings with the language server off: the demo project has a `Cargo.toml`, and a
+/// rust-analyzer that happens to be installed would put its own messages in the status bar.
+fn quiet_host() -> HostPaths {
+    let dir = std::env::temp_dir().join(format!("taco-ui-host-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let machine = dir.join("machine.toml");
+    std::fs::write(&machine, "[lsp]\nrust = \"off\"\n").unwrap();
+    HostPaths { group: None, machine: Some(machine), identity: None }
+}
+
 struct Harness {
     ui: Ui,
     app: App,
@@ -68,7 +78,7 @@ impl Harness {
     }
 
     fn new(dir: &TempDir) -> Harness {
-        Harness::with(&[&dir.0], HostPaths::default())
+        Harness::with(&[&dir.0], quiet_host())
     }
 
     fn frames(&mut self, n: usize) {
@@ -321,7 +331,7 @@ fn an_inactive_workspace_keeps_only_its_status_stream() {
     let a = project("ws-a");
     let b = TempDir::new("ws-b");
     b.write("notes.md", "# Notes\n");
-    let mut h = Harness::with(&[&a.0, &b.0], HostPaths::default());
+    let mut h = Harness::with(&[&a.0, &b.0], quiet_host());
     h.open_from_tree("src/main.rs");
     h.open_from_tree("README.md");
     let entities_with_two_buffers = h.ui.cx.live_entities();
@@ -361,7 +371,7 @@ fn the_terminal_runs_a_program_on_the_local_pty() {
     let shell = if cfg!(windows) { "cmd.exe" } else { "sh" };
     dir.write(".taco/settings.toml", &format!("[terminal]\nshell = \"{shell}\"\n"));
     let platform = Box::new(taco_platform_windows::WindowsPlatform::new());
-    let mut h = Harness::on(&[&dir.0], HostPaths::default(), platform);
+    let mut h = Harness::on(&[&dir.0], quiet_host(), platform);
     h.key("ctrl-j");
     assert!(h.tree().expect(Role::Terminal, "Terminal").is_focused(), "{}", h.tree().dump());
     h.type_text("echo taco-pty-works");
@@ -394,7 +404,7 @@ fn every_command_is_reachable_from_the_palette() {
 
 /// A harness on the real platform, so the file watcher is the system's.
 fn on_disk(dir: &TempDir) -> Harness {
-    Harness::on(&[&dir.0], HostPaths::default(), Box::new(taco_platform_windows::WindowsPlatform::new()))
+    Harness::on(&[&dir.0], quiet_host(), Box::new(taco_platform_windows::WindowsPlatform::new()))
 }
 
 /// Runs frames until `done` holds; the watcher delivers from another thread.
