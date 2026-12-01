@@ -331,7 +331,14 @@ impl Coordinator {
             Err(SessionError::Store(StoreError::Unavailable(m))) => return Ok(OpenOutcome::Unreachable(m)),
             Err(e) => return Err(e),
         };
-        if read.value != seen.value && !read.is_free() {
+        // The holder renews the lease with every snapshot, so the ref moves while the user decides.
+        // Only another holder or generation (someone took it, or it was released and taken again)
+        // makes the choice stale.
+        let same_holder = match (&read.doc, &seen.doc) {
+            (Some(now), Some(then)) => now.holder() == then.holder() && now.generation == then.generation,
+            _ => false,
+        };
+        if read.value != seen.value && !read.is_free() && !same_holder {
             return self.acquire(read, false);
         }
         self.acquire(read, true)
@@ -437,6 +444,10 @@ impl Coordinator {
         }
         let have: Vec<ObjectId> = head.commit.into_iter().collect();
         let fetched = self.store.fetch(&refs, &have)?;
+        // The store fetches the tips as of its own list of refs, which can be newer than the
+        // values read above (the other device went on writing); the decision uses the fetched ones.
+        let wip = fetched.tip(&wip_ref).or(wip);
+        let session = fetched.tip(&session_ref).or(session);
         self.known.extend(fetched.objects.iter().map(Object::id));
         let objects: ObjectMap = object_map(fetched.objects);
 
@@ -583,7 +594,9 @@ impl Coordinator {
     pub fn set_ui_state(&mut self, ui: UiState) -> Result<(), SessionError> {
         self.writable()?;
         self.ui = Some(ui);
-        self.ui_dirty = true;
+        // The session document is written with the lease; a fork branch has neither, so the UI
+        // state waits for nothing there.
+        self.ui_dirty = self.state == LeaseState::Held;
         self.policy.on_edit(self.clock.now_ms());
         Ok(())
     }

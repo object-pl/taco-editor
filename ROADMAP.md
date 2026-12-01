@@ -225,10 +225,34 @@ calls `tick` is `apps/taco-node` (`session_host.rs`). On `night/remote-exec` the
 releases the lease, a host on a second device opens the session and has the file) and the test found a bug: the node
 staged objects in a separate bare repository, so a snapshot whose parent is the project's `HEAD` could not be pushed.
 The host now uses the project's own git directory. `snapshot_now` returns the snapshot's commit id after the push.
-Left in phase 6: the UI for "wait or take" and the private-repository offer; a token for the session
+Wired into the editor on `night/app-sessions` (`taco-app`: `session.rs`, `session_app.rs`, `identity.rs`, `pair.rs`):
+the coordinator runs on its own thread per workspace, fed by the editor (unsaved buffers, tabs, carets,
+scroll and layout as UI state, a snapshot on save and on pause, the idle snapshot from the coordinator's
+tick); an open restores files, unsaved buffers as modified tabs, tab order, carets and scroll, and shows
+conflicts as the session's buffer plus a read-only copy of the local file; the "wait or take or open a fork"
+dialog; a device that was cut turns read-only, saves to `fork/<device>-<date>` and carries on there; status bar
+and palette commands (release, take, open fork, snapshot, state); pairing on the local network with a QR code
+(image) and a typed code (`Pair a device`, `Join a group`). Tests with two application instances against
+`git http-backend` (`crates/taco-app/tests/sessions.rs`): handover with the time measured, the cut-off device
+on a fork branch, pairing through the dialogs.
+
+Left in phase 6: the private-repository offer; a token for the session
 repository in the platform keystore (the runner reads `TACO_SESSION_TOKEN`), SSH remotes and Forgejo
 with the new adapter; pushing `HEAD` to a private session repository that lacks it; node sessions
-(spec 6.4); a run of the check below across a real desktop and the tablet.
+(spec 6.4); the camera on the tablet for pairing (the code is typed for now); a periodic look at the
+lease, so an idle device that was cut off learns it before its next write; the OS credential store for
+the token (an environment variable until then).
+
+Run across real devices on 2026-12-01 (LAPTOP-MZ1: the Windows VM `taco-win11` as the desktop, the Galaxy
+Tab A9+ over adb, a bare repository behind `git http-backend` on the LAN, fake project data; screenshots in
+`docs/session-check/`): pairing by the code typed on the tablet (the VM showed the QR code and the text),
+the tablet asked "wait or take" and waited; the VM window was closed and the tablet showed the same three
+tabs, the unsaved buffers, the caret and the scroll 5.4 s after the close request (the VM's task
+scheduler starting the close, the tablet's 2 s wait poll and the release included); the tablet's Wi-Fi was
+switched off, text typed offline, the VM took the session over, Wi-Fi came back and the tablet's queued
+push met the new lease: it saved its work on `fork/<device>-<date>` 9 s after Wi-Fi returned (the 5 s retry
+included) and the VM's chain had not changed. Criterion 2 and criterion 7 hold in these cases; neither is
+checked across a night of daily use, which the criteria ask for.
 
 Check: the alpha criteria 2 and 7: edit on the desktop, close, continue on the tablet in
 the same state; cut the desktop off the network, take the session on the tablet, reconnect

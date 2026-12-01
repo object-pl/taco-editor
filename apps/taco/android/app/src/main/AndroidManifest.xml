@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-    <!-- A loopback socket needs it too (the automation endpoint of test builds); sessions need it later. -->
+    <!-- The session remote (smart HTTP), pairing on the local network and the automation endpoint of test builds. -->
     <uses-permission android:name="android.permission.INTERNET" />
     <application
         android:label="Taco"

@@ -19,10 +19,14 @@ mod app;
 pub mod commands;
 pub mod fs;
 mod icons;
+pub mod identity;
 mod logo;
 mod lsp;
+pub mod pair;
 pub mod search;
 mod services;
+pub mod session;
+mod session_app;
 pub mod settings;
 pub mod status;
 pub mod syntax;
@@ -36,6 +40,7 @@ pub use app::{
 };
 pub use logo::{LOGO_PNG, icon_rgba, logo};
 pub use lsp::LspHandle;
+pub use session_app::{Dialog, PairDialog, Phase, RestoreSummary, SessionAction, SessionSlot};
 
 use std::cell::RefCell;
 use std::rc::Rc;

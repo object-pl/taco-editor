@@ -1,0 +1,578 @@
+//! Two instances of the application on two devices, one session remote, the real coordinator and
+//! real device keys: alpha criteria 2 (a session closed on one device opens on the other in the
+//! same state, within 10 s) and 7 (a device cut off mid-session ends on a `fork/` branch, nothing
+//! overwritten), and pairing a second device by its code.
+//!
+//! The remote is a bare repository behind `git http-backend`, served by the Python wrapper of the
+//! `taco-session` tests. Needs `git` and `python3` (the tests skip without them unless
+//! `TACO_REQUIRE_GIT` is set). The cut-off device reaches the remote through a TCP proxy this file
+//! runs, so the network can be cut and restored.
+
+use std::io::{BufRead, BufReader};
+use std::net::{Shutdown, TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use taco_app::identity::GroupDir;
+use taco_app::{App, Dialog, HostPaths, Msg, Phase, WorkspaceSpec, ids, new_app};
+use taco_platform::headless::HeadlessPlatform;
+use taco_ui::widgets::InputState;
+use taco_ui::{Button, Id, Keystroke, Modifiers, Role, TextInput, Ui};
+
+// ---- scaffolding: directories, git, the server and the proxy ----
+
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new(tag: &str) -> TempDir {
+        let n = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("taco-sess-{tag}-{}-{n}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        TempDir(dir)
+    }
+
+    fn read(&self, path: &str) -> String {
+        std::fs::read_to_string(self.0.join(path)).unwrap().replace("\r\n", "\n")
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn have(program: &str) -> bool {
+    Command::new(program).arg("--version").output().map(|o| o.status.success()).unwrap_or(false)
+}
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false"])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    String::from_utf8_lossy(&out.stdout).trim().to_owned()
+}
+
+/// A bare repository behind `git http-backend`.
+struct Remote {
+    child: Child,
+    bare: PathBuf,
+    port: u16,
+    _root: TempDir,
+}
+
+impl Drop for Remote {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+impl Remote {
+    fn start() -> Option<Remote> {
+        let py = ["python3", "python"].into_iter().find(|p| have(p));
+        if !have("git") || py.is_none() {
+            assert!(std::env::var_os("TACO_REQUIRE_GIT").is_none(), "git or python3 missing");
+            eprintln!("skipped: git or python3 not found");
+            return None;
+        }
+        let root = TempDir::new("remote");
+        let bare = root.0.join("repo.git");
+        assert!(
+            Command::new("git")
+                .args(["init", "--bare", "-q", "--initial-branch=main"])
+                .arg(&bare)
+                .status()
+                .unwrap()
+                .success()
+        );
+        git(&bare, &["config", "http.receivepack", "true"]);
+        let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../taco-session/tests/support/http_backend.py");
+        let mut child = Command::new(py.unwrap())
+            .arg(script)
+            .arg(&root.0)
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("start the http-backend wrapper");
+        let mut line = String::new();
+        BufReader::new(child.stdout.take().unwrap()).read_line(&mut line).unwrap();
+        let port = line.trim().parse().expect("the wrapper prints its port");
+        Some(Remote { child, bare, port, _root: root })
+    }
+
+    fn url(&self) -> String {
+        format!("http://127.0.0.1:{}/repo.git", self.port)
+    }
+
+    fn group_refs(&self, group: &str) -> String {
+        git(&self.bare, &["for-each-ref", "--format=%(refname)", &format!("refs/taco/{group}")])
+    }
+}
+
+/// A TCP proxy in front of the remote: the network between one device and the remote.
+struct Proxy {
+    port: u16,
+    up: Arc<AtomicBool>,
+    conns: Arc<Mutex<Vec<TcpStream>>>,
+}
+
+impl Proxy {
+    fn start(upstream: u16) -> Proxy {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let up = Arc::new(AtomicBool::new(true));
+        let conns: Arc<Mutex<Vec<TcpStream>>> = Arc::default();
+        let (flag, list) = (up.clone(), conns.clone());
+        std::thread::spawn(move || {
+            for client in listener.incoming() {
+                let Ok(client) = client else { continue };
+                if !flag.load(Ordering::Relaxed) {
+                    let _ = client.shutdown(Shutdown::Both);
+                    continue;
+                }
+                let Ok(server) = TcpStream::connect(("127.0.0.1", upstream)) else { continue };
+                list.lock().unwrap().push(client.try_clone().unwrap());
+                list.lock().unwrap().push(server.try_clone().unwrap());
+                let (mut c1, mut s1) = (client.try_clone().unwrap(), server.try_clone().unwrap());
+                std::thread::spawn(move || {
+                    let _ = std::io::copy(&mut c1, &mut s1);
+                    let _ = s1.shutdown(Shutdown::Both);
+                });
+                let (mut c2, mut s2) = (client, server);
+                std::thread::spawn(move || {
+                    let _ = std::io::copy(&mut s2, &mut c2);
+                    let _ = c2.shutdown(Shutdown::Both);
+                });
+            }
+        });
+        Proxy { port, up, conns }
+    }
+
+    fn url(&self) -> String {
+        format!("http://127.0.0.1:{}/repo.git", self.port)
+    }
+
+    /// The device loses the network: open connections drop and new ones are refused.
+    fn cut(&self) {
+        self.up.store(false, Ordering::Relaxed);
+        for c in self.conns.lock().unwrap().drain(..) {
+            let _ = c.shutdown(Shutdown::Both);
+        }
+    }
+
+    fn restore(&self) {
+        self.up.store(true, Ordering::Relaxed);
+    }
+}
+
+const LIB: usize = 120;
+
+fn lib_text() -> String {
+    (1..=LIB).map(|i| format!("pub fn f{i}() -> u32 {{ {i} }}\n")).collect()
+}
+
+/// A project in the remote's `main` and two checkouts of it, one per device.
+struct Project {
+    a: TempDir,
+    b: TempDir,
+    _seed: TempDir,
+}
+
+fn project(remote: &Remote) -> Project {
+    let seed = TempDir::new("seed");
+    git(&seed.0, &["init", "-q", "-b", "main"]);
+    std::fs::create_dir_all(seed.0.join("src")).unwrap();
+    std::fs::write(seed.0.join("README.md"), "# Demo\n\nA small project.\n").unwrap();
+    std::fs::write(seed.0.join("src/main.rs"), "fn main() {\n    println!(\"hello\");\n}\n").unwrap();
+    std::fs::write(seed.0.join("src/lib.rs"), lib_text()).unwrap();
+    git(&seed.0, &["add", "."]);
+    git(&seed.0, &["commit", "-q", "-m", "seed"]);
+    git(&seed.0, &["push", "-q", &remote.url(), "main"]);
+    let (a, b) = (TempDir::new("dev-a"), TempDir::new("dev-b"));
+    for d in [&a, &b] {
+        // git clones into an empty folder; removing it first races with Windows, which may
+        // still be deleting it when git creates it again.
+        git(&seed.0, &["clone", "-q", &remote.url(), d.0.to_str().unwrap()]);
+    }
+    Project { a, b, _seed: seed }
+}
+
+/// One device: a configuration folder with the machine settings and an identity folder.
+struct Device {
+    config: TempDir,
+}
+
+impl Device {
+    fn new(tag: &str, remote_url: &str) -> Device {
+        let config = TempDir::new(tag);
+        std::fs::write(
+            config.0.join("machine.toml"),
+            format!("[lsp]\nrust = \"off\"\n[session]\nremote = \"{remote_url}\"\n"),
+        )
+        .unwrap();
+        Device { config }
+    }
+
+    fn identity(&self) -> GroupDir {
+        GroupDir::new(self.config.0.join("identity"))
+    }
+
+    fn host(&self) -> HostPaths {
+        HostPaths {
+            group: None,
+            machine: Some(self.config.0.join("machine.toml")),
+            identity: Some(self.config.0.join("identity")),
+        }
+    }
+}
+
+/// Two devices of one group, enrolled by hand.
+fn group(a: &Device, b: &Device) {
+    a.identity().create_group("device-a").unwrap();
+    let b_key = b.identity().ensure_device().unwrap();
+    a.identity().enroll(b_key.id(), "device-b").unwrap();
+    std::fs::copy(a.identity().path().join("group.state"), b.identity().path().join("group.state")).unwrap();
+}
+
+// ---- the application, driven ----
+
+struct Harness {
+    ui: Ui,
+    app: App,
+    now: f64,
+    platform: HeadlessPlatform,
+}
+
+impl Harness {
+    fn open(folder: &Path, host: HostPaths) -> Harness {
+        let (mut ui, app) = new_app(false, vec![WorkspaceSpec::local(folder).unwrap()], host);
+        ui.set_viewport(1280.0, 800.0, 1.0);
+        let mut h = Harness { ui, app, now: 0.0, platform: HeadlessPlatform::default() };
+        h.frames(3);
+        h
+    }
+
+    fn frames(&mut self, n: usize) {
+        for _ in 0..n {
+            self.now += 0.05;
+            self.ui.set_time(self.now);
+            self.app.service(&mut self.ui.cx, &mut self.platform);
+            let app = &mut self.app;
+            self.ui.frame(self.now, &mut |cx| app.view(cx));
+        }
+    }
+
+    /// Runs frames in real time until `done` holds: the session thread works in real time.
+    fn wait(&mut self, what: &str, secs: u64, done: impl Fn(&Harness) -> bool) {
+        let end = Instant::now() + Duration::from_secs(secs);
+        while Instant::now() < end {
+            if done(self) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+            self.frames(1);
+        }
+        panic!("timed out waiting for {what}; status: {}\n{}", self.status(), self.ui.accessibility().dump());
+    }
+
+    fn status(&self) -> String {
+        self.ui
+            .accessibility()
+            .find(Role::Status, "Status")
+            .and_then(|n| n.value().map(str::to_owned))
+            .unwrap_or_default()
+    }
+
+    fn phase(&self) -> Option<Phase> {
+        self.app.session().map(|s| s.phase.clone())
+    }
+
+    fn command(&mut self, id: &str) {
+        self.app.run_command(&mut self.ui.cx, id);
+        self.frames(3);
+    }
+
+    fn open_file(&mut self, path: &str) {
+        self.app.handle(&mut self.ui.cx, Msg::Open(path.to_owned()));
+        self.frames(3);
+    }
+
+    fn type_text(&mut self, s: &str) {
+        self.ui.text_input(&TextInput::Insert(s.into()));
+        self.frames(3);
+    }
+
+    fn key(&mut self, keys: &str) {
+        self.ui.key_down(&Keystroke::parse(keys).unwrap(), None);
+        self.frames(3);
+    }
+
+    fn click(&mut self, id: Id) {
+        let r = self.ui.rect_of(id).unwrap_or_else(|| panic!("no element {id:?}\n{}", self.ui.accessibility().dump()));
+        let (x, y) = (r.x + r.w / 2.0, r.y + r.h / 2.0);
+        self.ui.pointer_down(x, y, Button::Primary, Modifiers::NONE, false);
+        self.ui.pointer_up(x, y, Button::Primary, Modifiers::NONE, false);
+        self.frames(3);
+    }
+
+    fn text_of(&self, path: &str) -> String {
+        let b = self.app.live().and_then(|l| l.buffer(path)).unwrap_or_else(|| panic!("{path} is not open"));
+        self.ui.cx.read(&b.editor, |e| e.doc.text())
+    }
+
+    fn caret_of(&self, path: &str) -> (usize, usize) {
+        let b = self.app.live().and_then(|l| l.buffer(path)).unwrap();
+        self.ui.cx.read(&b.editor, |e| {
+            let c = e.doc.selections().primary().head;
+            let line = e.doc.rope().char_to_line(c);
+            (line, c - e.doc.rope().line_to_char(line))
+        })
+    }
+
+    fn scroll_to_line(&mut self, path: &str, line: f64) {
+        let b = self.app.live().and_then(|l| l.buffer(path)).unwrap();
+        let editor = b.editor;
+        self.ui.cx.update(&editor, |e, _| {
+            let lh = e.view.metrics.line_height as f64;
+            e.view.scroll_to(e.doc.rope(), line * lh, 0.0);
+        });
+        self.frames(3);
+    }
+
+    fn scroll_of(&self, path: &str) -> f64 {
+        let b = self.app.live().and_then(|l| l.buffer(path)).unwrap();
+        self.ui.cx.read(&b.editor, |e| e.view.scroll_top() / e.view.metrics.line_height as f64)
+    }
+
+    fn tab_ids(&self) -> Vec<String> {
+        self.app.live().map(|l| l.buffers.iter().map(|b| b.id.clone()).collect()).unwrap_or_default()
+    }
+
+    fn unpushed(&self) -> bool {
+        self.app.session().and_then(|s| s.status.as_ref()).is_none_or(|s| s.unpushed)
+    }
+}
+
+/// Opens the device on a checkout and waits until its session is open.
+fn start(folder: &Path, device: &Device) -> Harness {
+    let mut h = Harness::open(folder, device.host());
+    h.wait("the session to open", 20, |h| h.phase() == Some(Phase::Open));
+    h
+}
+
+// ---- criterion 2: a session closed on one device opens on the other in the same state ----
+
+#[test]
+fn a_session_closed_on_one_device_opens_on_the_other_in_the_same_state_within_ten_seconds() {
+    let Some(remote) = Remote::start() else { return };
+    let project = project(&remote);
+    let (dev_a, dev_b) = (Device::new("cfg-a", &remote.url()), Device::new("cfg-b", &remote.url()));
+    group(&dev_a, &dev_b);
+
+    // Device A: three tabs, an unsaved edit, a saved edit, a caret and a scrolled file.
+    let mut a = start(&project.a.0, &dev_a);
+    a.open_file("src/main.rs");
+    a.type_text("// written on device A, never saved\n");
+    a.open_file("README.md");
+    a.type_text("Notes from A. ");
+    a.key("ctrl-s");
+    a.open_file("src/lib.rs");
+    a.scroll_to_line("src/lib.rs", 40.0);
+    a.open_file("src/main.rs");
+    let a_main = a.text_of("src/main.rs");
+    let a_caret = a.caret_of("src/main.rs");
+    let a_scroll = a.scroll_of("src/lib.rs");
+    assert!(a_scroll >= 39.0, "the scroll took effect: {a_scroll}");
+    assert_eq!(project.a.read("src/main.rs"), "fn main() {\n    println!(\"hello\");\n}\n", "main.rs is unsaved");
+    assert!(project.a.read("README.md").starts_with("Notes from A. "), "README.md is saved");
+
+    // The snapshot after 1.5 s without typing reaches the remote with nobody asking for it.
+    a.wait("the idle snapshot to reach the remote", 15, |h| {
+        h.app.session().is_some_and(|s| s.last_pushed.is_some()) && !h.unpushed()
+    });
+    assert_eq!(a.app.session().unwrap().status.as_ref().unwrap().state, taco_session::LeaseState::Held);
+    assert!(a.status().contains("Session: held"), "{}", a.status());
+
+    // "Release session" from the palette; the status bar says so.
+    a.command("session.release");
+    a.wait("the lease to be released", 15, |h| h.phase() == Some(Phase::Released));
+    assert!(a.status().contains("Session: released"), "{}", a.status());
+    let released = Instant::now();
+
+    // Device B opens the same project and finds the state without being told anything.
+    let mut b = Harness::open(&project.b.0, dev_b.host());
+    b.wait("the session to open on B", 20, |h| {
+        h.phase() == Some(Phase::Open) && h.app.session().is_some_and(|s| s.restored.is_some())
+    });
+    let handover = released.elapsed();
+    let opened_after = b.app.session().unwrap().opened_after.unwrap();
+    eprintln!("handover A released -> B restored: {handover:?} (B's open itself: {opened_after:?})");
+    assert!(handover < Duration::from_secs(10), "handover took {handover:?}");
+
+    let summary = b.app.session().unwrap().restored.clone().unwrap();
+    assert_eq!(summary.unsaved_buffers, 1, "{summary:?}");
+    assert_eq!(summary.tabs, 3, "{summary:?}");
+    assert!(summary.conflicts.is_empty());
+    // Files: the saved one is on disk, the unsaved one is a modified buffer, not a file.
+    assert!(project.b.read("README.md").starts_with("Notes from A. "));
+    assert_eq!(project.b.read("src/main.rs"), "fn main() {\n    println!(\"hello\");\n}\n");
+    assert_eq!(b.text_of("src/main.rs"), a_main);
+    assert!(b.app.dirty_count(&b.ui.cx) >= 1, "the restored buffer is a modified one");
+    // Tabs in A's order, the same active tab, the same caret and scroll.
+    assert_eq!(b.tab_ids(), a.tab_ids());
+    assert_eq!(b.app.active_buffer_id(&b.ui.cx).as_deref(), Some("src/main.rs"));
+    assert_eq!(b.caret_of("src/main.rs"), a_caret);
+    assert!((b.scroll_of("src/lib.rs") - a_scroll).abs() < 1.0, "{} vs {a_scroll}", b.scroll_of("src/lib.rs"));
+    assert!(b.status().contains("Session: held"), "{}", b.status());
+
+    // B can work on it: an edit and a save are snapshots, and A, released, is read-only.
+    b.type_text("// and more on B\n");
+    b.wait("B's edit to be pushed", 15, |h| !h.unpushed());
+    let a_edit_refused = {
+        a.open_file("src/main.rs");
+        let before = a.text_of("src/main.rs");
+        a.type_text("x");
+        a.text_of("src/main.rs") == before
+    };
+    assert!(a_edit_refused, "a released device takes no input");
+    let refs = remote.group_refs(&dev_a.identity().load().unwrap().state().read().unwrap().group().to_hex());
+    assert!(refs.contains("/lease") && refs.contains("/session") && refs.contains("/wip/main"), "{refs}");
+}
+
+// ---- criterion 7: a device cut off mid-session ends on a fork branch, nothing overwritten ----
+
+#[test]
+fn a_device_cut_off_mid_session_ends_on_a_fork_branch_and_nothing_is_overwritten() {
+    let Some(remote) = Remote::start() else { return };
+    let project = project(&remote);
+    let proxy = Proxy::start(remote.port);
+    let (dev_a, dev_b) = (Device::new("cfg-a", &proxy.url()), Device::new("cfg-b", &remote.url()));
+    group(&dev_a, &dev_b);
+    let group_id = dev_a.identity().load().unwrap().state().read().unwrap().group().to_hex();
+
+    // A works and its work reaches the remote.
+    let mut a = start(&project.a.0, &dev_a);
+    a.open_file("src/main.rs");
+    a.type_text("// A: before the network went away\n");
+    a.wait("A's first snapshot", 15, |h| h.app.session().is_some_and(|s| s.last_pushed.is_some()) && !h.unpushed());
+
+    // The network of A goes away; A keeps typing, and the snapshot waits in its queue.
+    proxy.cut();
+    a.type_text("// A: typed offline, only on A\n");
+    let a_offline = a.text_of("src/main.rs");
+    a.wait("A to notice it is offline", 30, |h| {
+        h.app.session().and_then(|s| s.status.as_ref()).is_some_and(|s| !s.online) && h.status().contains("offline")
+    });
+
+    // B opens the project: the session is held, so B gets the choice and takes it.
+    let mut b = Harness::open(&project.b.0, dev_b.host());
+    b.wait("B to learn that the session is held", 20, |h| matches!(h.phase(), Some(Phase::Busy(_))));
+    assert!(matches!(b.app.dialog, Some(Dialog::Choice)), "the wait-or-take choice is on screen");
+    let t = b.ui.accessibility();
+    for label in ["Wait", "Take session", "Open fork"] {
+        t.expect(Role::Button, label);
+    }
+    b.click(Id::new("session-take"));
+    b.wait("B to take the session", 20, |h| h.phase() == Some(Phase::Open));
+    assert!(b.text_of("src/main.rs").contains("A: before the network went away"), "B has A's last pushed state");
+    assert!(!b.text_of("src/main.rs").contains("typed offline"), "the offline text never reached the remote");
+    b.type_text("// B: written after taking the session\n");
+    let b_text = b.text_of("src/main.rs");
+    let wip_ref = format!("refs/taco/{group_id}/wip/main");
+    b.wait("B's snapshot on the remote", 20, |_| {
+        git(&remote.bare, &["show", &format!("{wip_ref}:src/main.rs")]).contains("B: written after")
+    });
+    let wip_before = git(&remote.bare, &["rev-parse", &format!("refs/taco/{group_id}/wip/main")]);
+
+    // The network of A comes back. A's queued push meets a changed lease: A is cut, its work is
+    // saved on a fork branch, and it carries on there.
+    proxy.restore();
+    a.wait("A to be cut and forked", 60, |h| {
+        h.app.session().and_then(|s| s.status.as_ref()).is_some_and(|s| s.state == taco_session::LeaseState::Forked)
+    });
+    let fork = a.app.session().unwrap().fork.clone().expect("the fork branch is named");
+    assert!(fork.starts_with("fork/"), "{fork}");
+    assert!(a.status().contains("Session: on fork/"), "{}", a.status());
+    assert!(matches!(a.app.dialog, Some(Dialog::Notice(_))), "A is told it was cut off");
+
+    // A's work is on the fork branch, and B's is where it was.
+    let on_fork = git(&remote.bare, &["show", &format!("{fork}:src/main.rs")]);
+    assert!(on_fork.contains("A: typed offline, only on A"), "{on_fork}");
+    assert!(on_fork.contains("A: before the network went away"), "{on_fork}");
+    assert_eq!(git(&remote.bare, &["rev-parse", &format!("refs/taco/{group_id}/wip/main")]), wip_before);
+    let on_wip = git(&remote.bare, &["show", &format!("refs/taco/{group_id}/wip/main:src/main.rs")]);
+    assert_eq!(on_wip.replace("\r\n", "\n") + "\n", b_text.replace("\r\n", "\n"));
+    // A's own file on A is what A typed: the cut did not touch the buffer.
+    assert_eq!(a.text_of("src/main.rs"), a_offline);
+    // A keeps working on the fork: a further edit lands on the branch, not on B's chain.
+    a.type_text("// A: after the fork\n");
+    a.wait("the edit to reach the fork branch", 30, |_| {
+        git(&remote.bare, &["show", &format!("{fork}:src/main.rs")]).contains("A: after the fork")
+    });
+    assert!(!a.unpushed(), "a fork has nothing else to push");
+    let on_fork = git(&remote.bare, &["show", &format!("{fork}:src/main.rs")]);
+    assert!(on_fork.contains("A: after the fork"), "{on_fork}");
+    assert_eq!(git(&remote.bare, &["rev-parse", &format!("refs/taco/{group_id}/wip/main")]), wip_before);
+}
+
+// ---- pairing ----
+
+fn dialog_code(h: &Harness) -> String {
+    h.ui.accessibility().expect(Role::Group, "Pairing code").value().expect("the code is the group's value").to_owned()
+}
+
+#[test]
+fn a_second_device_pairs_by_its_code_and_both_can_open_the_session() {
+    let Some(remote) = Remote::start() else { return };
+    let project = project(&remote);
+    let (dev_a, dev_b) = (Device::new("cfg-a", &remote.url()), Device::new("cfg-b", &remote.url()));
+
+    // Device A has no group yet: "Pair a device" makes one and shows the code.
+    let mut a = Harness::open(&project.a.0, dev_a.host());
+    assert!(a.app.session().is_none(), "no group, no session");
+    a.command("device.pair");
+    assert!(matches!(a.app.dialog, Some(Dialog::Pair(_))));
+    let code = dialog_code(&a);
+    assert!(code.starts_with("taco-pair:1:"), "{code}");
+    // The QR code is drawn as an image next to it.
+    a.ui.accessibility().expect(Role::Image, "Pairing QR code");
+    a.wait("A's session to open once it has a group", 20, |h| h.phase() == Some(Phase::Open));
+    a.open_file("src/main.rs");
+    a.type_text("// from A before pairing\n");
+    a.wait("A's snapshot", 15, |h| !h.unpushed());
+
+    // Device B is not in a group: it joins by typing the code into the dialog.
+    let mut b = Harness::open(&project.b.0, dev_b.host());
+    assert!(b.app.session().is_none());
+    b.command("device.join");
+    let Some(Dialog::Join(j)) = &b.app.dialog else { panic!("the join dialog is not open") };
+    let input = j.input;
+    b.ui.cx.update(&input, |i, _| *i = InputState::new(&code));
+    b.frames(2);
+    b.click(Id::new("join-submit"));
+    b.wait("B to join the group", 20, |h| h.app.dialog.is_none());
+    // The introducer sees the new device in its dialog and in the signed list on disk.
+    a.wait("A to see the device join", 10, |h| matches!(&h.app.dialog, Some(Dialog::Pair(p)) if p.joined.is_some()));
+    assert_eq!(dev_a.identity().load().unwrap().members().len(), 2);
+    assert_eq!(dev_b.identity().load().unwrap().members().len(), 2);
+
+    // B, now in the group, finds the session held by A and waits for it.
+    b.wait("B to find the session held", 20, |h| matches!(h.phase(), Some(Phase::Busy(_))));
+    b.click(Id::new("session-wait"));
+    a.click(Id::new("session-close"));
+    a.command("session.release");
+    a.wait("A's release", 15, |h| h.phase() == Some(Phase::Released));
+    b.wait("B's session", 30, |h| {
+        h.phase() == Some(Phase::Open) && h.app.session().is_some_and(|s| s.restored.is_some())
+    });
+    assert_eq!(b.text_of("src/main.rs").lines().next(), Some("// from A before pairing"));
+    let _ = ids::tabs();
+}
