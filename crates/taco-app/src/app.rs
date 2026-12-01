@@ -931,6 +931,9 @@ impl App {
 
     fn show_bottom(&mut self, cx: &mut Cx, view: BottomView) {
         self.bottom = Some(view);
+        if view == BottomView::Tests {
+            self.show_tests_room(cx);
+        }
         if view == BottomView::Terminal {
             self.ensure_terminal(cx);
             cx.request_focus(ids::terminal());
