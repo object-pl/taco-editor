@@ -205,8 +205,26 @@ the device lock where one exists and write a report folder under `target/`.
 A window on a Windows desktop works the same way: start `taco.exe` built with the feature, set
 `TACO_AUTOMATION` (and `TACO_PROJECT_DIR` for the folder it opened, which enables `@files`).
 
+## Findings of the first device runs (2026-12-01)
+
+- Windows VM: 12 scenarios, 90 steps pass (the `@files` ones are skipped because the project
+  folder is inside the VM; the terminal scenario runs on ConPTY with `cmd.exe`).
+- Tablet (Galaxy Tab A9+, Android 16): 11 scenarios, 82 steps pass. The terminal and `@files`
+  scenarios are not part of the Android set.
+- The suite found that on the tablet a fresh start has no focused element, and chords such as
+  Ctrl+Shift+P do nothing until a click or a focus action puts focus somewhere; the same chord
+  works at once in the headless run. The driver focuses the file tree when it resets the
+  application. Whether a hardware keyboard on the tablet is affected the same way is not
+  checked yet.
+- Search keeps its query between uses; a scenario that types into it clears it first.
+- The Android manifest gets `android.permission.INTERNET`, which a loopback socket needs (and
+  sessions will).
+
 ## CI notes
 
 The Linux and Windows jobs run `cargo test --workspace`, which includes the acceptance
 harness (`taco-acceptance`, `harness = false`) with the headless driver. The loopback run
-is a second invocation of the same test binary with `TACO_DRIVER=loopback`.
+is a second invocation of the same test binary with `TACO_DRIVER=loopback`, with nothing to
+rebuild. Measured on LAPTOP-MZ1 (Linux, warm cache): the headless run takes 9 seconds and the
+loopback run 8 seconds, 18 scenarios each. The first build adds the `cucumber` dependency
+tree (about 40 small crates) and the three new crates to the cached build.
