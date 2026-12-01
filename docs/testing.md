@@ -75,6 +75,7 @@ The adapter is chosen by environment variables:
 | `@headless`, `@windows`, `@android`, `@browser` | the drivers or platforms the scenario runs on; loopback runs `@headless` scenarios |
 | `@files` | the scenario writes or reads the project folder; skipped where the driver cannot reach it (the tablet) |
 | `@multi-device` | needs two app instances, for example session handover; see "Two devices" below |
+| `@unix` | the scenario starts cargo or talks to a node through a PTY; skipped on Windows (the VM checks it) |
 | `@pending` | the steps are not defined yet; the scenario is listed and skipped |
 
 A scenario without a tag for the current driver is not run. Feature-level tags apply to all

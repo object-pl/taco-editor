@@ -246,6 +246,28 @@ cargo test -j1 -p taco-gallery
 
 Gallery on Android (APK, from `apps/gallery/android` after `cargo ndk -t arm64-v8a -o apps/gallery/android/app/src/main/jniLibs build -p taco-gallery --release`): `./gradlew assembleDebug`. Keys of the gallery: Ctrl+Alt+H toggles high contrast, Ctrl+Alt+M reduced motion.
 
+## Tasks and the test explorer
+
+Two panels at the bottom of the editor (Ctrl+Shift+B for Tasks, Ctrl+Alt+T for Tests, also the buttons in the panel header). The tasks are `cargo build`, `cargo check`, `cargo test` and `cargo run` for a project with a `Cargo.toml`, and whatever `.taco/tasks.toml` adds:
+
+```toml
+[[task]]
+name = "Build release"
+kind = "build"                      # build, test or format
+command = "cargo build --release"
+pin = "desk"                        # optional: only on the node of this name
+
+[tests]
+runner = "cargo"                    # or "nextest"
+rust = "cargo test --workspace --exclude slow --no-fail-fast"   # everything before `--`
+gherkin = "cargo test --test acceptance --"                      # a cucumber binary; --name and --color are added
+features = "tests/features"
+```
+
+Where a task runs: on a device that hosts a node of a group (the tablet), the node announces the task, the group bids and the winner runs it on the session's snapshot of the project (unsaved buffers included; without a session, on `HEAD`). The panel shows the output as it arrives, the node that ran it, the duration and exit code, and the "why here" record with the nodes that dropped out. Ctrl+C in the output or the Stop button cancels. A desktop without a node runs the task in the project folder. A tablet with no node says so. One task runs at a time.
+
+Compiler messages of a task appear in the Problems panel with the project's paths. In the Tests panel, `cargo test` runs with libtest's JSON output; the tree shows suites, modules and tests with status and duration, a selected failure shows its output and the panic location, and Enter or a click opens the source. Scenarios of `tests/features` are listed with their steps; a step opens its definition (the Rust file under `tests/` that registers a matching regular expression), or its line in the feature file. Buttons: Run all (Rust tests, then features), Rerun failed, Run at caret (a `#[test]` function or a scenario), Run selected (a test, a group or a scenario), Refresh. The filter field matches names and the words `failed`, `passed`, `ignored`, `not run`. A JUnit XML file (a path in the second field) is imported as read-only results. Acceptance scenarios: `tests/features/remote_cargo_test.feature` (two devices and two nodes in one process) and `tests/features/test_explorer.feature`; both are tagged `@unix`.
+
 ## Phase 4: the editor
 
 ```
