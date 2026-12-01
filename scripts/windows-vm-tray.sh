@@ -124,25 +124,42 @@ else
     echo "FAIL: taco-tray is not running"; fail=1
 fi
 
-echo "== node on this host, announcing"
+echo "== announce from this host, then the menu while the task runs"
+# The host excludes tests, so the VM is the only bidder. The task is a ping that lasts a minute: the
+# menu is opened while it runs, with its "why here" line. The snapshot is served over plain HTTP from
+# a bare copy by python (git daemon is not installed everywhere); a server that serves no bare commit
+# ids makes the node fetch every branch.
+printf '[[exclude]]\nkind = "test"\n' > "$group/machine.toml"
+repo_copy="$work/demo"; mkdir -p "$repo_copy"; (cd "$repo_copy" && git init -q && echo hi > f.txt && git add . \
+    && git -c user.name=t -c user.email=t@example.com commit -q -m one)
+mkdir -p "$work/srv"
+git clone -q --bare "$repo_copy" "$work/srv/demo.git" && git -C "$work/srv/demo.git" update-server-info
+python3 -m http.server 9419 --bind 127.0.0.1 --directory "$work/srv" > "$work/http.log" 2>&1 &
+pids+=($!)
+head="$(git -C "$repo_copy" rev-parse HEAD)"
 "$host_node" run --group-dir "$group" --name host --relay none --bind "0.0.0.0:$host_port" \
-    --form-factor desktop > "$work/host-node.log" 2>&1 &
+    --form-factor desktop --repo "$repo_copy" --project demo --kind test --expect 2 --snapshot "$head" \
+    --remote http://10.0.2.2:9419/demo.git --announce "ping -n 60 127.0.0.1" --exit-when-done \
+    > "$out/tray-announce.txt" 2>&1 &
 host_pid=$!
 pids+=($host_pid)
-sleep 8
+for _ in $(seq 1 60); do
+    vmssh 'if (Select-String -Path C:\taco\node\node.log -Pattern "running task" -Quiet) { exit 0 } else { exit 1 }' 2>/dev/null && break
+    sleep 1
+done
+sleep 3
 
-echo "== menu screenshot"
 shot() { # name
     ppm="$out/$1-$stamp.ppm"
     virsh screenshot "$vm" --file "$ppm" >/dev/null
     if command -v magick >/dev/null; then magick "$ppm" "$out/$1-$stamp.png" && rm -f "$ppm"; fi
 }
 # uia-tray.ps1 must run in the interactive session to see the notification area: a scheduled task.
-printf '@echo off\r\npowershell -NoProfile -ExecutionPolicy Bypass -File C:\\taco\\uia-tray.ps1\r\n' > "$work/uia-tray.cmd"
+printf '@echo off\r\npowershell -NoProfile -ExecutionPolicy Bypass -File C:\taco\uia-tray.ps1\r\n' > "$work/uia-tray.cmd"
 vmscp "$work/uia-tray.cmd" "taco@127.0.0.1:C:/taco/uia-tray.cmd" || { echo "FAIL: scp uia-tray.cmd"; exit 1; }
 vmssh 'Remove-Item C:\taco\uia-tray.txt -ErrorAction SilentlyContinue' >/dev/null 2>&1
 shot tray-before
-vmssh "schtasks /Create /TN taco-uia /TR 'C:\\taco\\uia-tray.cmd' /SC ONCE /ST 00:00 /RU taco /IT /F | Out-Null; schtasks /Run /TN taco-uia | Out-Null" >/dev/null 2>&1
+vmssh "schtasks /Create /TN taco-uia /TR 'C:\taco\uia-tray.cmd' /SC ONCE /ST 00:00 /RU taco /IT /F | Out-Null; schtasks /Run /TN taco-uia | Out-Null" >/dev/null 2>&1
 for _ in $(seq 1 30); do
     vmssh 'if (Test-Path C:\taco\uia-tray.txt) { exit 0 } else { exit 1 }' 2>/dev/null && break
     sleep 1
@@ -152,23 +169,8 @@ shot tray-menu
 vmscp "taco@127.0.0.1:C:/taco/uia-tray.txt" "$out/tray-uia.txt" 2>/dev/null
 vmssh 'schtasks /Delete /TN taco-uia /F | Out-Null' >/dev/null 2>&1
 
-echo "== announce from this host"
-kill "$host_pid" 2>/dev/null; wait "$host_pid" 2>/dev/null; pids=()
-sleep 2
-printf '[[exclude]]\nkind = "build"\n' > "$group/machine.toml"
-repo_copy="$work/demo"; mkdir -p "$repo_copy"; (cd "$repo_copy" && git init -q && echo hi > f.txt && git add . \
-    && git -c user.name=t -c user.email=t@example.com commit -q -m one)
-# The VM fetches the snapshot over plain HTTP from a bare copy served by python (git daemon is not
-# installed everywhere); a server that serves no bare commit ids makes the node fetch every branch.
-mkdir -p "$work/srv"
-git clone -q --bare "$repo_copy" "$work/srv/demo.git" && git -C "$work/srv/demo.git" update-server-info
-python3 -m http.server 9419 --bind 127.0.0.1 --directory "$work/srv" > "$work/http.log" 2>&1 &
-pids+=($!)
-sleep 1
-head="$(git -C "$repo_copy" rev-parse HEAD)"
-timeout 120 "$host_node" run --group-dir "$group" --name host --relay none --bind "0.0.0.0:$host_port" \
-    --form-factor desktop --repo "$repo_copy" --project demo --kind build --expect 2 --snapshot "$head" \
-    --remote http://10.0.2.2:9419/demo.git --announce "git --version" --exit-when-done > "$out/tray-announce.txt" 2>&1
+echo "== wait for the task"
+wait "$host_pid"
 echo "announce exit: $?"
 grep -E "chosen|dropped out|ran on|exit code" "$out/tray-announce.txt" | head -10
 vmscp "taco@127.0.0.1:C:/taco/node/node.log" "$out/tray-node.log" 2>/dev/null
