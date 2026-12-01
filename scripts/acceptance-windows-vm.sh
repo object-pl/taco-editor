@@ -56,7 +56,7 @@ vmssh 'Stop-Process -Name taco -Force -ErrorAction SilentlyContinue; Remove-Item
 vmscp "$exe" "taco@127.0.0.1:C:/taco/taco.exe" || { echo "FAIL: scp exe"; exit 1; }
 vmscp -r "$seed" "taco@127.0.0.1:C:/taco/acc/" || { echo "FAIL: scp project"; exit 1; }
 cmd="$(mktemp)"
-printf '@echo off\r\nset TACO_AUTOMATION=127.0.0.1:7878\r\nset TACO_AUTOMATION_TOKEN=%s\r\nstart "" C:\taco\taco.exe C:\taco\acc\demo\r\n' "$token" > "$cmd"
+printf '@echo off\r\nset TACO_AUTOMATION=127.0.0.1:7878\r\nset TACO_AUTOMATION_TOKEN=%s\r\nstart "" %s %s\r\n' "$token" 'C:\taco\taco.exe' 'C:\taco\acc\demo' > "$cmd"
 vmscp "$cmd" "taco@127.0.0.1:C:/taco/acc.cmd" || exit 1
 vmssh "schtasks /Create /TN taco-acc /TR 'C:\taco\acc.cmd' /SC ONCE /ST 00:00 /RU taco /IT /F | Out-Null; schtasks /Run /TN taco-acc | Out-Null" >/dev/null 2>&1
 sleep 12
