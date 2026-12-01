@@ -991,7 +991,7 @@ impl App {
                             let chars: Vec<char> = code.chars().collect();
                             for chunk in chars.chunks(CODE_LINE) {
                                 block = block.child(text(
-                                    &chunk.iter().collect::<String>(),
+                                    chunk.iter().collect::<String>(),
                                     t.code_text().line_height(16.0),
                                     t.text,
                                 ));
