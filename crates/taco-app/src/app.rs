@@ -308,6 +308,8 @@ pub struct App {
     /// A buffer whose save was refused because the file changed on disk; saving it again
     /// overwrites the file.
     pub(crate) overwrite_armed: Option<String>,
+    /// The mark in the top bar; the text "TACO" stands in when it did not decode.
+    pub(crate) logo: Option<taco_render::Image>,
 }
 
 /// Height of a terminal row and the font size behind it.
@@ -348,6 +350,7 @@ impl App {
             touch,
             services: Default::default(),
             overwrite_armed: None,
+            logo: crate::logo::logo(),
         };
         app.load_host_settings();
         if !app.slots.is_empty() {
