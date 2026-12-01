@@ -18,6 +18,7 @@ use std::path::Path;
 use std::rc::Rc;
 
 use rustaco_core::{Edit, Rope};
+#[cfg(feature = "grammars")]
 use taco_render::Color;
 use taco_ui::widgets::{DiffHandles, DiffModel, HunkAction, ListState, RowContent, Spans, Tab, diff_view, list, tabs};
 use taco_ui::{Cx, Element, Entity, Id, Theme, div, text};
@@ -25,6 +26,7 @@ use taco_ui::{Cx, Element, Entity, Id, Theme, div, text};
 use super::{EditorExt, ExtMsg};
 use crate::app::{App, BottomView, Msg, ids, send};
 use crate::gitcli::{self, Entry};
+#[cfg(feature = "grammars")]
 use crate::syntax::{language_id, style_table};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -85,12 +87,20 @@ fn view_id(tab: &str) -> Id {
     Id::new("diff").with(tab)
 }
 
+#[cfg(feature = "grammars")]
 fn color_of(rgba: u32) -> Color {
     let [r, g, b, a] = rgba.to_be_bytes();
     Color::rgba(r, g, b, a)
 }
 
+/// Without the grammars (the browser build) a diff has no syntax colours.
+#[cfg(not(feature = "grammars"))]
+fn spans_of(_path: &str, _text: &str, _theme: &Theme) -> Spans {
+    Vec::new()
+}
+
 /// Syntax colours for each line of `text`, empty for a file without a grammar or a very large one.
+#[cfg(feature = "grammars")]
 fn spans_of(path: &str, text: &str, theme: &Theme) -> Spans {
     let first = text.lines().next().unwrap_or("");
     let Some(def) = language_id(path, first).and_then(rustaco_syntax::by_id) else { return Vec::new() };
