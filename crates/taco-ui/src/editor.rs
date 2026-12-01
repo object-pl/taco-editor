@@ -381,3 +381,28 @@ impl Painter for ScenePainter<'_> {
         self.scene.pop_clip();
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::input::Modifiers;
+
+    #[test]
+    fn a_read_only_editor_moves_and_selects_but_never_changes_its_text() {
+        let mut fonts = TextSystem::new();
+        let theme = Theme::dark();
+        let mut e = RustacoEditor::new("one\ntwo\n", "t", &mut fonts, &theme);
+        e.read_only = true;
+        e.text(&TextInput::Insert("x".into()));
+        e.key(&Keystroke::new("backspace", Modifiers::NONE), None);
+        e.key(&Keystroke::new("a", Modifiers::NONE), Some("a"));
+        e.key(&Keystroke::new("enter", Modifiers::NONE), None);
+        e.paste("pasted");
+        assert_eq!(e.doc.text(), "one\ntwo\n");
+        e.key(&Keystroke::new("down", Modifiers::NONE), None);
+        assert_eq!(e.doc.rope().char_to_line(e.doc.selections().primary().head), 1);
+        e.read_only = false;
+        e.text(&TextInput::Insert("x".into()));
+        assert!(e.doc.text().contains('x'));
+    }
+}
