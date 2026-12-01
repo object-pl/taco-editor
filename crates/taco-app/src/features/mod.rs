@@ -135,7 +135,7 @@ pub(crate) fn completion_list_id() -> Id {
     Id::new("completion-list")
 }
 
-pub(crate) fn completion_option_id(i: usize) -> Id {
+pub fn completion_option_id(i: usize) -> Id {
     completion_list_id().with(i)
 }
 

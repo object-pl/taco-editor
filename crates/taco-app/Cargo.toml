@@ -23,3 +23,4 @@ serde_json = "1"
 
 [dev-dependencies]
 taco-platform-windows = { path = "../taco-platform-windows" }
+taco-fake-lsp = { path = "../taco-fake-lsp" }

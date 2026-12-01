@@ -6860,6 +6860,7 @@ dependencies = [
  "rustaco-syntax",
  "rustaco-view",
  "serde_json",
+ "taco-fake-lsp",
  "taco-node",
  "taco-platform",
  "taco-platform-windows",
@@ -6911,6 +6912,15 @@ dependencies = [
  "serde",
  "serde_json",
  "toml 1.2.3+spec-1.1.0",
+]
+
+[[package]]
+name = "taco-fake-lsp"
+version = "0.0.0"
+dependencies = [
+ "rustaco-core",
+ "rustaco-lsp",
+ "serde_json",
 ]
 
 [[package]]
