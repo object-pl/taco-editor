@@ -28,6 +28,26 @@ Text editing comes from [Rustaco](https://crates.io/crates/rustaco-core) (`rusta
 
 A crate gets a trait only where the spec plans two implementations. Singletons are not used.
 
+## Running a task on another machine
+
+`taco-node` is the process every machine runs. Two machines in one group (`taco-node init` on the first,
+`taco-node device` and `taco-node enroll` for the second, then copy `group.state`) find each other through the signed
+peer list in `refs/taco/<group>/peers` on a git remote both can reach (`--peers-remote`), or through `peers.txt`.
+
+```
+# on the machine that does the work: fetch snapshots of project `demo` from a path valid here
+taco-node run --group-dir ~/taco --name builder --peers-remote URL --project-remote demo=/srv/demo.git
+
+# on the machine that asks: run `cargo test` on a commit that is on the remote, or on the
+# session's snapshot of the working state (`--snapshot wip`, needs --repo and --session-remote)
+taco-node run --group-dir ~/taco --name laptop --peers-remote URL --repo ./demo --project demo 
+  --remote URL --snapshot COMMIT --kind test --announce "cargo test -- --nocapture" --exit-when-done
+```
+
+The output streams back as it is produced, Ctrl+C on the asking machine cancels the task on the node that runs it, and
+the exit code comes back. The node keeps a worktree per project under `<group-dir>/work` and leaves `target/` in it.
+Both machines print the "why here" record: who offered, who dropped out and why, and how the offers scored.
+
 ## Spike: a Rustaco text area on wgpu
 
 `spikes/text-area` opens a winit window, draws through wgpu (one pipeline, a glyph atlas in an R8 texture, glyphs rasterized by fontdue from the system monospace font) and shows a Rustaco `Document` with a gutter, selection, caret and scrollbar. Keyboard input goes through the Rustaco keymap, IME events and mouse/touch input are wired, and there is no syntax highlighting, no clipboard and no accessibility yet.
