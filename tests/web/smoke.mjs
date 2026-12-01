@@ -88,6 +88,8 @@ try {
     return list.length > 0 ? t.nodes.filter((n) => /option|listitem/i.test(n.role) && /main.rs/.test(n.label ?? "")) : null;
   });
   say(`the problems panel lists: `);
+  fs.writeFileSync(path.join(out, `${kind}-4-problems.png`), await session.screenshot());
+  fs.writeFileSync(path.join(out, `${kind}-4-tree.json`), JSON.stringify(await session.tree(), null, 1));
   fs.writeFileSync(path.join(out, `${kind}-3-problem.png`), await session.screenshot());
 } catch (e) {
   failed = true;
