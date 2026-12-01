@@ -444,6 +444,10 @@ impl Coordinator {
         }
         let have: Vec<ObjectId> = head.commit.into_iter().collect();
         let fetched = self.store.fetch(&refs, &have)?;
+        // The store fetches the tips as of its own list of refs, which can be newer than the
+        // values read above (the other device went on writing); the decision uses the fetched ones.
+        let wip = fetched.tip(&wip_ref).or(wip);
+        let session = fetched.tip(&session_ref).or(session);
         self.known.extend(fetched.objects.iter().map(Object::id));
         let objects: ObjectMap = object_map(fetched.objects);
 
