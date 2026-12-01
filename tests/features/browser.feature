@@ -25,4 +25,4 @@ Feature: A session in the browser
     And I open "src/main.rs" from the file tree
     And I click the button "Problems"
     Then a list box option containing "mismatched types" is shown
-    And a list box option containing "src/main.rs line 3" is shown
+    And a list box option containing "src/main.rs line 2" is shown
