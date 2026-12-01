@@ -801,6 +801,11 @@ impl<'a> A11yNode<'a> {
         self.node().text_selection().map(|s| (s.anchor.character_index, s.focus.character_index))
     }
 
+    /// The AccessKit id of the node, for building a request to the application.
+    pub fn id(&self) -> NodeId {
+        self.id
+    }
+
     /// The raw AccessKit node, for checks the helpers below do not cover.
     pub fn raw(&self) -> &'a Node {
         self.node()

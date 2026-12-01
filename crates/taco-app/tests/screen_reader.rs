@@ -1,0 +1,436 @@
+//! What a screen reader relies on for the four actions of alpha criterion 6: open a file, move
+//! through it, read a diagnostic at the caret, accept a completion. Asserted on the AccessKit
+//! tree and through the same text-range walk the Windows and Android adapters do
+//! (`taco_automation::reader`), with no window and no screen reader.
+
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use taco_app::{App, HostPaths, LspHandle, Msg, WorkspaceSpec, ids, new_app};
+use taco_automation::Unit;
+use taco_automation::reader::traverse;
+use taco_platform::headless::HeadlessPlatform;
+use taco_ui::{A11yNode, A11yTree, Button, Id, Keystroke, Modifiers, Role, TextInput, Ui};
+
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new(tag: &str) -> TempDir {
+        let n = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        // Two tests can read the same clock value on Windows; the counter keeps the names apart.
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let k = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("taco-sr-{tag}-{}-{n}-{k}", std::process::id()));
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::create_dir_all(dir.join(".taco")).unwrap();
+        // No real server: the scripted one is attached by hand where a test wants it.
+        std::fs::write(dir.join(".taco/settings.toml"), "[lsp]\nrust = \"off\"\n").unwrap();
+        std::fs::write(dir.join("Cargo.toml"), "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n").unwrap();
+        std::fs::write(dir.join("src/main.rs"), "fn main() {\n    println!(\"hello\");\n}\n").unwrap();
+        std::fs::write(dir.join("src/lib.rs"), "mod util;\n\npub fn run() -> u32 {\n    util::answer()\n}\n").unwrap();
+        std::fs::write(dir.join("src/util.rs"), "pub fn answer() -> u32 {\n    42\n}\n").unwrap();
+        TempDir(dir)
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+struct Harness {
+    ui: Ui,
+    app: App,
+    now: f64,
+    platform: HeadlessPlatform,
+}
+
+impl Harness {
+    fn new(dir: &Path) -> Harness {
+        let (mut ui, app) = new_app(false, vec![WorkspaceSpec::local(dir).unwrap()], HostPaths::default());
+        ui.set_viewport(1280.0, 800.0, 1.0);
+        let mut h = Harness { ui, app, now: 0.0, platform: HeadlessPlatform::default() };
+        h.frames(4);
+        h
+    }
+
+    /// With the scripted language server of `taco-fake-lsp` on `src/lib.rs`.
+    fn with_server(dir: &Path) -> Harness {
+        let mut h = Harness::new(dir);
+        let mut client = taco_fake_lsp::in_process().unwrap();
+        client.initialize(Some(&format!("file://{}", dir.display().to_string().replace('\\', "/")))).unwrap();
+        h.app.handle(&mut h.ui.cx, Msg::Open("src/lib.rs".into()));
+        h.frames(3);
+        h.app.set_language_server(&mut h.ui.cx, LspHandle::attach(client, "rust", dir));
+        h.frames(3);
+        h
+    }
+
+    fn frames(&mut self, n: usize) {
+        for _ in 0..n {
+            self.now += 0.05;
+            self.ui.set_time(self.now);
+            self.app.service(&mut self.ui.cx, &mut self.platform);
+            let app = &mut self.app;
+            self.ui.frame(self.now, &mut |cx| app.view(cx));
+        }
+    }
+
+    fn tree(&self) -> A11yTree {
+        self.ui.accessibility()
+    }
+
+    fn click(&mut self, id: Id) {
+        let r = self.ui.rect_of(id).unwrap_or_else(|| panic!("no element {id:?}\n{}", self.tree().dump()));
+        self.ui.pointer_down(r.x + r.w / 2.0, r.y + r.h / 2.0, Button::Primary, Modifiers::NONE, false);
+        self.ui.pointer_up(r.x + r.w / 2.0, r.y + r.h / 2.0, Button::Primary, Modifiers::NONE, false);
+        self.frames(4);
+    }
+
+    fn key(&mut self, keys: &str) {
+        self.ui.key_down(&Keystroke::parse(keys).unwrap(), None);
+        self.frames(4);
+    }
+
+    fn type_text(&mut self, s: &str) {
+        for c in s.chars() {
+            self.ui.text_input(&TextInput::Insert(c.to_string()));
+            self.frames(2);
+        }
+    }
+
+    fn wait(&mut self, what: &str, ready: impl Fn(&A11yTree) -> bool) {
+        let start = Instant::now();
+        loop {
+            self.frames(1);
+            let tree = self.tree();
+            if ready(&tree) {
+                return;
+            }
+            assert!(start.elapsed() < Duration::from_secs(5), "waiting for {what}\n{}", tree.dump());
+            std::thread::sleep(Duration::from_millis(15));
+        }
+    }
+
+    /// Opens a file of the project from the tree, folders on the way expanded.
+    fn open(&mut self, path: &str) {
+        let parts: Vec<&str> = path.split('/').collect();
+        let mut so_far = String::new();
+        for (i, part) in parts.iter().enumerate() {
+            if !so_far.is_empty() {
+                so_far.push('/');
+            }
+            so_far.push_str(part);
+            let open = self
+                .tree()
+                .by_role(Role::TreeItem)
+                .iter()
+                .any(|n| n.label() == Some(part) && n.is_expanded() == Some(true));
+            if i + 1 < parts.len() && open {
+                continue;
+            }
+            self.click(ids::tree().with(&so_far));
+        }
+    }
+
+    /// One move of a screen reader; returns what it says.
+    fn read(&mut self, unit: Unit, forward: bool) -> String {
+        let moved = traverse(&mut self.ui, unit, forward, false).unwrap_or_else(|e| panic!("{unit:?} {forward}: {e}"));
+        self.frames(3);
+        moved.spoken
+    }
+}
+
+/// The run (one per line) and the column in it that offset `at` of the text stands for.
+fn run_at(editor: &A11yNode<'_>, at: usize) -> accesskit::TextPosition {
+    let mut before = 0;
+    for run in editor.text_runs() {
+        let len = run.value().map_or(0, |v| v.chars().count());
+        if at < before + len {
+            return accesskit::TextPosition { node: run.id(), character_index: at - before };
+        }
+        before += len;
+    }
+    let last = editor.text_runs().pop().expect("a run");
+    accesskit::TextPosition { node: last.id(), character_index: last.value().map_or(0, |v| v.chars().count()) }
+}
+
+#[test]
+fn opening_a_file_focuses_a_named_text_area_with_the_whole_file_as_runs() {
+    let dir = TempDir::new("open");
+    let mut h = Harness::new(&dir.0);
+    h.open("src/main.rs");
+    let t = h.tree();
+    t.validate().unwrap_or_else(|e| panic!("{e}\n{}", t.dump()));
+    let editor = t.expect(Role::MultilineTextInput, "src/main.rs");
+    assert!(editor.is_focused(), "{}", t.dump());
+    // The whole file, line breaks included, and nothing of the gutter.
+    assert_eq!(editor.text().as_deref(), Some("fn main() {\n    println!(\"hello\");\n}\n"));
+    assert_eq!(editor.value(), None, "a text area has no value of its own, its text is the runs");
+    let runs = editor.text_runs();
+    assert_eq!(runs.len(), 4, "three lines and the empty last line");
+    assert_eq!(runs[1].value(), Some("    println!(\"hello\");\n"));
+    assert_eq!(runs[3].value(), Some(""));
+    // Word starts: the indent, `println`, the symbols, `hello`, the closing symbols.
+    assert_eq!(runs[1].word_starts(), vec![0, 4, 11, 14, 19]);
+    assert_eq!(editor.text_selection_offsets(), Some((0, 0)));
+    assert_eq!(editor.description(), Some("Line 1 of 4, column 1."));
+    assert!(editor.can_set_selection());
+    assert!(!editor.is_read_only());
+    // The tab and its panel are named too.
+    t.expect(Role::Tab, "main.rs");
+    t.expect(Role::TabPanel, "main.rs");
+}
+
+#[test]
+fn the_caret_moves_across_the_runs_and_the_description_follows() {
+    let dir = TempDir::new("caret");
+    let mut h = Harness::new(&dir.0);
+    h.open("src/main.rs");
+    h.key("down");
+    h.key("end");
+    let t = h.tree();
+    let editor = t.expect(Role::MultilineTextInput, "src/main.rs");
+    assert_eq!(editor.caret_line().as_deref(), Some("    println!(\"hello\");"));
+    assert_eq!(editor.text_selection_offsets(), Some((12 + 22, 12 + 22)));
+    assert_eq!(editor.caret_column(), Some(22));
+    assert_eq!(editor.description(), Some("Line 2 of 4, column 23."));
+    h.key("ctrl-end");
+    let t = h.tree();
+    let editor = t.expect(Role::MultilineTextInput, "src/main.rs");
+    assert_eq!(editor.caret_line().as_deref(), Some(""));
+    assert_eq!(editor.text_selection_offsets(), Some((36, 36)));
+    // A selection over two lines is one selection over two runs.
+    h.key("ctrl-home");
+    h.key("shift-down");
+    let t = h.tree();
+    let editor = t.expect(Role::MultilineTextInput, "src/main.rs");
+    assert_eq!(editor.text_selection_offsets(), Some((0, 12)));
+    assert_eq!(editor.description(), Some("Line 2 of 4, column 1. 12 characters selected."));
+}
+
+#[test]
+fn a_screen_reader_can_place_the_caret_with_a_text_selection_request() {
+    let dir = TempDir::new("setsel");
+    let mut h = Harness::new(&dir.0);
+    h.open("src/main.rs");
+    let t = h.tree();
+    let editor = t.expect(Role::MultilineTextInput, "src/main.rs");
+    // The word `hello` on the second line, as a reader would select it.
+    let start = 12 + 14;
+    let request = accesskit::ActionRequest {
+        action: accesskit::Action::SetTextSelection,
+        target_tree: accesskit::TreeId::ROOT,
+        target_node: editor.id(),
+        data: Some(accesskit::ActionData::SetTextSelection(accesskit::TextSelection {
+            anchor: run_at(&editor, start),
+            focus: run_at(&editor, start + 5),
+        })),
+    };
+    assert!(h.ui.accessibility_action(&request));
+    h.frames(3);
+    let t = h.tree();
+    let editor = t.expect(Role::MultilineTextInput, "src/main.rs");
+    assert_eq!(editor.text_selection_offsets(), Some((start, start + 5)));
+    assert_eq!(editor.description(), Some("Line 2 of 4, column 20. 5 characters selected."));
+    // A request that names a run of another node is refused.
+    let wrong = accesskit::ActionRequest {
+        data: Some(accesskit::ActionData::SetTextSelection(accesskit::TextSelection {
+            anchor: accesskit::TextPosition { node: accesskit::NodeId(7), character_index: 0 },
+            focus: accesskit::TextPosition { node: accesskit::NodeId(7), character_index: 0 },
+        })),
+        ..request
+    };
+    assert!(!h.ui.accessibility_action(&wrong));
+}
+
+#[test]
+fn a_screen_reader_walks_the_text_by_character_word_and_line() {
+    let dir = TempDir::new("walk");
+    let mut h = Harness::new(&dir.0);
+    h.open("src/main.rs");
+    let caret_line = |h: &Harness| h.tree().expect(Role::MultilineTextInput, "src/main.rs").caret_line().unwrap();
+    let column = |h: &Harness| h.tree().expect(Role::MultilineTextInput, "src/main.rs").caret_column().unwrap();
+    // Lines: each says its text, and the caret ends up on the next line.
+    assert_eq!(h.read(Unit::Line, true), "fn main() {\n");
+    assert_eq!(caret_line(&h), "    println!(\"hello\");");
+    assert_eq!(h.read(Unit::Line, true), "    println!(\"hello\");\n");
+    assert_eq!(caret_line(&h), "}");
+    // Backwards reads the line before the caret.
+    assert_eq!(h.read(Unit::Line, false), "    println!(\"hello\");\n");
+    // Words on the second line, from its start: the indent, the names and the symbols.
+    h.key("ctrl-home");
+    h.key("down");
+    assert_eq!(h.read(Unit::Word, true), "    ");
+    assert_eq!(h.read(Unit::Word, true), "println");
+    assert_eq!(h.read(Unit::Word, true), "!(\"");
+    assert_eq!(h.read(Unit::Word, true), "hello");
+    assert_eq!(column(&h), 19, "the caret is after `hello`");
+    assert_eq!(h.read(Unit::Word, false), "hello");
+    // Characters.
+    assert_eq!(h.read(Unit::Character, true), "h");
+    assert_eq!(h.read(Unit::Character, true), "e");
+    assert_eq!(h.read(Unit::Character, false), "e");
+    // Both ends of the text refuse to move.
+    h.key("ctrl-home");
+    assert!(traverse(&mut h.ui, Unit::Character, false, false).is_err());
+    h.key("ctrl-end");
+    assert!(traverse(&mut h.ui, Unit::Line, true, false).is_err());
+}
+
+#[test]
+fn a_long_line_is_several_runs_and_still_reads_in_order() {
+    let dir = TempDir::new("long");
+    let long: String = (0..60).map(|i| format!("word{i} ")).collect();
+    std::fs::write(dir.0.join("long.txt"), format!("{long}\nnext\n")).unwrap();
+    let mut h = Harness::new(&dir.0);
+    h.open("long.txt");
+    let t = h.tree();
+    t.validate().unwrap_or_else(|e| panic!("{e}\n{}", t.dump()));
+    let editor = t.expect(Role::MultilineTextInput, "long.txt");
+    assert!(editor.text_runs().len() > 3, "the long line is split into runs");
+    assert_eq!(editor.text().as_deref(), Some(format!("{long}\nnext\n").as_str()));
+    // Word by word through the whole line and past the split, in order.
+    for i in 0..60 {
+        let said = h.read(Unit::Word, true);
+        assert_eq!(said.trim_end(), format!("word{i}"), "word {i}");
+    }
+    assert_eq!(h.read(Unit::Word, true), "next\n");
+}
+
+#[test]
+fn the_caret_position_is_not_announced_but_messages_are() {
+    let dir = TempDir::new("live");
+    let mut h = Harness::new(&dir.0);
+    h.open("src/main.rs");
+    let live = |h: &Harness| -> Vec<(String, String)> {
+        h.tree()
+            .all()
+            .into_iter()
+            .filter(|n| n.live().is_some())
+            .map(|n| (n.label().unwrap_or("").to_owned(), n.value().unwrap_or("").to_owned()))
+            .collect()
+    };
+    let before = live(&h);
+    assert!(before.iter().any(|(l, _)| l == "Announcements"), "{before:?}");
+    // Moving the caret changes the position in the status bar and nothing that is announced.
+    h.key("down");
+    h.key("end");
+    let after = live(&h);
+    assert_eq!(before, after, "caret movement must not change a live region");
+    let status = h.tree().expect(Role::Status, "Status").value().unwrap().to_owned();
+    assert!(status.contains("Ln 2, Col 23"), "{status}");
+    assert!(after.iter().all(|(_, v)| !v.contains("Ln ")), "{after:?}");
+    // A message of the editor is announced: saving says so.
+    h.type_text("x");
+    h.key("ctrl-s");
+    let saved = live(&h);
+    assert!(saved.iter().any(|(l, v)| l == "Announcements" && !v.is_empty()), "{saved:?}");
+}
+
+#[test]
+fn a_diagnostic_is_in_the_description_and_announced_when_the_caret_arrives() {
+    let dir = TempDir::new("diag");
+    let mut h = Harness::with_server(&dir.0);
+    h.open("src/lib.rs");
+    h.key("ctrl-end");
+    h.type_text("// FIXME now\n");
+    h.type_text("// TODO later\n");
+    let start = Instant::now();
+    while h.app.live().unwrap().problems.len() < 2 {
+        assert!(start.elapsed() < Duration::from_secs(5), "problems: {:?}", h.app.live().unwrap().problems);
+        h.frames(1);
+        std::thread::sleep(Duration::from_millis(15));
+    }
+    // Typing the lines announced nothing about them.
+    let announced =
+        |h: &Harness| -> String { h.tree().expect(Role::Status, "Announcements").value().unwrap_or("").to_owned() };
+    assert!(!announced(&h).contains("FIXME"), "{}", announced(&h));
+    // Arriving on the line by moving the caret says the error, and the description of the text
+    // area names it.
+    h.key("ctrl-home");
+    for _ in 0..5 {
+        h.key("down");
+    }
+    for _ in 0..3 {
+        h.key("right");
+    }
+    h.frames(3);
+    let tree = h.tree();
+    let editor = tree.expect(Role::MultilineTextInput, "src/lib.rs");
+    assert!(
+        editor.description().unwrap().contains("error: FIXME must be fixed before release"),
+        "{:?}",
+        editor.description()
+    );
+    assert!(
+        announced(&h).contains("error: FIXME must be fixed before release"),
+        "announced: {:?}\n{}",
+        announced(&h),
+        tree.dump()
+    );
+    // Moving on to the next diagnostic replaces the message.
+    h.key("down");
+    h.frames(3);
+    assert!(announced(&h).contains("warning: unfinished work: TODO"), "{}", announced(&h));
+}
+
+#[test]
+fn a_completion_is_a_list_box_the_reader_can_activate() {
+    let dir = TempDir::new("complete");
+    let mut h = Harness::with_server(&dir.0);
+    h.open("src/lib.rs");
+    h.key("ctrl-end");
+    h.type_text("pri");
+    h.wait("the completion list", |t| t.find(Role::ListBox, "Completions").is_some());
+    let t = h.tree();
+    let list = t.expect(Role::ListBox, "Completions");
+    assert!(list.size_of_set().is_some_and(|n| n >= 2), "{}", t.dump());
+    let options = t.by_role(Role::ListBoxOption);
+    assert!(options.len() >= 2);
+    for (i, o) in options.iter().enumerate() {
+        assert!(o.label().is_some_and(|l| !l.is_empty()), "option {i} has a name");
+        assert_eq!(o.position_in_set(), Some(i + 1));
+        assert!(o.can_click(), "option {i} can be activated by a double tap");
+    }
+    // The text area names the option the keys are on, and keeps the focus.
+    let editor = t.expect(Role::MultilineTextInput, "src/lib.rs");
+    let active = editor.active_descendant().expect("an active option");
+    assert_eq!(active.role(), Role::ListBoxOption);
+    assert_eq!(active.is_selected(), Some(true));
+    assert_eq!(editor.is_expanded(), Some(true));
+    // The platform sees the active option as the focus, so a reader says it.
+    let consumer = accesskit_consumer::Tree::new(h.ui.accessibility_update(), true);
+    assert_eq!(consumer.state().focus().map(|n| n.role()), Some(Role::ListBoxOption));
+    // Enter takes the selected option.
+    h.key("enter");
+    let t = h.tree();
+    assert!(t.find(Role::ListBox, "Completions").is_none(), "the list closes");
+    let editor = t.expect(Role::MultilineTextInput, "src/lib.rs");
+    assert!(editor.caret_line().unwrap().starts_with("println!"), "{:?}", editor.caret_line());
+
+    // A double tap is the click action on an option: it inserts that entry.
+    h.key("end");
+    h.key("enter");
+    h.type_text("print");
+    h.wait("the list again", |t| t.find(Role::ListBox, "Completions").is_some());
+    let t = h.tree();
+    let wanted = t
+        .by_role(Role::ListBoxOption)
+        .into_iter()
+        .find(|o| o.label().is_some_and(|l| l.starts_with("print!")))
+        .expect("an option print!");
+    let request = accesskit::ActionRequest {
+        action: accesskit::Action::Click,
+        target_tree: accesskit::TreeId::ROOT,
+        target_node: wanted.id(),
+        data: None,
+    };
+    assert!(h.ui.accessibility_action(&request));
+    h.frames(4);
+    let t = h.tree();
+    assert!(t.find(Role::ListBox, "Completions").is_none(), "the list closes");
+    let editor = t.expect(Role::MultilineTextInput, "src/lib.rs");
+    assert!(editor.caret_line().unwrap().starts_with("print!"), "{:?}", editor.caret_line());
+}
