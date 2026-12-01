@@ -14,4 +14,6 @@ pub mod run;
 pub mod task;
 pub mod testevents;
 
-pub use task::{ArtifactSpec, Command, Os, Requirements, SnapshotId, Task, TaskId, Toolchain, WorkKind};
+pub use task::{
+    ArtifactSpec, Command, Os, Requirements, SnapshotId, SnapshotSource, Task, TaskId, Toolchain, WorkKind,
+};
