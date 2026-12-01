@@ -123,7 +123,7 @@ echo done > C:\taco\nvda-done.txt
 EOF
     sed -i 's/$/\r/' "$work/nvda.cmd"
     vmscp "$work/nvda.cmd" "taco@127.0.0.1:C:/taco/nvda.cmd" || exit 1
-    vmssh 'Remove-Item -Recurse -Force C:	acocc2 -ErrorAction SilentlyContinue; New-Item -ItemType Directory -Force C:	acocc2 | Out-Null' >/dev/null
+    vmssh 'Remove-Item -Recurse -Force C:\taco\acc2 -ErrorAction SilentlyContinue; New-Item -ItemType Directory -Force C:\taco\acc2 | Out-Null' >/dev/null
     vmscp -r "$seed" "taco@127.0.0.1:C:/taco/acc2/" || exit 1
     if run_interactive nvda.cmd nvda-done.txt 600; then
         for f in nvda-run.txt nvda-speech.txt nvda.log; do vmscp "taco@127.0.0.1:C:/taco/$f" "$out/$f" 2>/dev/null; done
