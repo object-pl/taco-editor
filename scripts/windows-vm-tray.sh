@@ -123,23 +123,35 @@ else
 fi
 
 echo "== node on this host, announcing"
-(cd "$work" && "$host_node" run --group-dir "$group" --name host --relay none --bind "0.0.0.0:$host_port" \
-    --form-factor desktop > "$work/host-node.log" 2>&1) &
-pids+=($!)
+"$host_node" run --group-dir "$group" --name host --relay none --bind "0.0.0.0:$host_port" \
+    --form-factor desktop > "$work/host-node.log" 2>&1 &
+host_pid=$!
+pids+=($host_pid)
 sleep 8
 
 echo "== menu screenshot"
-vmssh 'powershell -NoProfile -ExecutionPolicy Bypass -File C:\taco\uia-tray.ps1' >/dev/null 2>&1 &
-uiapid=$!
-sleep 12
-ppm="$out/tray-menu-$stamp.ppm"
-virsh screenshot "$vm" --file "$ppm" >/dev/null
-if command -v magick >/dev/null; then magick "$ppm" "$out/tray-menu-$stamp.png" && rm -f "$ppm"; fi
-wait "$uiapid" 2>/dev/null
+shot() { # name
+    ppm="$out/$1-$stamp.ppm"
+    virsh screenshot "$vm" --file "$ppm" >/dev/null
+    if command -v magick >/dev/null; then magick "$ppm" "$out/$1-$stamp.png" && rm -f "$ppm"; fi
+}
+# uia-tray.ps1 must run in the interactive session to see the notification area: a scheduled task.
+printf '@echo off\r\npowershell -NoProfile -ExecutionPolicy Bypass -File C:\\taco\\uia-tray.ps1\r\n' > "$work/uia-tray.cmd"
+vmscp "$work/uia-tray.cmd" "taco@127.0.0.1:C:/taco/uia-tray.cmd" || { echo "FAIL: scp uia-tray.cmd"; exit 1; }
+vmssh 'Remove-Item C:\taco\uia-tray.txt -ErrorAction SilentlyContinue' >/dev/null 2>&1
+shot tray-before
+vmssh "schtasks /Create /TN taco-uia /TR 'C:\\taco\\uia-tray.cmd' /SC ONCE /ST 00:00 /RU taco /IT /F | Out-Null; schtasks /Run /TN taco-uia | Out-Null" >/dev/null 2>&1
+for _ in $(seq 1 30); do
+    vmssh 'if (Test-Path C:\taco\uia-tray.txt) { exit 0 } else { exit 1 }' 2>/dev/null && break
+    sleep 1
+done
+sleep 6
+shot tray-menu
 vmscp "taco@127.0.0.1:C:/taco/uia-tray.txt" "$out/tray-uia.txt" 2>/dev/null
+vmssh 'schtasks /Delete /TN taco-uia /F | Out-Null' >/dev/null 2>&1
 
 echo "== announce from this host"
-kill "${pids[@]}" 2>/dev/null; pids=()
+kill "$host_pid" 2>/dev/null; wait "$host_pid" 2>/dev/null; pids=()
 sleep 2
 printf '[[exclude]]\nkind = "build"\n' > "$group/machine.toml"
 repo_copy="$work/demo"; mkdir -p "$repo_copy"; (cd "$repo_copy" && git init -q && echo hi > f.txt && git add . \
