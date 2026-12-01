@@ -81,6 +81,10 @@ From outside the LAN, two parts need a public name and TLS:
    `--relay https://relay.example.net/`. The pairing code carries that URL, so the page needs no
    configuration.
 
+A device of the group, the browser included, can read and write every file of the served directory; the snapshot leaves out
+only `.git`, `target` and `node_modules`. Serve a project folder, not a home directory. The language servers a page may start
+are the node's allowlist (`rust-analyzer` unless the owner lists more).
+
 Everything on the wire between page and node is end to end encrypted by QUIC; the relay sees the
 endpoint ids and the size of the packets.
 
@@ -118,6 +122,8 @@ Narrator and TalkBack that phase 10 lists.
 
 ## Known limits
 
+- The module is about 17 MB before compression; the node's static server sends it as it is, so a reverse proxy in front of it
+  should compress (and cache) it.
 - No terminal, no file watcher, no local tasks: the browser has no PTY (a task on a node is the way, and
   it is not wired into the page yet).
 - No syntax colours and no folds (see above).

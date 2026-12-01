@@ -463,10 +463,10 @@ impl Window for WebWindow<'_> {
 
     fn update_accessibility(&mut self, build: &mut dyn FnMut() -> accesskit::TreeUpdate) {
         let update = build();
-        let focus_takes_text = self.0.mirror.apply(&update);
-        // Keep the DOM focus where typing goes: the input element for a text field, else the
-        // canvas, so the keyboard and a screen reader's focus mode both reach the app.
-        let _ = focus_takes_text;
+        // The DOM focus stays where typing goes (the input element while a text field is focused,
+        // else wherever it is, because the keyboard is read on the document); the app's own focus is
+        // the mirror's `aria-activedescendant`.
+        self.0.mirror.apply(&update);
     }
 }
 
@@ -497,8 +497,8 @@ impl MirrorDom {
         el
     }
 
-    /// Applies a tree update; true when the focused node takes text.
-    fn apply(&mut self, update: &accesskit::TreeUpdate) -> bool {
+    /// Applies a tree update.
+    fn apply(&mut self, update: &accesskit::TreeUpdate) {
         for op in self.mirror.apply(update) {
             match op {
                 Op::Upsert { id, spec } => {
@@ -552,7 +552,6 @@ impl MirrorDom {
                 }
             }
         }
-        self.mirror.focus_takes_text()
     }
 }
 
