@@ -10,6 +10,11 @@ publish.workspace = true
 [lib]
 crate-type = ["cdylib", "rlib"]
 
+[features]
+# Syntax colours and folds in the page: the tree-sitter grammars of taco-app, which are C code and need
+# a clang for wasm32 and the libc subset of tree-sitter-language (scripts/build-web.sh sets both up).
+grammars = ["taco-app/grammars"]
+
 [dependencies]
 taco-app = { path = "../../crates/taco-app", default-features = false }
 taco-ui = { path = "../../crates/taco-ui" }
