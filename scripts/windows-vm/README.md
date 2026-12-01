@@ -25,3 +25,13 @@ The evaluation licence runs out after 90 days. Re-run the setup with a fresh ISO
 and shuts the VM down again when it started it. The results are in `target/windows-vm/`.
 
 Without a GPU, wgpu uses DirectX 12 on the "Microsoft Basic Render Driver" (WARP). The window title of the spike names the backend.
+
+## Test the tray
+
+`scripts/windows-vm-tray.sh` builds `taco-tray.exe` and `taco-node.exe` (cargo-xwin, static C runtime), makes a group of two (the VM
+and the Linux host), forwards the UDP port 2224 of the VM to the host through the QEMU monitor (`hostfwd_add`), starts the tray in
+the interactive session, lets `uia-tray.ps1` press its icon (in the overflow flyout if Windows put it there) while the display is
+captured, and then announces `git --version` from the host as a build task while the host excludes builds, so the VM is the only
+bidder. Results: `tray-menu-*.png`, `tray-uia.txt` (the menu items UI Automation saw), `tray-announce.txt` ("why here" of the
+host) and `tray-node.log` (the log of the tray node) in `windows-vm/` of the target folder. Set `HOST_NODE` to an existing Linux
+`taco-node` to skip the host build.
