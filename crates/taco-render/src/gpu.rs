@@ -136,7 +136,16 @@ impl Renderer {
         canvas: wgpu::web_sys::HtmlCanvasElement,
         size: (u32, u32),
     ) -> Result<(Renderer, WindowSurface), RenderError> {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        // wgpu picks WebGPU when the browser has `navigator.gpu`, and then WebGL2 is not tried. A
+        // browser that has the object and no adapter (a headless Chrome, a machine without a driver)
+        // would end here with nothing, so ask first and go to WebGL2 with an instance of its own. The
+        // canvas is not touched before that: it keeps one kind of context for good.
+        let mut instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        if instance.request_adapter(&wgpu::RequestAdapterOptions::default()).await.is_err() {
+            let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
+            descriptor.backends = wgpu::Backends::GL;
+            instance = wgpu::Instance::new(descriptor);
+        }
         let surface = instance.create_surface(wgpu::SurfaceTarget::Canvas(canvas)).map_err(err)?;
         let adapter = instance
             .request_adapter(&wgpu::RequestAdapterOptions { compatible_surface: Some(&surface), ..Default::default() })
