@@ -332,11 +332,25 @@ impl Ui {
         false
     }
 
+    /// The topmost popup that a press outside must dismiss: the last overlay root that is not
+    /// a floating card.
+    fn top_modal(&self) -> Option<usize> {
+        self.laid
+            .roots
+            .iter()
+            .skip(1)
+            .rev()
+            .copied()
+            .find(|&r| !self.laid.nodes[r].overlay.as_ref().is_some_and(|o| o.passive))
+    }
+
+    /// Whether a node path (node first) lies inside a floating card.
+    fn in_floating(&self, path: &[usize]) -> bool {
+        path.last().is_some_and(|&root| self.laid.nodes[root].overlay.as_ref().is_some_and(|o| o.passive))
+    }
+
     fn dismiss_top_overlay(&mut self) -> bool {
-        if self.laid.roots.len() < 2 {
-            return false;
-        }
-        let top = *self.laid.roots.last().expect("a root");
+        let Some(top) = self.top_modal() else { return false };
         if let Some(f) = self.laid.nodes[top].overlay.as_ref().and_then(|o| o.on_dismiss.clone()) {
             f(&mut self.cx);
             self.after_event();
@@ -376,9 +390,9 @@ impl Ui {
     pub fn pointer_down(&mut self, x: f32, y: f32, button: Button, mods: Modifiers, touch: bool) {
         self.pointer_at = Some((x, y));
         let hit = self.laid.hit(x, y);
-        // A press outside the topmost popup dismisses it and does nothing else.
-        if self.laid.roots.len() > 1 {
-            let top = *self.laid.roots.last().expect("a root");
+        // A press outside the topmost popup dismisses it and does nothing else. Floating cards
+        // (completion, hover) are not popups in this sense.
+        if let Some(top) = self.top_modal() {
             let inside = hit.is_some_and(|h| self.laid.path(h).contains(&top));
             if !inside {
                 self.dismiss_top_overlay();
@@ -397,10 +411,12 @@ impl Ui {
         };
         self.last_click = Some((now, (x, y), clicks));
         let path = self.laid.path(hit);
-        self.focus = path.iter().find_map(|&i| {
-            let n = &self.laid.nodes[i];
-            (n.behavior.focusable && n.id.is_some()).then_some(n.id).flatten()
-        });
+        if !self.in_floating(&path) {
+            self.focus = path.iter().find_map(|&i| {
+                let n = &self.laid.nodes[i];
+                (n.behavior.focusable && n.id.is_some()).then_some(n.id).flatten()
+            });
+        }
         self.press = path
             .iter()
             .find(|&&i| self.laid.nodes[i].behavior.on_click.is_some())
@@ -425,30 +441,53 @@ impl Ui {
                 f(&mut self.cx, &e);
             }
         }
+        if self.capture.is_none() {
+            self.deliver_hover(x, y);
+        }
         self.enter_hovered(x, y);
         self.dirty = true;
     }
 
+    /// Hands a move without a button to the nearest element under the pointer that wants it.
+    fn deliver_hover(&mut self, x: f32, y: f32) {
+        let Some(hit) = self.laid.hit(x, y) else { return };
+        for i in self.laid.path(hit) {
+            if let Some(f) = self.laid.nodes[i].behavior.on_hover.clone() {
+                let e = self.pointer_event(x, y, i, PointerPhase::Move, Button::Primary, 1, Modifiers::NONE, false);
+                f(&mut self.cx, &e);
+                self.after_event();
+                return;
+            }
+        }
+    }
+
     /// Runs `on_hover_enter` of the elements the pointer reached with this move.
     fn enter_hovered(&mut self, x: f32, y: f32) {
-        let on: Vec<(Id, ActionFn)> = match self.laid.hit(x, y) {
+        let on: Vec<(Id, Option<ActionFn>)> = match self.laid.hit(x, y) {
             Some(hit) => self
                 .laid
                 .path(hit)
                 .into_iter()
                 .filter_map(|i| {
                     let n = &self.laid.nodes[i];
-                    Some((n.id?, n.behavior.on_enter.clone()?))
+                    let id = n.id?;
+                    (n.behavior.on_enter.is_some() || n.behavior.on_leave.is_some()).then_some((id, n.behavior.on_enter.clone()))
                 })
                 .collect(),
             None => Vec::new(),
         };
         let now: HashSet<Id> = on.iter().map(|(id, _)| *id).collect();
         let fresh: Vec<ActionFn> =
-            on.into_iter().filter(|(id, _)| !self.entered.contains(id)).map(|(_, f)| f).collect();
+            on.into_iter().filter(|(id, _)| !self.entered.contains(id)).filter_map(|(_, f)| f).collect();
+        let gone: Vec<ActionFn> = self
+            .entered
+            .iter()
+            .filter(|id| !now.contains(id))
+            .filter_map(|id| self.laid.find(*id).and_then(|i| self.laid.nodes[i].behavior.on_leave.clone()))
+            .collect();
         self.entered = now;
-        if !fresh.is_empty() {
-            for f in fresh {
+        if !fresh.is_empty() || !gone.is_empty() {
+            for f in gone.into_iter().chain(fresh) {
                 f(&mut self.cx);
             }
             self.after_event();
@@ -496,7 +535,14 @@ impl Ui {
     /// A pointer position was lost (the pointer left the window).
     pub fn pointer_left(&mut self) {
         self.pointer_at = None;
-        self.entered.clear();
+        let gone: Vec<ActionFn> = self
+            .entered
+            .drain()
+            .filter_map(|id| self.laid.find(id).and_then(|i| self.laid.nodes[i].behavior.on_leave.clone()))
+            .collect();
+        for f in gone {
+            f(&mut self.cx);
+        }
         self.dirty = true;
     }
 }
@@ -516,12 +562,15 @@ impl Ui {
                     self.laid.path(h).into_iter().find(|&i| self.laid.nodes[i].behavior.on_touch.is_some())
                 });
                 let target_id = target.and_then(|i| self.laid.nodes[i].id);
-                // Focus follows the touch, as it follows a click.
+                // Focus follows the touch, as it follows a click (except onto a floating card).
                 if let Some(h) = self.laid.hit(t.x, t.y) {
-                    self.focus = self.laid.path(h).iter().find_map(|&i| {
-                        let n = &self.laid.nodes[i];
-                        (n.behavior.focusable && n.id.is_some()).then_some(n.id).flatten()
-                    });
+                    let path = self.laid.path(h);
+                    if !self.in_floating(&path) {
+                        self.focus = path.iter().find_map(|&i| {
+                            let n = &self.laid.nodes[i];
+                            (n.behavior.focusable && n.id.is_some()).then_some(n.id).flatten()
+                        });
+                    }
                 }
                 self.touch = Some(TouchGesture {
                     id: t.id,

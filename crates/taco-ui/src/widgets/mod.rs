@@ -15,7 +15,7 @@ mod toggle;
 mod tree;
 
 pub use button::{ButtonKind, button};
-pub use editor_slot::editor_slot;
+pub use editor_slot::{EditorHooks, editor_slot, editor_slot_with};
 pub use input::{InputHooks, InputState, input};
 pub use list::{ListState, RowContent, list};
 pub use menu::{MenuItem, MenuState, menu, popup};
