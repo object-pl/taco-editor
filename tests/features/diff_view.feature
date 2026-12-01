@@ -20,6 +20,7 @@ Feature: Diff view
     And a list box option containing "Changed line 1" is shown
     And a list item containing "removed: # Demo" is shown
     And a list item containing "added: Hi # Demo" is shown
+    And I take a screenshot "diff-unified"
     When I click the button "Revert hunk 1"
     Then the status line contains "Reverted change 1 in README.md"
     And the status "No differences" is shown
@@ -44,6 +45,7 @@ Feature: Diff view
     When I click the button "Side by side"
     Then the button "Side by side" is toggled on
     And a list item containing "removed: fn main() {; added: xfn main() {" is shown
+    And I take a screenshot "diff-side-by-side"
 
   @headless @windows @files
   Scenario: Changes from git list the modified files and a change can be staged

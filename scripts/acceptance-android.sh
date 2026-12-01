@@ -27,7 +27,7 @@ fi
 
 token="$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')"
 seed="$(mktemp -d)/demo"
-cargo run -q -p taco-acceptance --example seed -- "$seed"
+cargo run -q -p taco-acceptance --example seed -- "$seed" --fake-lsp
 adb shell am force-stop "$pkg"
 adb shell "rm -rf /sdcard/Android/data/$pkg/files/workspace"
 adb shell am start -n "$pkg/.MainActivity" >/dev/null

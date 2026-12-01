@@ -21,6 +21,7 @@ Feature: Hover, definitions and references
     And I press "ctrl-i"
     Then a tooltip containing "fn answer() -> u32" is shown
     And a tooltip containing "Returns the demo answer, see the docs and main." is shown
+    And I take a screenshot "hover-card"
 
   @headless @windows @android
   Scenario: A key closes the hover card
@@ -46,6 +47,7 @@ Feature: Hover, definitions and references
     Then the list box "References" is shown
     And a list box option containing "src/lib.rs, line 4" is shown
     And a list box option containing "src/util/mod.rs, line 1" is shown
+    And I take a screenshot "references-panel"
     When I click a list box option containing "src/util/mod.rs, line 1"
     And I press "enter"
     Then the multiline text input "src/util/mod.rs" is focused

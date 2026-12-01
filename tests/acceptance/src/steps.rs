@@ -263,7 +263,11 @@ pub fn collection() -> Collection<TacoWorld> {
     for (pattern, run) in actions {
         c = c.given(None, re(pattern), run).when(None, re(pattern), run);
     }
-    c = c.when(None, re(r#"^I take a screenshot "((?:[^"\\]|\\.)*)"$"#), screenshot as Run);
+    // After a Then step an "And" is a Then, so the step is defined for each keyword.
+    let shot = re(r#"^I take a screenshot "((?:[^"\\]|\\.)*)"$"#);
+    c = c.given(None, shot.clone(), screenshot as Run);
+    c = c.when(None, shot.clone(), screenshot as Run);
+    c = c.then(None, shot, screenshot as Run);
     let checks: [(&str, Run); 15] = [
         (r#"^the (.+?) "((?:[^"\\]|\\.)*)" is shown$"#, shown),
         (r#"^the (.+?) "((?:[^"\\]|\\.)*)" is not shown$"#, not_shown),

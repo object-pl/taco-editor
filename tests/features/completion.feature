@@ -18,6 +18,7 @@ Feature: Completion
     And a list box option containing "print!" is shown
     And the list box option "println!, macro" is selected
     And the multiline text input "src/lib.rs" is focused
+    And I take a screenshot "completion-list"
     When I type "ntl"
     Then there is 1 node with the role "list box option"
 

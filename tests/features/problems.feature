@@ -24,6 +24,7 @@ Feature: Problems in the text
     When I type "// FIXME now"
     And I press "ctrl-shift-m"
     Then a list box option containing "error: FIXME must be fixed before release" is shown
+    And I take a screenshot "diagnostics-underlined"
     When I press "left"
     And I press "left"
     And I press "left"
