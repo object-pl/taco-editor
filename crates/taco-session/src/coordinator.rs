@@ -583,7 +583,9 @@ impl Coordinator {
     pub fn set_ui_state(&mut self, ui: UiState) -> Result<(), SessionError> {
         self.writable()?;
         self.ui = Some(ui);
-        self.ui_dirty = true;
+        // The session document is written with the lease; a fork branch has neither, so the UI
+        // state waits for nothing there.
+        self.ui_dirty = self.state == LeaseState::Held;
         self.policy.on_edit(self.clock.now_ms());
         Ok(())
     }

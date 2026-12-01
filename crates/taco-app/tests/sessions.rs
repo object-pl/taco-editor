@@ -509,7 +509,10 @@ fn a_device_cut_off_mid_session_ends_on_a_fork_branch_and_nothing_is_overwritten
     assert_eq!(a.text_of("src/main.rs"), a_offline);
     // A keeps working on the fork: a further edit lands on the branch, not on B's chain.
     a.type_text("// A: after the fork\n");
-    a.wait("the edit to reach the fork branch", 20, |h| !h.unpushed());
+    a.wait("the edit to reach the fork branch", 30, |_| {
+        git(&remote.bare, &["show", &format!("{fork}:src/main.rs")]).contains("A: after the fork")
+    });
+    assert!(!a.unpushed(), "a fork has nothing else to push");
     let on_fork = git(&remote.bare, &["show", &format!("{fork}:src/main.rs")]);
     assert!(on_fork.contains("A: after the fork"), "{on_fork}");
     assert_eq!(git(&remote.bare, &["rev-parse", &format!("refs/taco/{group_id}/wip/main")]), wip_before);
