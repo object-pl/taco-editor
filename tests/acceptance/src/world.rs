@@ -140,7 +140,10 @@ impl TacoWorld {
         if let (Some(m), Some(i)) = (self.multi.as_mut(), self.current_device) {
             return m.driver(i);
         }
-        self.driver.as_deref_mut()
+        match self.driver.as_mut() {
+            Some(d) => Some(&mut **d),
+            None => None,
+        }
     }
 
     pub fn tree(&mut self) -> TreeSnapshot {
