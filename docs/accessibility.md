@@ -57,10 +57,10 @@ Two rules came out of the checks on Windows and explain choices that look odd in
 Results of the run of 2026-12-01 (LAPTOP-MZ1, Windows VM, Galaxy Tab A9+ with Android 16) are in
 `docs/a11y-check/`:
 
-- `windows-uia.txt`: 49 checks of the UI Automation run, all true.
+- `windows-uia.txt`: 51 checks of the UI Automation run, all true.
 - `windows-nvda-speech.txt`: what NVDA 2026.3.1 said for the keys of the four actions (the log of the run).
-- `tablet-uiautomator.txt` and `tablet/`: the checks and the dumps of the five stages on the tablet.
-- `browser-aria-snapshot.txt`: the snapshots of the mirror in Chromium.
+- `tablet-uiautomator.txt` and `tablet/`: the 13 checks and the dumps of the five stages on the tablet (with the font scale change).
+- `browser-aria-snapshot-chromium.txt` and `-firefox.txt`: the snapshots of the mirror.
 
 ### Commands
 

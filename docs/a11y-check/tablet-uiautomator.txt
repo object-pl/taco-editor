@@ -1,0 +1,13 @@
+check: the text area is an EditText named src/main.rs: true
+check: its text is the whole file, all lines: true
+check: it is focused and focusable: true
+check: the tab is selected and named: true
+check: every clickable or focusable node has a name or a text: true
+check: the Status region is there: true
+check: after Down and End the text area keeps its text and focus: true
+check: the live region's content description says the error: true
+check: the completion options are nodes with names: true
+check: the options are focusable or actionable nodes that TalkBack can reach: true
+check: the active option is selected: true
+check: the list is named Completions: true
+check: after the activation the text has print! in it: true
