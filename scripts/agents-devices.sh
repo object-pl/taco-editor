@@ -28,6 +28,7 @@ node="$tgt/debug/taco-node"
 port="${AGENTS_NODE_PORT:-7391}"
 lan_ip="${AGENTS_LAN_IP:-$(hostname -I | awk '{print $1}')}"
 export PATH="$HOME/.cargo/bin:$HOME/.local/bin:$PATH"
+export PKG_CONFIG_PATH="$HOME/fc-prefix/pkgconfig:${PKG_CONFIG_PATH:-}"
 
 build_node() {
     (cd "$repo" && cargo build -q -j4 -p taco-node-runner --bin taco-node --bin taco-fake-agent --example agents_probe) || exit 1

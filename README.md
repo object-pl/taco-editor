@@ -23,7 +23,7 @@ Text editing comes from [Rustaco](https://crates.io/crates/rustaco-core) (`rusta
 | `taco-fake-lsp` | implemented | a scripted language server for tests and device runs, over stdio or inside the process |
 | `taco-term` | implemented | terminal model: vte parser into a cell grid with scrollback |
 | `apps/taco` | app | the editor on the platform crates (Windows, Linux, Android), `taco [folder...]` |
-| `taco-agents` | core | ACP version 1 client behind a `Dialect` trait, agent processes in `agent/<name>` worktrees, status model, approvals inbox |
+| `taco-agents` | implemented | ACP version 1 client behind a `Dialect` trait, agent processes in `agent/<name>` worktrees, status model, approvals inbox, the host that runs agents on a node (`AgentHost`), the wire service `taco/agents/1`, the review and acceptance of an agent's branch, `AgentsConnector` |
 | `taco-net` | implemented | iroh transport with decorators (compression, reconnection, logging), peer list, pairing, `RemoteWorkspace`, gossip, bidding, live output chunks and cancel requests over iroh (`ContractNet`), language servers on a node (`taco/lsp/1`: the `RemoteLsp` client, path rewriting, framing), `MirrorWorkspace` and `WorkspaceClient` for a client that cannot block, builds for wasm32 |
 | `taco-identity` | implemented | device and group keys, signed device list, revocation, age encryption to the group's devices, pairing and QR code |
 | `taco-policy` | implemented | project policy, machine settings and exclusions, the bid filter chain, agent approval rules |
@@ -134,6 +134,37 @@ device); that node excludes every kind of work, so the tablet only gossips and a
 
 Without an editor: `cargo run -p taco-node-runner --example lsp_probe -- --group-dir DIR --root PROJECT --file src/main.rs --node NAME`
 joins the group as a tablet-like device, opens the server on the node and prints the diagnostics it publishes.
+
+## Agents on a node
+
+A node can host coding agents. `[agents]` in the node's `machine.toml` lists the repositories agents may work in and the agent
+kinds a device may start, by name; a device never sends a program, an argument or a path:
+
+```toml
+[agents]
+worktrees = "/home/me/agents"          # optional; DIR/work/agents otherwise
+[agents.repos]
+demo = "/home/me/demo"                 # a checkout; the agent's branch is made from the branch checked out there
+[agents.kinds.claude]
+program = "node"
+args = ["/opt/acp/node_modules/@agentclientprotocol/claude-agent-acp/dist/index.js"]
+```
+
+Each agent is an ACP process in its own git worktree on `agent/<name>`; it runs while no editor window is open, and what it
+asks permission for waits in the node's approval inbox. The rules `[agents]` of `.taco/policy.toml` of the repository answer first;
+everything else waits for a device of the group, whose decision is signed with its device key and checked against the signed
+device list. The node offers the service `taco/agents/1` and adds the label `agents` to its capabilities. In the editor,
+`View: Show agents` (`Ctrl+Shift+A`) lists the agents of all nodes, starts one (the node by bidding for the work kind `agent`, or pinned),
+shows the requests with Allow once, Reject and the proposed edit, and opens an agent's branch against its base in the diff view; Accept changes
+merges it into the branch checked out in the node's repository after a second press, closing the review keeps the branch. A badge in the
+status bar counts the requests that wait.
+
+Claude Code runs through `@agentclientprotocol/claude-agent-acp` (Apache-2.0, installed with `npm install --prefix DIR`), which runs the
+Claude Code that is signed in on the node; Taco never signs in. The adapter's own auto mode is replaced by the mode in which it asks.
+`scripts/agents-devices.sh` sets up a fake crate and a group of three devices, hosts the agent on a headless node and runs
+`tests/features/agent_devices.feature` against the tablet or the Windows VM. Without an editor,
+`cargo run -p taco-node-runner --example agents_probe -- --group-dir DIR list|start|approvals|allow|review|accept ...` does the same from a
+device of the group. The scripted agent of `taco-agents` (`taco-fake-acp-agent`) replaces the model in the tests.
 
 ## The editor in the browser
 

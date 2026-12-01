@@ -469,7 +469,7 @@ criterion is executable, with its `@pending` tag removed, on the drivers named i
 | 1. Daily editing | `editing_basics`, `command_palette`, `find_in_files`, `terminal`, `external_change`, `completion`, `hover_and_definitions`, `problems`, `diff_view` | phase 4 (running) |
 | 2. Session handover | `session_handover` (`@multi-device`: two app instances) | phase 6 UI for "wait or take" |
 | 3. `cargo test` on a node | `remote_cargo_test` | phases 4b and 7 |
-| 4. Agent approvals and review | `agent_approvals` | phase 8 |
+| 4. Agent approvals and review | `agent_approvals` (`@agents`, nodes of the test process), `agent_devices` (by hand on the tablet and the VM) | phase 8 (running) |
 | 5. Browser | `browser` (`@browser`, `TACO_DRIVER=browser`) | phase 9 (running on LAPTOP-MZ1 in Firefox and Chrome) |
 | 6. Screen readers | `screen_readers` (tree assertions run everywhere; NVDA and TalkBack by hand) | phase 10 |
 | 7. No data loss | `external_change` now, `no_data_loss` | phase 6 |

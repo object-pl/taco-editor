@@ -75,6 +75,7 @@ The adapter is chosen by environment variables:
 | `@headless`, `@windows`, `@android`, `@browser` | the drivers or platforms the scenario runs on; loopback runs `@headless` scenarios |
 | `@files` | the scenario writes or reads the project folder; skipped where the driver cannot reach it (the tablet) |
 | `@multi-device` | needs two app instances, for example session handover; see "Two devices" below |
+| `@agents`, `@agents-device` | nodes that host the scripted agent in the test process; a real agent on a real device (by hand); see "Agents on a node" |
 | `@pending` | the steps are not defined yet; the scenario is listed and skipped |
 
 A scenario without a tag for the current driver is not run. Feature-level tags apply to all
@@ -149,6 +150,24 @@ on either device. Both devices are `HeadlessDriver`s, also when `TACO_DRIVER=loo
 scenarios need `git` and `python3` and fail without them. "The app process is killed" forgets the
 application without running its destructors: nothing is released or saved, and the next instance
 of the same device opens the session from what the remote has.
+
+### Agents on a node
+
+`tests/acceptance/src/agents.rs` adds the steps of `agent_approvals.feature` (tag `@agents`, also
+`@multi-device`). `Given an agent runs on a node on the branch "agent/example"` starts two real nodes of
+the test process on iroh over loopback (`taco_node_runner::node::Node`): the desktop hosts the scripted ACP
+agent of `taco-agents` (`taco-fake-acp-agent`: `TACO_FAKE_ACP_AGENT` names it, otherwise the binary
+beside the test binaries, built with the cargo that runs the tests) in a git worktree of a fake crate,
+and a tablet-like node of the same group gives the application instance of the tablet its
+`AgentsConnector`. No editor window is open on the desktop: it is a node. The agent is prompted through
+the same service the panel uses (`edit src/a.rs text`, `run cargo test`), the tablet's application starts
+at the first step that needs it and the steps click its buttons (Allow once, Review changes, Accept changes)
+and read its tree. A device outside the group is a key that no one enrolled: the node refuses its
+signed decision. The scenarios need `git` and no network beyond loopback.
+
+`agent_devices.feature` (`@android @windows @agents-device`) runs a real agent on a real device and is not
+part of CI: `scripts/agents-devices.sh` hosts the agent on a headless node and runs it against the tablet
+or the Windows VM through the automation endpoint (`-- --tags @agents-device`).
 
 ### Adding a scenario
 
