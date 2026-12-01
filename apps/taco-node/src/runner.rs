@@ -20,6 +20,7 @@ use taco_net::{Auto, Compressed, Logged, Membership, NetConfig, Node, PeerAddr, 
 use taco_node::bid::NodeAgent;
 use taco_node::caps::{Capabilities, FormFactor, NodeState, SystemPower};
 use taco_node::history::History;
+use taco_node::launch::{LaunchEvent, RunReport};
 use taco_node::sched::{Outcome, Pin, Scheduler};
 use taco_node::score::BiddingProfile;
 use taco_node::transport::Transport as NodeTransport;
@@ -63,6 +64,18 @@ pub struct Announce {
     pub snapshot: Option<String>,
     /// The remote the snapshot is fetched from; the session remote when `None`.
     pub remote: Option<String>,
+    /// The checkout the policy and (without a snapshot) `HEAD` are read from; `RunConfig::repo`
+    /// when `None`.
+    pub repo: Option<PathBuf>,
+    /// A token for the remote; `RunConfig::session_token` when `None`.
+    pub token: Option<String>,
+    /// The ref on the remote that holds a snapshot given as a commit id.
+    pub snapshot_ref: Option<String>,
+    pub env: Vec<(String, String)>,
+    /// The folder the command runs in, relative to the worktree root.
+    pub cwd: String,
+    /// How long to wait for the group to be in view before bidding.
+    pub wait: Duration,
 }
 
 impl Announce {
@@ -77,6 +90,12 @@ impl Announce {
             profile: BiddingProfile::standard(),
             snapshot: None,
             remote: None,
+            repo: None,
+            token: None,
+            snapshot_ref: None,
+            env: Vec::new(),
+            cwd: String::new(),
+            wait: Duration::from_secs(30),
         }
     }
 }
@@ -276,6 +295,43 @@ pub struct RunningTask {
     pub started: std::time::Instant,
 }
 
+/// A task the hosting code (the editor) asks this node to announce to the group.
+pub struct AnnounceRequest {
+    pub spec: Announce,
+    pub events: std::sync::mpsc::Sender<LaunchEvent>,
+    pub cancel: Arc<Notify>,
+}
+
+/// The report the editor gets for a finished announcement.
+fn report_of(finished: Option<Finished>, elapsed: Duration) -> RunReport {
+    match finished {
+        Some(Finished { why_here, report: Some(r), .. }) => RunReport {
+            exit_code: r.exit_code,
+            cancelled: r.cancelled,
+            elapsed_ms: r.elapsed_ms,
+            node: Some(r.node.0.clone()),
+            why_here,
+            error: None,
+        },
+        Some(Finished { why_here, report: None, .. }) => RunReport {
+            exit_code: -1,
+            cancelled: false,
+            elapsed_ms: elapsed.as_millis() as u64,
+            node: None,
+            error: Some("no node ran the task".to_owned()),
+            why_here,
+        },
+        None => RunReport {
+            exit_code: -1,
+            cancelled: false,
+            elapsed_ms: elapsed.as_millis() as u64,
+            node: None,
+            why_here: String::new(),
+            error: Some("the announcement failed".to_owned()),
+        },
+    }
+}
+
 /// What a running node offers to the code that hosts it (the tray, a test): its state, the
 /// tasks it runs, the language servers, and the transports to reach other nodes.
 pub struct NodeHandles {
@@ -291,6 +347,8 @@ pub struct NodeHandles {
     pub lsp_host: Arc<LspHost>,
     pub running: Arc<Mutex<BTreeMap<TaskId, RunningTask>>>,
     pub log: Logger,
+    /// Tasks the hosting code asks this node to announce (see `launch`).
+    pub announce_tx: mpsc::UnboundedSender<AnnounceRequest>,
     /// Where snapshots of projects come from by default, for language servers on other nodes.
     pub session_remote: Option<String>,
     pub runtime: tokio::runtime::Handle,
@@ -381,6 +439,8 @@ pub async fn run_with(
     let net =
         ContractNet::new(me, agent.clone(), wire, peers.clone(), cache.clone(), awards_tx, Duration::from_secs(3));
     let _gossip = net.spawn_gossip(config.gossip_interval);
+    let (announce_tx, mut announce_rx) = mpsc::unbounded_channel::<AnnounceRequest>();
+    let output_now: Arc<Mutex<OutputSink>> = Arc::new(Mutex::new(config.output.clone()));
     let running: Arc<Mutex<BTreeMap<TaskId, RunningTask>>> = Arc::default();
     if let Some(ready) = ready {
         let _ = ready.send(Arc::new(NodeHandles {
@@ -395,6 +455,7 @@ pub async fn run_with(
             lsp_host: lsp_host.clone(),
             running: running.clone(),
             log: log.clone(),
+            announce_tx,
             session_remote: config.session_remote.clone(),
             runtime: tokio::runtime::Handle::current(),
         }));
@@ -513,7 +574,13 @@ pub async fn run_with(
         let net = net.clone();
         let agent = agent.clone();
         let executor = executor.clone();
-        let sink = config.output.clone();
+        let sink: OutputSink = {
+            let current = output_now.clone();
+            Arc::new(move |bytes| {
+                let sink = lock(&current).clone();
+                sink(bytes);
+            })
+        };
         let reports_tx = reports_tx.clone();
         let name = NodeId::new(&config.name);
         tokio::spawn(async move {
@@ -604,16 +671,42 @@ pub async fn run_with(
     let session_handle = session.as_ref().map(SessionHost::handle);
     let cancel_announced = Notify::new();
     let announcing = async {
-        let Some(spec) = &config.announce else { return std::future::pending::<Option<Finished>>().await };
         let ctx = Announcer {
             config: &config,
             group: group_id.to_string(),
             net: &net,
             executor: &executor,
-            cancel: &cancel_announced,
             session: session_handle,
         };
-        let finished = ctx.announce(spec, &mut reports_rx, &mut outputs_rx).await;
+        let Some(spec) = &config.announce else {
+            // No announcement of its own: serve the ones the hosting code asks for, one at a time.
+            while let Some(request) = announce_rx.recv().await {
+                let AnnounceRequest { spec, events, cancel } = request;
+                // A node that runs the task itself writes its output to the shared sink.
+                let sink: OutputSink = {
+                    let events = events.clone();
+                    Arc::new(move |bytes| {
+                        let _ = events.send(LaunchEvent::Output(bytes.to_vec()));
+                    })
+                };
+                *lock(&output_now) = sink.clone();
+                let placed = {
+                    let events = events.clone();
+                    move |node: Option<String>, why_here: String| {
+                        let _ = events.send(LaunchEvent::Placed { node, why_here });
+                    }
+                };
+                let hooks = Hooks { output: &sink, cancel: &cancel, placed: &placed };
+                let started = std::time::Instant::now();
+                let finished = ctx.announce(&spec, &mut reports_rx, &mut outputs_rx, &hooks).await;
+                *lock(&output_now) = config.output.clone();
+                let _ = events.send(LaunchEvent::Done(report_of(finished, started.elapsed())));
+            }
+            return std::future::pending::<Option<Finished>>().await;
+        };
+        let placed = |_: Option<String>, _: String| {};
+        let hooks = Hooks { output: &config.output, cancel: &cancel_announced, placed: &placed };
+        let finished = ctx.announce(spec, &mut reports_rx, &mut outputs_rx, &hooks).await;
         if !config.exit_when_done {
             std::future::pending::<()>().await;
         }
@@ -683,6 +776,7 @@ struct SnapshotRequest {
     snapshot: Option<String>,
     remote: Option<String>,
     token: Option<String>,
+    refname: Option<String>,
     group: String,
     repo: PathBuf,
 }
@@ -705,7 +799,22 @@ fn resolve_snapshot(req: SnapshotRequest) -> Result<(String, Option<SnapshotSour
                 .ok_or_else(|| format!("{refname} does not exist on the remote: no snapshot has been pushed"))?;
             Ok((tip, source(Some(refname))))
         }
-        Some(commit) => Ok((commit.to_owned(), source(None))),
+        Some(commit) => Ok((commit.to_owned(), source(req.refname.clone()))),
+    }
+}
+
+/// What the caller of one announcement wants to see and do: the output, Ctrl+C and the place.
+struct Hooks<'a> {
+    output: &'a OutputSink,
+    cancel: &'a Notify,
+    /// Called when a node was chosen, and again when the task was announced again.
+    placed: &'a dyn Fn(Option<String>, String),
+}
+
+fn node_of(outcome: &Outcome) -> Option<String> {
+    match outcome {
+        Outcome::Awarded(n) => Some(n.0.clone()),
+        _ => None,
     }
 }
 
@@ -715,7 +824,6 @@ struct Announcer<'a> {
     group: String,
     net: &'a ContractNet<Wire>,
     executor: &'a Arc<Executor>,
-    cancel: &'a Notify,
     /// The session of the announcing device, to snapshot the working state for `wip`.
     session: Option<SessionHandle>,
 }
@@ -726,14 +834,16 @@ impl Announcer<'_> {
         spec: &Announce,
         reports: &mut mpsc::UnboundedReceiver<TaskReport>,
         outputs: &mut mpsc::UnboundedReceiver<TaskOutput>,
+        hooks: &Hooks<'_>,
     ) -> Option<Finished> {
         let (config, net) = (self.config, self.net);
         let log = &config.log;
         let wait = {
             let net = net.clone();
             let expect = spec.expect_members;
+            let wait_for = spec.wait;
             tokio::task::spawn_blocking(move || {
-                let deadline = std::time::Instant::now() + Duration::from_secs(30);
+                let deadline = std::time::Instant::now() + wait_for;
                 // Members heard by gossip are only callable once their address is known as well.
                 while (net.members().len() < expect || net.peer_count() + 1 < expect)
                     && std::time::Instant::now() < deadline
@@ -746,7 +856,7 @@ impl Announcer<'_> {
         let seen = wait.await.unwrap_or(0);
         log.say(format!("{seen} node(s) in the gossip list"));
 
-        let repo = config.repo.clone().unwrap_or_else(|| PathBuf::from("."));
+        let repo = spec.repo.clone().or_else(|| config.repo.clone()).unwrap_or_else(|| PathBuf::from("."));
         let policy = match std::fs::read_to_string(repo.join(".taco/policy.toml")) {
             Ok(text) => ProjectPolicy::from_toml(&text).unwrap_or_else(|e| {
                 log.say(format!("policy.toml ignored: {e}"));
@@ -768,7 +878,8 @@ impl Announcer<'_> {
         let request = SnapshotRequest {
             snapshot: spec.snapshot.clone(),
             remote: spec.remote.clone().or_else(|| config.session_remote.clone()),
-            token: config.session_token.clone(),
+            token: spec.token.clone().or_else(|| config.session_token.clone()),
+            refname: spec.snapshot_ref.clone(),
             group: self.group.clone(),
             repo: repo.clone(),
         };
@@ -793,7 +904,10 @@ impl Announcer<'_> {
         }
         log.say(format!("snapshot {}", &snapshot[..snapshot.len().min(12)]));
         let args: Vec<&str> = spec.args.iter().map(String::as_str).collect();
-        let mut task = Task::new(now_millis(), &spec.project, &snapshot, spec.kind, Command::new(&spec.program, &args));
+        let mut command = Command::new(&spec.program, &args);
+        command.env = spec.env.clone();
+        command.cwd = spec.cwd.clone();
+        let mut task = Task::new(now_millis(), &spec.project, &snapshot, spec.kind, command);
         if let Some(source) = source {
             task = task.with_source(source);
         }
@@ -829,13 +943,14 @@ impl Announcer<'_> {
         let mut why_here = format!("{}{}\n", placement.why.render(), placement.message());
         log.say("--- why here ---");
         log.say(&why_here);
+        (hooks.placed)(node_of(&placement.outcome), why_here.clone());
         if !matches!(placement.outcome, Outcome::Awarded(_)) {
             return Some(Finished { why_here, report: None, snapshot });
         }
 
         // Output arrives while the task runs. A node that stops answering loses its tasks to the
         // next round. Ctrl+C from the user is passed to the node that runs the task.
-        let output = &config.output;
+        let output = hooks.output;
         let mut cancel_sent = false;
         let mut stream = OutputOrder::default();
         loop {
@@ -879,7 +994,7 @@ impl Announcer<'_> {
                         return Some(Finished { why_here, report: Some(report), snapshot });
                     }
                 }
-                () = self.cancel.notified(), if !cancel_sent => {
+                () = hooks.cancel.notified(), if !cancel_sent => {
                     cancel_sent = true;
                     let node = lock(&scheduler).node_of(task_id).cloned();
                     match node {
@@ -903,6 +1018,7 @@ impl Announcer<'_> {
                         log.say(&text);
                         why_here.push_str("--- announced again (a node disappeared) ---\n");
                         why_here.push_str(&text);
+                        (hooks.placed)(node_of(&p.outcome), why_here.clone());
                     }
                 }
             }

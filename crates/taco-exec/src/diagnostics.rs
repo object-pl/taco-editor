@@ -57,6 +57,12 @@ impl PathRewriter {
         PathRewriter { root: normalize(worktree_root).trim_end_matches('/').to_owned() }
     }
 
+    /// A rewriter for a reader that does not know where the node's worktree is: relative paths
+    /// are tidied, absolute ones are reported as outside the workspace.
+    pub fn unrooted() -> Self {
+        PathRewriter { root: String::new() }
+    }
+
     /// The workspace path of `path`, and whether it lies outside the worktree.
     pub fn rewrite(&self, path: &str) -> (String, bool) {
         let p = normalize(path);
@@ -72,6 +78,9 @@ impl PathRewriter {
     fn strip_root<'a>(&self, p: &'a str) -> Option<&'a str> {
         // A drive letter is case-insensitive; the rest of a Windows path is too on NTFS, and
         // folding both is harmless for the one worktree a task runs in.
+        if self.root.is_empty() {
+            return None;
+        }
         let windows = self.root.as_bytes().get(1) == Some(&b':');
         if p.len() < self.root.len() || !p.is_char_boundary(self.root.len()) {
             return None;
@@ -83,6 +92,9 @@ impl PathRewriter {
 
     /// Removes the worktree root from free text such as rustc's rendered output.
     pub fn rewrite_text(&self, text: &str) -> String {
+        if self.root.is_empty() {
+            return text.to_owned();
+        }
         let mut out = text.to_owned();
         let variants = [self.root.clone(), self.root.replace('/', "\\")];
         for v in variants {
