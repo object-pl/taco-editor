@@ -1,7 +1,7 @@
 //! The second implementation of the ports: no window, no GPU, no operating system. Tests drive
 //! an [`crate::App`] with it and look at what the app asked of the platform.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::path::Path;
 use std::rc::Rc;
@@ -54,6 +54,8 @@ impl FileWatcher for QueueWatcher {
 struct EchoPty {
     events: VecDeque<PtyEvent>,
     ended: bool,
+    /// The last size the app gave it, readable through [`HeadlessPlatform::pty_size`].
+    size: Rc<Cell<(u16, u16)>>,
 }
 
 impl Pty for EchoPty {
@@ -67,6 +69,11 @@ impl Pty for EchoPty {
 
     fn poll(&mut self, _timeout: Duration) -> Option<PtyEvent> {
         self.events.pop_front()
+    }
+
+    fn resize(&mut self, rows: u16, cols: u16) -> Result<(), PlatformError> {
+        self.size.set((rows, cols));
+        Ok(())
     }
 
     fn kill(&mut self) -> Result<(), PlatformError> {
@@ -84,9 +91,17 @@ pub struct HeadlessPlatform {
     /// What `insets()` answers.
     pub insets: Insets,
     fs: Rc<RefCell<Vec<FsEvent>>>,
+    pty_size: Rc<Cell<(u16, u16)>>,
+    /// Programs started so far, as `(program, rows, cols)`.
+    pub spawned: Vec<(String, u16, u16)>,
 }
 
 impl HeadlessPlatform {
+    /// The last terminal size (rows, columns) given to a program of this platform.
+    pub fn pty_size(&self) -> (u16, u16) {
+        self.pty_size.get()
+    }
+
     /// A file change, as a real watcher would report it, for every watcher watching its path.
     pub fn emit(&self, event: FsEvent) {
         self.fs.borrow_mut().push(event);
@@ -106,8 +121,10 @@ impl Platform for HeadlessPlatform {
         Ok(Box::new(QueueWatcher { queue: self.fs.clone(), watched: Vec::new() }))
     }
 
-    fn spawn_pty(&mut self, _spec: &PtySpec) -> Result<Box<dyn Pty>, PlatformError> {
-        Ok(Box::new(EchoPty { events: VecDeque::new(), ended: false }))
+    fn spawn_pty(&mut self, spec: &PtySpec) -> Result<Box<dyn Pty>, PlatformError> {
+        self.pty_size.set((spec.rows, spec.cols));
+        self.spawned.push((spec.program.clone(), spec.rows, spec.cols));
+        Ok(Box::new(EchoPty { events: VecDeque::new(), ended: false, size: self.pty_size.clone() }))
     }
 
     fn insets(&mut self, _scale: f32) -> Insets {
@@ -281,6 +298,36 @@ mod tests {
         turn(&mut app, &mut p, &mut w, 0.0, None);
         assert_eq!(app.ime().ime_target(), ImeTarget::None);
         assert!(app.text_input_area().is_none());
+    }
+
+    #[test]
+    fn copy_reaches_the_system_clipboard_and_paste_reads_it() {
+        use taco_ui::widgets::{InputState, input};
+        use taco_ui::Keystroke;
+
+        let state = RefCell::new(None);
+        let mut app = {
+            let cx = Cx::new(Theme::dark());
+            let ui = Ui::new(cx, taco_ui::widgets::default_keymap(), "Test");
+            UiShell::new(ui, move |cx| {
+                let st = *state.borrow_mut().get_or_insert_with(|| cx.new_entity(InputState::new("abc")));
+                div().col().p(8.0).child(input(cx, Id::new("field"), "Field", "", &st, Default::default()))
+            })
+        };
+        let (mut p, mut w) = (HeadlessPlatform::default(), HeadlessWindow::default());
+        turn(&mut app, &mut p, &mut w, 0.0, None);
+        app.ui.cx.request_focus(Id::new("field"));
+        turn(&mut app, &mut p, &mut w, 0.1, None);
+        let key = |k: &str| Event::Key { keystroke: Keystroke::parse(k).unwrap(), text: None };
+        turn(&mut app, &mut p, &mut w, 0.2, Some(key("ctrl-a")));
+        turn(&mut app, &mut p, &mut w, 0.3, Some(key("ctrl-c")));
+        assert_eq!(p.clipboard().get_text().unwrap(), "abc");
+        // Something else puts text on the system clipboard; Ctrl+V takes it.
+        p.clipboard().set_text("xyz").unwrap();
+        turn(&mut app, &mut p, &mut w, 0.4, Some(key("ctrl-v")));
+        let tree = app.ui.accessibility();
+        let value = tree.expect(Role::TextInput, "Field").value().map(str::to_owned);
+        assert_eq!(value.as_deref(), Some("xyz"), "{}", tree.dump());
     }
 
     #[test]

@@ -11,3 +11,4 @@ publish.workspace = true
 taco-ui = { path = "../taco-ui" }
 taco-render = { path = "../taco-render" }
 accesskit = "0.25"
+log = "0.4"

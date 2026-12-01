@@ -68,6 +68,10 @@ impl Pty for ConPty {
         }
     }
 
+    fn resize(&mut self, rows: u16, cols: u16) -> Result<(), PlatformError> {
+        Ok(self.run.resize(rows, cols)?)
+    }
+
     fn kill(&mut self) -> Result<(), PlatformError> {
         Ok(self.run.kill()?)
     }
@@ -102,7 +106,8 @@ impl Platform for WindowsPlatform {
         command.args = spec.args.clone();
         command.env = spec.env.clone();
         let cwd = if spec.cwd.as_os_str().is_empty() { std::env::current_dir()? } else { spec.cwd.clone() };
-        let run = PtyRun::spawn(&command, &cwd)?;
+        let (rows, cols) = if spec.rows == 0 || spec.cols == 0 { (24, 80) } else { (spec.rows, spec.cols) };
+        let run = PtyRun::spawn_sized(&command, &cwd, rows, cols)?;
         Ok(Box::new(ConPty { run, ended: false }))
     }
 }

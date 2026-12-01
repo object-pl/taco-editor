@@ -369,14 +369,14 @@ pub fn input(
         .on_action("input::copy", move |cx| {
             let sel = cx.read(&st_copy, |s| s.selected_text().to_owned());
             if !sel.is_empty() {
-                cx.clipboard = sel;
+                cx.set_clipboard(sel);
             }
         })
         .on_action("input::cut", move |cx| {
             let now = cx.now();
             let sel = cx.read(&st_cut, |s| s.selected_text().to_owned());
             if !sel.is_empty() {
-                cx.clipboard = sel;
+                cx.set_clipboard(sel);
                 cx.update(&st_cut, |s, _| s.insert("", now));
                 if let Some(c) = &hooks_cut.on_change {
                     c(cx);
@@ -385,7 +385,7 @@ pub fn input(
         })
         .on_action("input::paste", move |cx| {
             let now = cx.now();
-            let clip = cx.clipboard.clone();
+            let clip = cx.clipboard().to_owned();
             cx.update(&st_paste, |s, _| s.insert(&clip, now));
             if let Some(c) = &hooks_paste.on_change {
                 c(cx);

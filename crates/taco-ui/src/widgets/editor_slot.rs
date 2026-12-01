@@ -11,10 +11,10 @@ use crate::input::{PointerPhase, TouchPhase};
 /// Carries out what the editor asked of its host: the clipboard.
 pub(crate) fn finish(cx: &mut Cx, editor: &Entity<RustacoEditor>, response: &Response) {
     if let Some(text) = &response.copy {
-        cx.clipboard = text.clone();
+        cx.set_clipboard(text.clone());
     }
     if response.paste {
-        let text = cx.clipboard.clone();
+        let text = cx.clipboard().to_owned();
         cx.update(editor, |e, _| e.paste(&text));
     }
     if response.redraw {
