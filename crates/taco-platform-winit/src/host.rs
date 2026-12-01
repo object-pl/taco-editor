@@ -1,0 +1,304 @@
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use accesskit_winit::{Adapter, WindowEvent as AccessEvent};
+use taco_platform::{App, Context, Event, Insets, Lifecycle, Platform, PlatformError, Window as _};
+use taco_render::{Rect, Renderer, WindowSurface};
+use winit::application::ApplicationHandler;
+use winit::dpi::{LogicalPosition, LogicalSize};
+use winit::event::WindowEvent;
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
+use winit::window::{Window, WindowId};
+
+use crate::convert::Converter;
+
+/// Events the loop receives from other threads: AccessKit calls from the platform's
+/// accessibility thread.
+#[derive(Debug)]
+pub enum UserEvent {
+    Accessibility(accesskit_winit::Event),
+}
+
+impl From<accesskit_winit::Event> for UserEvent {
+    fn from(e: accesskit_winit::Event) -> UserEvent {
+        UserEvent::Accessibility(e)
+    }
+}
+
+/// How the window starts.
+#[derive(Clone, Debug)]
+pub struct Options {
+    pub title: String,
+    /// The initial inner size in logical pixels (ignored on Android).
+    pub size: (f64, f64),
+    /// Exit after this many frames; for checks without a person at the keyboard. Falls back to
+    /// `TACO_EXIT_AFTER`.
+    pub exit_after_frames: Option<u32>,
+}
+
+impl Default for Options {
+    fn default() -> Options {
+        Options { title: "Taco".to_owned(), size: (1280.0, 800.0), exit_after_frames: None }
+    }
+}
+
+/// The event loop for the desktop. Android builds its own with `with_android_app`.
+pub fn event_loop() -> Result<EventLoop<UserEvent>, PlatformError> {
+    EventLoop::<UserEvent>::with_user_event().build().map_err(|e| PlatformError(e.to_string()))
+}
+
+/// Runs `app` until its window closes.
+pub fn run<P: Platform + 'static>(
+    event_loop: EventLoop<UserEvent>,
+    platform: P,
+    app: impl App + 'static,
+    options: Options,
+) -> Result<(), PlatformError> {
+    let exit_after =
+        options.exit_after_frames.or_else(|| std::env::var("TACO_EXIT_AFTER").ok().and_then(|v| v.parse().ok()));
+    let mut host = Host {
+        proxy: event_loop.create_proxy(),
+        options,
+        platform,
+        app: Box::new(app),
+        window: None,
+        adapter: None,
+        gpu: None,
+        converter: Converter::default(),
+        insets: Insets::default(),
+        start: Instant::now(),
+        frames: 0,
+        exit_after,
+        exit: false,
+    };
+    event_loop.run_app(&mut host).map_err(|e| PlatformError(e.to_string()))
+}
+
+struct Host<P: Platform> {
+    proxy: EventLoopProxy<UserEvent>,
+    options: Options,
+    platform: P,
+    app: Box<dyn App>,
+    window: Option<Arc<Window>>,
+    adapter: Option<Adapter>,
+    gpu: Option<(Renderer, WindowSurface)>,
+    converter: Converter,
+    insets: Insets,
+    start: Instant,
+    frames: u32,
+    exit_after: Option<u32>,
+    exit: bool,
+}
+
+/// The `Window` port over a winit window and its accessibility adapter.
+struct WinitWindow<'a> {
+    window: &'a Window,
+    adapter: &'a mut Option<Adapter>,
+    exit: &'a mut bool,
+}
+
+impl taco_platform::Window for WinitWindow<'_> {
+    fn size(&self) -> (u32, u32) {
+        let s = self.window.inner_size();
+        (s.width, s.height)
+    }
+
+    fn scale(&self) -> f32 {
+        self.window.scale_factor() as f32
+    }
+
+    fn set_title(&mut self, title: &str) {
+        self.window.set_title(title);
+    }
+
+    fn request_redraw(&mut self) {
+        self.window.request_redraw();
+    }
+
+    fn set_text_input(&mut self, area: Option<Rect>) {
+        self.window.set_ime_allowed(area.is_some());
+        if let Some(r) = area {
+            self.window
+                .set_ime_cursor_area(LogicalPosition::new(r.x, r.y), LogicalSize::new(r.w.max(1.0), r.h.max(1.0)));
+        }
+    }
+
+    fn exit(&mut self) {
+        *self.exit = true;
+    }
+
+    fn update_accessibility(&mut self, build: &mut dyn FnMut() -> accesskit::TreeUpdate) {
+        if let Some(adapter) = self.adapter {
+            adapter.update_if_active(build);
+        }
+    }
+}
+
+impl<P: Platform> Host<P> {
+    fn now(&self) -> f64 {
+        self.start.elapsed().as_secs_f64()
+    }
+
+    /// Runs `f` with the app and a context for the current window.
+    fn with_context<R>(&mut self, f: impl FnOnce(&mut dyn App, &mut Context<'_>) -> R) -> Option<R> {
+        let now = self.now();
+        let window = self.window.as_deref()?;
+        let mut w = WinitWindow { window, adapter: &mut self.adapter, exit: &mut self.exit };
+        let mut cx = Context { platform: &mut self.platform, window: &mut w, now };
+        Some(f(self.app.as_mut(), &mut cx))
+    }
+
+    fn dispatch(&mut self, event_loop: &ActiveEventLoop, event: Event) {
+        self.with_context(|app, cx| app.event(cx, event));
+        if self.exit {
+            event_loop.exit();
+        }
+    }
+
+    /// Tells the app when what the system draws over the window changed.
+    fn poll_insets(&mut self, event_loop: &ActiveEventLoop) {
+        if self.window.is_none() {
+            return;
+        }
+        let scale = self.window.as_ref().map_or(1.0, |w| w.scale_factor() as f32);
+        let insets = self.platform.insets(scale);
+        if insets != self.insets {
+            self.insets = insets;
+            self.dispatch(event_loop, Event::Insets(insets));
+        }
+    }
+
+    fn redraw(&mut self, event_loop: &ActiveEventLoop) {
+        self.poll_insets(event_loop);
+        let Some((renderer, surface)) = &mut self.gpu else { return };
+        let Some(window) = self.window.clone() else { return };
+        let scale = window.scale_factor() as f32;
+        let now = self.start.elapsed().as_secs_f64();
+        let mut w = WinitWindow { window: &window, adapter: &mut self.adapter, exit: &mut self.exit };
+        let mut cx = Context { platform: &mut self.platform, window: &mut w, now };
+        self.app.frame(&mut cx);
+        let (scene, clear) = self.app.scene();
+        if let Err(e) = renderer.render(surface, scene, scale, clear) {
+            log::error!("{e}");
+            eprintln!("{e}");
+        }
+        let tree = &*self.app;
+        w.update_accessibility(&mut || tree.accessibility());
+        w.set_text_input(self.app.text_input_area());
+        self.frames += 1;
+        if self.exit_after.is_some_and(|n| self.frames >= n) {
+            self.exit = true;
+        }
+        if self.exit {
+            event_loop.exit();
+        }
+    }
+}
+
+impl<P: Platform> ApplicationHandler<UserEvent> for Host<P> {
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        if self.gpu.is_some() {
+            return;
+        }
+        let window = match self.window.clone() {
+            Some(w) => w,
+            None => {
+                // The accessibility adapter must exist before the window is shown.
+                let attributes = Window::default_attributes()
+                    .with_title(self.options.title.clone())
+                    .with_inner_size(LogicalSize::new(self.options.size.0, self.options.size.1))
+                    .with_visible(false);
+                let w = Arc::new(event_loop.create_window(attributes).expect("create a window"));
+                self.adapter = Some(Adapter::with_event_loop_proxy(event_loop, &w, self.proxy.clone()));
+                w.set_visible(true);
+                self.window = Some(w.clone());
+                w
+            }
+        };
+        let size = window.inner_size();
+        match Renderer::for_window(window.clone(), (size.width, size.height)) {
+            Ok((renderer, surface)) => {
+                log::info!("rendering with {}", renderer.backend);
+                eprintln!("rendering with {}", renderer.backend);
+                window.set_title(&format!("{} ({})", self.options.title, renderer.backend));
+                self.gpu = Some((renderer, surface));
+            }
+            Err(e) => {
+                log::error!("{e}");
+                eprintln!("{e}");
+                event_loop.exit();
+                return;
+            }
+        }
+        self.dispatch(event_loop, Event::Lifecycle(Lifecycle::Resumed));
+        window.request_redraw();
+    }
+
+    fn suspended(&mut self, event_loop: &ActiveEventLoop) {
+        #[cfg(target_os = "android")]
+        {
+            self.gpu = None;
+        }
+        self.dispatch(event_loop, Event::Lifecycle(Lifecycle::Suspended));
+    }
+
+    fn memory_warning(&mut self, event_loop: &ActiveEventLoop) {
+        self.dispatch(event_loop, Event::Lifecycle(Lifecycle::LowMemory));
+    }
+
+    fn user_event(&mut self, event_loop: &ActiveEventLoop, event: UserEvent) {
+        let UserEvent::Accessibility(event) = event;
+        match event.window_event {
+            AccessEvent::InitialTreeRequested => {
+                let app = &*self.app;
+                if let Some(adapter) = &mut self.adapter {
+                    adapter.update_if_active(|| app.accessibility());
+                }
+            }
+            AccessEvent::ActionRequested(request) => self.dispatch(event_loop, Event::Accessibility(request)),
+            AccessEvent::AccessibilityDeactivated => {}
+        }
+    }
+
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
+        if let (Some(adapter), Some(window)) = (&mut self.adapter, &self.window) {
+            adapter.process_event(window, &event);
+        }
+        let scale = self.window.as_ref().map_or(1.0, |w| w.scale_factor());
+        if let WindowEvent::Resized(size) = &event
+            && let Some((renderer, surface)) = &mut self.gpu
+        {
+            renderer.resize(surface, size.width, size.height);
+        }
+        if let WindowEvent::RedrawRequested = event {
+            self.redraw(event_loop);
+            return;
+        }
+        // Losing the focus is where Android's `onPause` shows in winit 0.30, which does not
+        // forward the activity callbacks; a desktop window that loses focus is also a good
+        // moment for a snapshot (spec 6).
+        if let WindowEvent::Focused(false) = event {
+            self.dispatch(event_loop, Event::Lifecycle(Lifecycle::Paused));
+        }
+        if let Some(e) = self.converter.convert(&event, scale) {
+            self.dispatch(event_loop, e);
+        }
+    }
+
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        let now = self.now();
+        // The platform reads its soft keyboard here and applies the difference to the app.
+        self.platform.sync_ime(self.app.ime());
+        self.poll_insets(event_loop);
+        if self.app.needs_frame(now) || self.exit_after.is_some() {
+            if let Some(w) = &self.window {
+                w.request_redraw();
+            }
+            event_loop.set_control_flow(ControlFlow::Poll);
+        } else if let Some(t) = self.app.next_frame_at() {
+            event_loop.set_control_flow(ControlFlow::WaitUntil(self.start + Duration::from_secs_f64(t.max(now))));
+        } else {
+            event_loop.set_control_flow(ControlFlow::Wait);
+        }
+    }
+}

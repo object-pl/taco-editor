@@ -8,17 +8,20 @@ Text editing comes from [Rustaco](https://crates.io/crates/rustaco-core) (`rusta
 
 | Crate | State | Responsibility |
 |---|---|---|
-| `taco-platform` | trait | `Platform` and `Clipboard`: the services of a host system |
+| `taco-platform` | traits | the ports: `Platform` (clipboard, file watcher, PTY, insets, soft keyboard text model), `Window`, `App`, normalized `Event`; `UiShell` drives a `taco-ui` `Ui`; a headless implementation for tests |
 | `taco-session` | implemented | `SessionStore` port with two git adapters, snapshots, lease, `Coordinator`, `GroupCrypto` (the real `IdentityCrypto` on `taco-identity`, and a test fake) |
 | `taco-node` | implemented | `Workspace` (the remote proxy in `taco-net` is its second implementation), capabilities, bidding and scheduler (Contract Net), "why here"; `Transport` has an in-process hub and `taco_net::ContractNet` |
 | `taco-exec` | implemented | task model (`WorkKind`, `Task`), PTY runner, test events, diagnostics, artifacts |
 | `taco-render` | implemented | scene of batched primitives, glyph atlas, text through parley, wgpu renderer (window or offscreen) |
 | `taco-ui` | implemented | entities, keymaps and actions along the focus path, taffy layout, widgets, AccessKit tree, themes |
-| `apps/gallery` | app | every widget in an editor-like layout; winit host for Windows and Android |
-| `taco-platform-windows`, `-android`, `-web` | docs only | implementations of `Platform` |
+| `apps/gallery` | app | every widget in an editor-like layout; runs on the platform crates (Windows, Android) |
+| `taco-platform-winit` | implemented | winit host shared by Windows and Android: window, wgpu surface, event conversion, AccessKit adapter, `notify` file watcher |
+| `taco-platform-windows` | implemented | clipboard (arboard), ConPTY (through `taco-exec`), UI Automation through AccessKit; also builds on Linux for development |
+| `taco-platform-android` | implemented | window insets, clipboard and soft keyboard text model over JNI, TalkBack through AccessKit's Android adapter |
+| `taco-platform-web` | skeleton | compiles for wasm32; canvas, hidden input and ARIA mirror are listed in the crate docs |
 | `taco-app` | implemented | editor application as a mediator: workspaces, file tree, tabs, command palette, find in files, settings layers, syntax, terminal panel, LSP client |
 | `taco-term` | implemented | terminal model: vte parser into a cell grid with scrollback |
-| `apps/taco` | app | the editor: winit host for Windows, Linux and Android, `taco [folder...]` |
+| `apps/taco` | app | the editor: its own winit host for Windows, Linux and Android, `taco [folder...]`; to move onto the platform crates |
 | `taco-agents` | core | ACP version 1 client behind a `Dialect` trait, agent processes in `agent/<name>` worktrees, status model, approvals inbox |
 | `taco-net` | implemented | iroh transport with decorators (compression, reconnection, logging), peer list, pairing, `RemoteWorkspace`, gossip and bidding over iroh (`ContractNet`) |
 | `taco-identity` | implemented | device and group keys, signed device list, revocation, age encryption to the group's devices, pairing and QR code |

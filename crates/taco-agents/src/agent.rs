@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io::{BufRead, BufReader};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -50,6 +50,8 @@ pub struct Agent {
     conn: Connection,
     child: Child,
     stderr: Arc<Mutex<VecDeque<String>>>,
+    /// Signals when the stderr reader reached the end of the pipe.
+    stderr_done: mpsc::Receiver<()>,
     session: String,
     alive: bool,
     stopping: bool,
@@ -138,6 +140,7 @@ impl Agent {
         let stderr_pipe = child.stderr.take().ok_or_else(|| AgentError::Protocol("no stderr".into()))?;
         let stderr = Arc::new(Mutex::new(VecDeque::new()));
         let sink = Arc::clone(&stderr);
+        let (done_tx, stderr_done) = mpsc::channel();
         thread::spawn(move || {
             for line in BufReader::new(stderr_pipe).lines().map_while(std::result::Result::ok) {
                 let mut lines = sink.lock().unwrap_or_else(|e| e.into_inner());
@@ -146,6 +149,7 @@ impl Agent {
                     lines.pop_front();
                 }
             }
+            let _ = done_tx.send(());
         });
 
         let mut conn = Connection::new(stdout, stdin);
@@ -165,8 +169,8 @@ impl Agent {
             Err(e) => {
                 let _ = child.kill();
                 let _ = child.wait();
-                // Give the stderr reader a moment to deliver what the process said last.
-                thread::sleep(Duration::from_millis(100));
+                // Let the stderr reader deliver what the process said last.
+                let _ = stderr_done.recv_timeout(STDERR_DRAIN);
                 let tail = tail_of(&stderr);
                 return Err(match e {
                     AgentError::Exited(_) => AgentError::Exited(tail),
@@ -182,6 +186,7 @@ impl Agent {
             conn,
             child,
             stderr,
+            stderr_done,
             session,
             alive: true,
             stopping: false,
@@ -383,6 +388,10 @@ impl Agent {
                 let status = if self.stopping {
                     AgentStatus::Stopped
                 } else {
+                    // stdout can close before the stderr reader has read the last lines:
+                    // wait for the process, then for the end of its stderr.
+                    let _ = self.child.wait();
+                    let _ = self.stderr_done.recv_timeout(STDERR_DRAIN);
                     let tail = self.stderr_tail();
                     let detail = if tail.is_empty() { why } else { format!("{why}; stderr: {tail}") };
                     AgentStatus::Error(format!("process ended: {detail}"))
@@ -514,6 +523,10 @@ impl Drop for Agent {
         let _ = self.child.wait();
     }
 }
+
+/// How long to wait for the rest of a finished process's stderr; a grandchild that keeps
+/// the pipe open must not hang the agent.
+const STDERR_DRAIN: Duration = Duration::from_millis(500);
 
 fn tail_of(stderr: &Mutex<VecDeque<String>>) -> String {
     let lines = stderr.lock().unwrap_or_else(|e| e.into_inner());
