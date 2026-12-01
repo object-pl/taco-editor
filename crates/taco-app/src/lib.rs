@@ -60,8 +60,23 @@ pub fn new_app(touch: bool, specs: Vec<WorkspaceSpec>, host: HostPaths) -> (Ui, 
 /// shell carries the clipboard, the soft keyboard's view of the focused editor and the lifecycle,
 /// and each frame gives the application the platform's services (`App::service`).
 pub fn new_shell(touch: bool, specs: Vec<WorkspaceSpec>, host: HostPaths) -> UiShell {
+    new_shell_with_lsp(touch, specs, host, None)
+}
+
+/// Like [`new_shell`], with the way to language servers on other nodes when the host has a
+/// group connection (`lsp.rust = "node:auto"`, see `App::set_lsp_connector`).
+pub fn new_shell_with_lsp(
+    touch: bool,
+    specs: Vec<WorkspaceSpec>,
+    host: HostPaths,
+    lsp: Option<std::sync::Arc<dyn taco_node::lsp::LspConnector>>,
+) -> UiShell {
     let mut cx = Cx::new(Theme::dark().with_touch(touch));
-    let app = Rc::new(RefCell::new(App::new(&mut cx, specs, host)));
+    let mut app = App::new(&mut cx, specs, host);
+    if let Some(connector) = lsp {
+        app.set_lsp_connector(connector);
+    }
+    let app = Rc::new(RefCell::new(app));
     let ui = Ui::new(cx, commands::keymap(), "Taco");
     let (for_view, for_editor, for_lifecycle, for_services) = (app.clone(), app.clone(), app.clone(), app);
     UiShell::new(ui, move |cx| for_view.borrow_mut().view(cx))

@@ -51,6 +51,9 @@ pub enum Bid {
 pub struct NodeAgent {
     pub state: NodeState,
     pub settings: MachineSettings,
+    /// The owner paused the node (tray menu): it declines every announcement, whatever the
+    /// filter chain says, and keeps the tasks it already runs.
+    pub paused: bool,
 }
 
 /// A throughput the transfer is assumed to run at, in MB per second.
@@ -64,7 +67,7 @@ impl NodeAgent {
     pub fn new(state: NodeState, settings: MachineSettings) -> Self {
         let mut state = state;
         state.caps.labels = settings.labels.clone();
-        NodeAgent { state, settings }
+        NodeAgent { state, settings, paused: false }
     }
 
     pub fn id(&self) -> &NodeId {
@@ -83,6 +86,12 @@ impl NodeAgent {
 
     /// Filter phase and offer. A rejected node sends no offer; it answers with the reason.
     pub fn bid(&self, ann: &Announcement) -> Bid {
+        if self.paused {
+            return Bid::Declined(Rejection {
+                filter: "owner".into(),
+                reason: "the owner paused this node: it takes no new tasks".into(),
+            });
+        }
         let chain = FilterChain::standard(ann.policy.clone());
         let machine = self.machine();
         let request = Request { task: &ann.task, pin: ann.pin.as_ref() };

@@ -54,6 +54,16 @@ pub struct MachineRules {
     pub do_not_wake: bool,
 }
 
+/// The language servers this machine runs for other devices (`[lsp]` in `machine.toml`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LspSettings {
+    /// Program names clients may start, resolved on the `PATH` of this machine. Empty means
+    /// the default: `rust-analyzer` only.
+    #[serde(default)]
+    pub programs: Vec<String>,
+}
+
 /// Settings the owner gives a machine, read from a TOML file.
 ///
 /// ```toml
@@ -63,6 +73,8 @@ pub struct MachineRules {
 /// [[exclude]]
 /// kind = "build"
 /// project = "taco"   # leave out for all projects
+/// [lsp]
+/// programs = ["rust-analyzer"]   # language servers clients may start here
 /// ```
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -73,6 +85,8 @@ pub struct MachineSettings {
     pub rules: MachineRules,
     #[serde(default, rename = "exclude")]
     pub exclusions: Vec<Exclusion>,
+    #[serde(default)]
+    pub lsp: LspSettings,
 }
 
 impl MachineSettings {

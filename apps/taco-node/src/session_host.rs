@@ -37,10 +37,7 @@ pub struct SessionConfig {
 /// The git directory of the project checkout at `workdir` (`.git`, or what a linked worktree
 /// points at), or `fallback` if `workdir` is not a git checkout.
 pub fn project_git_dir(workdir: &std::path::Path, fallback: PathBuf) -> PathBuf {
-    std::process::Command::new("git")
-        .arg("-C")
-        .arg(workdir)
-        .args(["rev-parse", "--absolute-git-dir"])
+    taco_exec::quiet(std::process::Command::new("git").arg("-C").arg(workdir).args(["rev-parse", "--absolute-git-dir"]))
         .output()
         .ok()
         .filter(|o| o.status.success())

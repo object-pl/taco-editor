@@ -8,6 +8,8 @@
 
 use std::path::PathBuf;
 
+mod node_link;
+
 use taco_app::{HostPaths, WorkspaceSpec};
 use taco_platform_winit::{Options, WindowIcon};
 
@@ -72,13 +74,15 @@ pub fn config_dir() -> Option<PathBuf> {
 /// The editor as an app for a platform host; `touch` makes rows and controls larger.
 #[cfg(not(feature = "automation"))]
 pub fn new_app(touch: bool, launch: Launch) -> taco_platform::UiShell {
-    taco_app::new_shell(touch, launch.specs(), launch.host)
+    let lsp = node_link::connect(&launch.host);
+    taco_app::new_shell_with_lsp(touch, launch.specs(), launch.host, lsp)
 }
 
 /// The same, wrapped for the automation endpoint, which starts when the launch asks for it.
 #[cfg(feature = "automation")]
 pub fn new_app(touch: bool, launch: Launch) -> impl taco_platform::App {
-    let shell = taco_app::new_shell(touch, launch.specs(), launch.host);
+    let lsp = node_link::connect(&launch.host);
+    let shell = taco_app::new_shell_with_lsp(touch, launch.specs(), launch.host, lsp);
     let config = launch.automation.map(|(addr, token)| taco_automation::Config { addr, token });
     taco_automation::host::Hosted::new(shell, config)
 }

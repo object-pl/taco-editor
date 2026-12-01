@@ -103,7 +103,7 @@ pub fn probe_toolchains() -> Vec<Toolchain> {
 }
 
 fn run_text(program: &str, args: &[&str]) -> Option<String> {
-    let out = Command::new(program).args(args).output().ok()?;
+    let out = taco_exec::quiet(Command::new(program).args(args)).output().ok()?;
     out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
 }
 

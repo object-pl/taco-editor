@@ -137,7 +137,7 @@ impl WarmWorktrees {
 /// A `git` command that authenticates to HTTP remotes with `token`, if there is one.
 pub fn authenticated_git(token: Option<&str>) -> Command {
     let mut cmd = Command::new("git");
-    cmd.env("GIT_TERMINAL_PROMPT", "0").stdin(Stdio::null());
+    taco_exec::quiet(&mut cmd).env("GIT_TERMINAL_PROMPT", "0").stdin(Stdio::null());
     if let Some(header) = token.and_then(|t| Auth::basic("taco", t.to_owned()).header()) {
         // Through the environment: arguments show up in process lists.
         cmd.env("GIT_CONFIG_COUNT", "2")

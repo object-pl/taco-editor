@@ -17,15 +17,24 @@ pub struct GitCliStore {
     git: String,
 }
 
+/// Keeps git from opening a console window when the process has no console (the tray on
+/// Windows). Nothing elsewhere.
+fn quiet(command: &mut Command) -> &mut Command {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000);
+    }
+    command
+}
+
 impl GitCliStore {
     /// `git_dir` is a git directory (a bare repository, or `.git` of a project) and is created
     /// as a bare repository if it does not exist yet.
     pub fn new(url: impl Into<String>, auth: Auth, git_dir: impl AsRef<Path>) -> Result<Self, StoreError> {
         let store = Self { url: url.into(), auth, git_dir: git_dir.as_ref().to_path_buf(), git: "git".to_string() };
         if !store.git_dir.join("HEAD").exists() {
-            let out = Command::new(&store.git)
-                .args(["init", "--bare", "-q"])
-                .arg(&store.git_dir)
+            let out = quiet(Command::new(&store.git).args(["init", "--bare", "-q"]).arg(&store.git_dir))
                 .output()
                 .map_err(|e| StoreError::Unavailable(format!("cannot run git: {e}")))?;
             if !out.status.success() {
@@ -43,6 +52,7 @@ impl GitCliStore {
 
     fn command(&self) -> Command {
         let mut cmd = Command::new(&self.git);
+        quiet(&mut cmd);
         cmd.arg("--git-dir").arg(&self.git_dir).env("GIT_TERMINAL_PROMPT", "0");
         if let Some(header) = self.auth.header() {
             // Through the environment, not the arguments: arguments show up in process lists.

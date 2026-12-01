@@ -1,0 +1,183 @@
+//! The node as a library: [`Node`] hosts the runtime of `run` on a thread of its own and
+//! offers what a tray (or a test) needs from outside: a status, a switch to pause the intake of
+//! tasks, the connector for language servers, and a way to stop it. The headless binary and
+//! the tray both use it; neither knows anything about the other.
+
+use std::sync::Arc;
+use std::thread::JoinHandle;
+
+use taco_node::lsp::LspConnector;
+
+use crate::lsp_client::NodeLspConnector;
+use crate::lsp_host::LspSessionInfo;
+use crate::runner::{NodeHandles, RunConfig, RunningTask, run_with};
+
+/// A peer that answered gossip lately.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PeerStatus {
+    pub name: String,
+    pub form_factor: String,
+    pub running: u32,
+}
+
+/// A task running here, as the menu shows it.
+#[derive(Clone, Debug)]
+pub struct TaskStatus {
+    pub kind: String,
+    pub project: String,
+    pub command: String,
+    pub why_here: String,
+    pub seconds: u64,
+}
+
+/// Everything the tray shows, read at one moment.
+#[derive(Clone, Debug)]
+pub struct NodeStatus {
+    pub name: String,
+    pub device: String,
+    pub group: String,
+    pub paused: bool,
+    /// Peers whose address this node has, answering or not.
+    pub peers_known: usize,
+    pub peers_online: Vec<PeerStatus>,
+    pub running: Vec<TaskStatus>,
+    pub warm_projects: Vec<String>,
+    pub language_servers: Vec<LspSessionInfo>,
+}
+
+pub struct Node {
+    handles: Arc<NodeHandles>,
+    stop: Option<tokio::sync::oneshot::Sender<()>>,
+    thread: Option<JoinHandle<std::io::Result<()>>>,
+}
+
+impl Node {
+    /// Starts the node on its own runtime and thread and returns once it is listening. The
+    /// error is whatever stopped `run` before that (a missing group directory, a busy port).
+    pub fn start(config: RunConfig) -> std::io::Result<Node> {
+        let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
+        let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
+        let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
+        let thread = std::thread::Builder::new().name("taco-node".into()).spawn(move || {
+            let result = runtime
+                .block_on(run_with(
+                    config,
+                    async {
+                        let _ = stop_rx.await;
+                    },
+                    Some(ready_tx),
+                ))
+                .map(|_| ());
+            // A task still running in a blocking thread must not keep the process from ending.
+            runtime.shutdown_timeout(std::time::Duration::from_secs(5));
+            result
+        })?;
+        match ready_rx.blocking_recv() {
+            Ok(handles) => Ok(Node { handles, stop: Some(stop_tx), thread: Some(thread) }),
+            Err(_) => match thread.join() {
+                Ok(Err(e)) => Err(e),
+                Ok(Ok(())) => Err(std::io::Error::other("the node ended before it was ready")),
+                Err(_) => Err(std::io::Error::other("the node thread panicked")),
+            },
+        }
+    }
+
+    pub fn handles(&self) -> &Arc<NodeHandles> {
+        &self.handles
+    }
+
+    pub fn name(&self) -> &str {
+        &self.handles.name
+    }
+
+    pub fn paused(&self) -> bool {
+        self.handles.agent.lock().unwrap_or_else(|e| e.into_inner()).paused
+    }
+
+    /// A paused node declines every announcement and finishes what it runs.
+    pub fn set_paused(&self, paused: bool) {
+        self.handles.agent.lock().unwrap_or_else(|e| e.into_inner()).paused = paused;
+        self.handles.log.say(if paused { "paused: no new tasks" } else { "resumed: taking tasks again" });
+    }
+
+    pub fn status(&self) -> NodeStatus {
+        let h = &self.handles;
+        let (warm, paused, own) = {
+            let agent = h.agent.lock().unwrap_or_else(|e| e.into_inner());
+            (agent.state.warm_projects.iter().cloned().collect(), agent.paused, agent.state.id.clone())
+        };
+        let mut online: Vec<PeerStatus> = h
+            .cache
+            .members()
+            .into_iter()
+            .filter(|s| s.id != own)
+            .map(|s| PeerStatus { name: s.id.0, form_factor: s.caps.form_factor.to_string(), running: s.running })
+            .collect();
+        online.sort_by(|a, b| a.name.cmp(&b.name));
+        let mut running: Vec<RunningTask> =
+            h.running.lock().unwrap_or_else(|e| e.into_inner()).values().cloned().collect();
+        running.sort_by_key(|t| t.started);
+        NodeStatus {
+            name: h.name.clone(),
+            device: h.device.short(),
+            group: h.group.chars().take(8).collect(),
+            paused,
+            peers_known: h.peers.all().iter().filter(|p| p.device != h.device).count(),
+            peers_online: online,
+            running: running
+                .into_iter()
+                .map(|t| TaskStatus {
+                    kind: t.kind.to_string(),
+                    project: t.project,
+                    command: t.command,
+                    why_here: t.why_here,
+                    seconds: t.started.elapsed().as_secs(),
+                })
+                .collect(),
+            warm_projects: warm,
+            language_servers: h.lsp_host.sessions(),
+        }
+    }
+
+    /// The editor's way to a language server on another node.
+    pub fn lsp_connector(&self) -> Arc<dyn LspConnector> {
+        Arc::new(NodeLspConnector::new(self.handles.clone()))
+    }
+
+    /// Whether the node's thread has ended (it failed or was stopped).
+    pub fn is_finished(&self) -> bool {
+        self.thread.as_ref().is_none_or(JoinHandle::is_finished)
+    }
+
+    /// Waits until the node ends by itself.
+    pub fn wait(mut self) -> std::io::Result<()> {
+        match self.thread.take().map(JoinHandle::join) {
+            Some(Ok(r)) => r,
+            Some(Err(_)) => Err(std::io::Error::other("the node thread panicked")),
+            None => Ok(()),
+        }
+    }
+
+    /// Stops the node: tasks are left to end, language servers are killed, the session lease
+    /// is released.
+    pub fn stop(mut self) -> std::io::Result<()> {
+        self.shutdown()
+    }
+
+    fn shutdown(&mut self) -> std::io::Result<()> {
+        if let Some(stop) = self.stop.take() {
+            let _ = stop.send(());
+        }
+        match self.thread.take().map(JoinHandle::join) {
+            Some(Ok(r)) => r,
+            Some(Err(_)) => Err(std::io::Error::other("the node thread panicked")),
+            None => Ok(()),
+        }
+    }
+}
+
+impl Drop for Node {
+    fn drop(&mut self) {
+        let _ = self.shutdown();
+    }
+}

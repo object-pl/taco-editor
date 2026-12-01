@@ -13,15 +13,21 @@ use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
 use rustaco_lsp::{Connection, Document, JsonValue, LspClient, ServerMessage};
+use taco_node::lsp::{LspConnector, LspTarget, NodeChoice};
 use taco_ui::Cx;
 
 use crate::app::{App, Problem};
 
+/// A started client, its process if it is local, and a new name for the handle's status line
+/// when the place it ended up at is known only now.
+type Started = io::Result<(LspClient, Option<Child>, Option<String>)>;
+
 enum State {
-    Starting(Receiver<io::Result<(LspClient, Option<Child>)>>),
+    Starting(Receiver<Started>),
     // Boxed: the client is much larger than the other states.
     Ready { client: Box<LspClient>, child: Option<Child> },
     Failed,
@@ -46,7 +52,7 @@ impl LspHandle {
         std::thread::spawn(move || {
             let result = spawn_server(&prog, &dir).and_then(|(mut client, child)| {
                 client.initialize(Some(&file_uri(&dir))).map_err(|e| io::Error::other(e.to_string()))?;
-                Ok((client, Some(child)))
+                Ok((client, Some(child), None))
             });
             let _ = tx.send(result);
         });
@@ -67,6 +73,47 @@ impl LspHandle {
             language,
             root: root.to_owned(),
             state: State::Ready { client: Box::new(client), child: None },
+            docs: HashMap::new(),
+            diagnostics: HashMap::new(),
+        }
+    }
+
+    /// Asks `connector` for a server on a node and performs the handshake on a thread. With
+    /// `fallback_local` a node that cannot be had (none answers, this device is the best place)
+    /// leaves the server to a local process of the same program.
+    pub fn start_remote(
+        connector: Arc<dyn LspConnector>,
+        choice: NodeChoice,
+        program: &str,
+        language: &'static str,
+        root: &Path,
+        fallback_local: bool,
+    ) -> LspHandle {
+        let (tx, rx) = channel();
+        let (prog, dir) = (program.to_owned(), root.to_owned());
+        std::thread::spawn(move || {
+            let target = LspTarget { choice, program: prog.clone(), args: Vec::new(), root: dir.clone() };
+            let result = match connector.connect(&target) {
+                Ok(stream) => {
+                    let mut client = LspClient::new(Connection::new(stream.reader, stream.writer));
+                    client
+                        .initialize(Some(&file_uri(&dir)))
+                        .map_err(|e| io::Error::other(e.to_string()))
+                        .map(|()| (client, None, Some(format!("{prog} on {}", stream.node))))
+                }
+                Err(e) if fallback_local => spawn_server(&prog, &dir).and_then(|(mut client, child)| {
+                    client.initialize(Some(&file_uri(&dir))).map_err(|e| io::Error::other(e.to_string()))?;
+                    Ok((client, Some(child), Some(format!("{prog} (here: {e})"))))
+                }),
+                Err(e) => Err(e),
+            };
+            let _ = tx.send(result);
+        });
+        LspHandle {
+            program: program.to_owned(),
+            language,
+            root: root.to_owned(),
+            state: State::Starting(rx),
             docs: HashMap::new(),
             diagnostics: HashMap::new(),
         }
@@ -149,17 +196,48 @@ impl App {
     /// Starts the server for the workspace's language when the workspace is local and the
     /// setting does not turn it off. Rust is the language with a server by default.
     ///
-    /// Android never starts one: rust-analyzer runs on a node and the editor reaches it through
-    /// `set_language_server` (roadmap phase 7), so there is nothing to report as missing.
+    /// `lsp.rust = "node:<name>"` or `"node:auto"` runs the server on a node of the group,
+    /// through the connector the host gave (`set_lsp_connector`); on a device without a local
+    /// server (Android) a group's connector makes `node:auto` the default. Without a
+    /// connector Android starts nothing: there is no group to ask.
     pub(crate) fn start_language_server(&mut self) {
-        if cfg!(target_os = "android") {
-            return;
-        }
         let Some(slot) = self.slots.get(self.active) else { return };
         let Some(root) = slot.root.clone() else { return };
         let has_cargo = slot.live.as_ref().is_some_and(|l| l.scan.files.iter().any(|f| f == "Cargo.toml"));
-        let program = match self.settings.lsp_rust.as_deref() {
-            Some("off") => return,
+        let setting = self.settings.lsp_rust.clone();
+        if setting.as_deref() == Some("off") {
+            return;
+        }
+        let choice = setting
+            .as_deref()
+            .and_then(NodeChoice::parse)
+            .or_else(|| (setting.is_none() && has_cargo && cfg!(target_os = "android")).then_some(NodeChoice::Auto));
+        if let Some(choice) = choice {
+            let Some(connector) = self.lsp_connector.clone() else {
+                if cfg!(target_os = "android") {
+                    return;
+                }
+                self.say("lsp.rust names a node, but this device has no group connection");
+                return;
+            };
+            let handle = LspHandle::start_remote(
+                connector,
+                choice,
+                "rust-analyzer",
+                "rust",
+                &root,
+                !cfg!(target_os = "android"),
+            );
+            if let Some(live) = self.live_mut() {
+                live.lsp = Some(handle);
+            }
+            self.say("Asking the group for a rust-analyzer");
+            return;
+        }
+        if cfg!(target_os = "android") {
+            return;
+        }
+        let program = match setting.as_deref() {
             Some(p) => p.to_owned(),
             None if has_cargo => "rust-analyzer".to_owned(),
             None => return,
@@ -169,6 +247,15 @@ impl App {
             live.lsp = Some(handle);
         }
         self.say(format!("Starting {program}"));
+    }
+
+    /// Gives the application the way to language servers on other nodes (the host owns the
+    /// node connection). A workspace that is open and has no server yet asks for one now.
+    pub fn set_lsp_connector(&mut self, connector: Arc<dyn LspConnector>) {
+        self.lsp_connector = Some(connector);
+        if self.slots.get(self.active).and_then(|s| s.live.as_ref()).is_some_and(|l| l.lsp.is_none()) {
+            self.start_language_server();
+        }
     }
 
     /// Gives the application a server that is already connected.
@@ -219,7 +306,10 @@ impl App {
             let Some(lsp) = live.lsp.as_mut() else { return };
             if let State::Starting(rx) = &lsp.state {
                 match rx.try_recv() {
-                    Ok(Ok((client, child))) => {
+                    Ok(Ok((client, child, label))) => {
+                        if let Some(label) = label {
+                            lsp.program = label;
+                        }
                         message = Some(format!("{} is ready", lsp.program));
                         lsp.state = State::Ready { client: Box::new(client), child };
                         opened = true;
