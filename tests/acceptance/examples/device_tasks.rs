@@ -49,6 +49,9 @@ fn main() {
     };
 
     // 1. cargo test, streaming.
+    // A click puts the focus in the window, where the keys of the application are bound.
+    wait_for(&mut d, "the project files", 60, |t| t.find("tree item", "Cargo.toml").is_some());
+    click(&mut d, "tree item", "Cargo.toml");
     d.key("ctrl-shift-b").expect("open the tasks");
     wait_for(&mut d, "the task buttons", 20, |t| t.find("button", "cargo test").is_some());
     click(&mut d, "button", "cargo test");
