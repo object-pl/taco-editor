@@ -115,7 +115,7 @@ fn now_millis() -> u64 {
 /// (a folder inside some other repository is not a checkout of its own).
 fn head_of(root: &Path) -> Option<String> {
     let git = |args: &[&str]| {
-        let out = std::process::Command::new("git").arg("-C").arg(root).args(args).output().ok()?;
+        let out = taco_exec::quiet(std::process::Command::new("git").arg("-C").arg(root).args(args)).output().ok()?;
         out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_owned())
     };
     if !git(&["rev-parse", "--show-prefix"])?.is_empty() {

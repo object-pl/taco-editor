@@ -285,8 +285,8 @@ Done on `night/tray-node` (2026-12-01), step 3 of the alpha plan:
   lines in memory) instead of printing, and the arguments of `taco-node run` live in `cli` for both binaries. A paused
   `NodeAgent` declines every announcement with the owner as the reason.
 - Decision D3 is built: `apps/taco-tray` is the node as a tray process on Windows (tray-icon 0.26 over muda, `windows-sys`
-  for the message loop and the per-user `Run` key; no console window in a release build, and a hidden console of its own so
-  `git` and the other programs the node starts open no window). Tooltip and menu show the state; the menu pauses the intake,
+  for the message loop and the per-user `Run` key; no console window in a release build; the programs the node starts itself are started with
+  `CREATE_NO_WINDOW`, because a console of its own, even a hidden one, opens a Windows Terminal window on a default Windows 11). Tooltip and menu show the state; the menu pauses the intake,
   opens `machine.toml` (exclusions) and the log, switches the start at login on and off (off by default) and quits. One tray
   per group directory. Off Windows the same binary runs headless; `taco-node run` is what a systemd user unit starts (the unit
   is in the README, installed by nobody).

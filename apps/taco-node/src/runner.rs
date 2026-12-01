@@ -176,10 +176,7 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 }
 
 fn git_line(repo: &Path, args: &[&str]) -> Option<String> {
-    std::process::Command::new("git")
-        .arg("-C")
-        .arg(repo)
-        .args(args)
+    taco_exec::quiet(std::process::Command::new("git").arg("-C").arg(repo).args(args))
         .output()
         .ok()
         .filter(|o| o.status.success())

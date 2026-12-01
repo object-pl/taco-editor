@@ -523,12 +523,8 @@ fn canonical(path: &Path) -> PathBuf {
 fn start_server(spec: &OpenSpec, root: &Path, device: DeviceId) -> Result<Arc<Server>, String> {
     let mut command = Command::new(&spec.program);
     command.args(&spec.args).current_dir(root).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        // No console window for a server started by the tray process.
-        command.creation_flags(0x0800_0000);
-    }
+    // No console window for a server started by the tray process.
+    taco_exec::quiet(&mut command);
     let mut child = command.spawn().map_err(|e| format!("cannot start `{}`: {e}", spec.program))?;
     let (stdin, stdout, stderr) = (child.stdin.take(), child.stdout.take(), child.stderr.take());
     let (Some(mut stdin), Some(mut stdout), Some(stderr)) = (stdin, stdout, stderr) else {

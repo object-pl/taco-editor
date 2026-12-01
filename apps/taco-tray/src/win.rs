@@ -1,5 +1,4 @@
-//! The Windows side: a hidden console (so that `git` and the other programs the node starts
-//! open no windows), one instance per group directory, the tray icon with its menu, the message
+//! The Windows side: one instance per group directory, the tray icon with its menu, the message
 //! loop, the per-user `Run` key and the message box for errors that have nowhere else to go.
 
 use std::ffi::OsStr;
@@ -15,7 +14,6 @@ use taco_node_runner::node::Node;
 use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon, TrayIconBuilder};
 use windows_sys::Win32::Foundation::{ERROR_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, GetLastError};
-use windows_sys::Win32::System::Console::{AllocConsole, GetConsoleWindow};
 use windows_sys::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_SET_VALUE, REG_OPTION_NON_VOLATILE, REG_SZ, RegCloseKey, RegCreateKeyExW,
     RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
@@ -23,7 +21,7 @@ use windows_sys::Win32::System::Registry::{
 use windows_sys::Win32::System::Threading::CreateMutexW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, MB_ICONERROR, MB_OK, MSG, MessageBoxW, MsgWaitForMultipleObjects, PM_REMOVE, PeekMessageW,
-    QS_ALLINPUT, SW_HIDE, ShowWindow, TranslateMessage, WM_QUIT,
+    QS_ALLINPUT, TranslateMessage, WM_QUIT,
 };
 
 use crate::autostart::{self, AutostartStore};
@@ -129,20 +127,6 @@ impl AutostartStore for RegistryRun {
     }
 }
 
-/// Gives this process a console and hides it. A process of the windows subsystem has none, so
-/// every console program it starts (git, cargo) would open a window of its own; with a hidden
-/// console of the parent they share that one.
-fn hide_console() {
-    unsafe {
-        if AllocConsole() != 0 {
-            let window = GetConsoleWindow();
-            if !window.is_null() {
-                ShowWindow(window, SW_HIDE);
-            }
-        }
-    }
-}
-
 /// One tray per group directory; returns false if another process holds the name.
 fn first_instance(group_dir: &Path) -> bool {
     let name: String = group_dir
@@ -221,7 +205,6 @@ pub fn main() -> ExitCode {
     if !first_instance(&group_dir) {
         return ExitCode::SUCCESS;
     }
-    hide_console();
 
     let log = match Logger::file(&group_dir.join("node.log")) {
         Ok(l) => l,
