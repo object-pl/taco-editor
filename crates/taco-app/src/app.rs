@@ -316,6 +316,7 @@ const TERMINAL_LINE: f32 = 18.0;
 impl App {
     /// Opens the first workspace of `specs` and keeps the others as inactive slots.
     pub fn new(cx: &mut Cx, specs: Vec<WorkspaceSpec>, host: HostPaths) -> App {
+        crate::icons::register(cx);
         let queue = cx.new_entity(Queue::default());
         let touch = cx.theme.touch;
         let style = taco_render::TextStyle::mono(12.5).line_height(TERMINAL_LINE);
