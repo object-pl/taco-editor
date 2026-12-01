@@ -399,8 +399,8 @@ mod tests {
         e.key(&Keystroke::new("enter", Modifiers::NONE), None);
         e.paste("pasted");
         assert_eq!(e.doc.text(), "one\ntwo\n");
-        e.key(&Keystroke::new("down", Modifiers::NONE), None);
-        assert_eq!(e.doc.rope().char_to_line(e.doc.selections().primary().head), 1);
+        e.key(&Keystroke::new("end", Modifiers::NONE), None);
+        assert_eq!(e.doc.selections().primary().head, 3);
         e.read_only = false;
         e.text(&TextInput::Insert("x".into()));
         assert!(e.doc.text().contains('x'));
