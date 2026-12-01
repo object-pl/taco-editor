@@ -109,6 +109,11 @@ impl TextLines {
 /// is a word of its own. These are the stops of Ctrl+Left and Ctrl+Right in a screen reader. A
 /// run keeps starts in a byte, so a start after the 255th char is not listed.
 pub fn word_starts(text: &str) -> Vec<u8> {
+    all_word_starts(text).into_iter().map_while(|i| u8::try_from(i).ok()).collect()
+}
+
+/// Like [`word_starts`], without the limit of a byte.
+fn all_word_starts(text: &str) -> Vec<usize> {
     #[derive(PartialEq, Clone, Copy)]
     enum Class {
         Word,
@@ -136,7 +141,6 @@ pub fn word_starts(text: &str) -> Vec<u8> {
             (Some(a), b) => a == b,
         };
         if !joins {
-            let Ok(i) = u8::try_from(i) else { break };
             starts.push(i);
         }
         previous = Some(now);
@@ -294,13 +298,26 @@ fn mix(a: u64, b: u64) -> u64 {
 /// several runs of at most this many chars, linked as one visual line.
 const RUN_CHARS: usize = 200;
 
-/// The char ranges of the runs a line of `chars` chars is exposed as.
-fn run_ranges(chars: usize) -> Vec<std::ops::Range<usize>> {
-    if chars <= 255 {
-        std::iter::once(0..chars).collect()
-    } else {
-        (0..chars).step_by(RUN_CHARS).map(|s| s..(s + RUN_CHARS).min(chars)).collect()
+/// The char ranges of the runs a line is exposed as: one run for a line a byte can address, else
+/// pieces of at most [`RUN_CHARS`] that start at a word, so that no word is cut in two.
+fn run_ranges(text: &[char]) -> Vec<std::ops::Range<usize>> {
+    if text.len() <= 255 {
+        return std::iter::once(0..text.len()).collect();
     }
+    let starts = all_word_starts(&text.iter().collect::<String>());
+    let mut ranges = Vec::new();
+    let mut from = 0;
+    while from < text.len() {
+        let limit = from + RUN_CHARS;
+        let to = if limit >= text.len() {
+            text.len()
+        } else {
+            starts.iter().copied().rfind(|&s| s > from && s <= limit).unwrap_or(limit)
+        };
+        ranges.push(from..to);
+        from = to;
+    }
+    ranges
 }
 
 /// The id of a text run under the node `parent`: the chunk of a line of a text area, or the
@@ -330,7 +347,8 @@ pub(crate) fn requested_selection(laid: &Laid, index: usize, request: &TextSelec
     let resolve = |p: &TextPosition| -> Option<usize> {
         if let Some(lines) = &access.text_lines {
             for (at, line) in lines.lines.iter().enumerate() {
-                for (k, range) in run_ranges(line.chars()).into_iter().enumerate() {
+                let text: Vec<char> = line.text.chars().chain(line.breaks.chars()).collect();
+                for (k, range) in run_ranges(&text).into_iter().enumerate() {
                     if run_node_id(parent, Some((line.number, k))) == p.node {
                         return Some(lines.offset(at, range.start + p.character_index));
                     }
@@ -480,7 +498,7 @@ pub(crate) fn build(laid: &Laid, focus: Option<usize>, scale: f64, title: &str) 
             let (a, f) = (lines.locate(lines.anchor), lines.locate(lines.focus));
             for line in &lines.lines {
                 let text: Vec<char> = line.text.chars().chain(line.breaks.chars()).collect();
-                let ranges = run_ranges(text.len());
+                let ranges = run_ranges(&text);
                 let ids_of: Vec<NodeId> =
                     (0..ranges.len()).map(|k| run_node_id(ids[i], Some((line.number, k)))).collect();
                 for (k, range) in ranges.iter().enumerate() {
@@ -520,7 +538,8 @@ pub(crate) fn build(laid: &Laid, focus: Option<usize>, scale: f64, title: &str) 
             // The run and the column in it for a line and a column of the line.
             let position = |(line, column): (usize, usize)| {
                 let l = &lines.lines[line];
-                let ranges = run_ranges(l.chars());
+                let chars: Vec<char> = l.text.chars().chain(l.breaks.chars()).collect();
+                let ranges = run_ranges(&chars);
                 let k = ranges.iter().position(|r| column < r.end).unwrap_or(ranges.len() - 1);
                 TextPosition {
                     node: run_node_id(ids[i], Some((l.number, k))),
@@ -696,6 +715,74 @@ impl A11yTree {
         let mut s = String::new();
         walk(self, self.root, 0, &mut s);
         s
+    }
+
+    /// What a screen reader user would trip over, as sentences; empty when the tree is fine.
+    /// Every control has a name, toggles say whether they are on, dialogs are named and modal,
+    /// tabs say whether they are selected, expandable items say whether they are open, list
+    /// items say where they are in the list, and a live region is never also a control.
+    pub fn audit(&self) -> Vec<String> {
+        let mut problems = Vec::new();
+        for n in self.all() {
+            let role = n.role();
+            let who = || format!("{:?} {:?}", role, n.label().or(n.value()).unwrap_or(""));
+            let controls = matches!(
+                role,
+                Role::Button
+                    | Role::Tab
+                    | Role::TreeItem
+                    | Role::ListItem
+                    | Role::ListBoxOption
+                    | Role::MenuItem
+                    | Role::CheckBox
+                    | Role::Switch
+                    | Role::TextInput
+                    | Role::MultilineTextInput
+                    | Role::SearchInput
+                    | Role::ComboBox
+                    | Role::Link
+                    | Role::Slider
+                    | Role::Dialog
+                    | Role::AlertDialog
+                    | Role::Menu
+                    | Role::ListBox
+                    | Role::Tree
+                    | Role::TabList
+                    | Role::TabPanel
+                    | Role::Region
+                    | Role::Toolbar
+                    | Role::Splitter
+            );
+            if controls && n.label().is_none_or(str::is_empty) {
+                problems.push(format!("{} has no name", who()));
+            }
+            if matches!(role, Role::Switch | Role::CheckBox) && n.toggled().is_none() {
+                problems.push(format!("{} does not say whether it is on", who()));
+            }
+            if matches!(role, Role::Dialog | Role::AlertDialog) && !n.is_modal() {
+                problems.push(format!("{} is a dialog that is not modal", who()));
+            }
+            if role == Role::Tab && n.is_selected().is_none() {
+                problems.push(format!("{} does not say whether it is selected", who()));
+            }
+            if matches!(role, Role::ListItem | Role::ListBoxOption | Role::MenuItem) && n.position_in_set().is_none() {
+                problems.push(format!("{} does not say where it is in its list", who()));
+            }
+            if role != Role::TextRun
+                && (n.can_click() || n.can_focus())
+                && n.label().is_none_or(str::is_empty)
+                && n.value().is_none()
+                && n.text().is_none()
+            {
+                problems.push(format!("{} can be operated but has no name", who()));
+            }
+            if n.live().is_some() && (n.can_click() || n.can_focus()) {
+                problems.push(format!("{} is a live region and a control", who()));
+            }
+        }
+        problems.sort();
+        problems.dedup();
+        problems
     }
 
     /// Checks what an adapter relies on: every child exists, every node has one parent, ids are

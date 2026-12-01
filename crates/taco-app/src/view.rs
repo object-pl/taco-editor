@@ -240,11 +240,25 @@ impl App {
 
     // ---- side bar ----
 
+    /// Escape inside a panel hands the focus back to the open file.
+    fn leave_on_escape(&self, panel: Element) -> Element {
+        let q = self.queue;
+        panel.on_key(move |cx, key| {
+            let plain = !key.mods.ctrl && !key.mods.alt && !key.mods.shift && !key.mods.meta;
+            if key.key == "escape" && plain {
+                send(cx, q, Msg::FocusEditor);
+                return true;
+            }
+            false
+        })
+    }
+
     fn side_panel(&self, cx: &mut Cx) -> Element {
-        match self.side {
+        let panel = match self.side {
             SideView::Explorer => self.explorer(cx),
             SideView::Search => self.search(cx),
-        }
+        };
+        self.leave_on_escape(panel)
     }
 
     fn explorer(&self, cx: &mut Cx) -> Element {
@@ -423,7 +437,9 @@ impl App {
             BottomView::Tests => ("Test explorer", self.tests_body(cx)),
             BottomView::Agents => ("Agents", self.agents_body(cx)),
         };
-        panel(cx, Id::new("bottom-panel"), title, actions, body)
+        let panel = panel(cx, Id::new("bottom-panel"), title, actions, body);
+        // The terminal needs Escape for the programs in it; F6 leaves it.
+        if view == BottomView::Terminal { panel } else { self.leave_on_escape(panel) }
     }
 
     fn problems_body(&self, cx: &mut Cx) -> Element {

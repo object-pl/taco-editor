@@ -143,6 +143,7 @@ impl Ui {
             }
         }
         self.apply_focus_request();
+        self.apply_focus_in_request();
         if let Some(id) = self.focus
             && self.laid.find(id).is_none()
         {
@@ -267,6 +268,23 @@ impl Ui {
         }
     }
 
+    /// The first element that takes focus inside a requested one gets it: in the last child (the
+    /// body of a panel) when that has one, else anywhere inside (the buttons of its header).
+    fn apply_focus_in_request(&mut self) {
+        let Some(id) = self.cx.take_focus_in_request() else { return };
+        let Some(root) = self.laid.find(id) else { return };
+        let mut found = Vec::new();
+        if let Some(&body) = self.laid.nodes[root].children.last() {
+            self.laid.collect_focusable_in(body, &mut found);
+        }
+        if found.is_empty() {
+            self.laid.collect_focusable_in(root, &mut found);
+        }
+        if let Some(&first) = found.first() {
+            self.focus = self.laid.nodes[first].id;
+        }
+    }
+
     fn focus_path(&self) -> Vec<usize> {
         match self.focus.and_then(|id| self.laid.find(id)) {
             Some(i) => self.laid.path(i),
@@ -377,6 +395,11 @@ impl Ui {
 
     fn sync_focus(&mut self) {
         self.cx.set_focused(self.focus);
+        let chain = match self.focus.and_then(|id| self.laid.find(id)) {
+            Some(i) => self.laid.path(i).into_iter().filter_map(|n| self.laid.nodes[n].id).collect(),
+            None => Vec::new(),
+        };
+        self.cx.set_focus_chain(chain);
     }
 
     fn after_event(&mut self) {

@@ -200,7 +200,7 @@ fn the_caret_moves_across_the_runs_and_the_description_follows() {
     let t = h.tree();
     let editor = t.expect(Role::MultilineTextInput, "src/main.rs");
     assert_eq!(editor.caret_line().as_deref(), Some(""));
-    assert_eq!(editor.text_selection_offsets(), Some((36, 36)));
+    assert_eq!(editor.text_selection_offsets(), Some((37, 37)));
     // A selection over two lines is one selection over two runs.
     h.key("ctrl-home");
     h.key("shift-down");
@@ -433,4 +433,108 @@ fn a_completion_is_a_list_box_the_reader_can_activate() {
     assert!(t.find(Role::ListBox, "Completions").is_none(), "the list closes");
     let editor = t.expect(Role::MultilineTextInput, "src/lib.rs");
     assert!(editor.caret_line().unwrap().starts_with("print!"), "{:?}", editor.caret_line());
+}
+
+// ---- the surfaces ----
+
+impl Harness {
+    fn command(&mut self, id: &'static str) {
+        self.app.handle(&mut self.ui.cx, Msg::Command(id));
+        self.frames(4);
+    }
+}
+
+/// What a screen reader needs of every surface, asserted on each: names on every control, state
+/// on toggles, tabs and lists, dialogs that are modal and named, and a consistent tree.
+#[test]
+fn every_surface_has_names_states_and_a_consistent_tree() {
+    let dir = TempDir::new("audit");
+    let mut h = Harness::with_server(&dir.0);
+    let mut failures: Vec<String> = Vec::new();
+    let mut check = |h: &Harness, what: &str| {
+        let t = h.tree();
+        if let Err(e) = t.validate() {
+            failures.push(format!("{what}: the tree is inconsistent: {e}"));
+        }
+        for p in t.audit() {
+            failures.push(format!("{what}: {p}"));
+        }
+        let missing = h.ui.audit_accessibility();
+        failures.extend(missing.into_iter().map(|m| format!("{what}: {m}")));
+    };
+    check(&h, "the shell");
+    h.open("src/main.rs");
+    check(&h, "a file open");
+    for (command, what) in [
+        ("palette.open", "the command palette"),
+        ("file.open", "go to file"),
+        ("search.open", "find in files"),
+        ("view.explorer", "the explorer"),
+        ("view.problems", "the problems panel"),
+        ("view.tasks", "the tasks panel"),
+        ("view.tests", "the test explorer"),
+        ("view.agents", "the agents panel"),
+        ("view.terminal", "the terminal"),
+        ("git.changes", "the changes list"),
+        ("session.info", "the session state"),
+        ("theme.toggle_contrast", "the high contrast theme"),
+        ("theme.toggle_motion", "reduced motion"),
+    ] {
+        h.command(command);
+        check(&h, what);
+        // The palette and its list close with Escape; for the rest it does no harm.
+        h.key("escape");
+    }
+    for kind in [taco_app::MenuKind::File, taco_app::MenuKind::View, taco_app::MenuKind::Go] {
+        let rect = h.ui.rect_of(ids::menu_button(kind.name())).unwrap_or_default();
+        h.app.handle(&mut h.ui.cx, Msg::ShowMenu(kind, rect));
+        h.frames(4);
+        check(&h, &format!("the {} menu", kind.name()));
+        h.app.handle(&mut h.ui.cx, Msg::CloseMenu);
+        h.frames(2);
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn f6_cycles_the_regions_and_escape_goes_back_to_the_file() {
+    let dir = TempDir::new("regions");
+    let mut h = Harness::new(&dir.0);
+    h.open("src/main.rs");
+    h.command("view.problems");
+    let editor = ids::editor("src/main.rs");
+    assert!(h.ui.cx.focus_within(Id::new("bottom-panel")), "opening a panel moves the focus into it");
+    h.key("escape");
+    assert_eq!(h.ui.focused(), Some(editor), "Escape in a panel goes back to the file");
+    // The side panel, the editor and the bottom panel, in that order, and round again.
+    h.key("f6");
+    assert!(h.ui.cx.focus_within(Id::new("bottom-panel")), "F6 from the editor goes to the bottom panel");
+    h.key("f6");
+    assert_eq!(h.ui.focused(), Some(ids::tree()), "then round to the side panel");
+    h.key("f6");
+    assert_eq!(h.ui.focused(), Some(editor), "then the editor");
+    h.key("shift-f6");
+    assert_eq!(h.ui.focused(), Some(ids::tree()), "Shift+F6 goes the other way");
+    // Closing the panel the focus is in gives the focus to the file.
+    h.key("f6");
+    h.key("f6");
+    assert!(h.ui.cx.focus_within(Id::new("bottom-panel")));
+    h.command("view.problems");
+    assert_eq!(h.ui.focused(), Some(editor), "a panel that closes under the focus hands it to the file");
+}
+
+#[test]
+fn a_popup_is_a_modal_dialog_and_gives_the_focus_back() {
+    let dir = TempDir::new("popup");
+    let mut h = Harness::new(&dir.0);
+    h.open("src/main.rs");
+    let editor = ids::editor("src/main.rs");
+    assert_eq!(h.ui.focused(), Some(editor));
+    h.command("palette.open");
+    let t = h.tree();
+    let dialog = t.by_role(Role::Dialog).into_iter().next().expect("the palette is a dialog");
+    assert!(dialog.is_modal() && dialog.label().is_some(), "{}", t.dump());
+    assert_eq!(h.ui.focused(), Some(ids::palette_input()), "the focus moves into the dialog");
+    h.key("escape");
+    assert_eq!(h.ui.focused(), Some(editor), "and comes back when it closes");
 }

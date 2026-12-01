@@ -101,6 +101,8 @@ pub fn editor_slot_with(cx: &mut Cx, id: Id, editor: &Entity<RustacoEditor>, hoo
         .id(id)
         .focusable()
         .key_context("Editor")
+        // The caret shows where the focus is.
+        .focus_ring(taco_render::Color::TRANSPARENT)
         .clip()
         .child(surface)
         .on_key(move |cx, key| {

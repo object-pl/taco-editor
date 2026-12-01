@@ -287,6 +287,11 @@ impl Laid {
         out
     }
 
+    /// The focusable elements inside `index` (itself included), in tree order.
+    pub fn collect_focusable_in(&self, index: usize, out: &mut Vec<usize>) {
+        self.collect_focusable(index, out);
+    }
+
     fn collect_focusable(&self, index: usize, out: &mut Vec<usize>) {
         let node = &self.nodes[index];
         if node.behavior.focusable && node.id.is_some() {

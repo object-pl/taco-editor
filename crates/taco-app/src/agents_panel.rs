@@ -484,6 +484,7 @@ impl App {
     /// requests, a list and the controls.
     pub(crate) fn show_agents(&mut self, cx: &mut Cx) {
         self.bottom = Some(BottomView::Agents);
+        cx.request_focus_in(Id::new("bottom-panel"));
         if !std::mem::replace(&mut self.agents.sized, true) {
             let touch = self.touch;
             cx.update(&self.bottom_split, |s, _| s.size = if touch { 420.0 } else { 340.0 });
