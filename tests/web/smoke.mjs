@@ -80,6 +80,14 @@ try {
     120000,
   );
   say(`rust-analyzer reported ${problem.problems} problem(s), lsp=${problem.lsp}`);
+  const rail = find(await session.tree(), "button", "Problems");
+  await clickNode(session, rail);
+  const row = await until("the problems list", async () => {
+    const t = await session.tree();
+    const list = t.nodes.filter((n) => /listbox|list/i.test(n.role) && /problem/i.test(n.label ?? ""));
+    return list.length > 0 ? t.nodes.filter((n) => /option|listitem/i.test(n.role) && /main.rs/.test(n.label ?? "")) : null;
+  });
+  say(`the problems panel lists: `);
   fs.writeFileSync(path.join(out, `${kind}-3-problem.png`), await session.screenshot());
 } catch (e) {
   failed = true;
