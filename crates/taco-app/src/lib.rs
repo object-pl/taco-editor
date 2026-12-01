@@ -20,6 +20,7 @@ pub mod commands;
 pub mod fs;
 mod icons;
 mod lsp;
+mod services;
 pub mod search;
 pub mod settings;
 pub mod status;
@@ -34,6 +35,10 @@ pub use app::{
 };
 pub use lsp::LspHandle;
 
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use taco_platform::UiShell;
 use taco_ui::{Cx, Theme, Ui};
 
 /// A UI with the application in it. `touch` makes rows and controls larger for fingers. The theme
@@ -42,4 +47,18 @@ pub fn new_app(touch: bool, specs: Vec<WorkspaceSpec>, host: HostPaths) -> (Ui, 
     let mut cx = Cx::new(Theme::dark().with_touch(touch));
     let app = App::new(&mut cx, specs, host);
     (Ui::new(cx, commands::keymap(), "Taco"), app)
+}
+
+/// The application as an app for a platform host (`taco-platform-windows` or `-android`): the
+/// shell carries the clipboard, the soft keyboard's view of the focused editor and the lifecycle,
+/// and each frame gives the application the platform's services (`App::service`).
+pub fn new_shell(touch: bool, specs: Vec<WorkspaceSpec>, host: HostPaths) -> UiShell {
+    let mut cx = Cx::new(Theme::dark().with_touch(touch));
+    let app = Rc::new(RefCell::new(App::new(&mut cx, specs, host)));
+    let ui = Ui::new(cx, commands::keymap(), "Taco");
+    let (for_view, for_editor, for_lifecycle, for_services) = (app.clone(), app.clone(), app.clone(), app);
+    UiShell::new(ui, move |cx| for_view.borrow_mut().view(cx))
+        .with_editor_finder(move |cx| for_editor.borrow().focused_editor(cx))
+        .with_lifecycle_hook(move |l| for_lifecycle.borrow_mut().lifecycle(l))
+        .with_services(move |cx, platform| for_services.borrow_mut().service(cx, platform))
 }

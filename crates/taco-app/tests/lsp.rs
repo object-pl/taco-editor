@@ -9,9 +9,11 @@ use taco_app::{HostPaths, LspHandle, Msg, WorkspaceSpec, new_app};
 use taco_ui::{Role, Ui};
 
 fn frames(ui: &mut Ui, app: &mut taco_app::App, now: &mut f64, n: usize) {
+    let mut platform = taco_platform::headless::HeadlessPlatform::default();
     for _ in 0..n {
         *now += 0.05;
         ui.set_time(*now);
+        app.service(&mut ui.cx, &mut platform);
         ui.frame(*now, &mut |cx| app.view(cx));
     }
 }

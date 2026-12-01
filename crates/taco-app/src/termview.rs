@@ -147,16 +147,25 @@ pub fn terminal_view(cx: &mut Cx, session: &Rc<RefCell<TerminalSession>>, cell: 
         .bg(t.paper)
         .p(4.0)
         .child(surface)
-        .on_key(move |_, key| match key_bytes(key) {
-            Some(bytes) => {
-                for_keys.borrow().write(&bytes);
-                true
+        .on_key(move |cx, key| {
+            // Ctrl+V is a control byte for the program, so a terminal pastes with Ctrl+Shift+V
+            // or Shift+Insert.
+            let paste = (key.key == "v" && key.mods.ctrl && key.mods.shift) || (key.key == "insert" && key.mods.shift);
+            if paste {
+                for_keys.borrow_mut().write(cx.clipboard().as_bytes());
+                return true;
             }
-            None => false,
+            match key_bytes(key) {
+                Some(bytes) => {
+                    for_keys.borrow_mut().write(&bytes);
+                    true
+                }
+                None => false,
+            }
         })
         .on_text(move |_, input| match input {
-            TextInput::Insert(s) => for_text.borrow().write(s.as_bytes()),
-            TextInput::DeleteLeft(n) => for_text.borrow().write(&vec![0x7f; *n]),
+            TextInput::Insert(s) => for_text.borrow_mut().write(s.as_bytes()),
+            TextInput::DeleteLeft(n) => for_text.borrow_mut().write(&vec![0x7f; *n]),
             TextInput::Preedit(_) => {}
         })
         .access(Access::new(Role::Terminal).label("Terminal").description(title).value(text))

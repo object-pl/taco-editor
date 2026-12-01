@@ -31,6 +31,7 @@ pub const COMMANDS: &[Command] = &[
     c!("file.save", "File: Save", Some("ctrl-s")),
     c!("file.save_all", "File: Save all", Some("ctrl-shift-s")),
     c!("file.close", "File: Close tab", Some("ctrl-w")),
+    c!("file.reload", "File: Reload from disk", None),
     c!("file.open", "Go to file...", Some("ctrl-p")),
     c!("palette.open", "Show all commands", Some("ctrl-shift-p")),
     c!("search.open", "Search: Find in files", Some("ctrl-shift-f")),
