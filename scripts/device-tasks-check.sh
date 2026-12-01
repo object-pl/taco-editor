@@ -118,6 +118,7 @@ adb shell "chmod -R a+rwX $cfg" || true
 
 echo "== node here"
 "$node" run --group-dir "$work/laptop" --name laptop --bind "0.0.0.0:$nport" --relay none --form-factor laptop \
+    --project-remote "workspace=http://127.0.0.1:$hport/repo.git" \
     > "$work/laptop-node.log" 2>&1 &
 pids+=($!)
 sleep 3
