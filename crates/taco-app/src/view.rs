@@ -492,16 +492,18 @@ impl App {
                 left.push(format!("{dirty} unsaved"));
             }
         }
-        let mut right = Vec::new();
+        // What happens is announced; what is merely true is not (see `status_bar`).
+        let mut messages = Vec::new();
         if let Some(line) = self.session_line() {
-            right.push(line);
+            messages.push(line);
         }
         if let Some(line) = self.agents_line() {
-            right.push(line);
+            messages.push(line);
         }
         if let Some(message) = slot.and_then(|s| s.status.last()) {
-            right.push(message.to_owned());
+            messages.push(message.to_owned());
         }
+        let mut right = Vec::new();
         if !self.settings_problems.is_empty() {
             right.push(format!("{} settings problems", self.settings_problems.len()));
         }
@@ -509,7 +511,7 @@ impl App {
             right.push(s.name.clone());
         }
         right.push(cx.theme.name.to_owned());
-        status_bar(cx, Id::new("status"), &left, &right)
+        status_bar(cx, Id::new("status"), &left, &messages, &right)
     }
 
     // ---- popups ----

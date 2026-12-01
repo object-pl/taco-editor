@@ -180,7 +180,7 @@ fn typing_opens_completion_that_narrows_and_inserts_a_snippet() {
     assert!(!has_list(&h.tree(), "Completions"), "the list closes");
     let text = h.text_of("src/lib.rs");
     assert!(text.contains("    println!(\"text\")\n}"), "{text:?}");
-    let caret_line = h.tree().expect(Role::MultilineTextInput, "src/lib.rs").value().map(str::to_owned);
+    let caret_line = h.tree().expect(Role::MultilineTextInput, "src/lib.rs").caret_line();
     assert_eq!(caret_line.as_deref(), Some("    println!(\"text\")"));
     // The placeholder `text` is selected, so typing replaces it.
     h.type_text("hi");

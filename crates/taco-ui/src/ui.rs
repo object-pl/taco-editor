@@ -198,6 +198,22 @@ impl Ui {
                 self.pointer_up(x, y, Button::Primary, Modifiers::NONE, false);
                 true
             }
+            // A double tap in TalkBack "clicks" a text field: it takes the focus.
+            Action::Click if node.behavior.focusable && node.id.is_some() => {
+                self.focus = node.id;
+                self.after_event();
+                true
+            }
+            Action::SetTextSelection if node.behavior.on_set_selection.is_some() => {
+                let Some(accesskit::ActionData::SetTextSelection(selection)) = &request.data else { return false };
+                let Some((anchor, focus)) = a11y::requested_selection(&self.laid, index, selection) else {
+                    return false;
+                };
+                let f = node.behavior.on_set_selection.clone().expect("checked above");
+                f(&mut self.cx, anchor, focus);
+                self.after_event();
+                true
+            }
             _ => false,
         }
     }

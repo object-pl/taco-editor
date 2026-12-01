@@ -31,7 +31,7 @@ mod theme;
 mod ui;
 pub mod widgets;
 
-pub use a11y::{A11yNode, A11yTree, Access};
+pub use a11y::{A11yNode, A11yTree, Access, TextLine, TextLines, word_starts};
 pub use accesskit::{Live, Orientation, Role, Toggled};
 pub use context::{Cx, Entity, WindowChrome, WindowRequest};
 pub use editor::{DiagnosticSeverity, PointerPhaseKind, RustacoEditor};

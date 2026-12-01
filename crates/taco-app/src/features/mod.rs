@@ -95,6 +95,10 @@ pub(crate) struct EditorExt {
     pub watch: Option<Watch>,
     /// The diagnostics underlined in each buffer, with their messages.
     pub marks: HashMap<String, Vec<Mark>>,
+    /// The caret and the version of the buffer when diagnostics were last announced.
+    pub diag_watch: Option<Watch>,
+    /// The diagnostic under the caret that was announced last: path, start, message.
+    pub announced: Option<(String, usize, String)>,
     /// The next pointer release belongs to a Ctrl+click that was handled on press.
     pub swallow_up: bool,
     /// The diff tabs.
@@ -267,6 +271,7 @@ impl App {
         self.apply_fresh_diagnostics(cx);
         self.poll_features(cx);
         self.watch_typing(cx);
+        self.announce_diagnostic(cx);
         self.hover_upkeep(cx);
         self.diff_upkeep(cx);
     }
@@ -295,6 +300,9 @@ impl App {
                 })
                 .collect();
             let ids = cx.update(&buffer.editor, |e, _| e.set_diagnostics(&items));
+            let messages: Vec<_> =
+                diagnostics.iter().zip(&items).map(|(d, (_, severity))| (*severity, d.message.clone())).collect();
+            cx.update(&buffer.editor, |e, _| e.set_diagnostic_messages(&ids, &messages));
             let marks = ids
                 .into_iter()
                 .zip(diagnostics.iter().zip(&items))
@@ -358,6 +366,34 @@ impl App {
                 },
                 Err(e) => self.say(format!("The language server: {e}")),
             }
+        }
+    }
+
+    /// Says the diagnostic under the caret when the caret arrives on one by moving, so a screen
+    /// reader reads it after the line (the status bar's messages are a polite live region).
+    /// Typing says nothing, and a message the status already shows is not said twice.
+    fn announce_diagnostic(&mut self, cx: &mut Cx) {
+        let Some(path) = self.active_buffer_id(cx) else { return };
+        let Some(live) = self.live() else { return };
+        let (ext, Some(buffer)) = (live.ext, live.buffer(&path)) else { return };
+        if !cx.is_focused(ids::editor(&path)) {
+            return;
+        }
+        let (version, caret, found) = cx.read(&buffer.editor, |e| {
+            (e.doc.model().version(), e.doc.selections().primary().head, e.accessibility().diagnostic)
+        });
+        let seen = cx.read(&ext, |s| s.diag_watch.clone());
+        let moved = seen.as_ref().is_some_and(|w| w.path == path && w.version == version && w.caret != caret);
+        cx.update(&ext, |s, _| s.diag_watch = Some(Watch { path: path.clone(), version, caret }));
+        let key = found.as_ref().map(|d| (path.clone(), d.range.start, d.message.clone()));
+        if cx.read(&ext, |s| s.announced == key) {
+            return;
+        }
+        cx.update(&ext, |s, _| s.announced = key);
+        let Some(d) = found.filter(|_| moved) else { return };
+        let shown = self.active_slot().and_then(|s| s.status.last()).is_some_and(|m| m.contains(&d.message));
+        if !shown {
+            self.say(format!("{}: {}", d.severity.label(), d.message.trim_end_matches('.')));
         }
     }
 
