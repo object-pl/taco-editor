@@ -14,18 +14,40 @@
 use std::sync::Arc;
 
 use taco_app::HostPaths;
+use taco_node::launch::TaskLauncher;
+#[cfg(target_os = "android")]
+use taco_node::launch::{LaunchHandle, LaunchSpec};
 use taco_node::lsp::LspConnector;
 #[cfg(target_os = "android")]
 use taco_node::lsp::{LspStream, LspTarget};
 #[cfg(target_os = "android")]
 use taco_node_runner::node::Node;
 
-/// The node of this app and the connector that reaches the group through it. The connector
-/// keeps the node alive: dropping the `Node` stops it.
+/// What the editor gets from the node of this app: a way to language servers and a way to run
+/// tasks on the group.
+pub struct GroupLink {
+    pub lsp: Arc<dyn LspConnector>,
+    pub tasks: Arc<dyn TaskLauncher>,
+}
+
+/// The node of this app and what reaches the group through it. Both ends keep the node alive:
+/// dropping the `Node` stops it.
 #[cfg(target_os = "android")]
 struct OwnedNode {
     _node: Node,
     connector: Arc<dyn LspConnector>,
+    launcher: Arc<dyn TaskLauncher>,
+}
+
+#[cfg(target_os = "android")]
+impl TaskLauncher for OwnedNode {
+    fn place(&self) -> String {
+        self.launcher.place()
+    }
+
+    fn launch(&self, spec: LaunchSpec) -> std::io::Result<LaunchHandle> {
+        self.launcher.launch(spec)
+    }
 }
 
 #[cfg(target_os = "android")]
@@ -37,7 +59,7 @@ impl LspConnector for OwnedNode {
 
 /// Starts the node of this app and returns its connector, if there is a group to join.
 #[cfg(target_os = "android")]
-pub fn connect(host: &HostPaths) -> Option<Arc<dyn LspConnector>> {
+pub fn connect(host: &HostPaths) -> Option<GroupLink> {
     use taco_net::RelayChoice;
     use taco_node::caps::FormFactor;
     use taco_node_runner::groupdir::GroupDir;
@@ -66,8 +88,9 @@ pub fn connect(host: &HostPaths) -> Option<Arc<dyn LspConnector>> {
     config.output = Arc::new(|_| {});
     match Node::start(config) {
         Ok(node) => {
-            let connector = node.lsp_connector();
-            Some(Arc::new(OwnedNode { _node: node, connector }))
+            let (connector, launcher) = (node.lsp_connector(), node.launcher());
+            let owner = Arc::new(OwnedNode { _node: node, connector, launcher });
+            Some(GroupLink { lsp: owner.clone(), tasks: owner })
         }
         Err(e) => {
             log::error!("the node of this app did not start: {e}");
@@ -77,6 +100,6 @@ pub fn connect(host: &HostPaths) -> Option<Arc<dyn LspConnector>> {
 }
 
 #[cfg(not(target_os = "android"))]
-pub fn connect(_host: &HostPaths) -> Option<Arc<dyn LspConnector>> {
+pub fn connect(_host: &HostPaths) -> Option<GroupLink> {
     None
 }
