@@ -25,7 +25,7 @@ use taco_policy::{AgentPolicy, ProjectPolicy};
 
 use crate::agent::{Agent, AgentSpec};
 use crate::error::{AgentError, Result};
-use crate::inbox::{ApprovalDecision, Inbox};
+use crate::inbox::{ApprovalDecision, Inbox, ResolvedBy};
 use crate::model::ToolStatus;
 use crate::review;
 use crate::status::{AgentEvent, AgentStatus};
@@ -157,7 +157,11 @@ fn describe(event: &AgentEvent, activity: &mut Activity) {
             _ => {}
         },
         AgentEvent::PermissionRequested(id) => activity.push(format!("waiting for approval {id}")),
-        AgentEvent::PermissionAnswered { by, .. } => activity.push(format!("approval answered: {by:?}")),
+        AgentEvent::PermissionAnswered { by, .. } => activity.push(match by {
+            ResolvedBy::Policy(_) => "approval answered by the project's policy".to_owned(),
+            ResolvedBy::Device(id) => format!("approval answered by device {}", id.short()),
+            ResolvedBy::Cancelled => "approval cancelled".to_owned(),
+        }),
         AgentEvent::TurnEnded(stop) => activity.push(format!("turn ended: {stop:?}")),
         AgentEvent::Status(AgentStatus::Error(e)) => activity.push(format!("error: {e}")),
         AgentEvent::Status(AgentStatus::Stopped) => activity.push("stopped".to_owned()),

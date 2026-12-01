@@ -443,6 +443,7 @@ step!(diff_lists_files, |w, a| {
             t.find("list box option", &format!("added: {path}")).map(|_| ())
         });
     }
+    w.eventually("the diff of the first file", |t| t.find("group", "Diff: src/first.rs").map(|_| ()));
     w.eventually("the review panel", |t| {
         t.by_role("region")
             .iter()
