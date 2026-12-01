@@ -2,6 +2,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <application
         android:label="Taco"
+        android:icon="@mipmap/ic_launcher"
         android:hasCode="true"
         android:theme="@style/Theme.AppCompat.NoActionBar">
         <activity

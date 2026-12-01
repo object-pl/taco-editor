@@ -15,7 +15,7 @@ use taco_ui::widgets::{
     ButtonKind, Direction, Fixed, InputHooks, MenuItem, RowContent, TreeCallbacks, button, editor_slot, input, list,
     menu, panel, popup, split, status_bar, tabs, tree,
 };
-use taco_ui::{Access, Cx, Element, Id, Role, Side, div, text};
+use taco_ui::{Access, Button, Cx, Element, Id, PointerPhase, Role, Side, WindowRequest, canvas, div, text};
 
 use crate::app::{App, BottomView, MenuKind, Msg, PaletteMode, SideView, display_keys, ids, send};
 use crate::commands;
@@ -60,17 +60,27 @@ impl App {
         let body = div().row().gap(GAP).child(rail).child(main.grow(1.0)).grow(1.0);
         let status = self.status(cx);
 
-        let mut root = div()
-            .id(Id::new("app"))
-            .key_context("App")
-            .col()
-            .bg(t.canvas)
-            .p(GAP)
-            .gap(GAP)
-            .child(top)
-            .child(body)
-            .child(status)
-            .access(Access::new(Role::Group).label("Taco"));
+        let chrome = cx.chrome();
+        let access = Access::new(Role::Group).label("Taco");
+        let mut root = if chrome.client_decorations {
+            // The top bar is the title bar: flush with the top, inside a 1 px border that goes
+            // away when the window is maximized.
+            let content = div().col().gap(GAP).p(GAP).grow(1.0).child(body).child(status);
+            let frame = div().id(Id::new("app")).key_context("App").col().bg(t.canvas).child(top).child(content);
+            if chrome.maximized { frame } else { frame.p(1.0).border(t.line_strong) }
+        } else {
+            div()
+                .id(Id::new("app"))
+                .key_context("App")
+                .col()
+                .bg(t.canvas)
+                .p(GAP)
+                .gap(GAP)
+                .child(top)
+                .child(body)
+                .child(status)
+        }
+        .access(access);
         for command in commands::COMMANDS {
             let id = command.id;
             root = root.on_action(command.action, move |cx| send(cx, q, Msg::Command(id)));
@@ -89,48 +99,75 @@ impl App {
     fn top_bar(&self, cx: &mut Cx) -> Element {
         let t = cx.theme.clone();
         let q = self.queue;
+        let chrome = cx.chrome();
         let slot_name = self.active_slot().map(|s| s.name.clone()).unwrap_or_default();
         let document = match self.active_buffer_id(cx) {
             Some(id) => format!("{slot_name} / {id}"),
             None => slot_name,
         };
+        let open = self.menu.map(|(kind, _)| kind);
         let mut menus = div().row().items_center().gap(2.0);
-        for kind in [MenuKind::File, MenuKind::View, MenuKind::Go] {
+        for kind in MENUS {
             let id = ids::menu_button(kind.name());
-            menus = menus.child(button(cx, id, kind.name(), ButtonKind::Ghost, move |cx| {
+            let mut entry = button(cx, id, kind.name(), ButtonKind::Ghost, move |cx| {
                 let anchor = cx.rect_of(id).unwrap_or_default();
                 send(cx, q, Msg::ShowMenu(kind, anchor));
-            }));
+            });
+            // While a menu is open, the pointer over another title opens that menu.
+            if open.is_some_and(|o| o != kind) {
+                entry = entry.on_hover_enter(move |cx| {
+                    let anchor = cx.rect_of(id).unwrap_or_default();
+                    send(cx, q, Msg::ShowMenu(kind, anchor));
+                });
+            }
+            menus = menus.child(entry);
         }
+        let mark = match &self.logo {
+            Some(image) => {
+                let image = image.clone();
+                canvas(move |rect, scene, _| scene.image(rect, &image))
+                    .size(LOGO_SIZE.0, LOGO_SIZE.1)
+                    .no_shrink()
+                    .access(Access::new(Role::Image).label("Taco"))
+            }
+            None => text("TACO", t.label_text().weight(700), t.text),
+        };
         let start = div()
             .row()
             .items_center()
             .gap(12.0)
-            .child(text("TACO", t.label_text().weight(700), t.text))
+            .child(drag_region("mark", mark))
             .child(menus)
-            .child(text(document, t.code_text().line_height(16.0), t.text_muted));
-        let end = div().row().items_center().gap(8.0).child(button(
-            cx,
-            Id::new("top-save"),
-            "Save",
-            ButtonKind::Primary,
-            move |cx| {
-                send(cx, q, Msg::Command("file.save"));
-            },
-        ));
-        div()
+            .child(drag_region("document", text(document, t.code_text().line_height(16.0), t.text_muted)));
+        let save = button(cx, Id::new("top-save"), "Save", ButtonKind::Primary, move |cx| {
+            send(cx, q, Msg::Command("file.save"));
+        });
+        let mut bar = div()
             .id(Id::new("top-bar"))
             .row()
             .items_center()
-            .justify_between()
             .h(40.0)
-            .px(12.0)
+            .pl(12.0)
+            .pr(if chrome.client_decorations { 0.0 } else { 12.0 })
             .no_shrink()
             .bg(t.panel)
             .border(t.line)
             .child(start)
-            .child(end)
-            .access(Access::new(Role::Toolbar).label("Application bar"))
+            .child(drag_region("space", div().grow(1.0).h_full()).grow(1.0).h(38.0))
+            .child(save);
+        if chrome.client_decorations {
+            let (label, kind) =
+                if chrome.maximized { ("Restore", Icon::Restore) } else { ("Maximize", Icon::Maximize) };
+            bar = bar.child(div().w(8.0).no_shrink()).child(
+                div()
+                    .row()
+                    .no_shrink()
+                    .child(window_button(cx, "minimize", "Minimize", Icon::Minimize, false, WindowRequest::Minimize))
+                    .child(window_button(cx, "maximize", label, kind, false, WindowRequest::ToggleMaximize))
+                    .child(window_button(cx, "close", "Close", Icon::Close, true, WindowRequest::Close)),
+            );
+        }
+        bar.access(Access::new(Role::Toolbar).label("Application bar"))
     }
 
     fn rail_button(
@@ -466,7 +503,17 @@ impl App {
         };
         let items = ids_of.iter().map(|id| command_item(q, id)).collect();
         let dismiss: Rc<dyn Fn(&mut Cx)> = Rc::new(move |cx| send(cx, q, Msg::CloseMenu));
+        let neighbour = |step: usize| {
+            let i = (MENUS.iter().position(|k| *k == kind).unwrap_or(0) + step) % MENUS.len();
+            let (next, id) = (MENUS[i], ids::menu_button(MENUS[i].name()));
+            move |cx: &mut Cx| {
+                let anchor = cx.rect_of(id).unwrap_or_default();
+                send(cx, q, Msg::ShowMenu(next, anchor));
+            }
+        };
         menu(cx, ids::menu(), kind.name(), &self.menu_state, anchor, Side::Below, items, dismiss)
+            .on_action("menu::previous", neighbour(MENUS.len() - 1))
+            .on_action("menu::next", neighbour(1))
     }
 
     fn palette_popup(&self, cx: &mut Cx) -> Element {
@@ -539,4 +586,40 @@ impl App {
         let dismiss: Rc<dyn Fn(&mut Cx)> = Rc::new(move |cx| send(cx, q, Msg::PaletteClose));
         popup(cx, ids::palette(), title, anchor, Side::Below, f64::NEG_INFINITY, dismiss, content)
     }
+}
+
+/// The three menus of the top bar, left to right.
+const MENUS: [MenuKind; 3] = [MenuKind::File, MenuKind::View, MenuKind::Go];
+/// Size of the mark in the top bar, logical pixels (the image is 4:3).
+const LOGO_SIZE: (f32, f32) = (32.0, 24.0);
+
+/// A part of the top bar that moves the window when pressed and maximizes it on a double click,
+/// in a window without a system title bar.
+fn drag_region(name: &str, child: Element) -> Element {
+    div().id(Id::new("top-drag").with(name)).row().items_center().child(child).on_pointer(|cx, p| {
+        if p.phase == PointerPhase::Down && p.button == Button::Primary && cx.chrome().client_decorations {
+            cx.request_window(if p.clicks == 2 { WindowRequest::ToggleMaximize } else { WindowRequest::Drag });
+        }
+    })
+}
+
+/// A square button of the window frame (minimize, maximize or restore, close).
+fn window_button(cx: &Cx, name: &str, label: &str, kind: Icon, danger: bool, request: WindowRequest) -> Element {
+    let t = &cx.theme;
+    let hover = if danger { t.error.faded(0.45) } else { t.hover.over(t.panel) };
+    div()
+        .id(Id::new("window").with(name))
+        .focusable()
+        .key_context("Button")
+        .row()
+        .items_center()
+        .justify_center()
+        .size(46.0, 38.0)
+        .no_shrink()
+        .hover_bg(hover)
+        .focus_ring(t.focus)
+        .child(icon(kind, t.text))
+        .on_click(move |cx, _| cx.request_window(request))
+        .on_action("button::press", move |cx| cx.request_window(request))
+        .access(Access::new(Role::Button).label(label))
 }

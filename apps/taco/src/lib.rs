@@ -10,7 +10,7 @@ use std::path::PathBuf;
 
 use taco_app::{HostPaths, WorkspaceSpec};
 use taco_platform::UiShell;
-use taco_platform_winit::Options;
+use taco_platform_winit::{Options, WindowIcon};
 
 /// What to open: the folders and where the settings files of this device are.
 pub struct Launch {
@@ -66,8 +66,16 @@ pub fn new_app(touch: bool, launch: Launch) -> UiShell {
     taco_app::new_shell(touch, launch.specs(), launch.host)
 }
 
+/// The window: the application draws its own title bar on Windows; the other hosts keep the
+/// frame of the system. Android ignores both the frame and the icon.
 fn options() -> Options {
-    Options { title: "Taco".to_owned(), ..Options::default() }
+    const ICON_SIDE: u32 = 64;
+    Options {
+        title: "Taco".to_owned(),
+        client_decorations: cfg!(windows),
+        icon: taco_app::icon_rgba(ICON_SIDE).map(|rgba| WindowIcon { rgba, width: ICON_SIDE, height: ICON_SIDE }),
+        ..Options::default()
+    }
 }
 
 /// Runs the editor on the desktop until the window closes.

@@ -8,7 +8,7 @@ use taco_render::{Color, Rect, Scene};
 
 use crate::a11y::{self, A11yTree};
 use crate::context::Cx;
-use crate::element::{Element, Id};
+use crate::element::{ActionFn, Element, Id};
 use crate::input::{Button, Keystroke, Modifiers, Pointer, PointerPhase, TextInput, Touch, TouchPhase};
 use crate::keymap::Keymap;
 use crate::layout::{self, Laid};
@@ -44,6 +44,8 @@ pub struct Ui {
     scale: f32,
     focus: Option<Id>,
     pointer_at: Option<(f32, f32)>,
+    /// Elements with `on_hover_enter` the pointer is on now.
+    entered: HashSet<Id>,
     capture: Option<Capture>,
     press: Option<Press>,
     last_click: Option<(f64, (f32, f32), u32)>,
@@ -66,6 +68,7 @@ impl Ui {
             scale: 1.0,
             focus: None,
             pointer_at: None,
+            entered: HashSet::new(),
             capture: None,
             press: None,
             last_click: None,
@@ -422,7 +425,34 @@ impl Ui {
                 f(&mut self.cx, &e);
             }
         }
+        self.enter_hovered(x, y);
         self.dirty = true;
+    }
+
+    /// Runs `on_hover_enter` of the elements the pointer reached with this move.
+    fn enter_hovered(&mut self, x: f32, y: f32) {
+        let on: Vec<(Id, ActionFn)> = match self.laid.hit(x, y) {
+            Some(hit) => self
+                .laid
+                .path(hit)
+                .into_iter()
+                .filter_map(|i| {
+                    let n = &self.laid.nodes[i];
+                    Some((n.id?, n.behavior.on_enter.clone()?))
+                })
+                .collect(),
+            None => Vec::new(),
+        };
+        let now: HashSet<Id> = on.iter().map(|(id, _)| *id).collect();
+        let fresh: Vec<ActionFn> =
+            on.into_iter().filter(|(id, _)| !self.entered.contains(id)).map(|(_, f)| f).collect();
+        self.entered = now;
+        if !fresh.is_empty() {
+            for f in fresh {
+                f(&mut self.cx);
+            }
+            self.after_event();
+        }
     }
 
     pub fn pointer_up(&mut self, x: f32, y: f32, button: Button, mods: Modifiers, touch: bool) {
@@ -466,6 +496,7 @@ impl Ui {
     /// A pointer position was lost (the pointer left the window).
     pub fn pointer_left(&mut self) {
         self.pointer_at = None;
+        self.entered.clear();
         self.dirty = true;
     }
 }

@@ -14,6 +14,4 @@ parley = "0.13"
 swash = "0.2"
 pollster = "1"
 log = "0.4"
-
-[dev-dependencies]
 png = "0.18"
