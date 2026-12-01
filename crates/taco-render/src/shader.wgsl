@@ -1,5 +1,7 @@
+// 16 bytes: WebGL2 binds uniform blocks only in multiples of that (the buffer is 16 bytes already).
 struct Screen {
     size: vec2<f32>,
+    unused: vec2<f32>,
 }
 
 @group(0) @binding(0) var<uniform> screen: Screen;
