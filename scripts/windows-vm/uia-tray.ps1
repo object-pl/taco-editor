@@ -30,13 +30,29 @@ if (-not $icon) {
 }
 if (-not $icon) { 'icon: not found' | Add-Content $out; exit 1 }
 "icon: $($icon.Current.Name)" | Add-Content $out
+function FindMenu() {
+    $cond = New-Object System.Windows.Automation.PropertyCondition($ae::ClassNameProperty, '#32768')
+    return $desktop.FindFirst($scope::Children, $cond)
+}
 $p = $null
 if ($icon.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$p)) { $p.Invoke(); 'pressed: invoke' | Add-Content $out }
 else { 'pressed: no invoke pattern' | Add-Content $out }
 Start-Sleep -Seconds 3
-$menu = $null
-$cond = New-Object System.Windows.Automation.PropertyCondition($ae::ClassNameProperty, '#32768')
-$menu = $desktop.FindFirst($scope::Children, $cond)
+$menu = FindMenu
+if (-not $menu) {
+    # The icon button did not open the menu: a right click on it does, as on a real desktop.
+    Add-Type -AssemblyName System.Windows.Forms
+    Add-Type -AssemblyName System.Drawing
+    Add-Type -MemberDefinition '[DllImport("user32.dll")] public static extern void mouse_event(int f, int x, int y, int d, int e);' -Name Mouse -Namespace Win
+    $r = $icon.Current.BoundingRectangle
+    [System.Windows.Forms.Cursor]::Position = New-Object System.Drawing.Point([int]($r.X + $r.Width / 2), [int]($r.Y + $r.Height / 2))
+    Start-Sleep -Milliseconds 300
+    [Win.Mouse]::mouse_event(8, 0, 0, 0, 0)
+    [Win.Mouse]::mouse_event(16, 0, 0, 0, 0)
+    'pressed: right click' | Add-Content $out
+    Start-Sleep -Seconds 2
+    $menu = FindMenu
+}
 if ($menu) {
     $items = $menu.FindAll($scope::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
     foreach ($i in $items) { "menu: $($i.Current.Name)" | Add-Content $out }
