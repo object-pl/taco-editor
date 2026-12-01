@@ -87,6 +87,7 @@ pub fn run<P: Platform + 'static>(
         gpu: None,
         converter: Converter::default(),
         insets: Insets::default(),
+        text_scale: 1.0,
         text_input: None,
         start: Instant::now(),
         frames: 0,
@@ -106,6 +107,8 @@ struct Host<P: Platform> {
     gpu: Option<(Renderer, WindowSurface)>,
     converter: Converter,
     insets: Insets,
+    /// The multiplier of the system's font size, asked once per frame (see `Platform::text_scale`).
+    text_scale: f32,
     /// What the window was last told about text input, so a frame that changes nothing does not
     /// ask the system again (every ask can show or hide the soft keyboard).
     text_input: Option<Option<Rect>>,
@@ -121,6 +124,8 @@ struct WinitWindow<'a> {
     adapter: &'a mut Option<Adapter>,
     exit: &'a mut bool,
     client_decorations: bool,
+    /// The system's font size multiplier, part of the scale the UI is drawn at.
+    text_scale: f32,
 }
 
 impl taco_platform::Window for WinitWindow<'_> {
@@ -130,7 +135,7 @@ impl taco_platform::Window for WinitWindow<'_> {
     }
 
     fn scale(&self) -> f32 {
-        self.window.scale_factor() as f32
+        self.window.scale_factor() as f32 * self.text_scale
     }
 
     fn set_title(&mut self, title: &str) {
@@ -222,6 +227,7 @@ impl<P: Platform> Host<P> {
             adapter: &mut self.adapter,
             exit: &mut self.exit,
             client_decorations: self.options.client_decorations,
+            text_scale: self.text_scale,
         };
         let mut cx = Context { platform: &mut self.platform, window: &mut w, now };
         Some(f(self.app.as_mut(), &mut cx))
@@ -239,7 +245,8 @@ impl<P: Platform> Host<P> {
         if self.window.is_none() {
             return;
         }
-        let scale = self.window.as_ref().map_or(1.0, |w| w.scale_factor() as f32);
+        self.text_scale = self.platform.text_scale();
+        let scale = self.window.as_ref().map_or(1.0, |w| w.scale_factor() as f32) * self.text_scale;
         let insets = self.platform.insets(scale);
         if insets != self.insets {
             self.insets = insets;
@@ -251,13 +258,14 @@ impl<P: Platform> Host<P> {
         self.poll_insets(event_loop);
         let Some((renderer, surface)) = &mut self.gpu else { return };
         let Some(window) = self.window.clone() else { return };
-        let scale = window.scale_factor() as f32;
+        let scale = window.scale_factor() as f32 * self.text_scale;
         let now = self.start.elapsed().as_secs_f64();
         let mut w = WinitWindow {
             window: &window,
             adapter: &mut self.adapter,
             exit: &mut self.exit,
             client_decorations: self.options.client_decorations,
+            text_scale: self.text_scale,
         };
         let mut cx = Context { platform: &mut self.platform, window: &mut w, now };
         self.app.frame(&mut cx);
@@ -365,7 +373,7 @@ impl<P: Platform> ApplicationHandler<UserEvent> for Host<P> {
         if let (Some(adapter), Some(window)) = (&mut self.adapter, &self.window) {
             adapter.process_event(window, &event);
         }
-        let scale = self.window.as_ref().map_or(1.0, |w| w.scale_factor());
+        let scale = self.window.as_ref().map_or(1.0, |w| w.scale_factor()) * f64::from(self.text_scale);
         if let WindowEvent::Resized(size) = &event
             && let Some((renderer, surface)) = &mut self.gpu
         {
