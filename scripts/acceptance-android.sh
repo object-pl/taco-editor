@@ -15,6 +15,13 @@ repo="$(cd "$(dirname "$0")/.." && pwd)"
 port="${TACO_AUTOMATION_PORT:-7878}"
 pkg=pl.taco.editor
 adb() { flock "$HOME/tablet.lock" adb "$@"; }
+# A non-interactive shell on LAPTOP-MZ1 has neither Homebrew's gradle on PATH nor a JDK the Android
+# plugin accepts (jlink of JDK 27 fails on android-35); use Homebrew's JDK 21 when it is there.
+if [ -d /home/linuxbrew/.linuxbrew/opt/openjdk@21 ]; then
+    export JAVA_HOME=/home/linuxbrew/.linuxbrew/opt/openjdk@21
+    export PATH="$JAVA_HOME/bin:/home/linuxbrew/.linuxbrew/bin:$PATH"
+fi
+export ANDROID_HOME="${ANDROID_HOME:-$HOME/Android/Sdk}" ANDROID_SDK_ROOT="${ANDROID_SDK_ROOT:-$HOME/Android/Sdk}"
 out="${CARGO_TARGET_DIR:-$repo/target}/acceptance-android/$(date +%Y%m%d-%H%M%S)"
 mkdir -p "$out"
 cd "$repo"

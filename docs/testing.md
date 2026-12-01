@@ -243,6 +243,19 @@ A window on a Windows desktop works the same way: start `taco.exe` built with th
   things the new features made visible: a diff tab is a tab that Ctrl+W must close when it is the
   only one left, and the Problems panel stays open between scenarios (a key that toggles it
   would close it), so the reset closes it the way it closes the terminal.
+- Tablet (Galaxy Tab A9+, Android 16): 24 scenarios, 249 steps pass, with the scripted language
+  server inside the app. The suite found a defect of the soft keyboard glue: when a single-line
+  field (the command palette) took the focus from a text area, the keyboard still held the
+  text area's text and the field read all of it as typing, so "File: Compare with saved" opened
+  with the whole document in the palette. The field now starts with an empty keyboard state and
+  ignores reads that still show the old text (`taco-platform-android/src/ime.rs`). A real
+  screenshot of the tablet (`adb exec-out screencap`) with Gboard up shows the completion list
+  and, in the keyboard's suggestion bar, the word at the caret, so the IME window follows the
+  caret while the list is open.
+- The reset between scenarios on a long-running application now clicks the Explorer button first
+  (an earlier scenario may have left the search view up), focuses the tree so that chords have a
+  place to start, and closes the Problems panel. Closing the last tab puts the focus on the
+  explorer; before, the keys had nowhere to go.
 - A step defined only for `When` does not match after a `Then` ("And I take a screenshot"):
   cucumber gives an `And` the keyword of the step before it. The screenshot step is defined for
   `Given`, `When` and `Then`.
