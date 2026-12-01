@@ -4,7 +4,7 @@
 # Narrator read (scripts/windows-vm/uia-a11y.ps1). If NVDA is installed in the VM (see
 # docs/accessibility.md, "NVDA in the VM") the same flow is run with NVDA and its log is kept.
 #
-#   scripts/windows-vm-a11y.sh [--no-build] [--keep-running] [--nvda]
+#   scripts/windows-vm-a11y.sh [--no-build] [--keep-running] [--nvda] [--no-uia]
 #
 # Meant for LAPTOP-MZ1 (see scripts/windows-vm/README.md for the VM and its ssh key). The editor
 # is built like for scripts/acceptance-windows-vm.sh (cargo xwin, static C runtime, the
@@ -15,12 +15,13 @@ repo="$(cd "$(dirname "$0")/.." && pwd)"
 vm="${WINVM_NAME:-taco-win11}"
 port="${WINVM_SSH_PORT:-2223}"
 key="${WINVM_KEY:-$HOME/.ssh/taco-win-vm}"
-build=1; keep=0; nvda=0
+build=1; keep=0; nvda=0; uia=1
 for a in "$@"; do
     case "$a" in
         --no-build) build=0 ;;
         --keep-running) keep=1 ;;
         --nvda) nvda=1 ;;
+        --no-uia) uia=0 ;;
     esac
 done
 export LIBVIRT_DEFAULT_URI=qemu:///session
@@ -94,7 +95,9 @@ vmscp "$work/a11y.cmd" "taco@127.0.0.1:C:/taco/a11y.cmd" || exit 1
 
 echo "== UI Automation"
 fail=0
-if run_interactive a11y.cmd a11y-done.txt 400; then
+if [ "$uia" = 0 ]; then
+    echo "skipped (--no-uia)"
+elif run_interactive a11y.cmd a11y-done.txt 400; then
     sleep 1
     ppm="$out/vm-final.ppm"
     virsh screenshot "$vm" --file "$ppm" >/dev/null 2>&1 && command -v magick >/dev/null && magick "$ppm" "$out/vm-final.png" && rm -f "$ppm"
@@ -120,6 +123,8 @@ echo done > C:\taco\nvda-done.txt
 EOF
     sed -i 's/$/\r/' "$work/nvda.cmd"
     vmscp "$work/nvda.cmd" "taco@127.0.0.1:C:/taco/nvda.cmd" || exit 1
+    vmssh 'Remove-Item -Recurse -Force C:	acocc2 -ErrorAction SilentlyContinue; New-Item -ItemType Directory -Force C:	acocc2 | Out-Null' >/dev/null
+    vmscp -r "$seed" "taco@127.0.0.1:C:/taco/acc2/" || exit 1
     if run_interactive nvda.cmd nvda-done.txt 600; then
         for f in nvda-run.txt nvda-speech.txt nvda.log; do vmscp "taco@127.0.0.1:C:/taco/$f" "$out/$f" 2>/dev/null; done
         tr -d '\r' < "$out/nvda-run.txt" 2>/dev/null | tail -40
