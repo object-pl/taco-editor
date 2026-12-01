@@ -95,6 +95,7 @@ struct Widgets {
     task: Entity<InputState>,
     prompt: Entity<InputState>,
     list: Entity<ListState>,
+    requests: Entity<f32>,
 }
 
 struct ReviewItem {
@@ -291,6 +292,7 @@ impl App {
                 task: cx.new_entity(InputState::new("")),
                 prompt: cx.new_entity(InputState::new("")),
                 list: cx.new_entity(ListState { selected: Some(0), ..ListState::default() }),
+                requests: cx.new_entity(0.0f32),
             });
         }
     }
@@ -793,47 +795,63 @@ impl App {
 
         let mut col = div().col().gap(4.0).py(4.0).child(start);
 
-        // The approval inbox: what waits for a person, most useful first.
-        let pending = self.agents.pending();
-        for (node, p) in pending.iter().take(2) {
-            let what =
-                if p.paths.is_empty() { p.title.clone() } else { format!("{} ({})", p.title, p.paths.join(", ")) };
-            let warning = if p.outside_worktree { " Touches files outside the agent's worktree." } else { "" };
-            let label = format!("Approval request: {} asks {}.{warning}", p.agent, what);
-            let (n1, n2, n3) = (node.clone(), node.clone(), node.clone());
-            let id = p.id;
-            let mut line = row(control + 8.0)
-                .bg(t.selection)
-                .child(text(&p.agent, t.ui_text().weight(600), t.text).no_shrink())
-                .child(
-                    text(
-                        format!("asks: {what}{warning}"),
-                        t.ui_text(),
-                        if p.outside_worktree { t.error } else { t.text },
-                    )
-                    .grow(1.0),
-                );
-            if !p.edits.is_empty() {
-                line =
-                    line.child(button(cx, Id::new("req-diff").with(id), "Show diff", ButtonKind::Ghost, move |cx| {
-                        send(cx, q, Msg::Agents(AgentsMsg::Proposal { node: n3.clone(), id }))
+        // The approval inbox: what waits for a person, most useful first. Every request has its
+        // row, built even when clipped; more than three scroll with the wheel or a finger.
+        let pending = Rc::new(self.agents.pending());
+        if !pending.is_empty() {
+            const SHOWN: usize = 3;
+            let row_h = control + 12.0;
+            let requests = pending.clone();
+            let rows = (0..pending.len()).map(|i| {
+                let (node, p) = &requests[i];
+                let what =
+                    if p.paths.is_empty() { p.title.clone() } else { format!("{} ({})", p.title, p.paths.join(", ")) };
+                let warning = if p.outside_worktree { " Touches files outside the agent's worktree." } else { "" };
+                let label = format!("Approval request: {} asks {}.{warning}", p.agent, what);
+                let (n1, n2, n3) = (node.clone(), node.clone(), node.clone());
+                let id = p.id;
+                let mut line = row(control + 8.0)
+                    .bg(t.selection)
+                    .child(text(&p.agent, t.ui_text().weight(600), t.text).no_shrink())
+                    .child(
+                        text(
+                            format!("asks: {what}{warning}"),
+                            t.ui_text(),
+                            if p.outside_worktree { t.error } else { t.text },
+                        )
+                        .grow(1.0),
+                    );
+                if !p.edits.is_empty() {
+                    line = line.child(button(
+                        cx,
+                        Id::new("req-diff").with(id),
+                        "Show diff",
+                        ButtonKind::Ghost,
+                        move |cx| send(cx, q, Msg::Agents(AgentsMsg::Proposal { node: n3.clone(), id })),
+                    ));
+                }
+                line = line
+                    .child(button(cx, Id::new("req-allow").with(id), "Allow once", ButtonKind::Primary, move |cx| {
+                        send(cx, q, Msg::Agents(AgentsMsg::Decide { node: n1.clone(), id, allow: true }))
+                    }))
+                    .child(button(cx, Id::new("req-reject").with(id), "Reject", ButtonKind::Secondary, move |cx| {
+                        send(cx, q, Msg::Agents(AgentsMsg::Decide { node: n2.clone(), id, allow: false }))
                     }));
-            }
-            line = line
-                .child(button(cx, Id::new("req-allow").with(id), "Allow once", ButtonKind::Primary, move |cx| {
-                    send(cx, q, Msg::Agents(AgentsMsg::Decide { node: n1.clone(), id, allow: true }))
-                }))
-                .child(button(cx, Id::new("req-reject").with(id), "Reject", ButtonKind::Secondary, move |cx| {
-                    send(cx, q, Msg::Agents(AgentsMsg::Decide { node: n2.clone(), id, allow: false }))
-                }));
-            col = col.child(line.access(Access::new(Role::Group).label(label)));
-        }
-        if pending.len() > 2 {
-            col = col.child(div().px(12.0).child(text(
-                format!("{} more requests wait", pending.len() - 2),
-                t.ui_text(),
-                t.text_muted,
-            )));
+                div().h(row_h).no_shrink().child(line.access(Access::new(Role::Group).label(label)))
+            });
+            let (content, view) = (row_h * pending.len() as f32, row_h * pending.len().min(SHOWN) as f32);
+            let offset = cx.read(&w.requests, |o| *o).clamp(0.0, (content - view).max(0.0));
+            let scrolled = w.requests;
+            let inbox = div()
+                .col()
+                .h(view)
+                .no_shrink()
+                .clip()
+                .child(div().col().w_full().no_shrink().mt(-offset).children(rows))
+                .on_scroll(move |cx, _dx, dy| {
+                    cx.update(&scrolled, |o, _| *o = (*o + dy).clamp(0.0, (content - view).max(0.0)));
+                });
+            col = col.child(inbox);
         }
 
         // The agents of all nodes.
