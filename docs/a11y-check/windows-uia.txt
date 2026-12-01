@@ -1,0 +1,87 @@
+note: elements: 25
+check: every control that can be operated has a name: True
+check: Explorer is a Button: True
+check: Terminal is a Button: True
+check: Problems is a Button: True
+check: src is a TreeItem: True
+check: README.md is a TreeItem: True
+check: Project files is a Tree: True
+check: Status is a Status: True
+check: the live region of the status bar exists: True
+note: live region name: [taco-fake-lsp:in-process is ready]
+note: event handlers: focus,structure,property,text-selection,live-region
+note: COM client: registered LiveRegionChanged and TextChanged
+check: the tree item main.rs exists: True
+note: pressed main.rs with: select
+check: a text area named src/main.rs appears: True
+check: the tab main.rs is selected: True
+check: the text area has keyboard focus: True
+check: the text area is a multi-line edit with the Text pattern: True
+note: document text: [fn main() {\n    println!("hello");\n}\n]
+check: the document range is the whole file: True
+check: there is one selection and it is a caret: True
+check: the line at the caret is the first line: True
+check: the word at the caret is fn: True
+note: description: [Line 1 of 4, column 1.]
+check: the description says line 1 of 4: True
+note: visible ranges: 0 (the Windows adapter of AccessKit does not implement GetVisibleRanges; NVDA reads the caret without it)
+check: the first line has a bounding rectangle with a width: True
+check: Move by one line works and reads the second line: True
+note: words after the second line start: println | !(" | hello | ");
+check: Move by word reads println, then the symbols, then hello: True
+check: Move by character reads n after f: True
+check: Move before the start of the document moves nothing: True
+note: selected through Range.Select: [println], the editor now selects [println]
+check: Range.Select moves the selection of the editor: True
+check: the description reports the selection: True
+check: after Down the caret line is the second line: True
+check: after End the description says column 23: True
+check: moving the caret raises nothing on the live region: True
+note: event: event|src/main.rs|TextPatternIdentifiers.TextSelectionChangedEvent
+note: event: property|Status|ValuePatternIdentifiers.ValueProperty|Ln 2, Col 24, Rust, Spaces: 4, 1 unsaved, Opened src/main.rs, demo, dark
+note: event: property|Status|ValuePatternIdentifiers.ValueProperty|Ln 2, Col 24, Rust, Spaces: 4, Saved src/main.rs, demo, dark
+note: event: property|Saved src/main.rs|AutomationElementIdentifiers.NameProperty|Saved src/main.rs
+note: event: event|Saved src/main.rs|AutomationElementIdentifiers.LiveRegionChangedEvent
+note: event: com-event|20024|Saved src/main.rs|live=1
+check: saving changes the live region (a property event on it): True
+check: the live region text says Saved: True
+check: saving raises LiveRegionChanged on the polite region, whose name says Saved: True
+check: src/lib.rs opens: True
+check: the problems list shows the error: True
+check: opening the panel moved the focus into it (the text area lost it): True
+check: Escape gives the focus back to the text area: True
+note: description at the diagnostic: [Line 6 of 6, column 4. error: FIXME must be fixed before release.]
+check: the description of the text area names the error at the caret: True
+note: live region now: [error: FIXME must be fixed before release]
+note: event: property|Status|ValuePatternIdentifiers.ValueProperty|Ln 6, Col 1, Rust, Spaces: 4, 1 unsaved, Opened src/lib.rs, demo, dark
+note: event: event|src/lib.rs|TextPatternIdentifiers.TextSelectionChangedEvent
+note: event: property|Status|ValuePatternIdentifiers.ValueProperty|Ln 6, Col 2, Rust, Spaces: 4, 1 unsaved, Opened src/lib.rs, demo, dark
+note: event: event|src/lib.rs|TextPatternIdentifiers.TextSelectionChangedEvent
+note: event: property|Status|ValuePatternIdentifiers.ValueProperty|Ln 6, Col 3, Rust, Spaces: 4, 1 unsaved, Opened src/lib.rs, demo, dark
+note: event: event|src/lib.rs|TextPatternIdentifiers.TextSelectionChangedEvent
+note: event: property|Status|ValuePatternIdentifiers.ValueProperty|Ln 6, Col 4, Rust, Spaces: 4, 1 unsaved, error: FIXME must be fixed before release, demo, dark
+note: event: property|error: FIXME must be fixed before release|AutomationElementIdentifiers.NameProperty|error: FIXME must be fixed before release
+note: event: event|error: FIXME must be fixed before release|AutomationElementIdentifiers.LiveRegionChangedEvent
+note: event: event|src/lib.rs|TextPatternIdentifiers.TextSelectionChangedEvent
+note: event: com-event|20024|error: FIXME must be fixed before release|live=1
+check: the live region says the error when the caret arrives: True
+check: arriving on the error raises LiveRegionChanged with the error as the name: True
+check: the line at the caret is the line with the error: True
+check: the completion list appears: True
+note: options: println!, macro | print!, macro
+check: the list has several named options: True
+note: focused element: ControlType.ListItem [println!, macro]
+check: the focus is on the active option, which a reader announces: True
+check: the active option is selected: True
+note: after Down: [print!, macro]
+check: Down moves the active option (the focus follows): True
+check: Enter accepts the completion and closes the list: True
+note: line after Enter: [println!("text")]
+check: the list appears again: True
+check: the option print! offers Invoke or SelectionItem: True
+note: pressed print! with: select
+check: Invoke on an option accepts it: True
+note: line after Invoke: [print!]
+check: the palette is a dialog (a window or pane named Command palette): True
+check: Escape closes the palette and the focus goes back to the text area: True
+done
