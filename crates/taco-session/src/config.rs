@@ -8,7 +8,9 @@
 
 use std::path::PathBuf;
 
-use crate::git::{Auth, GitCliStore, GitSessionStore, HttpStore};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::git::HttpStore;
+use crate::git::{Auth, GitCliStore, GitSessionStore};
 use crate::local::WriterReport;
 use crate::{SessionError, StoreError};
 
@@ -41,7 +43,10 @@ impl RemoteSpec {
     /// Creates the store for this remote.
     pub fn open(&self) -> Result<Box<dyn GitSessionStore + Send>, StoreError> {
         Ok(match &self.adapter {
+            #[cfg(not(target_arch = "wasm32"))]
             Adapter::Http => Box::new(HttpStore::new(self.url.clone(), self.auth.clone())),
+            #[cfg(target_arch = "wasm32")]
+            Adapter::Http => return Err(StoreError::Unavailable("smart HTTP is not built into the browser".into())),
             Adapter::GitCli { git_dir } => Box::new(GitCliStore::new(self.url.clone(), self.auth.clone(), git_dir)?),
         })
     }

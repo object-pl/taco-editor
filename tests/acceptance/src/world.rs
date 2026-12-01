@@ -20,6 +20,8 @@ pub enum Kind {
     Loopback,
     /// A running Taco somewhere else, reached through the endpoint.
     Remote,
+    /// The web build in a headless browser, with a node and a relay (phase 9).
+    Browser,
 }
 
 #[derive(Clone, Debug)]
@@ -45,7 +47,8 @@ impl Settings {
             None | Some("headless") => Kind::Headless,
             Some("loopback") => Kind::Loopback,
             Some("remote") => Kind::Remote,
-            Some(other) => panic!("TACO_DRIVER={other}: expected headless, loopback or remote"),
+            Some("browser") => Kind::Browser,
+            Some(other) => panic!("TACO_DRIVER={other}: expected headless, loopback, remote or browser"),
         };
         let platform = match var("TACO_PLATFORM").as_deref() {
             None | Some("windows") => "windows",
@@ -69,6 +72,7 @@ impl Settings {
             Kind::Headless => crate::driver::Profile { name: "headless", files: true },
             Kind::Loopback => crate::driver::Profile { name: "loopback", files: true },
             Kind::Remote => crate::driver::Profile { name: self.platform, files: self.project_dir.is_some() },
+            Kind::Browser => crate::driver::Profile { name: "browser", files: true },
         }
     }
 }
@@ -81,6 +85,8 @@ pub struct TacoWorld {
     /// one group` has made them, and the one the steps act on.
     pub multi: Option<crate::multi::Multi>,
     pub current_device: Option<usize>,
+    /// The node and the relay of a browser scenario, kept until the scenario ends.
+    pub web: Option<crate::browser::WebNode>,
 }
 
 impl std::fmt::Debug for TacoWorld {
@@ -93,7 +99,14 @@ impl World for TacoWorld {
     type Error = std::convert::Infallible;
 
     async fn new() -> Result<Self, Self::Error> {
-        Ok(TacoWorld { settings: Settings::from_env(), project: None, driver: None, multi: None, current_device: None })
+        Ok(TacoWorld {
+            settings: Settings::from_env(),
+            project: None,
+            driver: None,
+            multi: None,
+            current_device: None,
+            web: None,
+        })
     }
 }
 
@@ -115,6 +128,7 @@ impl TacoWorld {
                 self.project = Some(project);
                 Box::new(d)
             }
+            Kind::Browser => panic!("a browser scenario starts with: Given a node hosts a session of the demo project"),
             Kind::Remote => {
                 self.project = s.project_dir.as_deref().map(Project::demo_in);
                 let addr = s.addr.as_deref().expect("TACO_REMOTE_ADDR for the remote driver");

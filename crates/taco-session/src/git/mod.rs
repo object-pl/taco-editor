@@ -10,6 +10,7 @@
 //! error or non-zero exit is a failed write.
 
 mod cli;
+#[cfg(not(target_arch = "wasm32"))]
 mod http;
 mod object;
 mod pack;
@@ -23,6 +24,7 @@ use base64::Engine;
 use crate::{RefUpdate, SessionStore, StoreError};
 
 pub use cli::GitCliStore;
+#[cfg(not(target_arch = "wasm32"))]
 pub use http::HttpStore;
 pub use object::{
     CommitInfo, Kind, MODE_DIR, MODE_EXEC, MODE_FILE, Object, ObjectId, Snapshot, TreeEntry, build_commit,

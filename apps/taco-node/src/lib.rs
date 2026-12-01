@@ -9,6 +9,7 @@
 //! - [`node`]: [`node::Node`], the runner on a thread with a status, for the tray and for tests.
 //! - [`lsp_host`] and [`lsp_client`]: language servers on this node for other devices, and the
 //!   editor's connector to them.
+//! - [`web`]: the working tree, pairing and the static bundle for the browser client.
 //! - [`log`] and [`cli`]: log destinations and the arguments of `run`.
 //! - [`runner`]: the endpoint, gossip, bidding, task execution and the optional announcement.
 
@@ -22,4 +23,5 @@ pub mod node;
 pub mod peerlist;
 pub mod runner;
 pub mod session_host;
+pub mod web;
 pub mod worktree;

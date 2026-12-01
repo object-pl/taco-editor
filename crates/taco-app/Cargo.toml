@@ -17,12 +17,20 @@ taco-session = { path = "../taco-session" }
 taco-identity = { path = "../taco-identity" }
 rustaco-core.workspace = true
 rustaco-view.workspace = true
-rustaco-syntax = { workspace = true, features = ["rust", "toml", "json", "markdown", "yaml", "bash", "python", "javascript", "html", "css"] }
+rustaco-syntax.workspace = true
 rustaco-lsp.workspace = true
 toml = "1"
 unicode-width = "0.2"
 serde_json = "1"
 log = "0.4"
+# Instant and SystemTime that also work in the browser (std panics there); std on every other target.
+web-time = "1"
+
+[features]
+default = ["grammars"]
+# The tree-sitter grammars for highlighting and folding. They are C code, so the browser build
+# (apps/taco-web) leaves them out unless a clang for wasm32 is at hand.
+grammars = ["rustaco-syntax/rust", "rustaco-syntax/toml", "rustaco-syntax/json", "rustaco-syntax/markdown", "rustaco-syntax/yaml", "rustaco-syntax/bash", "rustaco-syntax/python", "rustaco-syntax/javascript", "rustaco-syntax/html", "rustaco-syntax/css"]
 
 [dev-dependencies]
 taco-platform-windows = { path = "../taco-platform-windows" }

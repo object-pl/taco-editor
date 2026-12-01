@@ -111,6 +111,8 @@ pub struct RunConfig {
     pub log: Logger,
     /// The language servers this node runs for other devices.
     pub lsp: LspHostConfig,
+    /// Serve a session to the browser: its working tree, pairing and the bundle.
+    pub web: Option<crate::web::WebConfig>,
 }
 
 impl RunConfig {
@@ -135,6 +137,7 @@ impl RunConfig {
             output: stdout_sink(),
             log: Logger::stderr(),
             lsp: LspHostConfig::default(),
+            web: None,
         }
     }
 }
@@ -335,11 +338,12 @@ pub async fn run_with(
     let (outputs_tx, mut outputs_rx) = mpsc::unbounded_channel::<TaskOutput>();
     let (cancels_tx, mut cancels_rx) = mpsc::unbounded_channel::<TaskId>();
 
-    let worktrees = Arc::new(WarmWorktrees::new(
-        config.group_dir.work_dir(),
-        config.project_remotes.clone(),
-        config.session_token.clone(),
-    ));
+    let mut warm =
+        WarmWorktrees::new(config.group_dir.work_dir(), config.project_remotes.clone(), config.session_token.clone());
+    if let Some(web) = &config.web {
+        warm = warm.with_served(&web.project, &web.workspace);
+    }
+    let worktrees = Arc::new(warm);
     // The allowlist of language servers: the flags and the `[lsp]` table of machine.toml.
     let mut lsp_config = config.lsp.clone();
     lsp_config.programs.extend(config.machine.lsp.programs.iter().cloned());
@@ -347,11 +351,22 @@ pub async fn run_with(
     let service = ContractService::new(agent.clone(), cache.clone(), awards_tx.clone(), reports_tx.clone())
         .with_outputs(outputs_tx)
         .with_cancels(cancels_tx);
-    let _server = node
-        .serve(membership)
+    let mut server = node
+        .serve(membership.clone())
         .service(NODE_ALPN, Compressed(Logged::new("node", service)))
-        .service(LSP_ALPN, Compressed(Logged::new("lsp", lsp_host.clone())))
-        .spawn();
+        .service(LSP_ALPN, Compressed(Logged::new("lsp", lsp_host.clone())));
+    if let Some(web) = &config.web {
+        let cx = crate::web::AttachContext {
+            group_dir: &config.group_dir,
+            group_key: loaded.group_key.as_ref().map(|k| taco_identity::GroupKey::from_secret_bytes(k.secret_bytes())),
+            membership: membership.clone(),
+            me,
+            addr: addr.clone(),
+            log: &log,
+        };
+        server = crate::web::attach(server, web, cx)?;
+    }
+    let _server = server.spawn();
     let wire: Wire = Reconnecting::new(
         Compressed(Logged::new("node", node.transport(NODE_ALPN, Auto))),
         2,

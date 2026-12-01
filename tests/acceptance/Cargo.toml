@@ -24,4 +24,5 @@ taco-automation = { path = "../../crates/taco-automation" }
 cucumber = { version = "0.23", default-features = false }
 regex = "1"
 base64.workspace = true
+serde_json = "1"
 futures = { version = "0.3", default-features = false, features = ["std", "executor"] }

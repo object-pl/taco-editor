@@ -7,3 +7,7 @@ build/
 local.properties
 spikes/text-area/android/app/src/main/jniLibs/
 apps/gallery/android/app/src/main/jniLibs/
+# The web bundle and the browser test tools (scripts/build-web.sh, tests/web)
+/web/dist/
+/tests/web/node_modules/
+/tests/web/package-lock.json

@@ -94,12 +94,21 @@ jobs:
           path: apps/gallery/android/app/build/outputs/apk/debug/app-debug.apk
 
   web:
-    name: Web skeleton (wasm32)
+    name: Web bundle (wasm32)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
+      # ring, which iroh uses for QUIC, has C and assembly to build for wasm32.
+      - name: clang for wasm32
+        run: sudo apt-get update && sudo apt-get install -y clang
       - uses: Swatinem/rust-cache@v2
-      - run: cargo check -p taco-platform-web --target wasm32-unknown-unknown
+      - run: cargo install wasm-bindgen-cli --version 0.2.130 --locked
+      # The bundle: the wasm module, the loader, the page and the fonts (docs/web.md).
+      - run: scripts/build-web.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: taco-web
+          path: web/dist

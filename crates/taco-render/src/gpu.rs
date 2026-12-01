@@ -124,7 +124,50 @@ impl Renderer {
         }))
         .map_err(err)?;
         let renderer = Self::with_adapter(&adapter)?;
-        let caps = surface.get_capabilities(&adapter);
+        let config = renderer.configure_surface(&surface, &adapter, size);
+        Ok((renderer, WindowSurface { surface, config }))
+    }
+
+    /// Like [`for_window`](Self::for_window) for a `<canvas>`. The browser cannot block, so the
+    /// adapter and the device are awaited. WebGPU is used where the browser has it, WebGL2
+    /// otherwise, so the device asks for the limits of WebGL2 only.
+    #[cfg(target_arch = "wasm32")]
+    pub async fn for_canvas(
+        canvas: wgpu::web_sys::HtmlCanvasElement,
+        size: (u32, u32),
+    ) -> Result<(Renderer, WindowSurface), RenderError> {
+        // wgpu picks WebGPU when the browser has `navigator.gpu`, and then WebGL2 is not tried. A
+        // browser that has the object and no adapter (a headless Chrome, a machine without a driver)
+        // would end here with nothing, so ask first and go to WebGL2 with an instance of its own. The
+        // canvas is not touched before that: it keeps one kind of context for good.
+        let mut instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        if instance.request_adapter(&wgpu::RequestAdapterOptions::default()).await.is_err() {
+            let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
+            descriptor.backends = wgpu::Backends::GL;
+            instance = wgpu::Instance::new(descriptor);
+        }
+        let surface = instance.create_surface(wgpu::SurfaceTarget::Canvas(canvas)).map_err(err)?;
+        let adapter = instance
+            .request_adapter(&wgpu::RequestAdapterOptions { compatible_surface: Some(&surface), ..Default::default() })
+            .await
+            .map_err(err)?;
+        let descriptor = wgpu::DeviceDescriptor {
+            required_limits: wgpu::Limits::downlevel_webgl2_defaults().using_resolution(adapter.limits()),
+            ..Default::default()
+        };
+        let (device, queue) = adapter.request_device(&descriptor).await.map_err(err)?;
+        let renderer = Self::with_device(&adapter, device, queue);
+        let config = renderer.configure_surface(&surface, &adapter, size);
+        Ok((renderer, WindowSurface { surface, config }))
+    }
+
+    fn configure_surface(
+        &self,
+        surface: &wgpu::Surface<'static>,
+        adapter: &wgpu::Adapter,
+        size: (u32, u32),
+    ) -> wgpu::SurfaceConfiguration {
+        let caps = surface.get_capabilities(adapter);
         // Colours come from the theme as sRGB values and are blended as they are, so take a
         // format without the sRGB conversion.
         let format = caps.formats.iter().copied().find(|f| !f.is_srgb()).unwrap_or(caps.formats[0]);
@@ -139,8 +182,8 @@ impl Renderer {
             view_formats: vec![],
             color_space: wgpu::SurfaceColorSpace::Auto,
         };
-        surface.configure(&renderer.device, &config);
-        Ok((renderer, WindowSurface { surface, config }))
+        surface.configure(&self.device, &config);
+        config
     }
 
     /// A renderer with no window, for [`Renderer::render_to_image`].
@@ -152,10 +195,14 @@ impl Renderer {
     }
 
     fn with_adapter(adapter: &wgpu::Adapter) -> Result<Renderer, RenderError> {
-        let info = adapter.get_info();
-        let backend = format!("{:?} on {}", info.backend, info.name);
         let (device, queue) =
             pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).map_err(err)?;
+        Ok(Self::with_device(adapter, device, queue))
+    }
+
+    fn with_device(adapter: &wgpu::Adapter, device: wgpu::Device, queue: wgpu::Queue) -> Renderer {
+        let info = adapter.get_info();
+        let backend = format!("{:?} on {}", info.backend, info.name);
         let atlas = GlyphAtlas::default();
         let atlas_texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("glyph atlas"),
@@ -213,7 +260,7 @@ impl Renderer {
         });
         let quad_buffer = Growing::new(&device, "quads");
         let glyph_buffer = Growing::new(&device, "glyphs");
-        Ok(Renderer {
+        Renderer {
             device,
             queue,
             backend,
@@ -226,7 +273,7 @@ impl Renderer {
             pipelines: HashMap::new(),
             quad_buffer,
             glyph_buffer,
-        })
+        }
     }
 
     fn pipelines(&mut self, format: wgpu::TextureFormat) -> &Pipelines {
