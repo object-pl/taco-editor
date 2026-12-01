@@ -15,8 +15,8 @@
     reason = "callbacks are boxed closures; an alias per signature would hide the signatures"
 )]
 
-mod app;
 mod agents_panel;
+mod app;
 pub mod commands;
 mod features;
 pub mod fs;

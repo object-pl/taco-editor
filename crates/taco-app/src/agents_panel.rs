@@ -69,11 +69,25 @@ struct NodeView {
 
 /// What a worker thread sends back.
 enum Event {
-    Polled { nodes: Vec<NodeView>, activity: Option<(String, String, Vec<String>, u64)> },
+    Polled {
+        nodes: Vec<NodeView>,
+        activity: Option<(String, String, Vec<String>, u64)>,
+    },
     /// The outcome of an action, in words; the next frame polls again.
-    Done { said: Result<String, String>, close_review: bool },
-    ReviewOpened { node: String, agent: String, summary: ReviewSummary },
-    ReviewFile { index: usize, old: Option<String>, new: Option<String> },
+    Done {
+        said: Result<String, String>,
+        close_review: bool,
+    },
+    ReviewOpened {
+        node: String,
+        agent: String,
+        summary: ReviewSummary,
+    },
+    ReviewFile {
+        index: usize,
+        old: Option<String>,
+        new: Option<String>,
+    },
 }
 
 struct Widgets {
@@ -245,7 +259,10 @@ fn poll(conn: &dyn AgentsConnector, watch: Option<(String, String, u64)>) -> Eve
     Event::Polled { nodes, activity }
 }
 
-fn said(result: Result<AgentResponse, String>, ok: impl FnOnce(AgentResponse) -> Option<String>) -> Result<String, String> {
+fn said(
+    result: Result<AgentResponse, String>,
+    ok: impl FnOnce(AgentResponse) -> Option<String>,
+) -> Result<String, String> {
     match result {
         Ok(AgentResponse::Error(e)) | Err(e) => Err(e),
         Ok(other) => ok(other).ok_or_else(|| "the node answered something else".to_owned()),
@@ -312,7 +329,11 @@ impl App {
                 }
                 let old = std::mem::take(&mut self.agents.nodes);
                 self.agents.nodes = nodes;
-                if old.iter().map(|n| (&n.name, n.agents.len())).ne(self.agents.nodes.iter().map(|n| (&n.name, n.agents.len())))
+                if old.iter().map(|n| (&n.name, n.agents.len())).ne(self
+                    .agents
+                    .nodes
+                    .iter()
+                    .map(|n| (&n.name, n.agents.len())))
                     || !fresh.is_empty()
                 {
                     cx.notify();
@@ -322,8 +343,7 @@ impl App {
                     self.say(format!("Agent request: {line}"));
                 }
                 if let Some((node, agent, lines, next)) = activity {
-                    let same =
-                        self.agents.activity.as_ref().is_some_and(|(n, a, _, _)| n == &node && a == &agent);
+                    let same = self.agents.activity.as_ref().is_some_and(|(n, a, _, _)| n == &node && a == &agent);
                     if !same {
                         self.agents.activity = Some((node, agent, 0, Vec::new()));
                     }
@@ -369,16 +389,21 @@ impl App {
                     .collect();
                 let paths: Vec<String> = files.iter().map(|f| f.path.clone()).collect();
                 self.close_review(cx);
-                self.agents.review =
-                    Some(Review { node: node.clone(), agent: agent.clone(), title, into: Some(summary.into), armed: false, files, list });
+                self.agents.review = Some(Review {
+                    node: node.clone(),
+                    agent: agent.clone(),
+                    title,
+                    into: Some(summary.into),
+                    armed: false,
+                    files,
+                    list,
+                });
                 for (index, path) in paths.into_iter().enumerate() {
                     let (node, agent) = (node.clone(), agent.clone());
-                    self.agents.spawn(move |conn| {
-                        match conn.call(&node, &AgentRequest::ReviewFile { agent, path }) {
-                            Ok(AgentResponse::File(sides)) => Event::ReviewFile { index, old: sides.old, new: sides.new },
-                            Ok(AgentResponse::Error(e)) | Err(e) => Event::Done { said: Err(e), close_review: false },
-                            Ok(_) => Event::Done { said: Err("unexpected answer".into()), close_review: false },
-                        }
+                    self.agents.spawn(move |conn| match conn.call(&node, &AgentRequest::ReviewFile { agent, path }) {
+                        Ok(AgentResponse::File(sides)) => Event::ReviewFile { index, old: sides.old, new: sides.new },
+                        Ok(AgentResponse::Error(e)) | Err(e) => Event::Done { said: Err(e), close_review: false },
+                        Ok(_) => Event::Done { said: Err("unexpected answer".into()), close_review: false },
                     });
                 }
                 cx.notify();
@@ -417,7 +442,9 @@ impl App {
             AgentsMsg::CycleRepo => self.agents.form.repo += 1,
             AgentsMsg::Start => self.start_agent(cx),
             AgentsMsg::Prompt => self.prompt_agent(cx),
-            AgentsMsg::Cancel => self.simple_agent_action(cx, "cancelled the turn of", |agent| AgentRequest::Cancel { agent }),
+            AgentsMsg::Cancel => {
+                self.simple_agent_action(cx, "cancelled the turn of", |agent| AgentRequest::Cancel { agent })
+            }
             AgentsMsg::Stop => self.simple_agent_action(cx, "stopped", |agent| AgentRequest::Stop { agent }),
             AgentsMsg::Review => self.open_review(cx),
             AgentsMsg::CloseReview => self.close_review(cx),
@@ -458,7 +485,8 @@ impl App {
     }
 
     fn device_key(&mut self) -> Result<DeviceKey, String> {
-        let dir = self.host.identity.clone().ok_or("this device has no identity folder, so it cannot sign decisions")?;
+        let dir =
+            self.host.identity.clone().ok_or("this device has no identity folder, so it cannot sign decisions")?;
         if self.identity.is_none() {
             self.identity = Some(crate::identity::GroupDir::new(dir).load().map_err(|e| e.to_string())?);
         }
@@ -466,7 +494,13 @@ impl App {
     }
 
     fn decide(&mut self, node: &str, id: u64, allow: bool) {
-        let Some(view) = self.agents.nodes.iter().find(|n| n.name == node).and_then(|n| n.pending.iter().find(|p| p.id == id)).cloned()
+        let Some(view) = self
+            .agents
+            .nodes
+            .iter()
+            .find(|n| n.name == node)
+            .and_then(|n| n.pending.iter().find(|p| p.id == id))
+            .cloned()
         else {
             self.agents_say("that request is gone", true);
             return;
@@ -495,13 +529,21 @@ impl App {
             n.pending.retain(|p| p.id != id);
         }
         self.agents.spawn(move |conn| Event::Done {
-            said: said(conn.call(&node, &AgentRequest::Decide { signed }), |_| Some(format!("{what}: {agent} {title}"))),
+            said: said(conn.call(&node, &AgentRequest::Decide { signed }), |_| {
+                Some(format!("{what}: {agent} {title}"))
+            }),
             close_review: false,
         });
     }
 
     fn open_proposal(&mut self, cx: &mut Cx, node: &str, id: u64) {
-        let Some(view) = self.agents.nodes.iter().find(|n| n.name == node).and_then(|n| n.pending.iter().find(|p| p.id == id)).cloned()
+        let Some(view) = self
+            .agents
+            .nodes
+            .iter()
+            .find(|n| n.name == node)
+            .and_then(|n| n.pending.iter().find(|p| p.id == id))
+            .cloned()
         else {
             return;
         };
@@ -516,12 +558,8 @@ impl App {
             .iter()
             .map(|e| {
                 // The agent's paths are absolute in its worktree; the request already holds them relative.
-                let path = view
-                    .paths
-                    .iter()
-                    .find(|p| e.path.ends_with(p.as_str()))
-                    .cloned()
-                    .unwrap_or_else(|| e.path.clone());
+                let path =
+                    view.paths.iter().find(|p| e.path.ends_with(p.as_str())).cloned().unwrap_or_else(|| e.path.clone());
                 let model = build_model(cx, &path, e.old.as_deref().unwrap_or(""), &e.new);
                 let handles = DiffHandles::new(cx);
                 ReviewItem {
@@ -570,14 +608,18 @@ impl App {
             };
             let agent = spec.name.clone();
             Event::Done {
-                said: said(conn.call(&node, &AgentRequest::Start(spec)), |_| Some(format!("started {agent} on {node}"))),
+                said: said(conn.call(&node, &AgentRequest::Start(spec)), |_| {
+                    Some(format!("started {agent} on {node}"))
+                }),
                 close_review: false,
             }
         });
     }
 
     fn prompt_agent(&mut self, cx: &mut Cx) {
-        let Some((node, snap)) = self.agents.selected(cx) else { return self.agents_say("select an agent first", true) };
+        let Some((node, snap)) = self.agents.selected(cx) else {
+            return self.agents_say("select an agent first", true);
+        };
         let Some(state) = self.agents.widgets.as_ref().map(|w| w.prompt) else { return };
         let prompt = text_of(cx, &state);
         if prompt.is_empty() {
@@ -594,7 +636,9 @@ impl App {
     }
 
     fn simple_agent_action(&mut self, cx: &mut Cx, past: &'static str, request: impl FnOnce(String) -> AgentRequest) {
-        let Some((node, snap)) = self.agents.selected(cx) else { return self.agents_say("select an agent first", true) };
+        let Some((node, snap)) = self.agents.selected(cx) else {
+            return self.agents_say("select an agent first", true);
+        };
         let name = snap.name;
         let request = request(name.clone());
         self.agents.spawn(move |conn| Event::Done {
@@ -604,12 +648,15 @@ impl App {
     }
 
     fn open_review(&mut self, cx: &mut Cx) {
-        let Some((node, snap)) = self.agents.selected(cx) else { return self.agents_say("select an agent first", true) };
+        let Some((node, snap)) = self.agents.selected(cx) else {
+            return self.agents_say("select an agent first", true);
+        };
         let agent = snap.name;
         self.agents.spawn(move |conn| match conn.call(&node, &AgentRequest::Review { agent: agent.clone() }) {
-            Ok(AgentResponse::Review(summary)) if summary.files.is_empty() => {
-                Event::Done { said: Err(format!("{agent} has no changes against {}", summary.into)), close_review: false }
-            }
+            Ok(AgentResponse::Review(summary)) if summary.files.is_empty() => Event::Done {
+                said: Err(format!("{agent} has no changes against {}", summary.into)),
+                close_review: false,
+            },
             Ok(AgentResponse::Review(summary)) => Event::ReviewOpened { node, agent, summary },
             Ok(AgentResponse::Error(e)) | Err(e) => Event::Done { said: Err(e), close_review: false },
             Ok(_) => Event::Done { said: Err("unexpected answer".into()), close_review: false },
@@ -693,11 +740,43 @@ impl App {
             ..InputHooks::default()
         };
         let start = row(control + 8.0)
-            .child(div().w(140.0).no_shrink().child(input(cx, Id::new("agent-name"), "Agent name", "Name", &w.name, InputHooks::default())))
-            .child(div().grow(1.0).child(input(cx, Id::new("agent-task"), "Task for the agent", "Task for the agent", &w.task, on_start)))
-            .child(button(cx, Id::new("agent-node"), &format!("Node: {node}"), ButtonKind::Secondary, msg(AgentsMsg::CycleNode)))
-            .child(button(cx, Id::new("agent-kind"), &format!("Agent: {kind}"), ButtonKind::Secondary, msg(AgentsMsg::CycleKind)))
-            .child(button(cx, Id::new("agent-repo"), &format!("Repository: {repo}"), ButtonKind::Secondary, msg(AgentsMsg::CycleRepo)))
+            .child(div().w(140.0).no_shrink().child(input(
+                cx,
+                Id::new("agent-name"),
+                "Agent name",
+                "Name",
+                &w.name,
+                InputHooks::default(),
+            )))
+            .child(div().grow(1.0).child(input(
+                cx,
+                Id::new("agent-task"),
+                "Task for the agent",
+                "Task for the agent",
+                &w.task,
+                on_start,
+            )))
+            .child(button(
+                cx,
+                Id::new("agent-node"),
+                &format!("Node: {node}"),
+                ButtonKind::Secondary,
+                msg(AgentsMsg::CycleNode),
+            ))
+            .child(button(
+                cx,
+                Id::new("agent-kind"),
+                &format!("Agent: {kind}"),
+                ButtonKind::Secondary,
+                msg(AgentsMsg::CycleKind),
+            ))
+            .child(button(
+                cx,
+                Id::new("agent-repo"),
+                &format!("Repository: {repo}"),
+                ButtonKind::Secondary,
+                msg(AgentsMsg::CycleRepo),
+            ))
             .child(button(cx, Id::new("agent-start"), "Start agent", ButtonKind::Primary, msg(AgentsMsg::Start)));
 
         let mut col = div().col().gap(4.0).py(4.0).child(start);
@@ -705,7 +784,8 @@ impl App {
         // The approval inbox: what waits for a person, most useful first.
         let pending = self.agents.pending();
         for (node, p) in pending.iter().take(2) {
-            let what = if p.paths.is_empty() { p.title.clone() } else { format!("{} ({})", p.title, p.paths.join(", ")) };
+            let what =
+                if p.paths.is_empty() { p.title.clone() } else { format!("{} ({})", p.title, p.paths.join(", ")) };
             let warning = if p.outside_worktree { " Touches files outside the agent's worktree." } else { "" };
             let label = format!("Approval request: {} asks {}.{warning}", p.agent, what);
             let (n1, n2, n3) = (node.clone(), node.clone(), node.clone());
@@ -713,11 +793,19 @@ impl App {
             let mut line = row(control + 8.0)
                 .bg(t.selection)
                 .child(text(&p.agent, t.ui_text().weight(600), t.text).no_shrink())
-                .child(text(format!("asks: {what}{warning}"), t.ui_text(), if p.outside_worktree { t.error } else { t.text }).grow(1.0));
+                .child(
+                    text(
+                        format!("asks: {what}{warning}"),
+                        t.ui_text(),
+                        if p.outside_worktree { t.error } else { t.text },
+                    )
+                    .grow(1.0),
+                );
             if !p.edits.is_empty() {
-                line = line.child(button(cx, Id::new("req-diff").with(id), "Show diff", ButtonKind::Ghost, move |cx| {
-                    send(cx, q, Msg::Agents(AgentsMsg::Proposal { node: n3.clone(), id }))
-                }));
+                line =
+                    line.child(button(cx, Id::new("req-diff").with(id), "Show diff", ButtonKind::Ghost, move |cx| {
+                        send(cx, q, Msg::Agents(AgentsMsg::Proposal { node: n3.clone(), id }))
+                    }));
             }
             line = line
                 .child(button(cx, Id::new("req-allow").with(id), "Allow once", ButtonKind::Primary, move |cx| {
@@ -729,7 +817,11 @@ impl App {
             col = col.child(line.access(Access::new(Role::Group).label(label)));
         }
         if pending.len() > 2 {
-            col = col.child(div().px(12.0).child(text(format!("{} more requests wait", pending.len() - 2), t.ui_text(), t.text_muted)));
+            col = col.child(div().px(12.0).child(text(
+                format!("{} more requests wait", pending.len() - 2),
+                t.ui_text(),
+                t.text_muted,
+            )));
         }
 
         // The agents of all nodes.
@@ -798,11 +890,24 @@ impl App {
             ..InputHooks::default()
         };
         let controls = row(control + 8.0)
-            .child(div().grow(1.0).child(input(cx, Id::new("agent-prompt"), "Prompt for the selected agent", "Prompt for the selected agent", &w.prompt, on_prompt)))
+            .child(div().grow(1.0).child(input(
+                cx,
+                Id::new("agent-prompt"),
+                "Prompt for the selected agent",
+                "Prompt for the selected agent",
+                &w.prompt,
+                on_prompt,
+            )))
             .child(button(cx, Id::new("agent-send"), "Send prompt", ButtonKind::Secondary, msg(AgentsMsg::Prompt)))
             .child(button(cx, Id::new("agent-cancel"), "Cancel turn", ButtonKind::Ghost, msg(AgentsMsg::Cancel)))
             .child(button(cx, Id::new("agent-stop"), "Stop agent", ButtonKind::Ghost, msg(AgentsMsg::Stop)))
-            .child(button(cx, Id::new("agent-review"), "Review changes", ButtonKind::Secondary, msg(AgentsMsg::Review)));
+            .child(button(
+                cx,
+                Id::new("agent-review"),
+                "Review changes",
+                ButtonKind::Secondary,
+                msg(AgentsMsg::Review),
+            ));
         col = col.child(controls);
         let mut lines: Vec<String> = Vec::new();
         if let (Some((node, snap)), Some((n, a, _, log))) = (&selected, &self.agents.activity)
@@ -832,7 +937,8 @@ impl App {
         let t = cx.theme.clone();
         let q = self.queue;
         let count = r.files.len();
-        let items: Rc<Vec<(String, String)>> = Rc::new(r.files.iter().map(|f| (f.kind.clone(), f.path.clone())).collect());
+        let items: Rc<Vec<(String, String)>> =
+            Rc::new(r.files.iter().map(|f| (f.kind.clone(), f.path.clone())).collect());
         let source = items.clone();
         let files = list(
             cx,

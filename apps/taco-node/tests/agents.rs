@@ -140,10 +140,7 @@ fn an_agent_on_another_node_asks_the_tablet_and_its_work_is_accepted() {
     let tablet_key = a.load().unwrap().device;
     let allow = view.option(OptionKind::AllowOnce).unwrap().id.clone();
     let signed = view.sign(&tablet_key, Outcome::Selected(allow)).unwrap();
-    assert_eq!(
-        connector.call("b", &AgentRequest::Decide { signed }).unwrap(),
-        AgentResponse::Decided(view.id)
-    );
+    assert_eq!(connector.call("b", &AgentRequest::Decide { signed }).unwrap(), AgentResponse::Decided(view.id));
     let snapshot = wait("the agent to be idle again", || {
         let AgentResponse::Agents(all) = connector.call("b", &AgentRequest::List).ok()? else { return None };
         all.into_iter().find(|s| s.name == "claude" && s.status == AgentStatus::Idle && !s.changed_files.is_empty())
@@ -158,9 +155,8 @@ fn an_agent_on_another_node_asks_the_tablet_and_its_work_is_accepted() {
     };
     assert_eq!((review.into.as_str(), review.files.len()), ("main", 1));
     assert_eq!(std::fs::read_to_string(repo.join("src/lib.rs")).unwrap(), "pub fn answer() -> u32 { 42 }\n");
-    let AgentResponse::Accepted(done) = connector
-        .call("b", &AgentRequest::Accept { agent: "claude".into(), message: "Answer is 43".into() })
-        .unwrap()
+    let AgentResponse::Accepted(done) =
+        connector.call("b", &AgentRequest::Accept { agent: "claude".into(), message: "Answer is 43".into() }).unwrap()
     else {
         panic!("not accepted")
     };

@@ -61,17 +61,14 @@ impl AgentsConnector for NodeAgentsConnector {
         let peer = h.peers.get(&device).ok_or_else(|| format!("the address of `{node}` is not known"))?;
         let bytes = wire::encode_request(request).map_err(|e| e.to_string())?;
         let wire_out = h.agents_wire.clone();
-        let answer = h
-            .runtime
-            .block_on(async move { wire_out.call(&peer, bytes).await })
-            .map_err(|e| format!("{node}: {e}"))?;
+        let answer =
+            h.runtime.block_on(async move { wire_out.call(&peer, bytes).await }).map_err(|e| format!("{node}: {e}"))?;
         wire::decode_response(&answer).map_err(|e| e.to_string())
     }
 
     fn place(&self, repo: &str) -> Result<String, String> {
         let h = &self.handles;
-        let task =
-            Task::new(now_millis(), repo, "0000000", WorkKind::Agent, Command::new("agent", &[]));
+        let task = Task::new(now_millis(), repo, "0000000", WorkKind::Agent, Command::new("agent", &[]));
         let mut scheduler = Scheduler::new(BidOnly(h.net.clone()), BiddingProfile::standard());
         // The scheduler blocks on the network: this runs on the panel's worker thread.
         let placement = scheduler.place(&task, &ProjectPolicy::default(), None);

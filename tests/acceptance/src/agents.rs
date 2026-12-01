@@ -95,9 +95,7 @@ fn fake_agent() -> PathBuf {
     // layout of build directories it is the one named after the profile.
     let profile_dir = exe
         .ancestors()
-        .find(|p| {
-            p.join(".fingerprint").is_dir() || p.file_name().is_some_and(|n| n == "debug" || n == "release")
-        })
+        .find(|p| p.join(".fingerprint").is_dir() || p.file_name().is_some_and(|n| n == "debug" || n == "release"))
         .expect("the target directory of the test binary")
         .to_owned();
     let name = if cfg!(windows) { "taco-fake-acp-agent.exe" } else { "taco-fake-acp-agent" };
@@ -341,9 +339,13 @@ step!(tablet_shows_edit, |w, a| {
     tablet_panel(w);
     w.eventually("the Show diff button", |t| t.find("button", "Show diff").map(|_| ()));
     w.driver().act(&Target::find("button", "Show diff"), ActionKind::Click).expect("click Show diff");
-    w.eventually(&format!("the proposed file {path}"), |t| t.find("list box option", &format!("added: {path}")).map(|_| ()));
+    w.eventually(&format!("the proposed file {path}"), |t| {
+        t.find("list box option", &format!("added: {path}")).map(|_| ())
+    });
     w.eventually("the diff of the proposal", |t| {
-        t.by_role("region").iter().any(|n| n.label.as_deref().is_some_and(|l| l.starts_with("Proposed edit of")))
+        t.by_role("region")
+            .iter()
+            .any(|n| n.label.as_deref().is_some_and(|l| l.starts_with("Proposed edit of")))
             .then_some(())
     });
     w.driver().act(&Target::find("button", "Close proposal"), ActionKind::Click).expect("close the proposal");
@@ -426,21 +428,26 @@ step!(two_files_changed, |w, a| {
 
 step!(open_review, |w, a| {
     tablet_panel(w);
-    w.eventually("the agent in the panel", |t| t.by_role("list box option").iter().any(|n| {
-        n.label.as_deref().is_some_and(|l| l.starts_with("example on desktop"))
-    }).then_some(()));
+    w.eventually("the agent in the panel", |t| {
+        t.by_role("list box option")
+            .iter()
+            .any(|n| n.label.as_deref().is_some_and(|l| l.starts_with("example on desktop")))
+            .then_some(())
+    });
     w.driver().act(&Target::find("button", "Review changes"), ActionKind::Click).expect("click Review changes");
 });
 
 step!(diff_lists_files, |w, a| {
     for path in ["src/first.rs", "src/second.rs"] {
-        w.eventually(&format!("{path} in the review"), |t| t.find("list box option", &format!("added: {path}")).map(|_| ()));
+        w.eventually(&format!("{path} in the review"), |t| {
+            t.find("list box option", &format!("added: {path}")).map(|_| ())
+        });
     }
     w.eventually("the review panel", |t| {
-        t.by_role("region").iter().any(|n| {
-            n.label.as_deref().is_some_and(|l| l.starts_with("Review agent/example against main"))
-        })
-        .then_some(())
+        t.by_role("region")
+            .iter()
+            .any(|n| n.label.as_deref().is_some_and(|l| l.starts_with("Review agent/example against main")))
+            .then_some(())
     });
     if let Some(dir) = w.settings.report_dir.clone() {
         let _ = std::fs::create_dir_all(&dir);
@@ -455,9 +462,7 @@ step!(accept_merges, |w, a| {
     w.eventually("the confirmation", |t| t.find("button", "Confirm merge into main").map(|_| ()));
     // Nothing is merged before the second press.
     assert!(!rig(w).repo.join("src/first.rs").exists());
-    w.driver()
-        .act(&Target::find("button", "Confirm merge into main"), ActionKind::Click)
-        .expect("second press");
+    w.driver().act(&Target::find("button", "Confirm merge into main"), ActionKind::Click).expect("second press");
     w.eventually("the status line to say it was accepted", |t| {
         t.by_role("status")
             .iter()
@@ -465,7 +470,10 @@ step!(accept_merges, |w, a| {
             .then_some(())
     });
     let r = rig(w);
-    assert_eq!(std::fs::read_to_string(r.repo.join("src/first.rs")).expect("first.rs in the repository"), "pub fn first() {}\n");
+    assert_eq!(
+        std::fs::read_to_string(r.repo.join("src/first.rs")).expect("first.rs in the repository"),
+        "pub fn first() {}\n"
+    );
     assert!(r.repo.join("src/second.rs").exists());
     assert!(git(&r.repo, &["log", "--format=%s", "-3"]).contains("Merge agent/example into main"));
     // The review closed; the branch is still there.
@@ -502,7 +510,9 @@ pub fn add(c: cucumber::step::Collection<TacoWorld>) -> cucumber::step::Collecti
         c = c.given(None, re(pattern), run).when(None, re(pattern), run).then(None, re(pattern), run);
     }
     let last = re(r"^accepting a change merges it into the working branch$");
-    c.given(None, last.clone(), accept_merges as Run)
-        .when(None, last.clone(), accept_merges as Run)
-        .then(None, last, accept_merges as Run)
+    c.given(None, last.clone(), accept_merges as Run).when(None, last.clone(), accept_merges as Run).then(
+        None,
+        last,
+        accept_merges as Run,
+    )
 }
