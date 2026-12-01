@@ -308,6 +308,8 @@ pub struct App {
     /// A buffer whose save was refused because the file changed on disk; saving it again
     /// overwrites the file.
     pub(crate) overwrite_armed: Option<String>,
+    /// The way to a language server on another node, when the host has a group connection.
+    pub(crate) lsp_connector: Option<std::sync::Arc<dyn taco_node::lsp::LspConnector>>,
 }
 
 /// Height of a terminal row and the font size behind it.
@@ -347,6 +349,7 @@ impl App {
             cell: (cw, TERMINAL_LINE),
             touch,
             services: Default::default(),
+            lsp_connector: None,
             overwrite_armed: None,
         };
         app.load_host_settings();
