@@ -12,7 +12,7 @@ use std::sync::mpsc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use taco_app::{HostPaths, WorkspaceSpec, new_shell};
+use taco_app::{WorkspaceSpec, new_shell};
 use taco_automation::host::Hosted;
 use taco_automation::{ActionKind, Client, Config, Target, TreeSnapshot};
 use taco_platform::headless::HeadlessWindow;
@@ -123,7 +123,7 @@ impl Loopback {
             .spawn(move || {
                 // The application is not `Send`, so it is built where it runs.
                 let specs = vec![WorkspaceSpec::local(&folder).expect("the project folder")];
-                let shell = new_shell(false, specs, HostPaths::default());
+                let shell = new_shell(false, specs, crate::project::quiet_host());
                 let config = Config { addr: "127.0.0.1:0".into(), token: None };
                 let mut app = Hosted::new(shell, Some(config));
                 let server = app.server().expect("the endpoint is bound");

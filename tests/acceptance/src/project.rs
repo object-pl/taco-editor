@@ -84,3 +84,14 @@ impl Drop for Project {
         }
     }
 }
+
+/// Host settings for in-process drivers: the language server is off, because the demo project
+/// has a `Cargo.toml` and a rust-analyzer installed on the machine would put its own messages
+/// in the status line the scenarios read.
+pub fn quiet_host() -> taco_app::HostPaths {
+    let dir = std::env::temp_dir().join(format!("taco-acceptance-host-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("a folder for the host settings");
+    let machine = dir.join("machine.toml");
+    std::fs::write(&machine, "[lsp]\nrust = \"off\"\n").expect("the machine settings");
+    taco_app::HostPaths { group: None, machine: Some(machine) }
+}

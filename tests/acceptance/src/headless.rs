@@ -5,7 +5,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use base64::Engine as _;
-use taco_app::{HostPaths, WorkspaceSpec, new_shell};
+use taco_app::{WorkspaceSpec, new_shell};
 use taco_automation::host::{Renderer, apply_input, render_png, snapshot};
 use taco_automation::protocol::Request;
 use taco_automation::{ActionKind, Target, TreeSnapshot};
@@ -30,7 +30,7 @@ pub struct HeadlessDriver {
 impl HeadlessDriver {
     pub fn start(folder: &Path) -> HeadlessDriver {
         let specs = vec![WorkspaceSpec::local(folder).expect("the project folder")];
-        let shell = new_shell(false, specs, HostPaths::default());
+        let shell = new_shell(false, specs, crate::project::quiet_host());
         let mut d = HeadlessDriver {
             profile: Profile { name: "headless", files: true },
             shell,
