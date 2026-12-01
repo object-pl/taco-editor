@@ -74,13 +74,13 @@ pub fn config_dir() -> Option<PathBuf> {
 /// The group connection of this device, if it has a node: the connectors, and the node's group
 /// directory as the identity of the editor when the editor has none of its own (the key that
 /// signs a decision of the approval inbox is the device's, the same one the node uses).
-fn linked(
-    mut host: taco_app::HostPaths,
-) -> (
+type Linked = (
     taco_app::HostPaths,
     Option<std::sync::Arc<dyn taco_node::lsp::LspConnector>>,
     Option<std::sync::Arc<dyn taco_agents::AgentsConnector>>,
-) {
+);
+
+fn linked(mut host: taco_app::HostPaths) -> Linked {
     let Some(link) = node_link::connect(&host) else { return (host, None, None) };
     if !host.identity.as_ref().is_some_and(|d| d.join("device.key").is_file()) {
         host.identity = Some(link.identity.clone());
