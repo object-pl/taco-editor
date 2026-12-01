@@ -495,3 +495,14 @@ fn a_pause_is_a_status_event() {
     h.frames(2);
     assert!(status(&h).starts_with("Paused"), "{}", status(&h));
 }
+
+#[test]
+fn the_explorer_is_the_side_view_at_the_start() {
+    let dir = project("start-view");
+    let h = Harness::new(&dir);
+    let t = h.tree();
+    assert_eq!(t.expect(Role::Button, "Explorer").toggled(), Some(Toggled::True), "{}", t.dump());
+    assert_eq!(t.expect(Role::Button, "Search").toggled(), Some(Toggled::False));
+    t.expect(Role::Tree, "Project files");
+    assert!(t.find(Role::Region, "Search").is_none(), "{}", t.dump());
+}
