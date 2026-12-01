@@ -257,8 +257,11 @@ impl App {
         }
         col =
             col.child(text(&head, t.ui_text(), if case.status == Status::Failed { t.error } else { t.text }).wrapped());
+        let mut details = head.clone();
         if let Some(at) = case.target() {
             let where_ = if case.failed_at.is_some() { "failed at" } else { "defined at" };
+            details.push_str(&format!("
+{where_} {}:{}", at.path, at.line));
             col = col.child(text(
                 format!("{where_} {}:{}", at.path, at.line),
                 t.code_text().line_height(16.0),
@@ -266,6 +269,9 @@ impl App {
             ));
         }
         let output = strip_escapes(&case.output);
+        details.push('
+');
+        details.push_str(&output);
         if !output.trim().is_empty() {
             col = col.child(
                 div()
@@ -275,7 +281,7 @@ impl App {
                     .access(Access::new(Role::Group).label("Test output").value(output.clone())),
             );
         }
-        col
+        col.access(Access::new(Role::Group).label("Test details").value(details))
     }
 
     /// The body of the Tests panel.
