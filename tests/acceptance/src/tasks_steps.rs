@@ -19,7 +19,6 @@
 //! | `Given a project with Rust tests and a feature file is open` | the local project, tests and a stand-in runner |
 //! | `Then the project file "runs.log" lists "name" N times` | how often a test ran |
 
-use std::net::UdpSocket;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -37,6 +36,7 @@ use taco_policy::MachineSettings;
 
 use crate::headless::HeadlessDriver;
 use crate::multi::{multi, switch, wait_held};
+use crate::ports::free_port;
 use crate::project::Project;
 use crate::world::TacoWorld;
 
@@ -157,10 +157,6 @@ const FEATURE: &str = "Feature: Demo palette
 ";
 
 const TASKS_TOML: &str = "[tests]\ngherkin = \"cargo run -q --bin features --\"\n";
-
-fn free_port() -> u16 {
-    UdpSocket::bind("127.0.0.1:0").expect("a free port").local_addr().expect("an address").port()
-}
 
 fn node_config(dir: &Path, name: &str, port: u16, machine: &str) -> RunConfig {
     let mut c = RunConfig::new(GroupDir::new(dir), name);

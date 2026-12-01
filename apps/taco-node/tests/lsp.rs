@@ -5,7 +5,9 @@
 //! the node, a link that loses requests and answers, and a server that is stopped when nobody
 //! comes back.
 
-use std::net::UdpSocket;
+mod common;
+
+use common::free_port;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
@@ -53,10 +55,6 @@ fn temp(name: &str) -> PathBuf {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     dir
-}
-
-fn free_port() -> u16 {
-    UdpSocket::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
 }
 
 fn git(dir: &Path, args: &[&str]) {
