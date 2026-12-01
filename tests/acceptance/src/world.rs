@@ -136,7 +136,7 @@ impl TacoWorld {
 
     /// The driver the steps act on: the current device of a multi-device scenario, else the one
     /// application of the scenario.
-    pub fn active_driver(&mut self) -> Option<&mut dyn Driver> {
+    pub fn active_driver(&mut self) -> Option<&mut (dyn Driver + '_)> {
         if let (Some(m), Some(i)) = (self.multi.as_mut(), self.current_device) {
             return m.driver(i);
         }
