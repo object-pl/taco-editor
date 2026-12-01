@@ -25,7 +25,9 @@ use taco_policy::MachineSettings;
 const FAKE: &str = env!("CARGO_BIN_EXE_taco-fake-agent");
 
 fn temp(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("taco-agents-{name}-{}", std::process::id()));
+    static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("taco-agents-{name}-{}-{n}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     dir

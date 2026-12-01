@@ -38,7 +38,7 @@ pub fn host_config(
     if settings.repos.is_empty() || settings.kinds.is_empty() {
         return None;
     }
-    let worktrees = settings.worktrees.as_deref().map_or_else(|| work_dir.join("agents"), Path::new::<str>).to_owned();
+    let worktrees = settings.worktrees.as_deref().map_or_else(|| work_dir.join("agents"), std::path::PathBuf::from);
     let mut config = HostConfig::new(node, worktrees, group);
     for (name, path) in &settings.repos {
         config = config.repo(name, path);
