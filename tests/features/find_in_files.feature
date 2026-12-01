@@ -10,7 +10,9 @@ Feature: Find in files
     When I press "ctrl-shift-f"
     Then the region "Search" is shown
     And the text input "Search in files" is focused
-    When I type "hello"
+    When I press "ctrl-a"
+    And I press "delete"
+    And I type "hello"
     And I press "enter"
     Then there are 1 nodes with the role "list box option"
     And a list box option containing "src/main.rs, line 2" is shown
