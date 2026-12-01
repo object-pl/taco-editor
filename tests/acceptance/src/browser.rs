@@ -173,7 +173,11 @@ impl Drop for WebNode {
         let _ = self.node.wait();
         let _ = self.relay.kill();
         let _ = self.relay.wait();
-        let _ = std::fs::remove_dir_all(&self.work);
+        if std::env::var_os("TACO_WEB_KEEP").is_some() {
+            eprintln!("browser: kept {} (node.log, relay.log)", self.work.display());
+        } else {
+            let _ = std::fs::remove_dir_all(&self.work);
+        }
     }
 }
 
