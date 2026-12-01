@@ -351,7 +351,16 @@ impl App {
         };
         let tests_tree = tree(cx, Id::new("tests-tree"), "Tests", &self.tasks.tree, &nodes, callbacks, t.row_height());
         let detail = self.detail_of(cx, selected.as_deref());
-        let mut col = div().col().child(bar).child(fields).child(summary_line);
+        let run_status = self.tasks_status_text();
+        let run_line = div()
+            .row()
+            .px(12.0)
+            .h(t.row_height())
+            .items_center()
+            .no_shrink()
+            .child(text(&run_status, t.ui_text(), t.text_muted))
+            .access(Access::new(Role::Status).label("Task status").value(run_status).live(Live::Polite));
+        let mut col = div().col().child(bar).child(fields).child(summary_line).child(run_line);
         if let Some(n) = &self.tasks.notice {
             col = col.child(div().px(12.0).py(2.0).no_shrink().child(text(n, t.ui_text(), t.text_muted).wrapped()));
         }

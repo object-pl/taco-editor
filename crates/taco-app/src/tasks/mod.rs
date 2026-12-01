@@ -942,7 +942,9 @@ mod tests {
         let model_rs = std::fs::read_to_string(root.join("crates/taco-app/src/tasks/model.rs")).expect("a source file");
         let tests = sources::scan_rust("crates/taco-app/src/tasks/model.rs", &model_rs);
         assert!(
-            tests.iter().any(|t| t.id == "tasks::model::tests::the_filter_keeps_matching_tests_and_the_folders_above_them"),
+            tests
+                .iter()
+                .any(|t| t.id == "tasks::model::tests::the_filter_keeps_matching_tests_and_the_folders_above_them"),
             "{:?}",
             tests.iter().map(|t| &t.id).collect::<Vec<_>>()
         );
