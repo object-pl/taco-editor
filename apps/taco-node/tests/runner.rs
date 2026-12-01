@@ -66,7 +66,10 @@ fn config(dir: &Path, name: &str, port: u16, machine: &str) -> RunConfig {
 
 /// A sink that keeps what arrived and when.
 #[derive(Clone, Default)]
-struct Recorder(Arc<Mutex<Vec<(Instant, Vec<u8>)>>>);
+struct Recorder(Arc<Mutex<Chunks>>);
+
+/// Chunks of output with the time each arrived.
+type Chunks = Vec<(Instant, Vec<u8>)>;
 
 impl Recorder {
     fn sink(&self) -> OutputSink {

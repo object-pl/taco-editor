@@ -17,7 +17,7 @@ use taco_session::{Coordinator, GroupCrypto, LifecycleEvent, OpenOutcome, Settin
 const TICK: Duration = Duration::from_millis(250);
 
 enum Command {
-    SnapshotNow,
+    SnapshotNow(Sender<Result<Option<String>, String>>),
     Stop,
 }
 
@@ -46,6 +46,20 @@ pub fn project_git_dir(workdir: &std::path::Path, fallback: PathBuf) -> PathBuf 
         .filter(|o| o.status.success())
         .map(|o| PathBuf::from(String::from_utf8_lossy(&o.stdout).trim()))
         .unwrap_or(fallback)
+}
+
+/// Asks the session thread to take a snapshot; cheap to clone.
+#[derive(Clone)]
+pub struct SessionHandle {
+    tx: Sender<Command>,
+}
+
+impl SessionHandle {
+    pub fn snapshot_now(&self) -> Result<Option<String>, String> {
+        let (reply, answer) = mpsc::channel();
+        self.tx.send(Command::SnapshotNow(reply)).map_err(|_| "the session has stopped".to_owned())?;
+        answer.recv_timeout(Duration::from_secs(120)).map_err(|_| "the session did not answer".to_owned())?
+    }
 }
 
 pub struct SessionHost {
@@ -90,13 +104,23 @@ impl SessionHost {
             let mut seen = 0;
             loop {
                 match rx.recv_timeout(TICK) {
-                    Ok(Command::SnapshotNow) => match coordinator.snapshot_now() {
-                        Ok(Some(info)) => {
-                            log(format!("session: snapshot {} ({} changed)", info.commit.to_hex(), info.changed))
-                        }
-                        Ok(None) => log("session: nothing changed since the last snapshot".into()),
-                        Err(e) => log(format!("session: snapshot failed: {e}")),
-                    },
+                    Ok(Command::SnapshotNow(reply)) => {
+                        let answer = match coordinator.snapshot_now() {
+                            Ok(Some(info)) => {
+                                log(format!("session: snapshot {} ({} changed)", info.commit.to_hex(), info.changed));
+                                Ok(Some(info.commit.to_hex()))
+                            }
+                            Ok(None) => {
+                                log("session: nothing changed since the last snapshot".into());
+                                Ok(None)
+                            }
+                            Err(e) => {
+                                log(format!("session: snapshot failed: {e}"));
+                                Err(e.to_string())
+                            }
+                        };
+                        let _ = reply.send(answer);
+                    }
                     Ok(Command::Stop) | Err(RecvTimeoutError::Disconnected) => {
                         let _ = coordinator.notify(LifecycleEvent::Close);
                         match coordinator.release() {
@@ -117,8 +141,15 @@ impl SessionHost {
         Ok(Self { tx, thread: Some(thread) })
     }
 
-    pub fn snapshot_now(&self) {
-        let _ = self.tx.send(Command::SnapshotNow);
+    /// Takes a snapshot of the working state now and waits for it to be pushed. `Some` is the
+    /// commit id of the snapshot, `None` means nothing changed since the last one.
+    pub fn snapshot_now(&self) -> Result<Option<String>, String> {
+        self.handle().snapshot_now()
+    }
+
+    /// A handle other threads can take snapshots through.
+    pub fn handle(&self) -> SessionHandle {
+        SessionHandle { tx: self.tx.clone() }
     }
 
     /// Releases the lease and waits for the thread.

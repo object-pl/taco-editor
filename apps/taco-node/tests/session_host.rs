@@ -91,7 +91,8 @@ fn a_host_pushes_a_snapshot_and_releases_and_another_host_restores_it() {
     let (host_a, log_a) = host(crypto_a, &a_dir, &bare);
     wait_for(&log_a, "session: open");
     std::fs::write(a_dir.join("work.txt"), "written on a\n").unwrap();
-    host_a.snapshot_now();
+    let taken = host_a.snapshot_now().unwrap();
+    assert!(taken.is_some(), "the new file is a change");
     wait_for(&log_a, "session: snapshot");
     host_a.stop();
     let after_stop: Vec<String> = log_a.try_iter().collect();

@@ -28,7 +28,7 @@ use tokio::sync::{Notify, mpsc};
 use crate::executor::{DEFAULT_GRACE, Executor, sccache_on_path};
 use crate::groupdir::{GroupDir, peer_line};
 use crate::peerlist::PeerRemote;
-use crate::session_host::{SessionConfig, SessionHost, project_git_dir};
+use crate::session_host::{SessionConfig, SessionHandle, SessionHost, project_git_dir};
 use crate::worktree::{WarmWorktrees, remote_ref};
 
 /// Receives the raw terminal bytes of the task this node announced, as they arrive.
@@ -425,6 +425,7 @@ pub async fn run(config: RunConfig, shutdown: impl Future<Output = ()>) -> std::
         })
     };
 
+    let session_handle = session.as_ref().map(SessionHost::handle);
     let cancel_announced = Notify::new();
     let announcing = async {
         let Some(spec) = &config.announce else { return std::future::pending::<Option<Finished>>().await };
@@ -434,6 +435,7 @@ pub async fn run(config: RunConfig, shutdown: impl Future<Output = ()>) -> std::
             net: &net,
             executor: &executor,
             cancel: &cancel_announced,
+            session: session_handle,
         };
         let finished = ctx.announce(spec, &mut reports_rx, &mut outputs_rx).await;
         if !config.exit_when_done {
@@ -511,6 +513,8 @@ struct Announcer<'a> {
     net: &'a ContractNet<Wire>,
     executor: &'a Arc<Executor>,
     cancel: &'a Notify,
+    /// The session of the announcing device, to snapshot the working state for `wip`.
+    session: Option<SessionHandle>,
 }
 
 impl Announcer<'_> {
@@ -546,6 +550,17 @@ impl Announcer<'_> {
             }),
             Err(_) => ProjectPolicy::default(),
         };
+        if spec.snapshot.as_deref() == Some("wip")
+            && let Some(session) = self.session.clone()
+        {
+            // The working state, unsaved buffers included, goes to the remote as a snapshot first.
+            match tokio::task::spawn_blocking(move || session.snapshot_now()).await {
+                Ok(Ok(Some(commit))) => say(format!("session snapshot {} pushed", &commit[..commit.len().min(12)])),
+                Ok(Ok(None)) => say("session: nothing changed since the last snapshot"),
+                Ok(Err(e)) => say(format!("session snapshot failed: {e}")),
+                Err(e) => say(format!("the session thread failed: {e}")),
+            }
+        }
         let request = SnapshotRequest {
             snapshot: spec.snapshot.clone(),
             remote: spec.remote.clone().or_else(|| config.session_remote.clone()),

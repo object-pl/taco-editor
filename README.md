@@ -10,8 +10,8 @@ Text editing comes from [Rustaco](https://crates.io/crates/rustaco-core) (`rusta
 |---|---|---|
 | `taco-platform` | trait | `Platform` and `Clipboard`: the services of a host system |
 | `taco-session` | implemented | `SessionStore` port with two git adapters, snapshots, lease, `Coordinator`, `GroupCrypto` (the real `IdentityCrypto` on `taco-identity`, and a test fake) |
-| `taco-node` | implemented | `Workspace` (the remote proxy in `taco-net` is its second implementation), capabilities, bidding and scheduler (Contract Net), "why here"; `Transport` has an in-process hub and `taco_net::ContractNet` |
-| `taco-exec` | implemented | task model (`WorkKind`, `Task`), PTY runner, test events, diagnostics, artifacts |
+| `taco-node` | implemented | `Workspace` (the remote proxy in `taco-net` is its second implementation), capabilities, bidding and scheduler (Contract Net), "why here", the history of how long a project's tasks took (the cold-cache estimate); `Transport` has an in-process hub and `taco_net::ContractNet` |
+| `taco-exec` | implemented | task model (`WorkKind`, `Task` on a snapshot with its source), PTY runner with a handle that interrupts it from another thread, test events, diagnostics, artifacts |
 | `taco-render` | implemented | scene of batched primitives, glyph atlas, text through parley, wgpu renderer (window or offscreen) |
 | `taco-ui` | implemented | entities, keymaps and actions along the focus path, taffy layout, widgets, AccessKit tree, themes |
 | `apps/gallery` | app | every widget in an editor-like layout; winit host for Windows and Android |
@@ -20,10 +20,10 @@ Text editing comes from [Rustaco](https://crates.io/crates/rustaco-core) (`rusta
 | `taco-term` | implemented | terminal model: vte parser into a cell grid with scrollback |
 | `apps/taco` | app | the editor: winit host for Windows, Linux and Android, `taco [folder...]` |
 | `taco-agents` | core | ACP version 1 client behind a `Dialect` trait, agent processes in `agent/<name>` worktrees, status model, approvals inbox |
-| `taco-net` | implemented | iroh transport with decorators (compression, reconnection, logging), peer list, pairing, `RemoteWorkspace`, gossip and bidding over iroh (`ContractNet`) |
+| `taco-net` | implemented | iroh transport with decorators (compression, reconnection, logging), peer list, pairing, `RemoteWorkspace`, gossip, bidding, live output chunks and cancel requests over iroh (`ContractNet`) |
 | `taco-identity` | implemented | device and group keys, signed device list, revocation, age encryption to the group's devices, pairing and QR code |
 | `taco-policy` | implemented | project policy, machine settings and exclusions, the bid filter chain, agent approval rules |
-| `apps/taco-node` | app | the node process `taco-node`: hosts the node, answers bids, runs tasks, keeps session pushes going (headless) |
+| `apps/taco-node` | app | the node process `taco-node`: answers bids, runs tasks on snapshots in warm worktrees and streams their output, takes the peer list from `refs/taco/<group>/peers`, keeps session pushes going (headless) |
 | `spikes/text-area` | spike | winit window, wgpu, Rustaco text area (superseded by `taco-ui`, kept as the reference for the Android setup) |
 
 A crate gets a trait only where the spec plans two implementations. Singletons are not used.
