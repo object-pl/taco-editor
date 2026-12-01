@@ -331,7 +331,14 @@ impl Coordinator {
             Err(SessionError::Store(StoreError::Unavailable(m))) => return Ok(OpenOutcome::Unreachable(m)),
             Err(e) => return Err(e),
         };
-        if read.value != seen.value && !read.is_free() {
+        // The holder renews the lease with every snapshot, so the ref moves while the user decides.
+        // Only another holder or generation (someone took it, or it was released and taken again)
+        // makes the choice stale.
+        let same_holder = match (&read.doc, &seen.doc) {
+            (Some(now), Some(then)) => now.holder() == then.holder() && now.generation == then.generation,
+            _ => false,
+        };
+        if read.value != seen.value && !read.is_free() && !same_holder {
             return self.acquire(read, false);
         }
         self.acquire(read, true)
