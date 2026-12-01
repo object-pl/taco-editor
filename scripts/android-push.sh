@@ -18,5 +18,6 @@ dest="/sdcard/Android/data/pl.taco.editor/files/$name"
 
 adb shell "mkdir -p '$dest'"
 adb push "$src/." "$dest/"
-adb shell "chmod -R a+rwX '$dest'"
+# The app's own folder refuses a chmod from the shell user; what is inside it takes one.
+adb shell "chmod -R a+rwX '$dest'" || true
 echo "pushed $src to $dest"

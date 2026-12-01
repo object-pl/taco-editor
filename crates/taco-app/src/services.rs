@@ -212,6 +212,10 @@ impl App {
         if events.is_empty() {
             return;
         }
+        // Something changed, maybe the permission that made a folder unwatchable.
+        if let Some(w) = &mut self.services.watch {
+            w.refused.clear();
+        }
         let mut rescan = false;
         let mut changed: Vec<String> = Vec::new();
         for event in &events {
