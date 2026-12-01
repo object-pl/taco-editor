@@ -57,7 +57,7 @@ fn mark(name: &str) {
     use std::io::Write;
     let path = std::path::Path::new(env!(\"CARGO_MANIFEST_DIR\")).join(\"runs.log\");
     let mut f = std::fs::OpenOptions::new().create(true).append(true).open(path).unwrap();
-    f.write_all(format!(\"{name}\n\").as_bytes()).unwrap();
+    f.write_all(format!(\"{name}\\n\").as_bytes()).unwrap();
 }
 
 #[cfg(test)]
