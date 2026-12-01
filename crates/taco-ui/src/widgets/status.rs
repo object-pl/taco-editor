@@ -20,7 +20,7 @@ pub fn status_bar(cx: &Cx, id: Id, left: &[String], messages: &[String], right: 
         .items_center()
         .gap(16.0)
         .children(messages.iter().map(|s| text(s, t.ui_text(), t.text_muted)))
-        .access(Access::new(Role::Status).label("Announcements").value(messages.join(", ")).live(Live::Polite));
+        .access(live_region(messages));
     div()
         .id(id)
         .row()
@@ -34,4 +34,13 @@ pub fn status_bar(cx: &Cx, id: Id, left: &[String], messages: &[String], right: 
         .child(group(left))
         .child(div().row().items_center().gap(16.0).child(announced).child(group(right)))
         .access(Access::new(Role::Status).label("Status").value(all.join(", ")))
+}
+
+/// The live region of the messages. Its name is the text itself, because a screen reader says the
+/// name of a live region when it changes (UI Automation raises the event on a change of the name),
+/// and it has no name while there is nothing to say.
+fn live_region(messages: &[String]) -> Access {
+    let text = messages.join(", ");
+    let access = Access::new(Role::Status).live(Live::Polite);
+    if text.is_empty() { access } else { access.label(text) }
 }

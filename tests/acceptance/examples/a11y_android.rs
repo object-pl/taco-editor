@@ -139,9 +139,7 @@ fn main() {
     );
     check(
         "the Status region is there",
-        nodes.iter().any(|n| {
-            n.desc.starts_with("Status") || n.text.starts_with("Status") || n.desc.starts_with("Announcements")
-        }),
+        nodes.iter().any(|n| n.desc.starts_with("Status") || n.text.starts_with("Status")),
     );
 
     // 2. Move through it: the accessibility tree follows the caret (the selection is checked by the
@@ -177,9 +175,7 @@ fn main() {
     let nodes = stage("3-diagnostic");
     check(
         "the live region's content description says the error",
-        nodes.iter().any(|n| {
-            n.desc.starts_with("Announcements") && n.desc.contains("error: FIXME must be fixed before release")
-        }),
+        nodes.iter().any(|n| n.desc.contains("error: FIXME must be fixed before release")),
     );
 
     // 4. A completion list.
@@ -193,7 +189,10 @@ fn main() {
     check("the completion options are nodes with names", options.len() >= 2);
     // uiautomator shows the `clickable` flag, which AccessKit's Android adapter never sets: it adds the
     // action ACTION_CLICK, which TalkBack treats as clickable (the action is asserted on the tree).
-    check("the options are focusable or actionable nodes that TalkBack can reach", options.iter().all(|n| !n.desc.is_empty()));
+    check(
+        "the options are focusable or actionable nodes that TalkBack can reach",
+        options.iter().all(|n| !n.desc.is_empty()),
+    );
     check("the active option is selected", options.iter().any(|n| n.selected && n.desc.starts_with("println!")));
     check("the list is named Completions", nodes.iter().any(|n| n.desc == "Completions"));
     d.act(&Target::find("list box option", "print!, macro"), ActionKind::Activate).expect("activate");

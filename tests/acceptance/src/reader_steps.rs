@@ -17,7 +17,7 @@
 //! | `Then the caret of the multiline text input "x" is at column 4` | column in its line |
 //! | `Then the selection of the multiline text input "x" is 0 to 3` | chars of the text |
 //! | `Then no live region has changed since I noted them` | the caret moving is not announced |
-//! | `Then the live region "Announcements" contains "x"` | what is spoken |
+//! | `Then the live region contains "x"` | a live region whose name, which is what is spoken, has the text |
 //! | `Then every node that can be operated has a name` | the tree audit for controls |
 //! | `Then the dialog "x" is modal` | |
 
@@ -183,15 +183,8 @@ step!(live_unchanged, |w, a| {
 });
 
 step!(live_contains, |w, a| {
-    w.eventually(&format!("the live region {:?} to contain {:?}", &a[0], &a[1]), |t| {
-        t.nodes
-            .iter()
-            .find(|n| {
-                n.live.is_some()
-                    && TreeSnapshot::has_label(n, &a[0])
-                    && n.label.as_deref().is_some_and(|l| l.contains(&a[1]))
-            })
-            .map(|_| ())
+    w.eventually(&format!("a live region to say {:?}", &a[0]), |t| {
+        t.nodes.iter().find(|n| n.live.is_some() && n.label.as_deref().is_some_and(|l| l.contains(&a[0]))).map(|_| ())
     });
 });
 
@@ -239,7 +232,7 @@ pub fn add(mut c: Collection<TacoWorld>) -> Collection<TacoWorld> {
         (format!(r#"^the caret of the (.+?) {q} is at column (\d+)$"#), caret_column),
         (format!(r#"^the selection of the (.+?) {q} is (\d+) to (\d+)$"#), selection_is),
         ("^no live region has changed since I noted them$".to_owned(), live_unchanged),
-        (format!(r#"^the live region {q} contains {q}$"#), live_contains),
+        (format!(r#"^the live region contains {q}$"#), live_contains),
         ("^every node that can be operated has a name$".to_owned(), operable_have_names),
         (format!(r#"^the dialog {q} is modal$"#), dialog_modal),
     ];

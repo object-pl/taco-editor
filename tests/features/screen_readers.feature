@@ -100,7 +100,7 @@ Feature: Screen readers
     And I press "right"
     And I press "right"
     Then the multiline text input "src/lib.rs" has a description containing "error: FIXME must be fixed before release"
-    And the live region "Announcements" contains "error: FIXME must be fixed before release"
+    And the live region contains "error: FIXME must be fixed before release"
 
   @headless @windows @android
   Scenario: A completion is a list box the reader can accept with Enter
@@ -135,7 +135,7 @@ Feature: Screen readers
     And the status line contains "Ln 2, Col 23"
     When I type "x"
     And I press "ctrl-s"
-    Then the live region "Announcements" contains "Saved src/main.rs"
+    Then the live region contains "Saved src/main.rs"
 
   @headless @windows @android
   Scenario: Every control has a name and a palette is a modal dialog

@@ -426,7 +426,7 @@ pub(crate) fn build(laid: &Laid, focus: Option<usize>, scale: f64, title: &str) 
         if let Some(s) = &access.label {
             // A live region is read from its name: UI Automation raises its live region event when
             // the name changes, not when the value does, and TalkBack reads the content description.
-            // So the text of a live region is part of its name ("Announcements: Saved a.rs").
+            // So the text of a live region that has a label is part of its name ("Task status: running").
             let live = access.live.is_some_and(|l| l != Live::Off);
             match &access.value {
                 Some(v) if live && !v.is_empty() => n.set_label(format!("{s}: {v}")),

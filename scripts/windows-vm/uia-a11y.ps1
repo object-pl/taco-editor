@@ -163,9 +163,10 @@ function Wait($s, [scriptblock]$cond) {
 }
 function Keys($k) { [System.Windows.Forms.SendKeys]::SendWait($k); Start-Sleep -Milliseconds 350 }
 function Strip($s) { $s.TrimEnd("`r", "`n") }
+# The live region of the status bar: the other status element, whose name is its text.
 function Announce($root) {
-    $all = $root.FindAll($TS::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
-    foreach ($e in $all) { if ($e.Current.Name -like 'Announcements*') { return $e } }
+    $c = New-Object System.Windows.Automation.PropertyCondition($UIA::ControlTypeProperty, [System.Windows.Automation.ControlType]::StatusBar)
+    foreach ($e in $root.FindAll($TS::Descendants, $c)) { if ($e.Current.Name -ne 'Status') { return $e } }
     return $null
 }
 function Editor($root, $name) { ByNameAndType $root $name ([System.Windows.Automation.ControlType]::Edit) }
@@ -206,16 +207,16 @@ $lines | Set-Content $treeOut
 Note "elements: $($all.Count)"
 Check 'every control that can be operated has a name' ($nameless.Count -eq 0)
 if ($nameless.Count) { Note "nameless: $($nameless -join ', ')" }
-foreach ($want in @('Button|Explorer', 'Button|Terminal', 'Button|Problems', 'TreeItem|src', 'TreeItem|README.md', 'Tree|Project files', 'Status|Announcements')) {
+foreach ($want in @('Button|Explorer', 'Button|Terminal', 'Button|Problems', 'TreeItem|src', 'TreeItem|README.md', 'Tree|Project files', 'Status|Status')) {
     $t, $n = $want.Split('|')
     Check "$n is a $t" (@($lines | Where-Object { $_ -like "*ControlType.${t}|${n}|*" }).Count -ge 1 -or ($t -eq 'Status' -and @($lines | Where-Object { $_ -like "*|${n}*" }).Count -ge 1))
 }
 
 # ---- events: structure, properties, focus, live regions ----
 $announce = Announce $root
-Check 'the Announcements node exists' ($null -ne $announce)
+Check 'the live region of the status bar exists' ($null -ne $announce)
 if ($announce) {
-    Note "Announcements name: [$($announce.Current.Name)]"
+    Note "live region name: [$($announce.Current.Name)]"
 }
 $registered = @()
 try {
@@ -297,16 +298,16 @@ Check 'after End the description says column 23' ((Description $ed) -like 'Line 
 # ---- live region: the caret is silent, a message is not ----
 Drain | Out-Null
 Keys '{UP}'; Keys '{DOWN}'; Keys '{END}'
-$silent = @(Drain | Where-Object { $_ -like '*Announcements*' -or $_ -like 'com-event|20024*' })
+$silent = @(Drain | Where-Object { $_ -like 'com-event|20024*' })
 Check 'moving the caret raises nothing on the live region' ($silent.Count -eq 0)
 Keys 'x'
 Keys '^s'
 Start-Sleep -Milliseconds 800
 $spoken = @(Drain)
 $spoken | Select-Object -First 30 | ForEach-Object { Note "event: $_" }
-Check 'saving changes the live region (a property or live region event on Announcements)' (@($spoken | Where-Object { $_ -like '*Announcements*' }).Count -ge 1)
+Check 'saving changes the live region (a property event on it)' (@($spoken | Where-Object { $_ -like 'property|*Saved src/main.rs*' }).Count -ge 1)
 Check 'the live region text says Saved' (($announce -and (($announce.Current.Name -like '*Saved*') -or (@($spoken | Where-Object { $_ -like '*Saved src/main.rs*' }).Count -ge 1))))
-Check 'saving raises LiveRegionChanged on the polite region Announcements' (@($spoken | Where-Object { $_ -like 'com-event|20024|Announcements*|live=1*' }).Count -ge 1)
+Check 'saving raises LiveRegionChanged on the polite region, whose name says Saved' (@($spoken | Where-Object { $_ -like 'com-event|20024|*Saved src/main.rs*|live=1*' }).Count -ge 1)
 
 # ---- a diagnostic at the caret (the scripted server: FIXME is an error) ----
 $item = ByNameAndType $root 'lib.rs' ([System.Windows.Automation.ControlType]::TreeItem)
@@ -329,11 +330,11 @@ $lib = Editor $root 'src/lib.rs'
 Note "description at the diagnostic: [$(Description $lib)]"
 Check 'the description of the text area names the error at the caret' ((Description $lib) -like '*error: FIXME must be fixed before release*')
 $announce = Announce $root
-Note "Announcements now: [$($announce.Current.Name)]"
+Note "live region now: [$($announce.Current.Name)]"
 $spoken = @(Drain)
 $spoken | Select-Object -First 30 | ForEach-Object { Note "event: $_" }
 Check 'the live region says the error when the caret arrives' (($announce.Current.Name -like '*error: FIXME must be fixed*') -or @($spoken | Where-Object { $_ -like '*error: FIXME must be fixed*' }).Count -ge 1)
-Check 'arriving on the error raises LiveRegionChanged on Announcements' (@($spoken | Where-Object { $_ -like 'com-event|20024|Announcements*|live=1*' }).Count -ge 1)
+Check 'arriving on the error raises LiveRegionChanged with the error as the name' (@($spoken | Where-Object { $_ -like 'com-event|20024|*error: FIXME must be fixed before release*|live=1*' }).Count -ge 1)
 Check 'the line at the caret is the line with the error' ((UnitText (Caret $lib) $Unit::Line) -eq '// FIXME now')
 
 # ---- a completion: list, active option as focus, Enter, Invoke ----
