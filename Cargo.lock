@@ -6855,6 +6855,7 @@ dependencies = [
 name = "taco-app"
 version = "0.0.0"
 dependencies = [
+ "log",
  "rustaco-core",
  "rustaco-lsp",
  "rustaco-syntax",
