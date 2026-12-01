@@ -128,7 +128,7 @@ Narrator and TalkBack that phase 10 lists.
 
 ## Known limits
 
-- The module is about 17 MB before compression; the node's static server sends it as it is, so a reverse proxy in front of it
+- The module is 17 MB, 5 MB gzipped; the node's static server sends it as it is, so a reverse proxy in front of it
   should compress (and cache) it.
 - No terminal, no file watcher, no local tasks: the browser has no PTY (a task on a node is the way, and
   it is not wired into the page yet).
