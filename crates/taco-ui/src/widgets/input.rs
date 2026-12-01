@@ -412,6 +412,17 @@ pub fn input(
                 f(cx);
             }
         })
+        .on_set_selection({
+            let st = *state;
+            move |cx, anchor, focus| {
+                let now = cx.now();
+                cx.update(&st, |s, _| {
+                    let byte = |chars: usize| s.text.char_indices().nth(chars).map_or(s.text.len(), |(i, _)| i);
+                    (s.anchor, s.caret) = (byte(anchor), byte(focus));
+                    s.moved(now);
+                });
+            }
+        })
         .access({
             let chars_anchor = text_value[..anchor].chars().count();
             let chars_caret = text_value[..caret].chars().count();

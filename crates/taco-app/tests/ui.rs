@@ -179,7 +179,7 @@ fn a_file_opens_from_the_tree_in_a_tab_with_an_editor() {
     t.expect(Role::TabPanel, "main.rs");
     let editor = t.expect(Role::MultilineTextInput, "src/main.rs");
     assert!(editor.is_focused(), "{}", t.dump());
-    assert_eq!(editor.value(), Some("fn main() {"));
+    assert_eq!(editor.caret_line().as_deref(), Some("fn main() {"));
     assert!(h.ui.audit_accessibility().is_empty(), "{:?}", h.ui.audit_accessibility());
     h.open_from_tree("README.md");
     assert_eq!(h.tree().by_role(Role::Tab).len(), 2);
@@ -269,7 +269,7 @@ fn find_in_files_lists_hits_and_opens_one_at_its_line() {
     let t = h.tree();
     t.expect(Role::Tab, "main.rs");
     let editor = t.expect(Role::MultilineTextInput, "src/main.rs");
-    assert_eq!(editor.value(), Some("    println!(\"hello\");"), "{}", t.dump());
+    assert_eq!(editor.caret_line().as_deref(), Some("    println!(\"hello\");"), "{}", t.dump());
 }
 
 #[test]
@@ -279,13 +279,13 @@ fn folding_a_block_hides_its_lines() {
     h.open_from_tree("src/main.rs");
     h.frames(3);
     h.key("ctrl-shift-[");
-    let line = h.tree().expect(Role::MultilineTextInput, "src/main.rs").value().map(str::to_owned);
+    let line = h.tree().expect(Role::MultilineTextInput, "src/main.rs").caret_line();
     assert_eq!(line.as_deref(), Some("fn main() {"));
     // The status line names the language the highlighter works in.
     assert!(h.tree().expect(Role::Status, "Status").value().unwrap().contains("Rust"));
     h.key("down");
     // With the body folded the next line down is the closing brace.
-    let line = h.tree().expect(Role::MultilineTextInput, "src/main.rs").value().map(str::to_owned);
+    let line = h.tree().expect(Role::MultilineTextInput, "src/main.rs").caret_line();
     assert_eq!(line.as_deref(), Some("}"), "{}", h.tree().dump());
 }
 
@@ -423,7 +423,7 @@ fn wait_for(h: &mut Harness, what: &str, done: impl Fn(&Harness) -> bool) {
 }
 
 fn first_line(h: &Harness, label: &str) -> String {
-    h.tree().expect(Role::MultilineTextInput, label).value().unwrap_or("").to_owned()
+    h.tree().expect(Role::MultilineTextInput, label).caret_line().unwrap_or_default()
 }
 
 fn status(h: &Harness) -> String {
@@ -658,7 +658,7 @@ fn a_window_with_a_system_frame_ignores_drags_on_the_bar() {
 fn caret(h: &Harness) -> (String, (usize, usize)) {
     let t = h.tree();
     let editor = t.by_role(Role::MultilineTextInput).into_iter().next().expect("an editor");
-    (editor.value().unwrap_or("").to_owned(), editor.text_selection().unwrap_or((0, 0)))
+    (editor.caret_line().unwrap_or_default(), editor.text_selection().unwrap_or((0, 0)))
 }
 
 #[test]

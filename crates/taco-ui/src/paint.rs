@@ -72,9 +72,10 @@ impl Paint<'_> {
                 self.node(c);
             }
         }
-        if self.focus == Some(index)
-            && let Some(ring) = self.laid.nodes[index].look.focus_ring
-        {
+        // Every focused element shows where the focus is; the text area and the terminal opt out
+        // with a transparent ring because their caret says it.
+        let ring = self.laid.nodes[index].look.focus_ring.unwrap_or(self.cx.theme.focus);
+        if self.focus == Some(index) && ring.a > 0 {
             if let Some(c) = clip {
                 self.scene.push_clip(c);
             }

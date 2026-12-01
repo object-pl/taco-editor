@@ -196,7 +196,7 @@ impl Gallery {
             .gap(8.0)
             .child(header)
             .child(body)
-            .child(status_bar(cx, Id::new("status"), &left, &right))
+            .child(status_bar(cx, Id::new("status"), &left, &[], &right))
             .on_action("app::high_contrast", {
                 let g = self.handles();
                 move |cx| g.toggle_high_contrast(cx)

@@ -144,6 +144,8 @@ pub enum Msg {
     SwitchWorkspace(usize),
     ShowMenu(MenuKind, Rect),
     CloseMenu,
+    /// Escape in a panel: the focus goes back to the open file.
+    FocusEditor,
     ShowBottom(BottomView),
     HideBottom,
     ShowSide(SideView),
@@ -936,6 +938,15 @@ impl App {
 
     // ---- panels ----
 
+    /// Closes the bottom panel; if the focus was inside it, the open file gets it.
+    fn hide_bottom(&mut self, cx: &mut Cx) {
+        let inside = cx.focus_within(Id::new("bottom-panel"));
+        self.bottom = None;
+        if inside && let Some(path) = self.active_buffer_id(cx) {
+            cx.request_focus(ids::editor(&path));
+        }
+    }
+
     fn show_bottom(&mut self, cx: &mut Cx, view: BottomView) {
         self.bottom = Some(view);
         if view == BottomView::Tests {
@@ -944,6 +955,56 @@ impl App {
         if view == BottomView::Terminal {
             self.ensure_terminal(cx);
             cx.request_focus(ids::terminal());
+        } else {
+            // A screen reader user who opens a panel is in it: the focus goes to its body.
+            cx.request_focus_in(Id::new("bottom-panel"));
+        }
+    }
+
+    /// F6 and Shift+F6: the focus goes to the next or previous region of the window (the open side
+    /// panel, the editor, the bottom panel), the way a screen reader user jumps between landmarks.
+    fn cycle_region(&mut self, cx: &mut Cx, step: isize) {
+        /// Where the focus goes: an element, or the first one inside a panel.
+        enum Target {
+            Element(Id),
+            Inside(Id),
+        }
+        let mut regions: Vec<(&str, Id, Target)> = Vec::new();
+        if self.side_open {
+            regions.push(match self.side {
+                SideView::Explorer => ("side", Id::new("explorer"), Target::Element(ids::tree())),
+                SideView::Search => ("side", Id::new("search"), Target::Element(ids::search_input())),
+            });
+        }
+        if let Some(path) = self.active_buffer_id(cx) {
+            regions.push(("editor", ids::tabs(), Target::Element(ids::editor(&path))));
+        }
+        if self.bottom.is_some() {
+            let panel = Id::new("bottom-panel");
+            let target = if self.bottom == Some(BottomView::Terminal) {
+                Target::Element(ids::terminal())
+            } else {
+                Target::Inside(panel)
+            };
+            regions.push(("bottom", panel, target));
+        }
+        if regions.len() < 2 {
+            return;
+        }
+        // Where the focus is now; anything outside the side and bottom panels is the editor.
+        let here = regions
+            .iter()
+            .position(|(_, panel, _)| cx.focus_within(*panel))
+            .or_else(|| regions.iter().position(|(name, _, _)| *name == "editor"));
+        let n = regions.len() as isize;
+        let next = match here {
+            Some(i) => (i as isize + step).rem_euclid(n) as usize,
+            None if step > 0 => 0,
+            None => regions.len() - 1,
+        };
+        match &regions[next].2 {
+            Target::Element(id) => cx.request_focus(*id),
+            Target::Inside(id) => cx.request_focus_in(*id),
         }
     }
 
@@ -1024,38 +1085,39 @@ impl App {
                 cx.request_focus(ids::tree());
             }
             "view.sidebar" => self.side_open = !self.side_open,
+            "view.next_region" => self.cycle_region(cx, 1),
+            "view.previous_region" => self.cycle_region(cx, -1),
             "view.terminal" => {
                 if self.bottom == Some(BottomView::Terminal) {
-                    self.bottom = None;
+                    self.hide_bottom(cx);
                 } else {
                     self.show_bottom(cx, BottomView::Terminal);
                 }
             }
             "view.problems" => {
                 if self.bottom == Some(BottomView::Problems) {
-                    self.bottom = None;
+                    self.hide_bottom(cx);
                 } else {
-                    self.bottom = Some(BottomView::Problems);
+                    self.show_bottom(cx, BottomView::Problems);
                 }
             }
             "view.tasks" => {
                 if self.bottom == Some(BottomView::Tasks) {
-                    self.bottom = None;
+                    self.hide_bottom(cx);
                 } else {
                     self.tasks_load(false);
-                    self.bottom = Some(BottomView::Tasks);
+                    self.show_bottom(cx, BottomView::Tasks);
                 }
             }
             "view.tests" => {
                 if self.bottom == Some(BottomView::Tests) {
-                    self.bottom = None;
+                    self.hide_bottom(cx);
                 } else {
                     self.tasks_load(false);
                     if self.tasks.model.is_empty() {
                         self.tests_discover(cx);
                     }
-                    self.show_tests_room(cx);
-                    self.bottom = Some(BottomView::Tests);
+                    self.show_bottom(cx, BottomView::Tests);
                 }
             }
             "task.stop" => self.handle_tasks(cx, crate::tasks::TaskMsg::Stop),
@@ -1135,6 +1197,11 @@ impl App {
                 cx.update(&self.menu_state, |m, _| *m = MenuState { active: 0, opened_at: now });
                 cx.request_focus(ids::menu());
             }
+            Msg::FocusEditor => {
+                if let Some(path) = self.active_buffer_id(cx) {
+                    cx.request_focus(ids::editor(&path));
+                }
+            }
             Msg::CloseMenu => {
                 self.menu = None;
                 if let Some(id) = self.restore_focus.take() {
@@ -1142,7 +1209,7 @@ impl App {
                 }
             }
             Msg::ShowBottom(v) => self.show_bottom(cx, v),
-            Msg::HideBottom => self.bottom = None,
+            Msg::HideBottom => self.hide_bottom(cx),
             Msg::ShowSide(v) => {
                 self.side = v;
                 self.side_open = true;

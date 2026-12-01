@@ -234,6 +234,7 @@ impl App {
             cx.remove(old.list);
         }
         self.bottom = Some(BottomView::References);
+        cx.request_focus_in(taco_ui::Id::new("bottom-panel"));
         let n = cx.read(&ext, |s| s.refs.as_ref().map_or(0, |r| r.entries.len()));
         self.say(format!("{n} places listed in the References panel"));
     }

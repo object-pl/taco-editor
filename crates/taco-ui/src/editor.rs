@@ -9,8 +9,8 @@
 use std::ops::Range;
 use std::time::Duration;
 
-use rustaco_core::{DecorationId, Document, Platform, Stickiness};
-use rustaco_input::access::{self, AccessOptions, AccessSnapshot};
+use rustaco_core::{DecorationId, Document, Platform, Stickiness, line_len};
+use rustaco_input::access::{self, AccessDiagnostic, AccessOptions, AccessSnapshot, Severity};
 use rustaco_input::ime::{DEFAULT_CONTEXT, ImeState, ImeWindow};
 use rustaco_input::{
     Button as RButton, ImeEvent, InputController, InputEvent, KeyEvent, Modifiers as RModifiers, PointerEvent,
@@ -22,6 +22,7 @@ use rustaco_view::paint::{
 use rustaco_view::{Metrics, Plain, Rect as ViewRect, Styler, View};
 use taco_render::{Color, Rect, Scene, TextStyle, TextSystem};
 
+use crate::a11y::{TextLine, TextLines};
 use crate::input::{Button, Keystroke, Modifiers, TextInput};
 use crate::theme::Theme;
 
@@ -73,6 +74,8 @@ pub struct RustacoEditor {
     pub animating: bool,
     /// Underline colours for errors, warnings and hints.
     diagnostic_colors: [Rgba; 3],
+    /// The messages of the diagnostics, for the accessibility data at the caret.
+    diagnostic_messages: Vec<(DecorationId, DiagnosticSeverity, String)>,
     /// A long press fired since the host last looked (it is detected while time passes).
     pub long_pressed: bool,
     /// The text cannot be changed: moving, selecting and copying still work. A device that lost
@@ -97,6 +100,7 @@ impl RustacoEditor {
             caret_epoch: 0.0,
             animating: false,
             diagnostic_colors: [0; 3],
+            diagnostic_messages: Vec::new(),
             long_pressed: false,
             read_only: false,
         };
@@ -139,6 +143,13 @@ impl RustacoEditor {
             (start..end, s.kind())
         });
         self.doc.decorations_mut().set_each(DECORATION_OWNER, Stickiness::NeverGrows, each)
+    }
+
+    /// Attaches the message of each diagnostic (`ids` as `set_diagnostics` returned them) so that
+    /// the accessibility data can say what is wrong at the caret.
+    pub fn set_diagnostic_messages(&mut self, ids: &[DecorationId], items: &[(DiagnosticSeverity, String)]) {
+        self.diagnostic_messages =
+            ids.iter().zip(items).map(|(id, (severity, message))| (*id, *severity, message.clone())).collect();
     }
 
     /// Where a diagnostic is now, after the edits since it was set.
@@ -290,9 +301,79 @@ impl RustacoEditor {
 
     // ---- accessibility ----
 
-    /// The caret line, the selection and the word at the caret, as plain data.
+    /// The caret line, the selection, the word at the caret and the diagnostic under it, as plain
+    /// data.
     pub fn accessibility(&self) -> AccessSnapshot {
-        access::snapshot(&self.doc, &[], &AccessOptions::default())
+        access::snapshot(&self.doc, &self.access_diagnostics(), &AccessOptions::default())
+    }
+
+    /// The diagnostics with their current ranges (they move with edits).
+    fn access_diagnostics(&self) -> Vec<AccessDiagnostic> {
+        let decorations = &self.doc.model().decorations;
+        self.diagnostic_messages
+            .iter()
+            .filter_map(|(id, severity, message)| {
+                let range = decorations.get(*id)?.range.clone();
+                let severity = match severity {
+                    DiagnosticSeverity::Error => Severity::Error,
+                    DiagnosticSeverity::Warning => Severity::Warning,
+                    DiagnosticSeverity::Hint => Severity::Hint,
+                };
+                Some(AccessDiagnostic::new(range, severity, message.clone()))
+            })
+            .collect()
+    }
+
+    /// The lines a screen reader can move through: the visible ones and a margin round them and
+    /// the caret, up to a limit, with the selection as offsets of the document.
+    pub fn access_lines(&self) -> TextLines {
+        const MARGIN: usize = 8;
+        const MOST_LINES: usize = 300;
+        // A longer line is cut: a run per minified line would cost more than it helps.
+        const MOST_CHARS: usize = 4000;
+        let rope = self.doc.rope();
+        let total = rope.len_lines();
+        let selection = self.doc.selections().primary();
+        let focus_line = rope.char_to_line(selection.head);
+        let visible = self.view.visible_lines(rope);
+        let mut first = visible.start.min(focus_line).saturating_sub(MARGIN);
+        let mut last = (visible.end.max(focus_line + 1) + MARGIN).min(total);
+        if last - first > MOST_LINES {
+            first = focus_line.saturating_sub(MOST_LINES / 2);
+            last = (first + MOST_LINES).min(total);
+        }
+        let scroll = self.view.scroll_top();
+        let lines = (first..last)
+            .map(|line| {
+                let start = rope.line_to_char(line);
+                let len = line_len(rope, line);
+                let next = if line + 1 < total { rope.line_to_char(line + 1) } else { rope.len_chars() };
+                TextLine {
+                    number: line,
+                    start,
+                    text: rope.slice(start..start + len.min(MOST_CHARS)).to_string(),
+                    breaks: rope.slice(start + len..next).to_string(),
+                    top: (self.view.line_top(line) - scroll) as f32,
+                    height: self.view.line_height(line),
+                }
+            })
+            .collect();
+        TextLines {
+            lines,
+            anchor: selection.anchor,
+            focus: selection.head,
+            left: self.view.gutter_width(rope),
+            cell: self.view.metrics.char_width,
+        }
+    }
+
+    /// Selects from `anchor` to `focus` (chars) and brings the focus into view: what an assistive
+    /// technology asks for when it moves its cursor.
+    pub fn select(&mut self, anchor: usize, focus: usize) {
+        let len = self.doc.len_chars();
+        let (anchor, focus) = (anchor.min(len), focus.min(len));
+        self.doc.set_selections(rustaco_core::Selections::single(rustaco_core::Selection::new(anchor, focus)));
+        self.view.reveal(self.doc.rope(), focus);
     }
 
     // ---- painting ----

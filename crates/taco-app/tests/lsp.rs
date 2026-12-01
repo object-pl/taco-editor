@@ -81,7 +81,7 @@ fn published_diagnostics_become_problems_and_open_in_the_editor() {
     assert_eq!(option.position_in_set(), Some(1));
     app.handle(&mut ui.cx, Msg::OpenProblem(0));
     frames(&mut ui, &mut app, &mut now, 3);
-    let editor = ui.accessibility().expect(Role::MultilineTextInput, "src/main.rs").value().map(str::to_owned);
+    let editor = ui.accessibility().expect(Role::MultilineTextInput, "src/main.rs").caret_line();
     assert_eq!(editor.as_deref(), Some("    let x = 1;"));
     drop(app);
     drop(server);

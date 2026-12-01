@@ -34,6 +34,8 @@ const STATUS_KEPT: usize = 500;
 struct Settling {
     job: Job,
     frames: u8,
+    /// What the answer carries once the frames have run: the result of the request.
+    result: serde_json::Value,
 }
 
 pub struct Hosted {
@@ -109,7 +111,7 @@ impl Hosted {
     }
 
     /// Applies an input request through the host's event path. `Err` answers at once.
-    fn apply(&mut self, cx: &mut Context<'_>, request: &Request) -> Result<(), String> {
+    fn apply(&mut self, cx: &mut Context<'_>, request: &Request) -> Result<serde_json::Value, String> {
         apply_input(&mut self.shell, cx, request)
     }
 
@@ -141,7 +143,8 @@ impl Hosted {
 }
 
 pub fn snapshot(ui: &Ui) -> (TreeSnapshot, Option<String>) {
-    let update = ui.accessibility_update();
+    let tree = ui.accessibility();
+    let update = tree.update();
     let scale = ui.scale() as f64;
     let by_id: HashMap<NodeId, &accesskit::Node> = update.nodes.iter().map(|(i, n)| (*i, n)).collect();
     let root = update.tree.as_ref().map_or(NodeId(1), |t| t.root);
@@ -149,18 +152,34 @@ pub fn snapshot(ui: &Ui) -> (TreeSnapshot, Option<String>) {
     let mut stack = vec![(root, 0usize)];
     while let Some((id, depth)) = stack.pop() {
         let Some(n) = by_id.get(&id) else { continue };
+        let a = tree.node(id);
+        // A text area has no value of its own: its text is its runs. `value` is the caret line.
+        let text = a.and_then(|a| a.text());
+        let caret_line = a.filter(|_| text.is_some()).and_then(|a| a.caret_line());
         nodes.push(NodeInfo {
             id: format!("{:x}", id.0),
             depth,
             role: format!("{:?}", n.role()),
             label: n.label().map(str::to_owned),
-            value: n.value().map(str::to_owned),
+            value: n.value().map(str::to_owned).or(caret_line),
             focused: id == update.focus,
             selected: n.is_selected(),
             expanded: n.is_expanded(),
             toggled: n.toggled().map(|t| format!("{t:?}").to_lowercase()),
             disabled: n.is_disabled(),
             bounds: n.bounds().map(|b| [b.x0, b.y0, b.x1, b.y1]),
+            description: n.description().map(str::to_owned),
+            live: n.live().and_then(|l| match l {
+                accesskit::Live::Off => None,
+                accesskit::Live::Polite => Some("polite".to_owned()),
+                accesskit::Live::Assertive => Some("assertive".to_owned()),
+            }),
+            read_only: n.is_read_only(),
+            modal: n.is_modal(),
+            actions: tree.actions_of(id).into_iter().map(str::to_owned).collect(),
+            selection: a.filter(|_| text.is_some()).and_then(|a| a.text_selection_offsets()).map(|(x, y)| [x, y]),
+            column: a.filter(|_| text.is_some()).and_then(|a| a.caret_column()),
+            text,
         });
         for &c in n.children().iter().rev() {
             stack.push((c, depth + 1));
@@ -171,8 +190,8 @@ pub fn snapshot(ui: &Ui) -> (TreeSnapshot, Option<String>) {
 }
 
 /// Applies an input request (`key`, `text`, `action`) through the event path of a real window.
-/// `Err` is the text of an error answer.
-pub fn apply_input(shell: &mut UiShell, cx: &mut Context<'_>, request: &Request) -> Result<(), String> {
+/// `Ok` is the value of the answer (null for most), `Err` the text of an error answer.
+pub fn apply_input(shell: &mut UiShell, cx: &mut Context<'_>, request: &Request) -> Result<serde_json::Value, String> {
     match request {
         Request::Key { keys } => {
             let keystroke = Keystroke::parse(keys).map_err(|e| format!("key {keys:?}: {e}"))?;
@@ -191,23 +210,27 @@ pub fn apply_input(shell: &mut UiShell, cx: &mut Context<'_>, request: &Request)
                     shell.event(cx, Event::PointerDown { x, y, button: Button::Primary, mods });
                     shell.event(cx, Event::PointerUp { x, y, button: Button::Primary, mods });
                 }
-                ActionKind::Focus => {
+                ActionKind::Focus | ActionKind::Activate => {
                     let id = u64::from_str_radix(&node.id, 16).map_err(|e| e.to_string())?;
-                    let request = ActionRequest {
-                        action: Action::Focus,
-                        target_tree: TreeId::ROOT,
-                        target_node: NodeId(id),
-                        data: None,
+                    let (action, verb) = match kind {
+                        ActionKind::Focus => (Action::Focus, "take focus"),
+                        _ => (Action::Click, "be clicked"),
                     };
+                    let request =
+                        ActionRequest { action, target_tree: TreeId::ROOT, target_node: NodeId(id), data: None };
                     if !shell.ui.accessibility_action(&request) {
-                        return Err(format!("{} cannot take focus", describe(target)));
+                        return Err(format!("{} cannot {verb}", describe(target)));
                     }
                 }
             }
         }
+        Request::Traverse { unit, forward, extend } => {
+            let moved = crate::reader::traverse(&mut shell.ui, *unit, *forward, *extend)?;
+            return Ok(serde_json::to_value(moved).unwrap_or(serde_json::Value::Null));
+        }
         _ => return Err("not an input request".into()),
     }
-    Ok(())
+    Ok(serde_json::Value::Null)
 }
 
 /// Draws a scene offscreen and encodes the frame as PNG. The renderer is created on first use, so
@@ -254,7 +277,7 @@ fn describe(t: &Target) -> String {
 }
 
 fn is_input(r: &Request) -> bool {
-    matches!(r, Request::Key { .. } | Request::Text { .. } | Request::Action { .. })
+    matches!(r, Request::Key { .. } | Request::Text { .. } | Request::Action { .. } | Request::Traverse { .. })
 }
 
 impl App for Hosted {
@@ -281,7 +304,7 @@ impl App for Hosted {
             if let Some(job) = self.queue.pop_front() {
                 if is_input(&job.request) {
                     match self.apply(cx, &job.request) {
-                        Ok(()) => next_input = Some(job),
+                        Ok(result) => next_input = Some((job, result)),
                         Err(e) => job.respond(Response::err(e)),
                     }
                 } else {
@@ -294,12 +317,12 @@ impl App for Hosted {
         let (_, status) = self.snapshot();
         self.record_status(status);
 
-        if let Some(job) = next_input {
-            self.settling = Some(Settling { job, frames: SETTLE_FRAMES });
+        if let Some((job, result)) = next_input {
+            self.settling = Some(Settling { job, frames: SETTLE_FRAMES, result });
         } else if let Some(mut s) = self.settling.take() {
             s.frames -= 1;
             if s.frames == 0 {
-                s.job.respond(Response::ok(serde_json::Value::Null));
+                s.job.respond(Response::ok(s.result));
             } else {
                 self.settling = Some(s);
             }

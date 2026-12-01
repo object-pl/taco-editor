@@ -68,6 +68,13 @@ pub trait Platform {
     /// A new watcher. Each call returns an independent one.
     fn file_watcher(&mut self) -> Result<Box<dyn FileWatcher>, PlatformError>;
 
+    /// The user's font size setting of the system as a multiplier (Android: `fontScale`, 1.0 by
+    /// default). The host multiplies the display scale by it, so everything the UI draws grows with
+    /// the setting; a platform without such a setting leaves it at 1.
+    fn text_scale(&mut self) -> f32 {
+        1.0
+    }
+
     /// Starts a program in a pseudo-terminal. An error on platforms that cannot run programs.
     fn spawn_pty(&mut self, spec: &PtySpec) -> Result<Box<dyn Pty>, PlatformError>;
 

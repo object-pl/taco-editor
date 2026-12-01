@@ -307,7 +307,11 @@ cargo run -j1 -p taco-editor --example screenshot -- out.png path/to/folder 1280
 cargo test -j1 -p taco-app -p taco-term
 ```
 
-Keys: Ctrl+P go to file, Ctrl+Shift+P commands, Ctrl+Shift+F find in files, Ctrl+S save, Ctrl+W close tab, Ctrl+B side bar, Ctrl+J terminal, Ctrl+Shift+[ and ] fold and unfold, Ctrl+Alt+H high contrast.
+Keys: Ctrl+P go to file, Ctrl+Shift+P commands, Ctrl+Shift+F find in files, Ctrl+S save, Ctrl+W close tab, Ctrl+B side bar, Ctrl+J terminal, Ctrl+Shift+[ and ] fold and unfold, Ctrl+Alt+H high contrast, Ctrl+Alt+M reduced motion, F6 and Shift+F6 the next and previous region (side panel, editor, bottom panel); opening a panel puts the focus in it and Escape gives it back to the open file.
+
+Accessibility (alpha criterion 6): the text area is exposed to screen readers as a run of text per line with the caret as a selection, a completion list is a list box whose active option is the focus, a diagnostic at the caret is read, and messages are one polite live region. `docs/accessibility.md` says what is exposed, what is checked by machine (UI Automation in the Windows VM with NVDA's own log, `uiautomator` on the tablet, Chromium on the browser mirror, `tests/features/screen_readers.feature` everywhere) and how to check by listening with NVDA and TalkBack. The two weeks of daily use (criterion 1) have their checklist in `docs/alpha-checklist.md`.
+
+The editor on the desktop writes its log to `taco.log` in the configuration folder (`%APPDATA%\Taco` on Windows, 2 MB and one rotated file; `TACO_LOG=debug` for more), panics included; on Android the messages go to logcat.
 
 Settings are three TOML files and the more specific one wins: the group file (`group.toml`) and the machine file (`machine.toml`) in `%APPDATA%\Taco` or `~/.config/taco` (`TACO_CONFIG_DIR` overrides), and `.taco/settings.toml` in the workspace. Keys: `theme` (`dark`, `high-contrast`), `reduced_motion`, `editor.tab_size`, `files.exclude`, `terminal.shell`, `lsp.rust` (a program, `off`, `node:auto` or `node:<name>`). Settings commands open the files in tabs and apply them on save.
 

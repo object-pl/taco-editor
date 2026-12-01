@@ -17,6 +17,7 @@
 #![cfg(target_os = "android")]
 
 mod clipboard;
+mod fontscale;
 mod ime;
 mod insets;
 mod intent;
@@ -72,6 +73,16 @@ impl Platform for AndroidPlatform {
     fn spawn_pty(&mut self, _spec: &PtySpec) -> Result<Box<dyn Pty>, PlatformError> {
         // Builds and tests run on a node, not on the tablet (spec 2, stage 1).
         Err(PlatformError::unsupported("a PTY", "Android"))
+    }
+
+    fn text_scale(&mut self) -> f32 {
+        match fontscale::read(&self.app) {
+            Ok(s) => fontscale::clamp(s),
+            Err(e) => {
+                log::warn!("font scale: {e}");
+                1.0
+            }
+        }
     }
 
     fn insets(&mut self, scale: f32) -> Insets {

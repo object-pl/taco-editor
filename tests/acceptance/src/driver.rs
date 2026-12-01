@@ -6,7 +6,7 @@
 
 use std::time::Duration;
 
-use taco_automation::{ActionKind, Target, TreeSnapshot};
+use taco_automation::{ActionKind, Target, Traversal, TreeSnapshot, Unit};
 
 #[derive(Debug)]
 pub struct DriverError(pub String);
@@ -65,6 +65,12 @@ pub trait Driver {
     /// A key or chord in the keymap's notation.
     fn key(&mut self, keys: &str) -> Result<()>;
     fn text(&mut self, text: &str) -> Result<()>;
+    /// One move of a screen reader through the focused text field, as the platform adapters
+    /// compute it from the tree (`taco_automation::reader`). A driver without access to the
+    /// tree's text ranges says so.
+    fn traverse(&mut self, _unit: Unit, _forward: bool, _extend: bool) -> Result<Traversal> {
+        Err(DriverError("this driver cannot move a screen reader's cursor".into()))
+    }
     /// The current frame as PNG bytes.
     fn screenshot(&mut self) -> Result<Vec<u8>>;
     /// Lets the application run for about this long: frames on the headless adapter, sleeping

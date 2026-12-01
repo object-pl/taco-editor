@@ -93,6 +93,9 @@ pub struct TacoWorld {
     pub nodes: Option<crate::tasks_steps::Nodes>,
     /// The nodes, the repository and the agent of an agent scenario (phase 8).
     pub agents: Option<crate::agents::Rig>,
+    /// What the screen reader said in the last move, and the live regions noted before a step.
+    pub spoken: Option<String>,
+    pub live_note: Option<Vec<(String, String)>>,
 }
 
 impl std::fmt::Debug for TacoWorld {
@@ -115,6 +118,8 @@ impl World for TacoWorld {
             web: None,
             nodes: None,
             agents: None,
+            spoken: None,
+            live_note: None,
         })
     }
 }

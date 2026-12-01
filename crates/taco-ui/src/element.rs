@@ -47,6 +47,7 @@ pub type PointerFn = Rc<dyn Fn(&mut Cx, &Pointer)>;
 pub type ScrollFn = Rc<dyn Fn(&mut Cx, f32, f32)>;
 pub type TouchFn = Rc<dyn Fn(&mut Cx, &Touch)>;
 pub type TextFn = Rc<dyn Fn(&mut Cx, &TextInput)>;
+pub type SelectionFn = Rc<dyn Fn(&mut Cx, usize, usize)>;
 pub type KeyFn = Rc<dyn Fn(&mut Cx, &Keystroke) -> bool>;
 pub type ActionFn = Rc<dyn Fn(&mut Cx)>;
 pub type LayoutFn = Rc<dyn Fn(&mut Cx, Rect)>;
@@ -100,6 +101,8 @@ pub struct Behavior {
     pub on_leave: Option<ActionFn>,
     /// The pointer moved over this element without a button held.
     pub on_hover: Option<PointerFn>,
+    /// An assistive technology moved the selection: (anchor, focus) in chars of the element's text.
+    pub on_set_selection: Option<SelectionFn>,
     /// Pointer events pass through to what is below.
     pub hit_transparent: bool,
 }
@@ -436,6 +439,13 @@ impl Element {
     /// that started on it. Without this the UI turns a tap into a click and a drag into scrolling.
     pub fn on_touch(mut self, f: impl Fn(&mut Cx, &Touch) + 'static) -> Self {
         self.behavior.on_touch = Some(Rc::new(f));
+        self
+    }
+
+    /// An assistive technology (a screen reader moving its cursor, TalkBack reading by word) asks
+    /// to select from `anchor` to `focus`, in chars of the element's text.
+    pub fn on_set_selection(mut self, f: impl Fn(&mut Cx, usize, usize) + 'static) -> Self {
+        self.behavior.on_set_selection = Some(Rc::new(f));
         self
     }
 

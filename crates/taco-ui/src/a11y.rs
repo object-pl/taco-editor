@@ -5,7 +5,8 @@
 use std::collections::HashMap;
 
 use accesskit::{
-    Action, Live, Node, NodeId, Orientation, Role, TextPosition, TextSelection, Toggled, TreeId, TreeInfo, TreeUpdate,
+    Action, Live, Node, NodeId, Orientation, Role, TextDirection, TextPosition, TextSelection, Toggled, TreeId,
+    TreeInfo, TreeUpdate,
 };
 
 use crate::element::Id;
@@ -37,7 +38,114 @@ pub struct Access {
     pub active_descendant: Option<Id>,
     /// Text content as a run, with the selection (anchor, focus) in characters.
     pub text_run: Option<(String, (usize, usize))>,
+    /// The lines of a multi-line text area, one text run each, with the selection.
+    pub text_lines: Option<TextLines>,
     pub shortcut: Option<String>,
+}
+
+/// One line of a text area, as a text run: what a screen reader moves through by character,
+/// word and line.
+#[derive(Clone, Debug)]
+pub struct TextLine {
+    /// Zero-based line number in the document.
+    pub number: usize,
+    /// Char offset of the first char of the line in the document.
+    pub start: usize,
+    /// The text without its line break.
+    pub text: String,
+    /// The line break after the text (`"\n"` or `"\r\n"`), empty on the last line of the document.
+    pub breaks: String,
+    /// Top and height in logical pixels, relative to the top of the text area.
+    pub top: f32,
+    pub height: f32,
+}
+
+impl TextLine {
+    /// Chars of the run: the text and its line break.
+    pub fn chars(&self) -> usize {
+        self.text.chars().count() + self.breaks.chars().count()
+    }
+}
+
+/// The lines of a text area that are exposed (a window around the visible lines and the caret)
+/// and the selection as char offsets of the document. The line numbers of the gutter are not
+/// part of any run, so a screen reader never reads them as content.
+#[derive(Clone, Debug)]
+pub struct TextLines {
+    pub lines: Vec<TextLine>,
+    pub anchor: usize,
+    pub focus: usize,
+    /// Left edge of the text and the width of one cell, in logical pixels.
+    pub left: f32,
+    pub cell: f32,
+}
+
+impl TextLines {
+    /// The line (index into `lines`) and the column in chars an offset of the document stands
+    /// for. An offset outside the exposed window is clamped to its nearest end.
+    pub fn locate(&self, offset: usize) -> (usize, usize) {
+        let Some(last) = self.lines.len().checked_sub(1) else { return (0, 0) };
+        for (i, l) in self.lines.iter().enumerate() {
+            if offset < l.start {
+                return (i, 0);
+            }
+            let end = l.start + l.chars();
+            // The start of the next line is the end of this one: the offset belongs to the next.
+            if offset < end || (i == last && offset <= end) {
+                return (i, offset - l.start);
+            }
+        }
+        (last, self.lines[last].chars())
+    }
+
+    /// The offset in the document of a column of a line.
+    pub fn offset(&self, line: usize, column: usize) -> usize {
+        self.lines.get(line).map_or(0, |l| l.start + column.min(l.chars()))
+    }
+}
+
+/// Where the words of `text` start, in chars: a word is a run of letters, digits and underscores,
+/// or a run of other symbols, together with the white space after it; white space at the start
+/// is a word of its own. These are the stops of Ctrl+Left and Ctrl+Right in a screen reader. A
+/// run keeps starts in a byte, so a start after the 255th char is not listed.
+pub fn word_starts(text: &str) -> Vec<u8> {
+    all_word_starts(text).into_iter().map_while(|i| u8::try_from(i).ok()).collect()
+}
+
+/// Like [`word_starts`], without the limit of a byte.
+fn all_word_starts(text: &str) -> Vec<usize> {
+    #[derive(PartialEq, Clone, Copy)]
+    enum Class {
+        Word,
+        Symbol,
+        Space,
+    }
+    let class = |c: char| {
+        if c.is_alphanumeric() || c == '_' {
+            Class::Word
+        } else if c.is_whitespace() {
+            Class::Space
+        } else {
+            Class::Symbol
+        }
+    };
+    let mut starts = Vec::new();
+    let mut previous: Option<Class> = None;
+    for (i, c) in text.chars().enumerate() {
+        let now = class(c);
+        let joins = match (previous, now) {
+            (None, _) => false,
+            // White space ends the word before it, and a run of it stays together.
+            (Some(_), Class::Space) => true,
+            (Some(Class::Space), _) => false,
+            (Some(a), b) => a == b,
+        };
+        if !joins {
+            starts.push(i);
+        }
+        previous = Some(now);
+    }
+    starts
 }
 
 impl Access {
@@ -63,6 +171,7 @@ impl Access {
             numeric: None,
             active_descendant: None,
             text_run: None,
+            text_lines: None,
             shortcut: None,
         }
     }
@@ -159,6 +268,17 @@ impl Access {
         self
     }
 
+    /// The lines of a multi-line text area; they replace the single run of [`Access::text_run`].
+    pub fn text_lines(mut self, lines: TextLines) -> Self {
+        self.text_lines = Some(lines);
+        self
+    }
+
+    pub fn read_only(mut self, on: bool) -> Self {
+        self.read_only = on;
+        self
+    }
+
     pub fn shortcut(mut self, keys: impl Into<String>) -> Self {
         self.shortcut = Some(keys.into());
         self
@@ -172,6 +292,76 @@ fn mix(a: u64, b: u64) -> u64 {
     let mut h = a ^ 0x9e3779b97f4a7c15u64.wrapping_mul(b.wrapping_add(1));
     h = h.wrapping_mul(0xff51afd7ed558ccd);
     h ^ (h >> 32)
+}
+
+/// A run keeps the start of each word in a byte, so a line longer than that is exposed as
+/// several runs of at most this many chars, linked as one visual line.
+const RUN_CHARS: usize = 200;
+
+/// The char ranges of the runs a line is exposed as: one run for a line a byte can address, else
+/// pieces of at most [`RUN_CHARS`] that start at a word, so that no word is cut in two.
+fn run_ranges(text: &[char]) -> Vec<std::ops::Range<usize>> {
+    if text.len() <= 255 {
+        return std::iter::once(0..text.len()).collect();
+    }
+    let starts = all_word_starts(&text.iter().collect::<String>());
+    let mut ranges = Vec::new();
+    let mut from = 0;
+    while from < text.len() {
+        let limit = from + RUN_CHARS;
+        let to = if limit >= text.len() {
+            text.len()
+        } else {
+            starts.iter().copied().rfind(|&s| s > from && s <= limit).unwrap_or(limit)
+        };
+        ranges.push(from..to);
+        from = to;
+    }
+    ranges
+}
+
+/// The id of a text run under the node `parent`: the chunk of a line of a text area, or the
+/// only run of a single-line field.
+fn run_node_id(parent: u64, line: Option<(usize, usize)>) -> NodeId {
+    match line {
+        Some((n, chunk)) => NodeId(mix(mix(mix(parent, 0x7e48), n as u64), chunk as u64)),
+        None => NodeId(mix(parent, 0x7e47)),
+    }
+}
+
+fn text_run_node(text: &str) -> Node {
+    let mut run = Node::new(Role::TextRun);
+    run.set_value(text);
+    run.set_character_lengths(text.chars().map(|c| c.len_utf8() as u8).collect::<Vec<_>>());
+    run.set_word_starts(word_starts(text));
+    run.set_text_direction(TextDirection::LeftToRight);
+    run
+}
+
+/// The selection an assistive technology asked for, as char offsets in the text of the node at
+/// `index`: the document for a text area, the field's text for a single-line field.
+pub(crate) fn requested_selection(laid: &Laid, index: usize, request: &TextSelection) -> Option<(usize, usize)> {
+    let (ids, _) = node_ids(laid);
+    let access = laid.nodes[index].access.as_ref()?;
+    let parent = ids[index];
+    let resolve = |p: &TextPosition| -> Option<usize> {
+        if let Some(lines) = &access.text_lines {
+            for (at, line) in lines.lines.iter().enumerate() {
+                let text: Vec<char> = line.text.chars().chain(line.breaks.chars()).collect();
+                for (k, range) in run_ranges(&text).into_iter().enumerate() {
+                    if run_node_id(parent, Some((line.number, k))) == p.node {
+                        return Some(lines.offset(at, range.start + p.character_index));
+                    }
+                }
+            }
+            None
+        } else if let Some((text, _)) = &access.text_run {
+            (run_node_id(parent, None) == p.node).then(|| p.character_index.min(text.chars().count()))
+        } else {
+            None
+        }
+    };
+    Some((resolve(&request.anchor)?, resolve(&request.focus)?))
 }
 
 /// The laid out node an accessibility node id stands for.
@@ -234,7 +424,14 @@ pub(crate) fn build(laid: &Laid, focus: Option<usize>, scale: f64, title: &str) 
             y1: r.bottom() as f64 * scale,
         });
         if let Some(s) = &access.label {
-            n.set_label(s.as_str());
+            // A live region is read from its name: UI Automation raises its live region event when
+            // the name changes, not when the value does, and TalkBack reads the content description.
+            // So the text of a live region that has a label is part of its name ("Task status: running").
+            let live = access.live.is_some_and(|l| l != Live::Off);
+            match &access.value {
+                Some(v) if live && !v.is_empty() => n.set_label(format!("{s}: {v}")),
+                _ => n.set_label(s.as_str()),
+            }
         }
         if let Some(s) = &access.value {
             n.set_value(s.as_str());
@@ -299,14 +496,69 @@ pub(crate) fn build(laid: &Laid, focus: Option<usize>, scale: f64, title: &str) 
         if laid_node.behavior.on_click.is_some() {
             n.add_action(Action::Click);
         }
+        if laid_node.behavior.on_set_selection.is_some() {
+            n.add_action(Action::SetTextSelection);
+        }
         let mut child_ids: Vec<NodeId> =
             children.get(&Some(i)).map(|v| v.iter().map(|&c| NodeId(ids[c])).collect()).unwrap_or_default();
-        if let Some((text, (anchor, focus_at))) = &access.text_run {
-            let run_id = NodeId(mix(ids[i], 0x7e47));
-            let mut run = Node::new(Role::TextRun);
-            run.set_value(text.as_str());
-            let lengths: Vec<u8> = text.chars().map(|c| c.len_utf8() as u8).collect();
-            run.set_character_lengths(lengths);
+        if let Some(lines) = &access.text_lines {
+            let (a, f) = (lines.locate(lines.anchor), lines.locate(lines.focus));
+            for line in &lines.lines {
+                let text: Vec<char> = line.text.chars().chain(line.breaks.chars()).collect();
+                let ranges = run_ranges(&text);
+                let ids_of: Vec<NodeId> =
+                    (0..ranges.len()).map(|k| run_node_id(ids[i], Some((line.number, k)))).collect();
+                for (k, range) in ranges.iter().enumerate() {
+                    let chunk: String = text[range.clone()].iter().collect();
+                    let mut run = text_run_node(&chunk);
+                    let (x0, y0) = (r.x + lines.left + range.start as f32 * lines.cell, r.y + line.top);
+                    run.set_bounds(accesskit::Rect {
+                        x0: x0 as f64 * scale,
+                        y0: y0 as f64 * scale,
+                        x1: r.right().max(x0) as f64 * scale,
+                        y1: (y0 + line.height) as f64 * scale,
+                    });
+                    // Where each char sits in its run, for bounding rectangles (magnifier, mouse).
+                    let (mut positions, mut widths, mut at) = (Vec::new(), Vec::new(), 0.0f32);
+                    for &c in &text[range.clone()] {
+                        let cells = match c {
+                            '\t' => 4.0,
+                            '\n' | '\r' => 0.0,
+                            c => unicode_width::UnicodeWidthChar::width(c).unwrap_or(1).max(1) as f32,
+                        };
+                        positions.push(at * lines.cell * scale as f32);
+                        widths.push(cells * lines.cell * scale as f32);
+                        at += cells;
+                    }
+                    run.set_character_positions(positions);
+                    run.set_character_widths(widths);
+                    if k > 0 {
+                        run.set_previous_on_line(ids_of[k - 1]);
+                    }
+                    if k + 1 < ids_of.len() {
+                        run.set_next_on_line(ids_of[k + 1]);
+                    }
+                    nodes.push((ids_of[k], run));
+                    child_ids.push(ids_of[k]);
+                }
+            }
+            // The run and the column in it for a line and a column of the line.
+            let position = |(line, column): (usize, usize)| {
+                let l = &lines.lines[line];
+                let chars: Vec<char> = l.text.chars().chain(l.breaks.chars()).collect();
+                let ranges = run_ranges(&chars);
+                let k = ranges.iter().position(|r| column < r.end).unwrap_or(ranges.len() - 1);
+                TextPosition {
+                    node: run_node_id(ids[i], Some((l.number, k))),
+                    character_index: column.saturating_sub(ranges[k].start),
+                }
+            };
+            if !lines.lines.is_empty() {
+                n.set_text_selection(TextSelection { anchor: position(a), focus: position(f) });
+            }
+        } else if let Some((text, (anchor, focus_at))) = &access.text_run {
+            let run_id = run_node_id(ids[i], None);
+            let mut run = text_run_node(text);
             run.set_bounds(accesskit::Rect {
                 x0: r.x as f64 * scale,
                 y0: r.y as f64 * scale,
@@ -373,6 +625,26 @@ impl A11yTree {
 
     pub fn root(&self) -> A11yNode<'_> {
         A11yNode { tree: self, id: self.root }
+    }
+
+    /// The node with this id, if the tree has it.
+    pub fn node(&self, id: NodeId) -> Option<A11yNode<'_>> {
+        self.nodes.contains_key(&id).then_some(A11yNode { tree: self, id })
+    }
+
+    /// The actions the node offers to assistive technology (`click`, `focus`, `set_text_selection`).
+    pub fn actions_of(&self, id: NodeId) -> Vec<&'static str> {
+        let Some(n) = self.nodes.get(&id) else { return Vec::new() };
+        [
+            (Action::Click, "click"),
+            (Action::Focus, "focus"),
+            (Action::SetTextSelection, "set_text_selection"),
+            (Action::ScrollIntoView, "scroll_into_view"),
+        ]
+        .into_iter()
+        .filter(|(a, _)| n.supports_action(*a))
+        .map(|(_, name)| name)
+        .collect()
     }
 
     pub fn focused(&self) -> A11yNode<'_> {
@@ -450,6 +722,74 @@ impl A11yTree {
         let mut s = String::new();
         walk(self, self.root, 0, &mut s);
         s
+    }
+
+    /// What a screen reader user would trip over, as sentences; empty when the tree is fine.
+    /// Every control has a name, toggles say whether they are on, dialogs are named and modal,
+    /// tabs say whether they are selected, expandable items say whether they are open, list
+    /// items say where they are in the list, and a live region is never also a control.
+    pub fn audit(&self) -> Vec<String> {
+        let mut problems = Vec::new();
+        for n in self.all() {
+            let role = n.role();
+            let who = || format!("{:?} {:?}", role, n.label().or(n.value()).unwrap_or(""));
+            let controls = matches!(
+                role,
+                Role::Button
+                    | Role::Tab
+                    | Role::TreeItem
+                    | Role::ListItem
+                    | Role::ListBoxOption
+                    | Role::MenuItem
+                    | Role::CheckBox
+                    | Role::Switch
+                    | Role::TextInput
+                    | Role::MultilineTextInput
+                    | Role::SearchInput
+                    | Role::ComboBox
+                    | Role::Link
+                    | Role::Slider
+                    | Role::Dialog
+                    | Role::AlertDialog
+                    | Role::Menu
+                    | Role::ListBox
+                    | Role::Tree
+                    | Role::TabList
+                    | Role::TabPanel
+                    | Role::Region
+                    | Role::Toolbar
+                    | Role::Splitter
+            );
+            if controls && n.label().is_none_or(str::is_empty) {
+                problems.push(format!("{} has no name", who()));
+            }
+            if matches!(role, Role::Switch | Role::CheckBox) && n.toggled().is_none() {
+                problems.push(format!("{} does not say whether it is on", who()));
+            }
+            if matches!(role, Role::Dialog | Role::AlertDialog) && !n.is_modal() {
+                problems.push(format!("{} is a dialog that is not modal", who()));
+            }
+            if role == Role::Tab && n.is_selected().is_none() {
+                problems.push(format!("{} does not say whether it is selected", who()));
+            }
+            if matches!(role, Role::ListItem | Role::ListBoxOption | Role::MenuItem) && n.position_in_set().is_none() {
+                problems.push(format!("{} does not say where it is in its list", who()));
+            }
+            if role != Role::TextRun
+                && (n.can_click() || n.can_focus())
+                && n.label().is_none_or(str::is_empty)
+                && n.value().is_none()
+                && n.text().is_none()
+            {
+                problems.push(format!("{} can be operated but has no name", who()));
+            }
+            if n.live().is_some() && (n.can_click() || n.can_focus()) {
+                problems.push(format!("{} is a live region and a control", who()));
+            }
+        }
+        problems.sort();
+        problems.dedup();
+        problems
     }
 
     /// Checks what an adapter relies on: every child exists, every node has one parent, ids are
@@ -555,6 +895,90 @@ impl<'a> A11yNode<'a> {
         self.node().text_selection().map(|s| (s.anchor.character_index, s.focus.character_index))
     }
 
+    /// The AccessKit id of the node, for building a request to the application.
+    pub fn id(&self) -> NodeId {
+        self.id
+    }
+
+    /// The raw AccessKit node, for checks the helpers below do not cover.
+    pub fn raw(&self) -> &'a Node {
+        self.node()
+    }
+
+    pub fn description(&self) -> Option<&'a str> {
+        self.node().description()
+    }
+
+    pub fn live(&self) -> Option<accesskit::Live> {
+        self.node().live()
+    }
+
+    pub fn is_read_only(&self) -> bool {
+        self.node().is_read_only()
+    }
+
+    pub fn is_disabled(&self) -> bool {
+        self.node().is_disabled()
+    }
+
+    pub fn is_modal(&self) -> bool {
+        self.node().is_modal()
+    }
+
+    pub fn is_hidden(&self) -> bool {
+        self.node().is_hidden()
+    }
+
+    pub fn can_set_selection(&self) -> bool {
+        self.node().supports_action(Action::SetTextSelection)
+    }
+
+    /// The text runs under this node: one per line of a text area, in reading order.
+    pub fn text_runs(&self) -> Vec<A11yNode<'a>> {
+        self.children().into_iter().filter(|c| c.role() == Role::TextRun).collect()
+    }
+
+    /// The text of the runs, joined: what a screen reader can read in this node.
+    pub fn text(&self) -> Option<String> {
+        let runs = self.text_runs();
+        (!runs.is_empty()).then(|| runs.iter().filter_map(|r| r.value()).collect())
+    }
+
+    /// The selection as (anchor, focus) chars from the start of [`A11yNode::text`], with runs
+    /// counted in order. `None` without text runs or selection.
+    pub fn text_selection_offsets(&self) -> Option<(usize, usize)> {
+        let s = self.node().text_selection()?;
+        let runs = self.text_runs();
+        let at = |p: &TextPosition| -> Option<usize> {
+            let mut before = 0;
+            for r in &runs {
+                if r.id == p.node {
+                    return Some(before + p.character_index);
+                }
+                before += r.value().map_or(0, |v| v.chars().count());
+            }
+            None
+        };
+        Some((at(&s.anchor)?, at(&s.focus)?))
+    }
+
+    /// The text of the line the selection ends in, without its line break: what a screen reader
+    /// says when the caret arrives on a line.
+    pub fn caret_line(&self) -> Option<String> {
+        let s = self.node().text_selection()?;
+        let run = self.text_runs().into_iter().find(|r| r.id == s.focus.node)?;
+        Some(run.value()?.trim_end_matches(['\r', '\n']).to_owned())
+    }
+
+    /// The chars of the line the selection ends in, from its start to the caret.
+    pub fn caret_column(&self) -> Option<usize> {
+        self.node().text_selection().map(|s| s.focus.character_index)
+    }
+
+    /// Word starts of a text run, in chars from the start of the run.
+    pub fn word_starts(&self) -> Vec<usize> {
+        self.node().word_starts().iter().map(|&s| s as usize).collect()
+    }
     pub fn children(&self) -> Vec<A11yNode<'a>> {
         self.node().children().iter().map(|&id| A11yNode { tree: self.tree, id }).collect()
     }

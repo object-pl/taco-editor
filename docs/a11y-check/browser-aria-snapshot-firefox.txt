@@ -1,0 +1,71 @@
+
+== completion (firefox) ==
+- group "Taco":
+  - toolbar "Application bar":
+    - img "Taco"
+    - button "File"
+    - button "View"
+    - button "Go"
+    - button "Save"
+  - toolbar "Views":
+    - button "Explorer" [pressed]
+    - button "Search"
+    - button "Terminal"
+    - button "Problems"
+  - tree "Project files":
+    - treeitem ".taco" [level=1]
+    - treeitem "src" [expanded] [level=1]
+    - treeitem "lib.rs" [level=2] [selected]
+    - treeitem "main.rs" [level=2]
+    - treeitem "util.rs" [level=2]
+    - treeitem "Cargo.toml" [level=1]
+  - separator "Resize"
+  - tablist "Open files":
+    - tab "lib.rs" [selected]:
+      - button "Close lib.rs"
+    - tab "main.rs":
+      - button "Close main.rs"
+  - tabpanel "lib.rs":
+    - textbox "src/lib.rs"
+  - status: Status
+  - listbox "Completions":
+    - option "println!, macro" [selected]
+    - option "print!, macro"
+
+ok   completion: a listbox and options
+ok   completion (snapshot): a selected option println!
+
+== file-open (firefox) ==
+- group "Taco":
+  - toolbar "Application bar":
+    - img "Taco"
+    - button "File"
+    - button "View"
+    - button "Go"
+    - button "Save"
+  - toolbar "Views":
+    - button "Explorer" [pressed]
+    - button "Search"
+    - button "Terminal"
+    - button "Problems"
+  - tree "Project files":
+    - treeitem ".taco" [level=1]
+    - treeitem "src" [expanded] [level=1]
+    - treeitem "lib.rs" [level=2]
+    - treeitem "main.rs" [level=2] [selected]
+    - treeitem "util.rs" [level=2]
+    - treeitem "Cargo.toml" [level=1]
+  - separator "Resize"
+  - tablist "Open files":
+    - tab "lib.rs":
+      - button "Close lib.rs"
+    - tab "main.rs" [selected]:
+      - button "Close main.rs"
+  - tabpanel "main.rs":
+    - textbox "src/main.rs"
+  - status: Status
+
+ok   file-open: a textbox named src/main.rs
+ok   file-open (snapshot): a textbox named src/main.rs
+
+all expectations hold

@@ -8,7 +8,7 @@ use base64::Engine as _;
 use taco_app::WorkspaceSpec;
 use taco_automation::host::{Renderer, apply_input, render_png, snapshot};
 use taco_automation::protocol::Request;
-use taco_automation::{ActionKind, Target, TreeSnapshot};
+use taco_automation::{ActionKind, Target, Traversal, TreeSnapshot, Unit};
 use taco_platform::headless::HeadlessWindow;
 use taco_platform::{App, Context, Platform, UiShell};
 use taco_platform_windows::WindowsPlatform;
@@ -87,12 +87,12 @@ impl HeadlessDriver {
         }
     }
 
-    fn input(&mut self, request: Request) -> Result<()> {
+    fn input(&mut self, request: Request) -> Result<serde_json::Value> {
         self.now += 0.05;
         let mut cx = Context { platform: &mut *self.platform, window: &mut self.window, now: self.now };
-        apply_input(&mut self.shell, &mut cx, &request).map_err(DriverError)?;
+        let result = apply_input(&mut self.shell, &mut cx, &request).map_err(DriverError)?;
         self.frames(SETTLE);
-        Ok(())
+        Ok(result)
     }
 }
 
@@ -106,15 +106,20 @@ impl Driver for HeadlessDriver {
     }
 
     fn act(&mut self, target: &Target, kind: ActionKind) -> Result<()> {
-        self.input(Request::Action { target: target.clone(), kind })
+        self.input(Request::Action { target: target.clone(), kind }).map(|_| ())
     }
 
     fn key(&mut self, keys: &str) -> Result<()> {
-        self.input(Request::Key { keys: keys.to_owned() })
+        self.input(Request::Key { keys: keys.to_owned() }).map(|_| ())
     }
 
     fn text(&mut self, text: &str) -> Result<()> {
-        self.input(Request::Text { text: text.to_owned() })
+        self.input(Request::Text { text: text.to_owned() }).map(|_| ())
+    }
+
+    fn traverse(&mut self, unit: Unit, forward: bool, extend: bool) -> Result<Traversal> {
+        let value = self.input(Request::Traverse { unit, forward, extend })?;
+        serde_json::from_value(value).map_err(|e| DriverError(e.to_string()))
     }
 
     fn screenshot(&mut self) -> Result<Vec<u8>> {

@@ -6896,6 +6896,8 @@ dependencies = [
 name = "taco-app"
 version = "0.0.0"
 dependencies = [
+ "accesskit",
+ "accesskit_consumer",
  "log",
  "regex",
  "rustaco-core",
@@ -6904,11 +6906,13 @@ dependencies = [
  "rustaco-view",
  "serde_json",
  "taco-agents",
+ "taco-automation",
  "taco-exec",
  "taco-fake-lsp",
  "taco-identity",
  "taco-node",
  "taco-platform",
+ "taco-platform-web",
  "taco-platform-windows",
  "taco-render",
  "taco-session",
@@ -6924,6 +6928,7 @@ name = "taco-automation"
 version = "0.0.0"
 dependencies = [
  "accesskit",
+ "accesskit_consumer",
  "base64 0.22.1",
  "log",
  "png",

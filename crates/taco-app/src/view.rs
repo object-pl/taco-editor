@@ -240,11 +240,25 @@ impl App {
 
     // ---- side bar ----
 
+    /// Escape inside a panel hands the focus back to the open file.
+    fn leave_on_escape(&self, panel: Element) -> Element {
+        let q = self.queue;
+        panel.on_key(move |cx, key| {
+            let plain = !key.mods.ctrl && !key.mods.alt && !key.mods.shift && !key.mods.meta;
+            if key.key == "escape" && plain {
+                send(cx, q, Msg::FocusEditor);
+                return true;
+            }
+            false
+        })
+    }
+
     fn side_panel(&self, cx: &mut Cx) -> Element {
-        match self.side {
+        let panel = match self.side {
             SideView::Explorer => self.explorer(cx),
             SideView::Search => self.search(cx),
-        }
+        };
+        self.leave_on_escape(panel)
     }
 
     fn explorer(&self, cx: &mut Cx) -> Element {
@@ -423,7 +437,9 @@ impl App {
             BottomView::Tests => ("Test explorer", self.tests_body(cx)),
             BottomView::Agents => ("Agents", self.agents_body(cx)),
         };
-        panel(cx, Id::new("bottom-panel"), title, actions, body)
+        let panel = panel(cx, Id::new("bottom-panel"), title, actions, body);
+        // The terminal needs Escape for the programs in it; F6 leaves it.
+        if view == BottomView::Terminal { panel } else { self.leave_on_escape(panel) }
     }
 
     fn problems_body(&self, cx: &mut Cx) -> Element {
@@ -492,16 +508,18 @@ impl App {
                 left.push(format!("{dirty} unsaved"));
             }
         }
-        let mut right = Vec::new();
+        // What happens is announced; what is merely true is not (see `status_bar`).
+        let mut messages = Vec::new();
         if let Some(line) = self.session_line() {
-            right.push(line);
+            messages.push(line);
         }
         if let Some(line) = self.agents_line() {
-            right.push(line);
+            messages.push(line);
         }
         if let Some(message) = slot.and_then(|s| s.status.last()) {
-            right.push(message.to_owned());
+            messages.push(message.to_owned());
         }
+        let mut right = Vec::new();
         if !self.settings_problems.is_empty() {
             right.push(format!("{} settings problems", self.settings_problems.len()));
         }
@@ -509,7 +527,7 @@ impl App {
             right.push(s.name.clone());
         }
         right.push(cx.theme.name.to_owned());
-        status_bar(cx, Id::new("status"), &left, &right)
+        status_bar(cx, Id::new("status"), &left, &messages, &right)
     }
 
     // ---- popups ----

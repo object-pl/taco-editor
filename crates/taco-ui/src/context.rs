@@ -79,6 +79,9 @@ pub struct Cx {
     pub settings: Settings,
     now: f64,
     focus_request: Option<Id>,
+    focus_in_request: Option<Id>,
+    /// The ids of the elements from the root to the focused one, from the last frame.
+    focus_chain: Vec<Id>,
     frame_at: Option<f64>,
     rects: HashMap<Id, Rect>,
     focused: Option<Id>,
@@ -100,6 +103,8 @@ impl Cx {
             settings: Settings::default(),
             now: 0.0,
             focus_request: None,
+            focus_in_request: None,
+            focus_chain: Vec::new(),
             frame_at: None,
             rects: HashMap::new(),
             focused: None,
@@ -245,6 +250,26 @@ impl Cx {
     pub fn request_focus(&mut self, id: Id) {
         self.focus_request = Some(id);
         self.changes += 1;
+    }
+
+    /// Whether keyboard focus is on the element with this id or inside it (as of the last frame).
+    pub fn focus_within(&self, id: Id) -> bool {
+        self.focus_chain.contains(&id)
+    }
+
+    pub(crate) fn set_focus_chain(&mut self, chain: Vec<Id>) {
+        self.focus_chain = chain;
+    }
+
+    /// Asks for keyboard focus on the first element that can take it inside the element with this
+    /// id, once the next frame has laid it out (a panel that has just been opened).
+    pub fn request_focus_in(&mut self, id: Id) {
+        self.focus_in_request = Some(id);
+        self.changes += 1;
+    }
+
+    pub(crate) fn take_focus_in_request(&mut self) -> Option<Id> {
+        self.focus_in_request.take()
     }
 
     pub(crate) fn take_focus_request(&mut self) -> Option<Id> {

@@ -8,6 +8,8 @@
 
 use std::path::PathBuf;
 
+#[cfg(not(target_os = "android"))]
+mod logfile;
 mod node_link;
 
 use taco_app::{HostPaths, WorkspaceSpec};
@@ -120,6 +122,9 @@ fn options() -> Options {
 /// Runs the editor on the desktop until the window closes.
 #[cfg(not(target_os = "android"))]
 pub fn run() {
+    if let Some(dir) = config_dir() {
+        logfile::init(&dir);
+    }
     let launch = Launch::from_args(std::env::args().skip(1), config_dir());
     if let Err(e) = taco_platform_windows::run(new_app(false, launch), options()) {
         log::error!("{e}");

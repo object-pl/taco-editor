@@ -143,6 +143,7 @@ impl Ui {
             }
         }
         self.apply_focus_request();
+        self.apply_focus_in_request();
         if let Some(id) = self.focus
             && self.laid.find(id).is_none()
         {
@@ -198,6 +199,22 @@ impl Ui {
                 self.pointer_up(x, y, Button::Primary, Modifiers::NONE, false);
                 true
             }
+            // A double tap in TalkBack "clicks" a text field: it takes the focus.
+            Action::Click if node.behavior.focusable && node.id.is_some() => {
+                self.focus = node.id;
+                self.after_event();
+                true
+            }
+            Action::SetTextSelection if node.behavior.on_set_selection.is_some() => {
+                let Some(accesskit::ActionData::SetTextSelection(selection)) = &request.data else { return false };
+                let Some((anchor, focus)) = a11y::requested_selection(&self.laid, index, selection) else {
+                    return false;
+                };
+                let f = node.behavior.on_set_selection.clone().expect("checked above");
+                f(&mut self.cx, anchor, focus);
+                self.after_event();
+                true
+            }
             _ => false,
         }
     }
@@ -248,6 +265,23 @@ impl Ui {
     fn apply_focus_request(&mut self) {
         if let Some(id) = self.cx.take_focus_request() {
             self.focus = Some(id);
+        }
+    }
+
+    /// The first element that takes focus inside a requested one gets it: in the last child (the
+    /// body of a panel) when that has one, else anywhere inside (the buttons of its header).
+    fn apply_focus_in_request(&mut self) {
+        let Some(id) = self.cx.take_focus_in_request() else { return };
+        let Some(root) = self.laid.find(id) else { return };
+        let mut found = Vec::new();
+        if let Some(&body) = self.laid.nodes[root].children.last() {
+            self.laid.collect_focusable_in(body, &mut found);
+        }
+        if found.is_empty() {
+            self.laid.collect_focusable_in(root, &mut found);
+        }
+        if let Some(&first) = found.first() {
+            self.focus = self.laid.nodes[first].id;
         }
     }
 
@@ -361,6 +395,11 @@ impl Ui {
 
     fn sync_focus(&mut self) {
         self.cx.set_focused(self.focus);
+        let chain = match self.focus.and_then(|id| self.laid.find(id)) {
+            Some(i) => self.laid.path(i).into_iter().filter_map(|n| self.laid.nodes[n].id).collect(),
+            None => Vec::new(),
+        };
+        self.cx.set_focus_chain(chain);
     }
 
     fn after_event(&mut self) {

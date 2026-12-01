@@ -197,6 +197,52 @@ pub fn spec_of(node: &Node) -> AriaSpec {
     AriaSpec { role: aria_role(role), attrs, text, children: node.children().iter().map(|c| c.0).collect(), focusable }
 }
 
+/// The mirror of a tree as a page of plain elements, the same ones `dom` builds in the browser, as
+/// text. It is what a browser test loads to read the tree with the accessibility tree of the
+/// browser (Playwright's `ariaSnapshot`) without running the WebAssembly module: the roles, names,
+/// states and text runs a browser screen reader would be given. Elements are `div`s with
+/// `role`, `aria-*`, `data-*` and `tabindex`, like in `dom`.
+pub fn html_of(update: &TreeUpdate) -> String {
+    use std::fmt::Write;
+    let specs: BTreeMap<u64, AriaSpec> = update.nodes.iter().map(|(id, n)| (id.0, spec_of(n))).collect();
+    let escape = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;");
+    fn node(out: &mut String, id: u64, specs: &BTreeMap<u64, AriaSpec>, escape: &dyn Fn(&str) -> String) {
+        let Some(spec) = specs.get(&id) else { return };
+        let _ = write!(out, "<div id=\"taco-a-{id}\"");
+        if !spec.role.is_empty() {
+            let _ = write!(out, " role=\"{}\"", spec.role);
+        }
+        for (name, value) in &spec.attrs {
+            let _ = write!(out, " {name}=\"{}\"", escape(value));
+        }
+        if spec.focusable {
+            out.push_str(" tabindex=\"-1\"");
+        }
+        out.push('>');
+        match &spec.text {
+            Some(text) => out.push_str(&escape(text)),
+            None => {
+                for child in &spec.children {
+                    node(out, *child, specs, escape);
+                }
+            }
+        }
+        out.push_str("</div>");
+    }
+    let mut out =
+        String::from("<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>Taco</title></head><body>");
+    out.push_str("<div data-taco=\"a11y\" aria-label=\"Taco\"");
+    if specs.contains_key(&update.focus.0) {
+        let _ = write!(out, " aria-activedescendant=\"taco-a-{}\"", update.focus.0);
+    }
+    out.push('>');
+    if let Some(info) = &update.tree {
+        node(&mut out, info.root.0, &specs, &escape);
+    }
+    out.push_str("</div></body></html>");
+    out
+}
+
 /// The mirrored tree as the DOM has it now.
 #[derive(Default)]
 pub struct Mirror {

@@ -298,9 +298,11 @@ fn the_text_area_reports_its_caret_line_to_assistive_technology() {
     let t = h.tree();
     let ed = t.expect(Role::MultilineTextInput, "src/lib.rs");
     assert!(ed.is_focused());
-    assert_eq!(ed.value(), Some(""), "the caret is on the empty last line");
+    assert_eq!(ed.caret_line().as_deref(), Some(""), "the caret is on the empty last line");
     h.key("ctrl-home");
-    assert!(h.tree().expect(Role::MultilineTextInput, "src/lib.rs").value().unwrap().starts_with("//! src/lib.rs"));
+    assert!(
+        h.tree().expect(Role::MultilineTextInput, "src/lib.rs").caret_line().unwrap().starts_with("//! src/lib.rs")
+    );
     let t = h.tree();
     let ed = t.expect(Role::MultilineTextInput, "src/lib.rs");
     let bounds = ed.bounds().unwrap();
@@ -315,5 +317,5 @@ fn typing_into_the_text_area_edits_its_document() {
     h.type_text("X");
     let t = h.tree();
     let ed = t.expect(Role::MultilineTextInput, "src/lib.rs");
-    assert_eq!(ed.value(), Some("X//! src/lib.rs"));
+    assert_eq!(ed.caret_line().as_deref(), Some("X//! src/lib.rs"));
 }

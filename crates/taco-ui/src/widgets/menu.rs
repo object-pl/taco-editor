@@ -57,7 +57,7 @@ pub fn popup(
         .bg(bg)
         .border(line)
         .overlay(anchor, side, Some(on_dismiss))
-        .access(Access::new(Role::Dialog).label(label))
+        .access(Access::new(Role::Dialog).label(label).modal())
 }
 
 fn fade(now: f64, opened_at: f64, reduced_motion: bool) -> f32 {

@@ -38,6 +38,27 @@ pub enum ActionKind {
     Click,
     /// Moves keyboard focus to the node without a click.
     Focus,
+    /// The accessibility action `click` as an assistive technology sends it (a double tap in
+    /// TalkBack, the Invoke pattern in UI Automation), not a pointer event.
+    Activate,
+}
+
+/// How far one move of a screen reader goes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Unit {
+    Character,
+    Word,
+    Line,
+}
+
+/// What a move read and where the selection went.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Traversal {
+    /// The text a screen reader says: the character, the word or the line moved over.
+    pub spoken: String,
+    /// The new selection as (anchor, focus) chars of the text of the field.
+    pub selection: [usize; 2],
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -51,6 +72,14 @@ pub enum Request {
         #[serde(flatten)]
         target: Target,
         kind: ActionKind,
+    },
+    /// One move of a screen reader through the focused text field, computed from the tree as the
+    /// platform adapters do; the answer is a [`Traversal`].
+    Traverse {
+        unit: Unit,
+        forward: bool,
+        #[serde(default)]
+        extend: bool,
     },
     /// A key or a chord in the keymap's notation: `enter`, `ctrl-shift-p`.
     Key { keys: String },
@@ -118,6 +147,30 @@ pub struct NodeInfo {
     /// x0, y0, x1, y1 in physical pixels.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bounds: Option<[f64; 4]>,
+    /// What a screen reader announces after the label (an editor says where the caret is).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// `polite` or `assertive` for a live region.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub live: Option<String>,
+    #[serde(default)]
+    pub read_only: bool,
+    /// A dialog that blocks what is behind it.
+    #[serde(default)]
+    pub modal: bool,
+    /// The actions the node offers: `click`, `focus`, `set_text_selection`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub actions: Vec<String>,
+    /// The text of a text area: its runs, one per line, joined. `value` of such a node is the
+    /// line the caret is on, which is what a screen reader says when the caret arrives.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    /// The selection of a text area as (anchor, focus) chars of `text`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selection: Option<[usize; 2]>,
+    /// Column of the caret in its line.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub column: Option<usize>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -142,8 +195,19 @@ impl TreeSnapshot {
         self.find_nth(role, label, 0)
     }
 
+    /// Whether a node is called `label`: its name is that, or it is a live region, whose name is
+    /// its label and its text (`Task status: running`).
+    pub fn has_label(n: &NodeInfo, label: &str) -> bool {
+        match n.label.as_deref() {
+            Some(l) => {
+                l == label || (n.live.is_some() && l.strip_prefix(label).is_some_and(|rest| rest.starts_with(": ")))
+            }
+            None => false,
+        }
+    }
+
     pub fn find_nth(&self, role: &str, label: &str, nth: usize) -> Option<&NodeInfo> {
-        self.nodes.iter().filter(|n| Self::same_role(&n.role, role) && n.label.as_deref() == Some(label)).nth(nth)
+        self.nodes.iter().filter(|n| Self::same_role(&n.role, role) && Self::has_label(n, label)).nth(nth)
     }
 
     pub fn by_role(&self, role: &str) -> Vec<&NodeInfo> {
@@ -158,7 +222,7 @@ impl TreeSnapshot {
         match (&target.role, &target.label) {
             (Some(r), Some(l)) => self.find_nth(r, l, nth),
             (Some(r), None) => self.by_role(r).into_iter().nth(nth),
-            (None, Some(l)) => self.nodes.iter().filter(|n| n.label.as_deref() == Some(l)).nth(nth),
+            (None, Some(l)) => self.nodes.iter().filter(|n| Self::has_label(n, l)).nth(nth),
             (None, None) => None,
         }
     }

@@ -262,6 +262,7 @@ impl App {
             cx.remove(old.list);
         }
         self.bottom = Some(BottomView::Changes);
+        cx.request_focus_in(Id::new("bottom-panel"));
         self.say(message);
     }
 

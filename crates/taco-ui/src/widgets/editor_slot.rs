@@ -52,21 +52,16 @@ pub fn editor_slot(cx: &mut Cx, id: Id, editor: &Entity<RustacoEditor>) -> Eleme
 
 /// [`editor_slot`] with hooks of the application.
 pub fn editor_slot_with(cx: &mut Cx, id: Id, editor: &Entity<RustacoEditor>, hooks: &EditorHooks) -> Element {
-    let (label, snapshot) = cx.read(editor, |e| (e.label.clone(), e.accessibility()));
-    let line = snapshot.line.text.clone();
-    let column = snapshot.caret.column;
-    let (anchor, focus) = match &snapshot.selection {
-        Some(s) if s.start.line == snapshot.caret.line && s.end.line == snapshot.caret.line => {
-            let (a, b) = (s.start.column, s.end.column);
-            if column == b { (a, b) } else { (b, a) }
-        }
-        _ => (column, column),
-    };
+    let (label, snapshot, lines, read_only) =
+        cx.read(editor, |e| (e.label.clone(), e.accessibility(), e.access_lines(), e.read_only));
+    // A multi-line text area has no value of its own: its text is the runs, one per line, so a
+    // screen reader reads and moves through lines, words and characters. The description says
+    // where the caret is and what is under it.
     let mut access = Access::new(Role::MultilineTextInput)
         .label(label)
         .description(snapshot.announcement())
-        .value(line.clone())
-        .text_run(line, anchor.min(snapshot.line.text.chars().count()), focus.min(snapshot.line.text.chars().count()));
+        .read_only(read_only)
+        .text_lines(lines);
     if let Some(option) = hooks.active_descendant {
         access = access.active_descendant(option).expanded(true);
     }
@@ -99,12 +94,15 @@ pub fn editor_slot_with(cx: &mut Cx, id: Id, editor: &Entity<RustacoEditor>, hoo
     .w_full()
     .h_full();
 
-    let (ed_key, ed_text, ed_ptr, ed_scroll, ed_touch) = (*editor, *editor, *editor, *editor, *editor);
+    let (ed_key, ed_text, ed_ptr, ed_scroll, ed_touch, ed_select) =
+        (*editor, *editor, *editor, *editor, *editor, *editor);
     let (before_key, before_pointer) = (hooks.before_key.clone(), hooks.before_pointer.clone());
     let mut slot = div()
         .id(id)
         .focusable()
         .key_context("Editor")
+        // The caret shows where the focus is.
+        .focus_ring(taco_render::Color::TRANSPARENT)
         .clip()
         .child(surface)
         .on_key(move |cx, key| {
@@ -152,6 +150,14 @@ pub fn editor_slot_with(cx: &mut Cx, id: Id, editor: &Entity<RustacoEditor>, hoo
                 e.pointer(kind, p.local_x, p.local_y, p.mods, now)
             });
             finish(cx, &ed_ptr, &r);
+        })
+        .on_set_selection(move |cx, anchor, focus| {
+            let now = cx.now();
+            cx.update(&ed_select, |e, _| {
+                e.touch_caret(now);
+                e.select(anchor, focus);
+            });
+            cx.notify();
         })
         .on_scroll(move |cx, dx, dy| {
             let r = cx.update(&ed_scroll, |e, _| e.wheel(dx, dy));

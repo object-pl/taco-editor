@@ -14,6 +14,7 @@ pub mod driver;
 pub mod headless;
 pub mod multi;
 pub mod project;
+pub mod reader_steps;
 pub mod remote;
 pub mod steps;
 pub mod tasks_steps;
