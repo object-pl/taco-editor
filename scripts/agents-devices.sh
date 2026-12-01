@@ -75,8 +75,11 @@ node_cmd() {
     case "${1:-}" in
     start)
         build_node
-        (cd "$run" && nohup "$node" run --group-dir "$run/group-mz1" --bind "0.0.0.0:$port" --relay none --name mz1 \
-            --form-factor laptop > "$run/node-mz1.log" 2>&1 < /dev/null & echo $! > "$run/node-mz1.pid")
+        cd "$run" || exit 1
+        # Its own session and no inherited pipes, so a caller that reads our output does not wait for the node.
+        setsid "$node" run --group-dir "$run/group-mz1" --bind "0.0.0.0:$port" --relay none --name mz1 \
+            --form-factor laptop > "$run/node-mz1.log" 2>&1 < /dev/null &
+        echo $! > "$run/node-mz1.pid"
         sleep 2
         echo "node started, pid $(cat "$run/node-mz1.pid")"
         ;;
@@ -135,6 +138,10 @@ android() {
 windows() {
     vm="${WINVM_NAME:-taco-win11}"; vmport="${WINVM_SSH_PORT:-2223}"; key="${WINVM_KEY:-$HOME/.ssh/taco-win-vm}"
     export LIBVIRT_DEFAULT_URI=qemu:///session
+    # ring needs clang-cl, llvm-ar and llvm-lib for the Windows target (links to the NDK's LLVM in app2-bin).
+    command -v clang-cl > /dev/null || for d in "$HOME/app2-bin" /usr/lib64/rocm/llvm/bin; do
+        [ -x "$d/clang-cl" ] && { PATH="$PATH:$d"; break; }
+    done
     sshopts=(-i "$key" -p "$vmport" -o BatchMode=yes -o ConnectTimeout=5 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR)
     vmssh() { ssh "${sshopts[@]}" taco@127.0.0.1 "$@"; }
     vmscp() { scp -q -i "$key" -P "$vmport" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR "$@"; }
