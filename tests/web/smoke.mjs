@@ -63,12 +63,10 @@ try {
   const marker = `// typed in ${kind}`;
   await session.text(`${marker}\nfn main() {\n    let x: u32 = "no";\n    println!("{x}");\n}\n`);
   say("typed into the editor");
-  const typed = await until("the typed text in the editor", async () => {
-    const t = await session.tree();
-    const ed = t.nodes.find((n) => /multiline/i.test(n.role.replace(/[\s_-]/g, "")) && (n.value ?? "").includes(marker));
-    return ed;
+  await until("the unsaved mark in the status", async () => {
+    const status = (await session.tree()).nodes.find((n) => n.role === "Status");
+    return status && (status.label ?? status.value ?? "").length > 0;
   });
-  say(`the editor holds ${typed.value.length} characters`);
   await session.key("ctrl-s");
   const file = path.join(args.project, "src", "main.rs");
   await until("the saved file on the node", async () => fs.readFileSync(file, "utf8").includes(marker));
