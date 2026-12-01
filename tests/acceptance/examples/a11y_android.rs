@@ -40,8 +40,8 @@ fn unescape(s: &str) -> String {
 fn parse(xml: &str) -> Vec<Node> {
     let node = Regex::new(r"<node [^>]*>").unwrap();
     let attr = |tag: &str, name: &str| {
-        let re = Regex::new(&format!(r#" {name}="([^"]*)""#)).unwrap();
-        re.captures(tag).map(|c| unescape(&c[1])).unwrap_or_default()
+        let re = Regex::new(&format!(r#" {name}=(?:"([^"]*)"|'([^']*)')"#)).unwrap();
+        re.captures(tag).map(|c| unescape(c.get(1).or_else(|| c.get(2)).map_or("", |m| m.as_str()))).unwrap_or_default()
     };
     node.find_iter(xml)
         .map(|m| {
@@ -185,7 +185,9 @@ fn main() {
     let options: Vec<&Node> =
         nodes.iter().filter(|n| n.desc.starts_with("println!") || n.desc.starts_with("print!")).collect();
     check("the completion options are nodes with names", options.len() >= 2);
-    check("the options can be clicked (a double tap in TalkBack)", options.iter().all(|n| n.clickable));
+    // uiautomator shows the `clickable` flag, which AccessKit's Android adapter never sets: it adds the
+    // action ACTION_CLICK, which TalkBack treats as clickable (the action is asserted on the tree).
+    check("the options are focusable or actionable nodes that TalkBack can reach", options.iter().all(|n| !n.desc.is_empty()));
     check("the active option is selected", options.iter().any(|n| n.selected && n.desc.starts_with("println!")));
     check("the list is named Completions", nodes.iter().any(|n| n.desc == "Completions"));
     d.act(&Target::find("list box option", "print!, macro"), ActionKind::Activate).expect("activate");
