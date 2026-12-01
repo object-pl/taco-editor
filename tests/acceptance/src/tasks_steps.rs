@@ -83,6 +83,14 @@ mod tests {
     }
 ";
 
+/// A passing test that takes long enough for the run to be seen while it runs.
+const A_FEW_SECONDS: &str = "
+    #[test]
+    fn takes_a_few_seconds() {
+        std::thread::sleep(std::time::Duration::from_secs(4));
+    }
+";
+
 const SLOW_TEST: &str = "
     #[test]
     fn waits_for_ctrl_c() {
@@ -196,7 +204,11 @@ fn start_nodes(w: &mut TacoWorld) {
 
 fn write_crate(w: &mut TacoWorld, slow: bool) {
     let dir = multi(w).device_dir("tablet");
-    let lib = if slow { format!("{CRATE_LIB}{SLOW_TEST}}}\n") } else { format!("{CRATE_LIB}}}\n") };
+    let extra = if slow { SLOW_TEST } else { A_FEW_SECONDS };
+    let lib = format!(
+        "{CRATE_LIB}{extra}}}
+"
+    );
     std::fs::write(dir.join("Cargo.toml"), CARGO_TOML).expect("Cargo.toml");
     std::fs::write(dir.join("src/lib.rs"), lib).expect("src/lib.rs");
 }
