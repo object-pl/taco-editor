@@ -239,7 +239,20 @@ on a fork branch, pairing through the dialogs.
 Left in phase 6: the private-repository offer; a token for the session
 repository in the platform keystore (the runner reads `TACO_SESSION_TOKEN`), SSH remotes and Forgejo
 with the new adapter; pushing `HEAD` to a private session repository that lacks it; node sessions
-(spec 6.4); a run of the check below across a real desktop and the tablet.
+(spec 6.4); the camera on the tablet for pairing (the code is typed for now); a periodic look at the
+lease, so an idle device that was cut off learns it before its next write; the OS credential store for
+the token (an environment variable until then).
+
+Run across real devices on 2026-12-01 (LAPTOP-MZ1: the Windows VM `taco-win11` as the desktop, the Galaxy
+Tab A9+ over adb, a bare repository behind `git http-backend` on the LAN, fake project data; screenshots in
+`docs/session-check/`): pairing by the code typed on the tablet (the VM showed the QR code and the text),
+the tablet asked "wait or take" and waited; the VM window was closed and the tablet showed the same three
+tabs, the unsaved buffers, the caret and the scroll 5.4 s after the close request (the VM's task
+scheduler starting the close, the tablet's 2 s wait poll and the release included); the tablet's Wi-Fi was
+switched off, text typed offline, the VM took the session over, Wi-Fi came back and the tablet's queued
+push met the new lease: it saved its work on `fork/<device>-<date>` 9 s after Wi-Fi returned (the 5 s retry
+included) and the VM's chain had not changed. Criterion 2 and criterion 7 hold in these cases; neither is
+checked across a night of daily use, which the criteria ask for.
 
 Check: the alpha criteria 2 and 7: edit on the desktop, close, continue on the tablet in
 the same state; cut the desktop off the network, take the session on the tablet, reconnect

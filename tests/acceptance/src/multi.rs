@@ -108,7 +108,8 @@ impl Remote {
                 .success()
         );
         git(&bare, &["config", "http.receivepack", "true"]);
-        let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates/taco-session/tests/support/http_backend.py");
+        let script =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates/taco-session/tests/support/http_backend.py");
         let mut child = Command::new(py.unwrap())
             .arg(script)
             .arg(&root.0)
@@ -216,8 +217,11 @@ impl Device {
         std::fs::remove_dir_all(&checkout.0).expect("an empty checkout folder");
         git(project, &["clone", "-q", project.to_str().unwrap(), checkout.0.to_str().unwrap()]);
         let config = Temp::new(&format!("{name}-config"));
-        std::fs::write(config.0.join("machine.toml"), format!("[lsp]\nrust = \"off\"\n[session]\nremote = \"{remote_url}\"\n"))
-            .expect("machine settings");
+        std::fs::write(
+            config.0.join("machine.toml"),
+            format!("[lsp]\nrust = \"off\"\n[session]\nremote = \"{remote_url}\"\n"),
+        )
+        .expect("machine settings");
         Device { name, driver: None, checkout, config }
     }
 
@@ -354,12 +358,8 @@ macro_rules! step {
     ($name:ident, |$w:ident, $a:ident| $body:block) => {
         fn $name<'a>($w: &'a mut TacoWorld, ctx: Context) -> LocalBoxFuture<'a, ()> {
             Box::pin(async move {
-                let $a: Vec<String> = ctx
-                    .matches
-                    .iter()
-                    .skip(1)
-                    .map(|(_, m)| m.replace("\\n", "\n").replace("\\\"", "\""))
-                    .collect();
+                let $a: Vec<String> =
+                    ctx.matches.iter().skip(1).map(|(_, m)| m.replace("\\n", "\n").replace("\\\"", "\"")).collect();
                 let _ = &$a;
                 $body
             })
@@ -414,11 +414,7 @@ fn tablet_takes_steps(w: &mut TacoWorld) {
     w.settings.wait = Duration::from_secs(30);
     let held_elsewhere = w.eventually("the session to open or to be held elsewhere", |t| {
         let s = status_text(t);
-        if s.contains("another device") {
-            Some(true)
-        } else {
-            s.contains("Session: held").then_some(false)
-        }
+        if s.contains("another device") { Some(true) } else { s.contains("Session: held").then_some(false) }
     });
     if held_elsewhere {
         w.driver().act(&Target::find("button", "Take session"), ActionKind::Click).expect("take the session");
@@ -433,20 +429,22 @@ fn tablet_takes_steps(w: &mut TacoWorld) {
 step!(tablet_shows, |w, a| {
     switch(w, TABLET);
     wait_held(w);
-    let took = multi(w).closed_at.map(|t| t.elapsed());
     for tab in ["main.rs", "lib.rs"] {
         w.eventually(&format!("the tab {tab}"), |t| t.find("tab", tab).map(|_| ()));
     }
     w.eventually("exactly two tabs", |t| (t.by_role("tab").len() == 2).then_some(()));
     // The tab that was active on the desktop is the active one here, with the caret where it was.
     w.eventually("the caret on line 12", |t| status_text(t).contains("Ln 12,").then_some(()));
-    w.eventually("lib.rs to be the selected tab", |t| t.find("tab", "lib.rs").filter(|n| n.selected == Some(true)).map(|_| ()));
+    w.eventually("lib.rs to be the selected tab", |t| {
+        t.find("tab", "lib.rs").filter(|n| n.selected == Some(true)).map(|_| ())
+    });
     w.driver().act(&Target::find("tab", "main.rs"), ActionKind::Click).expect("click the tab");
     w.eventually("the unsaved text on the tablet", |t| {
         t.find("multiline text input", "src/main.rs")
             .filter(|n| n.value.as_deref().is_some_and(|v| v.contains("// unsaved on the desktop")))
             .map(|_| ())
     });
+    let took = multi(w).closed_at.map(|t| t.elapsed());
     if let Some(took) = took {
         eprintln!("handover: the desktop closed, the tablet showed the state {took:?} later");
         assert!(took < Duration::from_secs(10), "the handover took {took:?}");
@@ -583,10 +581,16 @@ pub fn add(c: cucumber::step::Collection<TacoWorld>) -> cucumber::step::Collecti
         (r"^the desktop has two tabs open, one with unsaved text, and the caret on line 12$", desktop_two_tabs),
         (r"^the desktop closes the session$", desktop_closes),
         (r"^the tablet takes the session$", tablet_takes),
-        (r"^within 10 seconds the tablet shows the same two tabs, the unsaved text and the caret on line 12$", tablet_shows),
+        (
+            r"^within 10 seconds the tablet shows the same two tabs, the unsaved text and the caret on line 12$",
+            tablet_shows,
+        ),
         (r"^the desktop holds the session and is cut off from the network$", desktop_cut_off),
         (r"^the desktop reconnects$", desktop_reconnects),
-        (r#"^the desktop's unsaved work is on a branch named "fork/" and nothing was overwritten$"#, fork_has_desktop_work),
+        (
+            r#"^the desktop's unsaved work is on a branch named "fork/" and nothing was overwritten$"#,
+            fork_has_desktop_work,
+        ),
         (r"^a buffer has unsaved text and a snapshot was taken$", unsaved_and_snapshot),
         (r"^the app process is killed and started again$", killed_and_started),
         (r"^the buffer opens with the unsaved text$", buffer_has_text),
@@ -597,5 +601,9 @@ pub fn add(c: cucumber::step::Collection<TacoWorld>) -> cucumber::step::Collecti
     for (pattern, run) in steps {
         c = c.given(None, re(pattern), run).when(None, re(pattern), run).then(None, re(pattern), run);
     }
-    c.then(None, re(r"^one text is on the working branch and the other is on a fork branch$"), one_on_branch_one_on_fork as Run)
+    c.then(
+        None,
+        re(r"^one text is on the working branch and the other is on a fork branch$"),
+        one_on_branch_one_on_fork as Run,
+    )
 }
