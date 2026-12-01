@@ -25,7 +25,10 @@ impl Project {
     /// A new temporary folder holding the demo project.
     pub fn demo_in_temp() -> Project {
         let n = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-        let dir = std::env::temp_dir().join(format!("taco-acceptance-{}-{n}", std::process::id()));
+        // Two tests can read the same clock value on Windows; the counter keeps the names apart.
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let k = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("taco-acceptance-{}-{n}-{k}", std::process::id()));
         let p = Project { dir, temporary: true };
         p.seed();
         p
