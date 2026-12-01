@@ -6827,7 +6827,14 @@ dependencies = [
 name = "taco-acceptance"
 version = "0.0.0"
 dependencies = [
+ "base64 0.22.1",
  "cucumber",
+ "futures",
+ "regex",
+ "taco-app",
+ "taco-automation",
+ "taco-platform",
+ "taco-platform-windows",
 ]
 
 [[package]]
@@ -6886,6 +6893,7 @@ dependencies = [
  "log",
  "png",
  "taco-app",
+ "taco-automation",
  "taco-platform",
  "taco-platform-android",
  "taco-platform-windows",

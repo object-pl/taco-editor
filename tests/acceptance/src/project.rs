@@ -1,0 +1,84 @@
+//! The project folder the scenarios open. Fake data only.
+
+use std::path::{Path, PathBuf};
+
+/// The files of the demo project: the same small crate the UI tests of `taco-app` use.
+pub const DEMO: &[(&str, &str)] = &[
+    ("Cargo.toml", "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n"),
+    ("README.md", "# Demo\n\nA small project.\n"),
+    ("src/main.rs", "fn main() {\n    println!(\"hello\");\n}\n"),
+    ("src/util/mod.rs", "pub fn answer() -> u32 {\n    42\n}\n"),
+    ("target/debug/junk.txt", "build output with hello"),
+];
+
+/// A folder on this machine. A temporary one is removed when the value is dropped.
+pub struct Project {
+    dir: PathBuf,
+    temporary: bool,
+}
+
+impl Project {
+    /// A new temporary folder holding the demo project.
+    pub fn demo_in_temp() -> Project {
+        let n = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("taco-acceptance-{}-{n}", std::process::id()));
+        let p = Project { dir, temporary: true };
+        p.seed();
+        p
+    }
+
+    /// A folder made for the tests (the one a running Taco has open): its content is replaced
+    /// by the demo project. Never point this at a folder with work in it.
+    pub fn demo_in(dir: &Path) -> Project {
+        let p = Project { dir: dir.to_owned(), temporary: false };
+        p.clear();
+        p.seed();
+        p
+    }
+
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    fn seed(&self) {
+        for (path, text) in DEMO {
+            self.write(path, text);
+        }
+        // A plain shell, so the terminal scenarios do not depend on a user's profile.
+        let shell = if cfg!(windows) { "cmd.exe" } else { "sh" };
+        self.write(".taco/settings.toml", &format!("[terminal]\nshell = \"{shell}\"\n"));
+    }
+
+    fn clear(&self) {
+        if let Ok(entries) = std::fs::read_dir(&self.dir) {
+            for e in entries.flatten() {
+                let p = e.path();
+                let _ = if p.is_dir() { std::fs::remove_dir_all(&p) } else { std::fs::remove_file(&p) };
+            }
+        }
+    }
+
+    pub fn write(&self, path: &str, text: &str) {
+        let full = self.dir.join(path);
+        if let Some(parent) = full.parent() {
+            std::fs::create_dir_all(parent).expect("create the folder");
+        }
+        std::fs::write(full, text).expect("write the file");
+    }
+
+    pub fn read(&self, path: &str) -> Option<String> {
+        std::fs::read_to_string(self.dir.join(path)).ok()
+    }
+
+    pub fn remove(&self, path: &str) {
+        let _ = std::fs::remove_file(self.dir.join(path));
+    }
+}
+
+impl Drop for Project {
+    fn drop(&mut self) {
+        if self.temporary {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+}

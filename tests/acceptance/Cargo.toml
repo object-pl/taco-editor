@@ -15,4 +15,13 @@ name = "acceptance"
 harness = false
 
 [dependencies]
+taco-app = { path = "../../crates/taco-app" }
+taco-platform = { path = "../../crates/taco-platform" }
+taco-platform-windows = { path = "../../crates/taco-platform-windows" }
+taco-automation = { path = "../../crates/taco-automation" }
+# The Gherkin runner (MIT OR Apache-2.0). Default features are off: the `macros` feature pulls in
+# `synthez` (Blue Oak 1.0.0, not in deny.toml); steps are registered with the plain API instead.
 cucumber = { version = "0.23", default-features = false }
+regex = "1"
+base64.workspace = true
+futures = { version = "0.3", default-features = false, features = ["std", "executor"] }

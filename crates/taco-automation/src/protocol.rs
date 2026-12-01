@@ -10,7 +10,8 @@ use serde::{Deserialize, Serialize};
 /// compared without case or spaces, so `tree item` and `TreeItem` are the same.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Target {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Serialized as `node`: `id` belongs to the envelope of the request.
+    #[serde(default, rename = "node", skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub role: Option<String>,
@@ -250,6 +251,18 @@ mod tests {
         let s = serde_json::to_string(&e).unwrap();
         assert_eq!(s, r#"{"token":"t","id":1,"op":"action","role":"button","label":"Save","kind":"click"}"#);
         let back: Envelope = serde_json::from_str(&s).unwrap();
+        assert_eq!(back.request, e.request);
+    }
+
+    #[test]
+    fn a_node_id_does_not_collide_with_the_request_id() {
+        let e = Envelope {
+            token: "t".into(),
+            id: 7,
+            request: Request::Action { target: Target::id("ab12"), kind: ActionKind::Focus },
+        };
+        let back: Envelope = serde_json::from_str(&serde_json::to_string(&e).unwrap()).unwrap();
+        assert_eq!(back.id, 7);
         assert_eq!(back.request, e.request);
     }
 

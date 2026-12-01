@@ -15,7 +15,8 @@ use std::collections::{HashMap, VecDeque};
 
 use accesskit::{Action, ActionRequest, NodeId, TreeId};
 use taco_platform::{App, Context, Event, ImeClient, UiShell};
-use taco_render::{Color, Rect, Renderer, Scene};
+pub use taco_render::Renderer;
+use taco_render::{Color, Rect, Scene};
 use taco_ui::{Button, Keystroke, Modifiers, TextInput, Ui};
 
 use crate::protocol::{

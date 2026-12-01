@@ -1,0 +1,95 @@
+//! The in-process adapter: the editor on the platform services of this machine (real file
+//! watcher, real PTY) with no window and no GPU, driven with the events a window would send.
+
+use std::path::Path;
+use std::time::Duration;
+
+use base64::Engine as _;
+use taco_app::{HostPaths, WorkspaceSpec, new_shell};
+use taco_automation::host::{Renderer, apply_input, render_png, snapshot};
+use taco_automation::protocol::Request;
+use taco_automation::{ActionKind, Target, TreeSnapshot};
+use taco_platform::headless::HeadlessWindow;
+use taco_platform::{App, Context, Platform, UiShell};
+use taco_platform_windows::WindowsPlatform;
+
+use crate::driver::{Driver, DriverError, Profile, Result};
+
+/// Frames run after each input, as the endpoint's host does.
+const SETTLE: usize = taco_automation::host::SETTLE_FRAMES as usize;
+
+pub struct HeadlessDriver {
+    profile: Profile,
+    shell: UiShell,
+    platform: Box<dyn Platform>,
+    window: HeadlessWindow,
+    now: f64,
+    renderer: Option<Renderer>,
+}
+
+impl HeadlessDriver {
+    pub fn start(folder: &Path) -> HeadlessDriver {
+        let specs = vec![WorkspaceSpec::local(folder).expect("the project folder")];
+        let shell = new_shell(false, specs, HostPaths::default());
+        let mut d = HeadlessDriver {
+            profile: Profile { name: "headless", files: true },
+            shell,
+            platform: Box::new(WindowsPlatform::new()),
+            window: HeadlessWindow::default(),
+            now: 0.0,
+            renderer: None,
+        };
+        d.frames(SETTLE);
+        d
+    }
+
+    fn frames(&mut self, n: usize) {
+        for _ in 0..n {
+            self.now += 0.05;
+            let mut cx = Context { platform: &mut *self.platform, window: &mut self.window, now: self.now };
+            self.shell.frame(&mut cx);
+        }
+    }
+
+    fn input(&mut self, request: Request) -> Result<()> {
+        self.now += 0.05;
+        let mut cx = Context { platform: &mut *self.platform, window: &mut self.window, now: self.now };
+        apply_input(&mut self.shell, &mut cx, &request).map_err(DriverError)?;
+        self.frames(SETTLE);
+        Ok(())
+    }
+}
+
+impl Driver for HeadlessDriver {
+    fn profile(&self) -> &Profile {
+        &self.profile
+    }
+
+    fn tree(&mut self) -> Result<TreeSnapshot> {
+        Ok(snapshot(&self.shell.ui).0)
+    }
+
+    fn act(&mut self, target: &Target, kind: ActionKind) -> Result<()> {
+        self.input(Request::Action { target: target.clone(), kind })
+    }
+
+    fn key(&mut self, keys: &str) -> Result<()> {
+        self.input(Request::Key { keys: keys.to_owned() })
+    }
+
+    fn text(&mut self, text: &str) -> Result<()> {
+        self.input(Request::Text { text: text.to_owned() })
+    }
+
+    fn screenshot(&mut self) -> Result<Vec<u8>> {
+        let (scene, clear) = self.shell.scene();
+        let shot =
+            render_png(&mut self.renderer, scene, clear, self.window.size, self.window.scale).map_err(DriverError)?;
+        base64::engine::general_purpose::STANDARD.decode(shot.png_base64).map_err(|e| DriverError(e.to_string()))
+    }
+
+    fn wait(&mut self, duration: Duration) {
+        std::thread::sleep(duration);
+        self.frames(1);
+    }
+}
