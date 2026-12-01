@@ -1,0 +1,1097 @@
+//! The application's side of sessions (spec 6): what the editor tells the coordinator, what it does
+//! with the answers, and the dialogs for "wait or take", a cut-off device and pairing.
+//!
+//! What goes to the coordinator each frame (`sync_session`): the text of every unsaved buffer that
+//! changed, `Saved` for one that was saved or discarded, and the UI state (tabs in order, carets,
+//! selections, scroll, the layout of the panels) when it changed. A save also asks for a snapshot
+//! at once; the lifecycle (`Paused`: focus lost, Android's `onPause`) does too. The 1.5 s idle
+//! snapshot is the coordinator's own policy, run by its thread's tick.
+//!
+//! What comes back (`pump_session`): the outcome of an open (the restored state is applied to the
+//! tabs: files already written to disk, unsaved buffers as modified buffers, tabs, carets, scroll),
+//! the lease changes (a device that was cut turns read-only, saves its work on a `fork/` branch
+//! and carries on there) and the status for the status bar.
+//!
+//! A restore that met this device's own change to a file gives the session's version as a buffer
+//! marked "changed on disk", and the text on disk as a read-only buffer next to it, to compare.
+
+use std::collections::HashMap;
+use std::rc::Rc;
+use std::sync::mpsc::{self, Receiver};
+use std::time::{Duration, Instant};
+
+use taco_platform::Lifecycle;
+use taco_render::Rect;
+use taco_session::session_doc::{FoldRange, Pos, Scroll, Selection as UiSelection, UiTab};
+use taco_session::{BusyInfo, LeaseState, LifecycleEvent, RestoredSession, Status, StatusEvent, UiState};
+use taco_ui::widgets::{ButtonKind, InputHooks, InputState, button, input, popup};
+use taco_ui::{Access, Cx, Element, Entity, Id, Role, Side, canvas, div, text};
+
+use crate::app::{App, Buffer, BufferKind, Msg, send};
+use crate::identity::{GroupDir, device_name};
+use crate::pair::{self, Joined, PairHost};
+use crate::session::{Command, Event, SessionClient, SessionConfig};
+
+/// How often the UI state is looked at for changes, in seconds.
+const UI_CHECK: f64 = 0.2;
+/// How often a waiting device asks again whether the session is free, in seconds.
+const WAIT_RETRY: f64 = 2.0;
+const DIALOG_WIDTH: f32 = 560.0;
+/// Characters of the pairing code per line in the dialog.
+const CODE_LINE: usize = 44;
+
+/// Where the session of a workspace stands, as far as the UI tells.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Phase {
+    /// The thread is working on the open.
+    Opening,
+    /// The session is open here (the lease state says how: held, cut or forked).
+    Open,
+    /// Another device holds it.
+    Busy(BusyInfo),
+    /// The remote cannot be reached; nothing was opened.
+    Offline(String),
+    /// This device handed the lease back and is read-only until it opens again.
+    Released,
+    /// The session cannot be used here at all (not a git checkout, a bad remote).
+    Failed(String),
+}
+
+/// What an open brought back, for the status line and for tests.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RestoreSummary {
+    pub files_written: usize,
+    pub files_deleted: usize,
+    pub unsaved_buffers: usize,
+    pub tabs: usize,
+    pub conflicts: Vec<String>,
+}
+
+/// The session of one workspace.
+pub struct SessionSlot {
+    pub client: SessionClient,
+    pub phase: Phase,
+    pub status: Option<Status>,
+    /// Unix seconds of the last snapshot that reached the remote.
+    pub last_pushed: Option<u64>,
+    pub fork: Option<String>,
+    pub restored: Option<RestoreSummary>,
+    /// From the open command to the restored state on screen.
+    pub opened_after: Option<Duration>,
+    /// Warnings and other lines of the coordinator's log, for the info dialog.
+    pub log: Vec<String>,
+    asked_at: Instant,
+    sent: HashMap<String, u64>,
+    sent_ui: Option<UiState>,
+    ui_checked: f64,
+    waiting: Option<f64>,
+}
+
+impl SessionSlot {
+    fn new(client: SessionClient) -> SessionSlot {
+        SessionSlot {
+            client,
+            phase: Phase::Opening,
+            status: None,
+            last_pushed: None,
+            fork: None,
+            restored: None,
+            opened_after: None,
+            log: Vec::new(),
+            asked_at: Instant::now(),
+            sent: HashMap::new(),
+            sent_ui: None,
+            ui_checked: f64::NEG_INFINITY,
+            waiting: None,
+        }
+    }
+
+    /// True when edits must be refused: the device was cut off, or it released the session.
+    pub fn read_only(&self) -> bool {
+        match self.phase {
+            Phase::Released => true,
+            Phase::Open => self.status.as_ref().is_some_and(|s| s.read_only),
+            _ => false,
+        }
+    }
+
+    /// The lease state while the session is open here.
+    pub fn lease(&self) -> Option<LeaseState> {
+        (self.phase == Phase::Open).then(|| self.status.as_ref().map(|s| s.state)).flatten()
+    }
+
+    /// True when the coordinator takes edits (held, or on a fork).
+    pub fn writable(&self) -> bool {
+        matches!(self.lease(), Some(LeaseState::Held | LeaseState::Forked))
+    }
+}
+
+/// What a button of a dialog asks for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SessionAction {
+    /// Keep asking until the session is free.
+    Wait,
+    TakeOver,
+    Fork,
+    Retry,
+    Close,
+    JoinSubmit,
+}
+
+pub struct PairDialog {
+    pub host: Result<PairHost, String>,
+    pub joined: Option<Joined>,
+}
+
+pub struct JoinDialog {
+    pub input: Entity<InputState>,
+    pub pending: Option<Receiver<Result<usize, String>>>,
+    pub error: Option<String>,
+}
+
+pub enum Dialog {
+    /// The session is held elsewhere, or the remote cannot be reached.
+    Choice,
+    /// A message and a Close button.
+    Notice(String),
+    /// The state of the session in words.
+    Info,
+    Pair(PairDialog),
+    Join(JoinDialog),
+}
+
+fn unix_now() -> u64 {
+    crate::identity::unix_now()
+}
+
+fn ago(secs: u64) -> String {
+    match secs {
+        0..=1 => "just now".into(),
+        2..=59 => format!("{secs} s ago"),
+        60..=3599 => format!("{} min ago", secs / 60),
+        _ => format!("{} h ago", secs / 3600),
+    }
+}
+
+impl App {
+    // ---- starting ----
+
+    /// Starts the session of the active workspace when the settings name a remote and the device is
+    /// in a group. Does nothing when the workspace has one already, or is remote.
+    pub(crate) fn ensure_session(&mut self) {
+        let index = self.active;
+        let Some(slot) = self.slots.get(index) else { return };
+        if slot.session.is_some() {
+            return;
+        }
+        let (Some(root), Some(remote)) = (slot.root.clone(), self.settings.session_remote.clone()) else { return };
+        let Some(dir) = self.host.identity.clone() else {
+            self.say("Session: no identity folder is configured on this device");
+            return;
+        };
+        if self.identity.is_none() {
+            match GroupDir::new(dir).load() {
+                Ok(i) => self.identity = Some(i),
+                Err(e) => {
+                    self.say(format!(
+                        "Session is off: {e}. Run \"Pair a device\" on the first device, or \"Join a group\""
+                    ));
+                    return;
+                }
+            }
+        }
+        let identity = self.identity.as_ref().expect("loaded above");
+        let token = std::env::var(&self.settings.session_token_env).ok().filter(|t| !t.trim().is_empty());
+        let config = SessionConfig {
+            workdir: root,
+            remote,
+            adapter: self.settings.session_adapter,
+            token,
+            crypto: identity.crypto(),
+        };
+        match SessionClient::start(config) {
+            Ok(client) => {
+                client.send(Command::Open);
+                self.slots[index].session = Some(SessionSlot::new(client));
+                self.say("Session: opening");
+            }
+            Err(e) => self.say(format!("Session: cannot start: {e}")),
+        }
+    }
+
+    pub fn session(&self) -> Option<&SessionSlot> {
+        self.active_slot()?.session.as_ref()
+    }
+
+    fn session_mut(&mut self) -> Option<&mut SessionSlot> {
+        self.slots.get_mut(self.active)?.session.as_mut()
+    }
+
+    // ---- every frame ----
+
+    /// Reads what the session thread sent and keeps the thread's picture of the editor current.
+    /// Called with the platform's services, before the view is built.
+    pub(crate) fn pump_session(&mut self, cx: &mut Cx) {
+        self.pump_pairing(cx);
+        let Some(slot) = self.session_mut() else { return };
+        let events = slot.client.poll();
+        for event in events {
+            self.on_session_event(cx, event);
+        }
+        let now = cx.now();
+        if let Some(slot) = self.session_mut()
+            && let Some(at) = slot.waiting
+            && matches!(slot.phase, Phase::Busy(_))
+            && now >= at
+        {
+            slot.waiting = Some(now + WAIT_RETRY);
+            slot.client.send(Command::Open);
+        }
+        self.sync_session(cx);
+        self.apply_read_only(cx);
+        if self.session().is_some() {
+            cx.request_frame_at(now + 0.25);
+        }
+    }
+
+    fn on_session_event(&mut self, cx: &mut Cx, event: Event) {
+        log::info!("session event at {} ms: {}", crate::session::epoch_ms(), event_name(&event));
+        match event {
+            Event::Opened(restored) => {
+                let summary = self.apply_restore(cx, &restored);
+                let said = format!(
+                    "Session open: {} files restored, {} unsaved buffers, {} tabs",
+                    summary.files_written + summary.files_deleted,
+                    summary.unsaved_buffers,
+                    summary.tabs
+                );
+                if let Some(slot) = self.session_mut() {
+                    slot.phase = Phase::Open;
+                    slot.waiting = None;
+                    slot.opened_after = Some(slot.asked_at.elapsed());
+                    slot.restored = Some(summary);
+                }
+                if matches!(self.dialog, Some(Dialog::Choice)) {
+                    self.close_dialog(cx);
+                }
+                self.say(said);
+            }
+            Event::Busy(info) => {
+                let waiting = self.session().is_some_and(|s| s.waiting.is_some());
+                if let Some(slot) = self.session_mut() {
+                    slot.phase = Phase::Busy(info);
+                }
+                if !waiting && self.dialog.is_none() {
+                    self.dialog = Some(Dialog::Choice);
+                    cx.notify();
+                }
+            }
+            Event::Unreachable(why) => {
+                if let Some(slot) = self.session_mut() {
+                    slot.phase = Phase::Offline(why.clone());
+                    slot.waiting = None;
+                }
+                if self.dialog.is_none() {
+                    self.dialog = Some(Dialog::Choice);
+                    cx.notify();
+                }
+                self.say(format!("Session: the remote cannot be reached ({why})"));
+            }
+            Event::Failed(why) => {
+                if let Some(slot) = self.session_mut()
+                    && matches!(slot.phase, Phase::Opening)
+                {
+                    slot.phase = Phase::Failed(why.clone());
+                }
+                self.say(format!("Session: {why}"));
+            }
+            Event::Forked(branch) => {
+                if let Some(slot) = self.session_mut() {
+                    slot.phase = Phase::Open;
+                    slot.fork = Some(branch.clone());
+                }
+                if matches!(self.dialog, Some(Dialog::Choice)) {
+                    self.close_dialog(cx);
+                }
+                self.say(format!("Session: working on the branch {branch}"));
+            }
+            Event::Released(Ok(())) => {
+                if let Some(slot) = self.session_mut() {
+                    slot.phase = Phase::Released;
+                }
+                self.say("Session released: another device can open it");
+            }
+            Event::Released(Err(e)) => self.say(format!("Session not released: {e}")),
+            Event::Snapshot(Err(e)) => self.say(format!("Snapshot failed: {e}")),
+            Event::Snapshot(Ok(_)) => {}
+            Event::Log(entry) => self.on_log(cx, entry),
+            Event::Status(status) => {
+                if let Some(slot) = self.session_mut() {
+                    slot.fork = status.fork_branch.clone().or(slot.fork.take());
+                    slot.status = Some(*status);
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    fn on_log(&mut self, cx: &mut Cx, entry: StatusEvent) {
+        let line = match &entry {
+            StatusEvent::Pushed { .. } => {
+                if let Some(slot) = self.session_mut() {
+                    slot.last_pushed = Some(unix_now());
+                }
+                return;
+            }
+            StatusEvent::Cut { by, generation } => {
+                self.dialog = Some(Dialog::Notice(format!(
+                    "Device {} took the session (generation {generation}). This device is read-only; its \
+                     unsaved work is being saved on a branch fork/..., and the editor carries on there.",
+                    by.short()
+                )));
+                cx.notify();
+                format!("Session cut off by device {}", by.short())
+            }
+            StatusEvent::ForkSaved { branch } => format!("Work saved on the branch {branch}"),
+            StatusEvent::Warning(w) => w.clone(),
+            StatusEvent::Queued { reason } => format!("Session offline, snapshots wait in the queue ({reason})"),
+            StatusEvent::Lease(_)
+            | StatusEvent::Opened { .. }
+            | StatusEvent::Busy(_)
+            | StatusEvent::SnapshotTaken { .. }
+            | StatusEvent::Released => return,
+        };
+        if let Some(slot) = self.session_mut() {
+            slot.log.push(line.clone());
+            if slot.log.len() > 50 {
+                slot.log.remove(0);
+            }
+        }
+        self.say(line);
+    }
+
+    /// Editors of a device without the lease take no input.
+    fn apply_read_only(&mut self, cx: &mut Cx) {
+        let ro = self.session().is_some_and(|s| s.read_only());
+        let Some(live) = self.live() else { return };
+        for b in live.buffers.iter().filter(|b| b.kind == BufferKind::File) {
+            if cx.read(&b.editor, |e| e.read_only) != ro {
+                cx.update(&b.editor, |e, _| e.read_only = ro);
+            }
+        }
+    }
+
+    // ---- editor to coordinator ----
+
+    fn sync_session(&mut self, cx: &mut Cx) {
+        if !self.session().is_some_and(|s| s.writable()) {
+            return;
+        }
+        let Some(live) = self.live() else { return };
+        let mut edits = Vec::new();
+        let mut cleaned = Vec::new();
+        let slot = self.session().expect("checked");
+        for b in live.buffers.iter().filter(|b| b.kind == BufferKind::File) {
+            let version = cx.read(&b.editor, |e| e.doc.model().version());
+            if version != b.saved {
+                if slot.sent.get(&b.id) != Some(&version) {
+                    let text = cx.read(&b.editor, |e| e.doc.text());
+                    edits.push((b.id.clone(), version, text.into_bytes()));
+                }
+            } else if slot.sent.contains_key(&b.id) {
+                cleaned.push(b.id.clone());
+            }
+        }
+        // Buffers closed with their changes discarded.
+        let gone: Vec<String> = slot.sent.keys().filter(|id| live.buffer(id).is_none()).cloned().collect();
+        let now = cx.now();
+        let check_ui = now - slot.ui_checked >= UI_CHECK;
+        let ui = check_ui.then(|| self.ui_state(cx));
+        let slot = self.session_mut().expect("checked");
+        for (id, version, bytes) in edits {
+            slot.sent.insert(id.clone(), version);
+            slot.client.send(Command::Edit(id, bytes));
+        }
+        for id in cleaned.into_iter().chain(gone) {
+            slot.sent.remove(&id);
+            slot.client.send(Command::Saved(id));
+        }
+        if let Some(ui) = ui {
+            slot.ui_checked = now;
+            if slot.sent_ui.as_ref() != Some(&ui) {
+                slot.sent_ui = Some(ui.clone());
+                slot.client.send(Command::Ui(Box::new(ui)));
+            }
+        }
+    }
+
+    /// The tabs, carets, scroll and panels as the session stores them.
+    pub fn ui_state(&self, cx: &Cx) -> UiState {
+        let Some(live) = self.live() else { return UiState::default() };
+        let files: Vec<&Buffer> = live.buffers.iter().filter(|b| b.kind == BufferKind::File).collect();
+        let tabs = files
+            .iter()
+            .map(|b| {
+                cx.read(&b.editor, |e| {
+                    let rope = e.doc.rope();
+                    let pos = |c: usize| {
+                        let c = c.min(rope.len_chars());
+                        let line = rope.char_to_line(c);
+                        Pos { line: line as u32, col: (c - rope.line_to_char(line)) as u32 }
+                    };
+                    let sels = e.doc.selections();
+                    let m = e.view.metrics;
+                    UiTab {
+                        path: b.id.clone(),
+                        cursors: sels.iter().map(|s| pos(s.head)).collect(),
+                        selections: sels
+                            .iter()
+                            .map(|s| UiSelection { anchor: pos(s.anchor), head: pos(s.head) })
+                            .collect(),
+                        scroll: Scroll {
+                            top_line: (e.view.scroll_top() / m.line_height as f64).round() as u32,
+                            left_col: (e.view.scroll_left() / m.char_width).round() as u32,
+                        },
+                        folds: Vec::<FoldRange>::new(),
+                    }
+                })
+            })
+            .collect();
+        let active = self.active_buffer_id(cx);
+        let active_tab = active.and_then(|a| files.iter().position(|b| b.id == a));
+        let layout = serde_json::json!({
+            "side_open": self.side_open,
+            "side": match self.side {
+                crate::SideView::Explorer => "explorer",
+                crate::SideView::Search => "search",
+            },
+            "bottom": self.bottom.map(|b| match b {
+                crate::BottomView::Terminal => "terminal",
+                crate::BottomView::Problems => "problems",
+            }),
+        });
+        UiState { tabs, active_tab, layout }
+    }
+
+    /// Called after a file was saved: it is on disk, so the buffer is no longer unsaved, and a
+    /// save is a moment for a snapshot.
+    pub(crate) fn session_saved(&mut self, id: &str) {
+        let Some(slot) = self.session_mut() else { return };
+        if !slot.writable() {
+            return;
+        }
+        slot.sent.remove(id);
+        slot.client.send(Command::Saved(id.to_owned()));
+        slot.client.send(Command::SnapshotNow);
+    }
+
+    /// The platform's lifecycle: a pause (focus lost, Android's `onPause`) takes a snapshot.
+    pub(crate) fn session_lifecycle(&mut self, state: Lifecycle) {
+        let Some(slot) = self.session_mut() else { return };
+        if state == Lifecycle::Paused && slot.writable() {
+            slot.client.send(Command::Notify(LifecycleEvent::Pause));
+        }
+    }
+
+    // ---- coordinator to editor ----
+
+    /// Puts what an open brought back on screen.
+    fn apply_restore(&mut self, cx: &mut Cx, restored: &RestoredSession) -> RestoreSummary {
+        let mut summary = RestoreSummary {
+            files_written: restored.written.len(),
+            files_deleted: restored.deleted.len(),
+            unsaved_buffers: restored.buffers.len(),
+            conflicts: restored.conflicts.clone(),
+            ..RestoreSummary::default()
+        };
+        if self.live().is_none() {
+            return summary;
+        }
+        // Files the coordinator wrote or removed: the tree and the open buffers follow the disk.
+        self.rescan(cx);
+        let touched: Vec<String> = restored.written.iter().chain(&restored.deleted).cloned().collect();
+        for path in touched {
+            if self.live().is_some_and(|l| l.buffer(&path).is_some()) {
+                self.check_buffer(cx, &path);
+            }
+        }
+        // Unsaved buffers come back as modified buffers.
+        for (path, bytes) in &restored.buffers {
+            let text = String::from_utf8_lossy(bytes).into_owned();
+            let conflict = restored.conflicts.contains(path);
+            let disk = conflict.then(|| self.slots[self.active].ws.read(std::path::Path::new(path)).ok()).flatten();
+            if self.live().is_some_and(|l| l.buffer(path).is_some()) {
+                self.load_into(cx, path, &text);
+            } else {
+                let label = path.rsplit('/').next().unwrap_or(path).to_owned();
+                let buffer = self.make_buffer(cx, path, &label, BufferKind::File, &text);
+                self.live_mut().expect("live").buffers.push(buffer);
+            }
+            if let Some(b) = self.buffer_mut(path) {
+                // The buffer is not what is on disk: it starts out modified.
+                b.saved = u64::MAX;
+                b.conflict = conflict;
+            }
+            if let Some(disk) = disk {
+                let id = format!("compare:{path}");
+                let label = format!("{} (on this device)", path.rsplit('/').next().unwrap_or(path));
+                let disk_text = String::from_utf8_lossy(&disk).into_owned();
+                if self.live().is_some_and(|l| l.buffer(&id).is_none()) {
+                    let buffer = self.make_buffer(cx, &id, &label, BufferKind::Compare, &disk_text);
+                    cx.update(&buffer.editor, |e, _| e.read_only = true);
+                    self.live_mut().expect("live").buffers.push(buffer);
+                }
+            }
+        }
+        if let Some(ui) = &restored.ui {
+            summary.tabs = self.apply_ui(cx, ui);
+        }
+        // What the session already has needs no second trip.
+        let versions: Vec<(String, u64)> = self
+            .live()
+            .map(|l| {
+                l.buffers
+                    .iter()
+                    .filter(|b| b.kind == BufferKind::File && b.saved == u64::MAX)
+                    .map(|b| (b.id.clone(), cx.read(&b.editor, |e| e.doc.model().version())))
+                    .collect()
+            })
+            .unwrap_or_default();
+        if let Some(slot) = self.session_mut() {
+            slot.sent.extend(versions);
+            slot.sent_ui = restored.ui.clone();
+        }
+        summary
+    }
+
+    /// Opens the tabs of `ui` in order and puts carets, selections and scroll back. Returns how
+    /// many tabs came back; a file that is gone is left out.
+    fn apply_ui(&mut self, cx: &mut Cx, ui: &UiState) -> usize {
+        let mut restored = 0;
+        let mut order: Vec<String> = Vec::new();
+        for tab in &ui.tabs {
+            if self.live().is_some_and(|l| l.buffer(&tab.path).is_none()) {
+                self.open_file(cx, &tab.path);
+            }
+            let Some(buffer) = self.live().and_then(|l| l.buffer(&tab.path)) else { continue };
+            let editor = buffer.editor;
+            cx.update(&editor, |e, _| apply_tab(e, tab));
+            order.push(tab.path.clone());
+            restored += 1;
+        }
+        // The buffers of the session's tabs first, in its order; whatever else is open after them.
+        if let Some(live) = self.live_mut() {
+            let mut rest = std::mem::take(&mut live.buffers);
+            let mut sorted = Vec::with_capacity(rest.len());
+            for id in &order {
+                if let Some(i) = rest.iter().position(|b| &b.id == id) {
+                    sorted.push(rest.remove(i));
+                }
+            }
+            sorted.extend(rest);
+            live.buffers = sorted;
+        }
+        let active = ui.active_tab.and_then(|i| ui.tabs.get(i)).map(|t| t.path.clone());
+        if let Some(path) = active.filter(|p| self.live().is_some_and(|l| l.buffer(p).is_some())) {
+            self.activate_tab(cx, &path);
+        }
+        if let Some(layout) = ui.layout.as_object() {
+            if let Some(open) = layout.get("side_open").and_then(|v| v.as_bool()) {
+                self.side_open = open;
+            }
+            match layout.get("side").and_then(|v| v.as_str()) {
+                Some("search") => self.side = crate::SideView::Search,
+                Some("explorer") => self.side = crate::SideView::Explorer,
+                _ => {}
+            }
+        }
+        restored
+    }
+
+    // ---- commands ----
+
+    /// The session and pairing commands of the palette. True when `id` was one of them.
+    pub(crate) fn session_command(&mut self, cx: &mut Cx, id: &str) -> bool {
+        match id {
+            "session.open" => self.session_ask(cx, Command::Open, "Opening the session"),
+            "session.take" => {
+                if matches!(self.session().map(|s| &s.phase), Some(Phase::Busy(_))) {
+                    self.session_ask(cx, Command::TakeOver, "Taking the session over");
+                } else {
+                    self.say("There is no session held elsewhere to take over");
+                }
+            }
+            "session.release" => {
+                match self.session() {
+                    Some(s) if s.writable() => {
+                        // Unsaved buffers go out with the last snapshot.
+                        self.sync_session(cx);
+                        if let Some(s) = self.session_mut() {
+                            s.client.send(Command::Release);
+                        }
+                        self.say("Releasing the session");
+                    }
+                    Some(_) => self.say("This device does not hold the session"),
+                    None => self.say("Sessions are off: set session.remote in the settings"),
+                }
+            }
+            "session.fork" => self.session_ask(cx, Command::OpenFork, "Opening a fork"),
+            "session.snapshot" => self.session_ask(cx, Command::SnapshotNow, "Taking a snapshot"),
+            "session.info" => {
+                if self.session().is_some() {
+                    self.dialog = Some(Dialog::Info);
+                } else {
+                    self.say("Sessions are off: set session.remote in the settings");
+                }
+            }
+            "device.pair" => self.open_pair_dialog(cx),
+            "device.join" => self.open_join_dialog(cx),
+            _ => return false,
+        }
+        true
+    }
+
+    fn session_ask(&mut self, _cx: &mut Cx, command: Command, said: &str) {
+        let Some(slot) = self.session_mut() else {
+            self.say("Sessions are off: set session.remote in the settings");
+            return;
+        };
+        if matches!(command, Command::Open | Command::TakeOver) {
+            slot.asked_at = Instant::now();
+        }
+        slot.client.send(command);
+        self.say(said);
+    }
+
+    pub(crate) fn session_action(&mut self, cx: &mut Cx, action: SessionAction) {
+        match action {
+            SessionAction::Wait => {
+                let now = cx.now();
+                if let Some(slot) = self.session_mut() {
+                    slot.waiting = Some(now + WAIT_RETRY);
+                }
+                self.close_dialog(cx);
+                self.say("Waiting for the other device to release the session");
+            }
+            SessionAction::TakeOver => {
+                self.close_dialog(cx);
+                self.session_command(cx, "session.take");
+            }
+            SessionAction::Fork => {
+                self.close_dialog(cx);
+                self.session_command(cx, "session.fork");
+            }
+            SessionAction::Retry => {
+                self.close_dialog(cx);
+                self.session_command(cx, "session.open");
+            }
+            SessionAction::Close => self.close_dialog(cx),
+            SessionAction::JoinSubmit => self.submit_join(cx),
+        }
+    }
+
+    pub(crate) fn close_dialog(&mut self, cx: &mut Cx) {
+        if let Some(Dialog::Join(j)) = self.dialog.take() {
+            cx.remove(j.input);
+        } else {
+            self.dialog = None;
+        }
+        cx.notify();
+    }
+
+    // ---- pairing ----
+
+    fn open_pair_dialog(&mut self, cx: &mut Cx) {
+        let Some(dir) = self.host.identity.clone() else {
+            self.say("No identity folder is configured on this device");
+            return;
+        };
+        let dir = GroupDir::new(dir);
+        if !dir.has_group() {
+            if let Err(e) = dir.create_group(&device_name()) {
+                self.say(format!("Could not create the device group: {e}"));
+                return;
+            }
+            self.identity = None;
+            self.say("Created a device group with this device in it");
+        }
+        if self.identity.is_none() {
+            match dir.load() {
+                Ok(i) => self.identity = Some(i),
+                Err(e) => {
+                    self.say(format!("Cannot load the device group: {e}"));
+                    return;
+                }
+            }
+        }
+        let identity = self.identity.as_ref().expect("loaded");
+        // TACO_PAIR_PORT fixes the port, for a device behind a port forward (the Windows VM check).
+        let port = std::env::var("TACO_PAIR_PORT").ok().and_then(|p| p.trim().parse().ok()).unwrap_or(0);
+        let host = PairHost::start(identity, pair::lan_address(), port, pair::CODE_TTL_SECS).map_err(|e| e.to_string());
+        if let (Ok(h), Some(path)) = (&host, std::env::var_os("TACO_PAIR_CODE_FILE")) {
+            // For scripts and device checks: the one-time code as a file, while the dialog is open.
+            let _ = std::fs::write(path, h.code());
+        }
+        self.dialog = Some(Dialog::Pair(PairDialog { host, joined: None }));
+        cx.notify();
+        // A device that was waiting for a group can start its session now.
+        self.ensure_session();
+    }
+
+    fn open_join_dialog(&mut self, cx: &mut Cx) {
+        if self.host.identity.is_none() {
+            self.say("No identity folder is configured on this device");
+            return;
+        }
+        let input = cx.new_entity(InputState::new(""));
+        self.dialog = Some(Dialog::Join(JoinDialog { input, pending: None, error: None }));
+        cx.request_focus(Id::new("join-code"));
+        cx.notify();
+    }
+
+    fn submit_join(&mut self, cx: &mut Cx) {
+        let Some(path) = self.host.identity.clone() else { return };
+        let Some(Dialog::Join(j)) = &mut self.dialog else { return };
+        if j.pending.is_some() {
+            return;
+        }
+        let code = cx.read(&j.input, |i| i.text.trim().to_owned());
+        if code.is_empty() {
+            j.error = Some("Paste the pairing code first".into());
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        j.pending = Some(rx);
+        j.error = None;
+        let name = device_name();
+        std::thread::spawn(move || {
+            let _ = tx.send(pair::join(&GroupDir::new(path), &code, &name).map_err(|e| e.to_string()));
+        });
+        cx.notify();
+    }
+
+    fn pump_pairing(&mut self, cx: &mut Cx) {
+        let mut joined_here = false;
+        match &mut self.dialog {
+            Some(Dialog::Pair(p)) => {
+                if let Ok(h) = &p.host
+                    && let Some(j) = h.joined()
+                {
+                    p.joined = Some(j);
+                    cx.notify();
+                }
+                let now = unix_now();
+                if let Ok(h) = &p.host {
+                    // The countdown on the dialog.
+                    if now <= h.expires_at() {
+                        let at = cx.now() + 1.0;
+                        cx.request_frame_at(at);
+                    }
+                }
+            }
+            Some(Dialog::Join(j)) => {
+                if let Some(rx) = &j.pending {
+                    match rx.try_recv() {
+                        Ok(Ok(members)) => {
+                            joined_here = true;
+                            let msg = format!("Joined the group; it has {members} devices now");
+                            self.close_dialog(cx);
+                            self.say(msg);
+                        }
+                        Ok(Err(e)) => {
+                            j.pending = None;
+                            j.error = Some(e);
+                            cx.notify();
+                        }
+                        Err(mpsc::TryRecvError::Empty) => {
+                            let at = cx.now() + 0.1;
+                            cx.request_frame_at(at);
+                        }
+                        Err(mpsc::TryRecvError::Disconnected) => {
+                            j.pending = None;
+                            j.error = Some("the join stopped without an answer".into());
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+        if joined_here {
+            self.identity = None;
+            self.ensure_session();
+        }
+    }
+
+    // ---- the status bar ----
+
+    /// The session's part of the status bar, empty when sessions are off here.
+    pub fn session_line(&self) -> Option<String> {
+        let s = self.session()?;
+        let mut line = match &s.phase {
+            Phase::Opening => "Session: opening".to_owned(),
+            Phase::Busy(_) => "Session: held on another device".to_owned(),
+            Phase::Offline(_) => "Session: offline".to_owned(),
+            Phase::Released => "Session: released".to_owned(),
+            Phase::Failed(_) => "Session: unavailable".to_owned(),
+            Phase::Open => match s.status.as_ref().map(|st| st.state) {
+                Some(LeaseState::Held) => "Session: held".to_owned(),
+                Some(LeaseState::Cut) => "Session: cut off, read-only".to_owned(),
+                Some(LeaseState::Forked) => {
+                    format!("Session: on {}", s.fork.as_deref().unwrap_or("a fork branch"))
+                }
+                Some(LeaseState::Released) | None => "Session: released".to_owned(),
+            },
+        };
+        if let Some(st) = &s.status
+            && s.phase == Phase::Open
+        {
+            if !st.online {
+                line.push_str(", offline");
+            }
+            if st.unpushed {
+                line.push_str(", unpushed");
+            }
+            if let Some(at) = s.last_pushed {
+                line.push_str(&format!(", snapshot {}", ago(unix_now().saturating_sub(at))));
+            }
+        }
+        Some(line)
+    }
+
+    // ---- dialogs ----
+
+    pub(crate) fn dialog_popup(&self, cx: &mut Cx) -> Option<Element> {
+        let dialog = self.dialog.as_ref()?;
+        let t = cx.theme.clone();
+        let q = self.queue;
+        let act = move |a: SessionAction| move |cx: &mut Cx| send(cx, q, Msg::Session(a));
+        let line = |s: String| text(&s, t.ui_text(), t.text).wrapped();
+        let muted = |s: String| text(&s, t.ui_text(), t.text_muted).wrapped();
+        let mut body = div().col().gap(12.0).p(16.0).w(DIALOG_WIDTH);
+        let mut buttons: Vec<Element> = Vec::new();
+        let title: &str;
+        match dialog {
+            Dialog::Choice => {
+                let phase = self.session().map(|s| s.phase.clone());
+                match phase {
+                    Some(Phase::Busy(info)) => {
+                        title = "The session is open on another device";
+                        let seen = ago(unix_now().saturating_sub(info.last_seen.max(0) as u64));
+                        body = body
+                            .child(line(format!("Device {} holds it, last seen {seen}.", info.holder.short())))
+                            .child(muted(
+                                "Wait until it releases the session, take it over (that device turns read-only and \
+                                 saves its work on a fork branch), or open a fork and leave the session alone."
+                                    .into(),
+                            ));
+                        let wait = Id::new("session-wait");
+                        buttons.push(button(cx, wait, "Wait", ButtonKind::Secondary, act(SessionAction::Wait)));
+                        buttons.push(button(
+                            cx,
+                            Id::new("session-take"),
+                            "Take session",
+                            ButtonKind::Primary,
+                            act(SessionAction::TakeOver),
+                        ));
+                        buttons.push(button(
+                            cx,
+                            Id::new("session-fork"),
+                            "Open fork",
+                            ButtonKind::Secondary,
+                            act(SessionAction::Fork),
+                        ));
+                    }
+                    Some(Phase::Offline(why)) => {
+                        title = "The session remote cannot be reached";
+                        body = body.child(line(why)).child(muted(
+                            "Retry when the network is back, or open a fork: the work is saved on a branch and \
+                             pushed when the remote answers."
+                                .into(),
+                        ));
+                        let retry = Id::new("session-retry");
+                        buttons.push(button(cx, retry, "Retry", ButtonKind::Primary, act(SessionAction::Retry)));
+                        buttons.push(button(
+                            cx,
+                            Id::new("session-fork"),
+                            "Open fork",
+                            ButtonKind::Secondary,
+                            act(SessionAction::Fork),
+                        ));
+                    }
+                    _ => title = "Session",
+                }
+                buttons.push(button(
+                    cx,
+                    Id::new("session-close"),
+                    "Close",
+                    ButtonKind::Ghost,
+                    act(SessionAction::Close),
+                ));
+            }
+            Dialog::Notice(message) => {
+                title = "Session";
+                body = body.child(line(message.clone()));
+                let close = Id::new("session-close");
+                buttons.push(button(cx, close, "Close", ButtonKind::Primary, act(SessionAction::Close)));
+            }
+            Dialog::Info => {
+                title = "Session";
+                if let Some(s) = self.session() {
+                    body = body.child(line(self.session_line().unwrap_or_default()));
+                    if let Some(st) = &s.status {
+                        body = body.child(muted(format!(
+                            "Generation {}, {}, {}.",
+                            st.generation,
+                            if st.online { "online" } else { "offline" },
+                            if st.unpushed { "something waits to be pushed" } else { "everything is pushed" }
+                        )));
+                    }
+                    if let Some(branch) = &s.fork {
+                        body = body.child(muted(format!("Fork branch: {branch}")));
+                    }
+                    for entry in s.log.iter().rev().take(5) {
+                        body = body.child(muted(entry.clone()));
+                    }
+                }
+                let close = Id::new("session-close");
+                buttons.push(button(cx, close, "Close", ButtonKind::Primary, act(SessionAction::Close)));
+            }
+            Dialog::Pair(p) => {
+                title = "Pair a device";
+                match &p.host {
+                    Ok(host) => {
+                        if let Some(j) = &p.joined {
+                            body = body.child(line(format!(
+                                "Device {} joined the group as \"{}\".",
+                                j.device.short(),
+                                j.name
+                            )));
+                        } else {
+                            let left = host.expires_at().saturating_sub(unix_now());
+                            body = body.child(muted(format!(
+                                "On the other device run \"Join a group\" and type this code. It works once and \
+                                     expires in {} min {} s.",
+                                left / 60,
+                                left % 60
+                            )));
+                            if let Some(image) = host.qr() {
+                                let image = image.clone();
+                                body = body.child(
+                                    canvas(move |rect: Rect, scene, _| scene.image(rect, &image))
+                                        .size(216.0, 216.0)
+                                        .no_shrink()
+                                        .access(Access::new(Role::Image).label("Pairing QR code")),
+                                );
+                            }
+                            let code = host.code();
+                            let mut block = div()
+                                .col()
+                                .gap(2.0)
+                                .access(Access::new(Role::Group).label("Pairing code").value(code.to_owned()));
+                            let chars: Vec<char> = code.chars().collect();
+                            for chunk in chars.chunks(CODE_LINE) {
+                                block = block.child(text(
+                                    chunk.iter().collect::<String>(),
+                                    t.code_text().line_height(16.0),
+                                    t.text,
+                                ));
+                            }
+                            body = body.child(block);
+                        }
+                    }
+                    Err(e) => body = body.child(line(format!("Cannot start pairing: {e}"))),
+                }
+                let close = Id::new("session-close");
+                buttons.push(button(cx, close, "Close", ButtonKind::Primary, act(SessionAction::Close)));
+            }
+            Dialog::Join(j) => {
+                title = "Join a group";
+                body = body.child(muted(
+                    "Type or paste the pairing code shown by \"Pair a device\" on the other device.".into(),
+                ));
+                let hooks = InputHooks {
+                    on_submit: Some(Rc::new(move |cx, _| send(cx, q, Msg::Session(SessionAction::JoinSubmit)))),
+                    on_escape: Some(Rc::new(move |cx| send(cx, q, Msg::Session(SessionAction::Close)))),
+                    ..InputHooks::default()
+                };
+                body = body.child(input(cx, Id::new("join-code"), "Pairing code", "taco-pair:1:...", &j.input, hooks));
+                if j.pending.is_some() {
+                    body = body.child(muted("Joining...".into()));
+                }
+                if let Some(e) = &j.error {
+                    body = body.child(text(e, t.ui_text(), t.error));
+                }
+                buttons.push(button(
+                    cx,
+                    Id::new("join-submit"),
+                    "Join",
+                    ButtonKind::Primary,
+                    act(SessionAction::JoinSubmit),
+                ));
+                buttons.push(button(
+                    cx,
+                    Id::new("session-close"),
+                    "Close",
+                    ButtonKind::Ghost,
+                    act(SessionAction::Close),
+                ));
+            }
+        }
+        let content = div()
+            .col()
+            .child(div().px(16.0).pt(12.0).child(text(title, t.label_text().weight(600), t.text_muted)))
+            .child(body)
+            .child(div().row().gap(8.0).px(16.0).pb(16.0).children(buttons));
+        let root = cx.rect_of(Id::new("app")).unwrap_or(Rect::new(0.0, 0.0, 1280.0, 800.0));
+        let anchor = Rect::new(root.x + (root.w - DIALOG_WIDTH) / 2.0, root.y + 80.0, DIALOG_WIDTH, 0.0);
+        let dismiss: Rc<dyn Fn(&mut Cx)> = Rc::new(move |cx| send(cx, q, Msg::Session(SessionAction::Close)));
+        Some(popup(cx, Id::new("session-dialog"), title, anchor, Side::Below, f64::NEG_INFINITY, dismiss, content))
+    }
+}
+
+/// Puts the carets, selections and scroll of a restored tab into an editor.
+fn apply_tab(e: &mut taco_ui::RustacoEditor, tab: &UiTab) {
+    let rope = e.doc.rope().clone();
+    let to_char = |p: Pos| {
+        let line = (p.line as usize).min(rope.len_lines().saturating_sub(1));
+        let start = rope.line_to_char(line);
+        let slice = rope.line(line);
+        let len = slice.len_chars();
+        let ends_with_newline = len > 0 && slice.get_char(len - 1) == Some('\n');
+        start + (p.col as usize).min(len - usize::from(ends_with_newline))
+    };
+    let ranges: Vec<rustaco_core::Selection> = if !tab.selections.is_empty() {
+        tab.selections.iter().map(|s| rustaco_core::Selection::new(to_char(s.anchor), to_char(s.head))).collect()
+    } else {
+        tab.cursors.iter().map(|c| rustaco_core::Selection::cursor(to_char(*c))).collect()
+    };
+    if !ranges.is_empty() {
+        e.doc.set_selections(rustaco_core::Selections::new(ranges, 0));
+    }
+    let m = e.view.metrics;
+    e.view.scroll_to(
+        e.doc.rope(),
+        tab.scroll.top_line as f64 * m.line_height as f64,
+        tab.scroll.left_col as f32 * m.char_width,
+    );
+}
+
+/// What a log line says about an event: the kind, never the text of a buffer.
+fn event_name(event: &Event) -> String {
+    match event {
+        Event::Opened(r) => format!(
+            "opened ({} files written, {} unsaved buffers, {} conflicts)",
+            r.written.len(),
+            r.buffers.len(),
+            r.conflicts.len()
+        ),
+        Event::Busy(i) => format!("busy (held by {}, generation {})", i.holder.short(), i.generation),
+        Event::Unreachable(w) => format!("unreachable ({w})"),
+        Event::Failed(w) => format!("failed ({w})"),
+        Event::Forked(b) => format!("forked on {b}"),
+        Event::Released(r) => format!("released ({})", if r.is_ok() { "ok" } else { "failed" }),
+        Event::Snapshot(r) => format!("snapshot ({})", if r.is_ok() { "ok" } else { "failed" }),
+        Event::Log(e) => format!("log {}", format!("{e:?}").chars().take(120).collect::<String>()),
+        Event::Status(s) => format!("status {:?} online={} unpushed={}", s.state, s.online, s.unpushed),
+    }
+}

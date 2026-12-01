@@ -13,6 +13,8 @@ taco-render = { path = "../taco-render" }
 taco-node = { path = "../taco-node" }
 taco-platform = { path = "../taco-platform" }
 taco-term = { path = "../taco-term" }
+taco-session = { path = "../taco-session" }
+taco-identity = { path = "../taco-identity" }
 rustaco-core.workspace = true
 rustaco-view.workspace = true
 rustaco-syntax = { workspace = true, features = ["rust", "toml", "json", "markdown", "yaml", "bash", "python", "javascript", "html", "css"] }
@@ -20,6 +22,7 @@ rustaco-lsp.workspace = true
 toml = "1"
 unicode-width = "0.2"
 serde_json = "1"
+log = "0.4"
 
 [dev-dependencies]
 taco-platform-windows = { path = "../taco-platform-windows" }

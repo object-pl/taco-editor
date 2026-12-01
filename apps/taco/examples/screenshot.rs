@@ -25,7 +25,11 @@ fn main() {
     };
 
     let config = std::env::temp_dir().join(format!("taco-shot-config-{}", std::process::id()));
-    let host = HostPaths { group: Some(config.join("group.toml")), machine: Some(config.join("machine.toml")) };
+    let host = HostPaths {
+        group: Some(config.join("group.toml")),
+        machine: Some(config.join("machine.toml")),
+        identity: Some(config.join("identity")),
+    };
     let spec = WorkspaceSpec::local(&folder).expect("a folder");
     let (mut ui, mut app) = new_app(flag("touch"), vec![spec], host);
     let mut platform = taco_platform_windows::WindowsPlatform::new();

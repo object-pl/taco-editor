@@ -28,6 +28,15 @@ use crate::theme::Theme;
 const FONT_SIZE: f32 = 13.0;
 const ROW_HEIGHT: f32 = 20.0;
 
+/// The keys that leave the text alone: movement, selection and copy. A read-only editor ignores
+/// every other key, including the ones that type.
+fn key_keeps_text(key: &Keystroke) -> bool {
+    let name = key.key.as_str();
+    let motion = matches!(name, "left" | "right" | "up" | "down" | "home" | "end" | "pageup" | "pagedown" | "escape");
+    let command = key.mods.ctrl && matches!(name, "a" | "c" | "insert");
+    motion || command
+}
+
 pub struct RustacoEditor {
     pub doc: Document,
     pub view: View,
@@ -44,6 +53,9 @@ pub struct RustacoEditor {
     caret_epoch: f64,
     /// A gesture or inertia is running: the host keeps asking for frames.
     pub animating: bool,
+    /// The text cannot be changed: moving, selecting and copying still work. A device that lost
+    /// its session lease is read-only until it forks (spec 6.2).
+    pub read_only: bool,
 }
 
 impl RustacoEditor {
@@ -62,6 +74,7 @@ impl RustacoEditor {
             label: label.to_owned(),
             caret_epoch: 0.0,
             animating: false,
+            read_only: false,
         };
         editor.set_theme(theme);
         editor
@@ -112,6 +125,9 @@ impl RustacoEditor {
     /// A key no UI binding took. `text` is what the key types (none with Ctrl held). Clipboard
     /// requests in the response are for the caller to carry out.
     pub fn key(&mut self, key: &Keystroke, text: Option<&str>) -> Response {
+        if self.read_only && !key_keeps_text(key) {
+            return Response::default();
+        }
         let mut event = KeyEvent::new(key.key.clone(), rmods(key.mods));
         if let Some(t) = text {
             event = event.with_text(t);
@@ -121,6 +137,9 @@ impl RustacoEditor {
 
     /// Text from a soft keyboard or an IME.
     pub fn text(&mut self, input: &TextInput) -> Response {
+        if self.read_only {
+            return Response::default();
+        }
         let event = match input {
             TextInput::Insert(s) => InputEvent::Ime(ImeEvent::Commit(s.clone())),
             TextInput::Preedit(s) => InputEvent::Ime(ImeEvent::Preedit { text: s.clone(), cursor: None }),
@@ -172,6 +191,9 @@ impl RustacoEditor {
 
     /// Pastes `text` (after a response with `paste` set).
     pub fn paste(&mut self, text: &str) {
+        if self.read_only {
+            return;
+        }
         self.input.paste(&mut self.doc, &mut self.view, text);
     }
 
@@ -189,6 +211,9 @@ impl RustacoEditor {
 
     /// The input method changed its copy of the text: make the same change here.
     pub fn ime_apply(&mut self, window: &ImeWindow, new: &ImeState) -> Response {
+        if self.read_only {
+            return Response::default();
+        }
         self.input.ime_apply(&mut self.doc, &mut self.view, window, new)
     }
 
@@ -354,5 +379,30 @@ impl Painter for ScenePainter<'_> {
 
     fn unclip(&mut self) {
         self.scene.pop_clip();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::input::Modifiers;
+
+    #[test]
+    fn a_read_only_editor_moves_and_selects_but_never_changes_its_text() {
+        let mut fonts = TextSystem::new();
+        let theme = Theme::dark();
+        let mut e = RustacoEditor::new("one\ntwo\n", "t", &mut fonts, &theme);
+        e.read_only = true;
+        e.text(&TextInput::Insert("x".into()));
+        e.key(&Keystroke::new("backspace", Modifiers::NONE), None);
+        e.key(&Keystroke::new("a", Modifiers::NONE), Some("a"));
+        e.key(&Keystroke::new("enter", Modifiers::NONE), None);
+        e.paste("pasted");
+        assert_eq!(e.doc.text(), "one\ntwo\n");
+        e.key(&Keystroke::new("end", Modifiers::NONE), None);
+        assert_eq!(e.doc.selections().primary().head, 3);
+        e.read_only = false;
+        e.text(&TextInput::Insert("x".into()));
+        assert!(e.doc.text().contains('x'));
     }
 }

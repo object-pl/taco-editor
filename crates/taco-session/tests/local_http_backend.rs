@@ -50,3 +50,38 @@ fn http_adapter_reports_a_dead_server_as_unavailable() {
         Err(taco_session::StoreError::Unavailable(_))
     ));
 }
+
+/// The protocol is stateless: refs are listed in one request and objects asked for in another. A
+/// push between the two makes upload-pack refuse the old tip. The fetch starts over and brings the
+/// new one. The server is left as it is: upload-pack still refuses a want that is not a tip.
+#[test]
+fn a_fetch_survives_a_push_between_the_list_and_the_request() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use taco_session::git::GitSessionStore;
+    use taco_session::{RefUpdate, SessionStore};
+
+    let Some((server, _bare)) = start("fetch-race") else { return };
+    let name = "refs/taco/g/lease";
+    let writer = HttpStore::new(url(&server), Auth::None);
+    let first = common::snap(&[("a", "one\n")], &[], "one");
+    writer.stage(&first.objects).unwrap();
+    writer.write(&[RefUpdate::create(name, first.commit.to_vec())]).unwrap();
+
+    // Between the list and the request of the first attempt, another device moves the ref to a
+    // commit that does not contain the old tip.
+    let second = Arc::new(common::snap(&[("a", "two\n")], &[], "two"));
+    let moves = Arc::new(AtomicUsize::new(0));
+    let (second_for_hook, moves_for_hook, other) =
+        (second.clone(), moves.clone(), HttpStore::new(url(&server), Auth::None));
+    let reader = HttpStore::new(url(&server), Auth::None).with_fetch_window_hook(move || {
+        if moves_for_hook.fetch_add(1, Ordering::SeqCst) == 0 {
+            other.stage(&second_for_hook.objects).unwrap();
+            other.write(&[RefUpdate::update(name, first.commit.to_vec(), second_for_hook.commit.to_vec())]).unwrap();
+        }
+    });
+    let fetched = reader.fetch(&[name.to_string()], &[]).expect("the fetch starts over instead of failing");
+    assert_eq!(moves.load(Ordering::SeqCst), 2, "one attempt refused, one succeeded");
+    assert_eq!(fetched.tip(name), Some(second.commit));
+    assert!(fetched.objects.iter().any(|o| o.id() == second.commit));
+}

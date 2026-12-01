@@ -80,11 +80,13 @@ impl App {
             self.resync(cx);
         }
         self.apply_fs_events(cx);
+        self.pump_session(cx);
     }
 
     /// The platform's lifecycle changed. For now this is a line in the status stream; a session
     /// takes its snapshot here once sessions exist (spec 6).
     pub fn lifecycle(&mut self, state: Lifecycle) {
+        self.session_lifecycle(state);
         match state {
             Lifecycle::Paused => {
                 let unsaved = self.live().map_or(0, |l| l.buffers.len());
@@ -245,7 +247,7 @@ impl App {
     }
 
     /// Reads the tree again after a change on disk.
-    fn rescan(&mut self, cx: &mut Cx) {
+    pub(crate) fn rescan(&mut self, cx: &mut Cx) {
         let Some(slot) = self.slots.get(self.active) else { return };
         let fresh = scan(&*slot.ws, &self.settings.exclude, SCAN_LIMIT);
         if let Some(live) = self.live_mut() {
@@ -274,7 +276,7 @@ impl App {
 
     /// Compares the open file `id` with the disk and reloads it, marks a conflict or does
     /// nothing.
-    fn check_buffer(&mut self, cx: &mut Cx, id: &str) {
+    pub(crate) fn check_buffer(&mut self, cx: &mut Cx, id: &str) {
         let Some(slot) = self.slots.get(self.active) else { return };
         let disk = slot.ws.read(Path::new(id));
         let Some(buffer) = self.live().and_then(|l| l.buffer(id)) else { return };
@@ -317,11 +319,11 @@ impl App {
         }
     }
 
-    fn buffer_mut(&mut self, id: &str) -> Option<&mut crate::app::Buffer> {
+    pub(crate) fn buffer_mut(&mut self, id: &str) -> Option<&mut crate::app::Buffer> {
         self.live_mut()?.buffers.iter_mut().find(|b| b.id == id)
     }
 
-    fn load_into(&mut self, cx: &mut Cx, id: &str, text: &str) {
+    pub(crate) fn load_into(&mut self, cx: &mut Cx, id: &str, text: &str) {
         let Some(buffer) = self.live().and_then(|l| l.buffer(id)) else { return };
         let editor = buffer.editor;
         let version = cx.update(&editor, |e, _| {

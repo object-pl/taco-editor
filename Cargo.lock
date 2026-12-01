@@ -6855,15 +6855,18 @@ dependencies = [
 name = "taco-app"
 version = "0.0.0"
 dependencies = [
+ "log",
  "rustaco-core",
  "rustaco-lsp",
  "rustaco-syntax",
  "rustaco-view",
  "serde_json",
+ "taco-identity",
  "taco-node",
  "taco-platform",
  "taco-platform-windows",
  "taco-render",
+ "taco-session",
  "taco-term",
  "taco-ui",
  "toml 1.2.3+spec-1.1.0",

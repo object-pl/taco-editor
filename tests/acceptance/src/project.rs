@@ -36,6 +36,11 @@ impl Project {
         p
     }
 
+    /// A folder that exists and stays: the project of a device in a multi-device scenario.
+    pub fn existing(dir: &Path) -> Project {
+        Project { dir: dir.to_owned(), temporary: false }
+    }
+
     pub fn dir(&self) -> &Path {
         &self.dir
     }
@@ -93,5 +98,5 @@ pub fn quiet_host() -> taco_app::HostPaths {
     std::fs::create_dir_all(&dir).expect("a folder for the host settings");
     let machine = dir.join("machine.toml");
     std::fs::write(&machine, "[lsp]\nrust = \"off\"\n").expect("the machine settings");
-    taco_app::HostPaths { group: None, machine: Some(machine) }
+    taco_app::HostPaths { group: None, machine: Some(machine), identity: None }
 }

@@ -14,7 +14,13 @@ pub struct HttpStore {
     auth: Auth,
     agent: ureq::Agent,
     staged: Mutex<Vec<Object>>,
+    /// Runs between the list of refs and the request for objects of a fetch, so a test can move
+    /// a ref in that window.
+    between_list_and_fetch: Option<Box<dyn Fn() + Send + Sync>>,
 }
+
+/// How often a fetch starts over when a ref moved between the list and the request.
+const FETCH_ATTEMPTS: usize = 3;
 
 fn unavailable(what: &str, e: impl std::fmt::Display) -> StoreError {
     StoreError::Unavailable(format!("{what}: {e}"))
@@ -29,7 +35,19 @@ impl HttpStore {
             .user_agent("taco-session/0")
             .build()
             .into();
-        Self { url: url.into().trim_end_matches('/').to_string(), auth, agent, staged: Mutex::new(Vec::new()) }
+        Self {
+            url: url.into().trim_end_matches('/').to_string(),
+            auth,
+            agent,
+            staged: Mutex::new(Vec::new()),
+            between_list_and_fetch: None,
+        }
+    }
+
+    /// Calls `hook` between the list of refs and the request for objects of every fetch.
+    pub fn with_fetch_window_hook(mut self, hook: impl Fn() + Send + Sync + 'static) -> Self {
+        self.between_list_and_fetch = Some(Box::new(hook));
+        self
     }
 
     fn advertise(&self) -> Result<Advertisement, StoreError> {
@@ -72,6 +90,21 @@ impl GitSessionStore for HttpStore {
     }
 
     fn fetch(&self, refs: &[String], have: &[ObjectId]) -> Result<Fetched, StoreError> {
+        // The protocol is stateless: the refs are listed in one request and the objects asked for
+        // in another. A push in between makes upload-pack refuse the old tip ("not our ref").
+        // That is a ref that moved, not a connection that failed: list again and ask again.
+        for _ in 1..FETCH_ATTEMPTS {
+            match self.fetch_once(refs, have) {
+                Err(StoreError::Conflict(_)) => continue,
+                other => return other,
+            }
+        }
+        self.fetch_once(refs, have)
+    }
+}
+
+impl HttpStore {
+    fn fetch_once(&self, refs: &[String], have: &[ObjectId]) -> Result<Fetched, StoreError> {
         let advert = self.advertise_service(protocol::FETCH_SERVICE)?;
         let mut tips = Vec::new();
         for name in refs {
@@ -88,6 +121,9 @@ impl GitSessionStore for HttpStore {
         }
         if wants.is_empty() {
             return Ok(Fetched::default());
+        }
+        if let Some(hook) = &self.between_list_and_fetch {
+            hook();
         }
         let body = protocol::encode_fetch(&wants, have);
         let url = format!("{}/{}", self.url, protocol::FETCH_SERVICE);
@@ -110,7 +146,13 @@ impl GitSessionStore for HttpStore {
         if status != 200 {
             return Err(StoreError::Unavailable(format!("upload-pack: HTTP {status}")));
         }
-        let pack = protocol::fetch_pack_of(&answer).map_err(|e| unavailable("fetch", e))?;
+        let pack = protocol::fetch_pack_of(&answer).map_err(|e| {
+            if e.contains("not our ref") {
+                StoreError::Conflict(format!("a ref moved while it was fetched ({e})"))
+            } else {
+                unavailable("fetch", e)
+            }
+        })?;
         let objects = parse_pack(pack).map_err(|e| unavailable("fetch pack", e))?;
         Ok(Fetched { tips, objects })
     }

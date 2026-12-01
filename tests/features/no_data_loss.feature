@@ -1,8 +1,11 @@
-@pending
+@headless @multi-device
 Feature: No data loss
   Alpha criterion 7: no data is lost in the cases the spec lists. The external change cases
   that already run are in external_change.feature; these need sessions and a network that can
   be cut.
+
+  Background:
+    Given the desktop and the tablet belong to one group
 
   Scenario: Unsaved text survives the app being killed
     Given a buffer has unsaved text and a snapshot was taken
