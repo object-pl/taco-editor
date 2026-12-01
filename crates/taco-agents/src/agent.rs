@@ -433,6 +433,7 @@ impl Agent {
             options: raw.options,
             paths,
             outside_worktree: outside,
+            edits: raw.edits,
         };
         match inbox.submit(&self.policy, request, now) {
             Submitted::Decided(outcome, by) => {

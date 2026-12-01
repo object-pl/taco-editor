@@ -190,12 +190,52 @@ pub enum Update {
     Usage(UsageReport),
 }
 
+/// One file edit an agent proposes, as the permission request shows it (ACP `diff` content).
+/// `old` is `None` for a file that does not exist yet. Text over [`EditPreview::LIMIT`] bytes
+/// is cut at a character boundary and `truncated` is set, so a request never carries a whole
+/// large file over the network.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EditPreview {
+    pub path: String,
+    pub old: Option<String>,
+    pub new: String,
+    pub truncated: bool,
+}
+
+impl EditPreview {
+    pub const LIMIT: usize = 64 * 1024;
+
+    pub fn new(path: &str, old: Option<&str>, new: &str) -> Self {
+        let (old, cut_old) = match old {
+            Some(o) => {
+                let (t, c) = cut(o);
+                (Some(t), c)
+            }
+            None => (None, false),
+        };
+        let (new, cut_new) = cut(new);
+        Self { path: path.to_owned(), old, new, truncated: cut_old || cut_new }
+    }
+}
+
+fn cut(text: &str) -> (String, bool) {
+    if text.len() <= EditPreview::LIMIT {
+        return (text.to_owned(), false);
+    }
+    let mut end = EditPreview::LIMIT;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    (text[..end].to_owned(), true)
+}
+
 /// A permission request as the protocol delivers it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RawPermission {
     pub session: String,
     pub tool: ToolCall,
     pub options: Vec<PermissionOption>,
+    pub edits: Vec<EditPreview>,
 }
 
 #[derive(Clone, Debug, PartialEq)]

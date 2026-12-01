@@ -93,6 +93,23 @@ fn paths_of(update: &Value) -> Vec<String> {
     out
 }
 
+/// The proposed edits of a tool call: its `diff` content.
+fn edits_of(call: &Value) -> Vec<EditPreview> {
+    call.get("content")
+        .and_then(Value::as_array)
+        .map(|content| {
+            content
+                .iter()
+                .filter(|c| text(c, "type") == Some("diff"))
+                .filter_map(|c| {
+                    let path = text(c, "path")?;
+                    Some(EditPreview::new(path, text(c, "oldText"), text(c, "newText").unwrap_or("")))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 fn usage_of(v: &Value) -> UsageReport {
     let mut report = UsageReport::default();
     let u = |k: &str| v.get(k).and_then(Value::as_u64);
@@ -208,7 +225,7 @@ impl Dialect for V1 {
                 })
             })
             .collect();
-        Ok(RawPermission { session, tool, options })
+        Ok(RawPermission { session, tool, options, edits: edits_of(call) })
     }
 
     fn encode_outcome(&self, outcome: &Outcome) -> Value {
@@ -297,6 +314,26 @@ mod tests {
         assert_eq!(raw.options.len(), 2);
         assert_eq!(raw.tool.kind, ToolKind::Execute);
         assert!(V1.decode_permission(&json!({"sessionId": "s"})).is_err());
+    }
+
+    #[test]
+    fn a_proposed_edit_is_kept_with_both_sides_and_cut_when_huge() {
+        let raw = V1
+            .decode_permission(&json!({
+                "sessionId": "s",
+                "toolCall": {"toolCallId": "t", "kind": "edit", "content": [
+                    {"type": "diff", "path": "/w/a.rs", "oldText": "a\n", "newText": "b\n"},
+                    {"type": "diff", "path": "/w/new.rs", "oldText": null, "newText": "x".repeat(EditPreview::LIMIT + 10)},
+                    {"type": "content", "content": {"type": "text", "text": "ignored"}}
+                ]},
+                "options": []
+            }))
+            .unwrap();
+        assert_eq!(raw.edits.len(), 2);
+        assert_eq!(raw.edits[0], EditPreview::new("/w/a.rs", Some("a\n"), "b\n"));
+        assert_eq!(raw.edits[1].old, None);
+        assert!(raw.edits[1].truncated);
+        assert_eq!(raw.edits[1].new.len(), EditPreview::LIMIT);
     }
 
     #[test]

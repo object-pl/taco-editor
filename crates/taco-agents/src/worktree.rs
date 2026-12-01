@@ -38,7 +38,7 @@ pub fn validate_name(name: &str) -> Result<()> {
     if ok { Ok(()) } else { Err(AgentError::BadName(name.to_owned())) }
 }
 
-fn git(dir: &Path, args: &[&str]) -> Result<String> {
+pub(crate) fn git(dir: &Path, args: &[&str]) -> Result<String> {
     let mut command = Command::new("git");
     command.arg("-C").arg(dir).args(args).env("GIT_TERMINAL_PROMPT", "0");
     #[cfg(windows)]

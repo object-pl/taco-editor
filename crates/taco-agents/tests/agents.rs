@@ -521,6 +521,7 @@ fn submit_decides_by_policy_without_an_agent() {
         options: vec![PermissionOption { id: "ok".into(), name: "ok".into(), kind: OptionKind::AllowOnce }],
         paths: vec![],
         outside_worktree: false,
+        edits: vec![],
     };
     assert!(matches!(inbox.submit(&AgentPolicy::default(), request, NOW), Submitted::Pending(_)));
 }

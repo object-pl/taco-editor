@@ -6874,6 +6874,7 @@ dependencies = [
 name = "taco-agents"
 version = "0.0.0"
 dependencies = [
+ "postcard",
  "rand 0.8.8",
  "serde",
  "serde_json",
