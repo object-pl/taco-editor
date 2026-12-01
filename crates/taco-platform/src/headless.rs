@@ -9,7 +9,10 @@ use std::time::Duration;
 
 use taco_render::Rect;
 
-use crate::{Clipboard, FileWatcher, FsEvent, Insets, Platform, PlatformError, Pty, PtyEvent, PtySpec, Window};
+use crate::{
+    Clipboard, CursorIcon, FileWatcher, FsEvent, Insets, Platform, PlatformError, Pty, PtyEvent, PtySpec, ResizeEdge,
+    Window,
+};
 
 /// A clipboard that keeps its text in memory.
 #[derive(Default)]
@@ -141,6 +144,13 @@ pub struct HeadlessWindow {
     pub text_input: Option<Rect>,
     pub exited: bool,
     pub accessibility_updates: u32,
+    /// Whether this window has no system frame; tests set it to drive the app's own title bar.
+    pub client_decorations: bool,
+    pub maximized: bool,
+    pub minimized: bool,
+    pub drags: u32,
+    pub resizes: Vec<ResizeEdge>,
+    pub cursor: CursorIcon,
 }
 
 impl Default for HeadlessWindow {
@@ -153,6 +163,12 @@ impl Default for HeadlessWindow {
             text_input: None,
             exited: false,
             accessibility_updates: 0,
+            client_decorations: false,
+            maximized: false,
+            minimized: false,
+            drags: 0,
+            resizes: Vec::new(),
+            cursor: CursorIcon::Default,
         }
     }
 }
@@ -182,6 +198,34 @@ impl Window for HeadlessWindow {
         self.exited = true;
     }
 
+    fn client_decorations(&self) -> bool {
+        self.client_decorations
+    }
+
+    fn is_maximized(&self) -> bool {
+        self.maximized
+    }
+
+    fn drag_window(&mut self) {
+        self.drags += 1;
+    }
+
+    fn drag_resize(&mut self, edge: ResizeEdge) {
+        self.resizes.push(edge);
+    }
+
+    fn minimize(&mut self) {
+        self.minimized = true;
+    }
+
+    fn toggle_maximize(&mut self) {
+        self.maximized = !self.maximized;
+    }
+
+    fn set_cursor(&mut self, cursor: CursorIcon) {
+        self.cursor = cursor;
+    }
+
     fn update_accessibility(&mut self, build: &mut dyn FnMut() -> accesskit::TreeUpdate) {
         build();
         self.accessibility_updates += 1;
@@ -194,7 +238,7 @@ mod tests {
     use std::path::PathBuf;
 
     use taco_ui::widgets::{ButtonKind, button};
-    use taco_ui::{Button, Cx, Id, Modifiers, Role, Theme, Ui, div};
+    use taco_ui::{Button, Cx, Id, Modifiers, Role, Theme, Ui, WindowRequest, div};
 
     use super::*;
     use crate::{App, Context, Event, FsEventKind, ImeTarget, Lifecycle, UiShell};
@@ -267,6 +311,70 @@ mod tests {
         };
         turn(&mut app, &mut p, &mut w, 0.1, Some(Event::Accessibility(request)));
         assert_eq!(pressed.get(), 1);
+    }
+
+    #[test]
+    fn a_press_on_the_border_of_a_frameless_window_resizes_it_and_the_cursor_follows() {
+        let mut app = shell(Rc::new(Cell::new(0)));
+        let (mut p, mut w) =
+            (HeadlessPlatform::default(), HeadlessWindow { client_decorations: true, ..Default::default() });
+        turn(&mut app, &mut p, &mut w, 0.0, None);
+        let move_to = |x, y| Event::PointerMove { x, y, mods: Modifiers::NONE };
+        turn(&mut app, &mut p, &mut w, 0.1, Some(move_to(1279.0, 400.0)));
+        assert_eq!(w.cursor, CursorIcon::ResizeHorizontal);
+        turn(&mut app, &mut p, &mut w, 0.2, Some(move_to(1279.0, 799.0)));
+        assert_eq!(w.cursor, CursorIcon::ResizeNwSe);
+        turn(&mut app, &mut p, &mut w, 0.3, Some(move_to(640.0, 400.0)));
+        assert_eq!(w.cursor, CursorIcon::Default);
+        let down = |x, y| Event::PointerDown { x, y, button: Button::Primary, mods: Modifiers::NONE };
+        turn(&mut app, &mut p, &mut w, 0.4, Some(down(0.0, 0.0)));
+        turn(&mut app, &mut p, &mut w, 0.5, Some(down(640.0, 799.0)));
+        assert_eq!(w.resizes, [ResizeEdge::NorthWest, ResizeEdge::South]);
+        // A press in the middle is the UI's.
+        turn(&mut app, &mut p, &mut w, 0.6, Some(down(640.0, 400.0)));
+        assert_eq!(w.resizes.len(), 2);
+    }
+
+    #[test]
+    fn a_maximized_or_framed_window_has_no_resize_border() {
+        let mut app = shell(Rc::new(Cell::new(0)));
+        let down = Event::PointerDown { x: 1.0, y: 1.0, button: Button::Primary, mods: Modifiers::NONE };
+        let (mut p, mut w) = (
+            HeadlessPlatform::default(),
+            HeadlessWindow { client_decorations: true, maximized: true, ..Default::default() },
+        );
+        turn(&mut app, &mut p, &mut w, 0.0, Some(down.clone()));
+        let mut framed = HeadlessWindow::default();
+        turn(&mut app, &mut p, &mut framed, 0.1, Some(down));
+        assert!(w.resizes.is_empty() && framed.resizes.is_empty());
+    }
+
+    #[test]
+    fn what_the_ui_asks_of_the_window_is_carried_out_after_the_event() {
+        let mut app = shell(Rc::new(Cell::new(0)));
+        let (mut p, mut w) = (HeadlessPlatform::default(), HeadlessWindow::default());
+        turn(&mut app, &mut p, &mut w, 0.0, None);
+        app.ui.cx.request_window(WindowRequest::Minimize);
+        app.ui.cx.request_window(WindowRequest::ToggleMaximize);
+        app.ui.cx.request_window(WindowRequest::Drag);
+        turn(&mut app, &mut p, &mut w, 0.1, Some(Event::PointerLeft));
+        assert!(w.minimized && w.maximized);
+        assert_eq!(w.drags, 1);
+        app.ui.cx.request_window(WindowRequest::Close);
+        turn(&mut app, &mut p, &mut w, 0.2, Some(Event::PointerLeft));
+        assert!(w.exited);
+    }
+
+    #[test]
+    fn the_ui_learns_how_the_window_is_framed() {
+        let mut app = shell(Rc::new(Cell::new(0)));
+        let (mut p, mut w) =
+            (HeadlessPlatform::default(), HeadlessWindow { client_decorations: true, ..Default::default() });
+        turn(&mut app, &mut p, &mut w, 0.0, None);
+        assert!(app.ui.cx.chrome().client_decorations && !app.ui.cx.chrome().maximized);
+        w.maximized = true;
+        turn(&mut app, &mut p, &mut w, 0.1, Some(Event::Resized { width: 1920, height: 1080, scale: 1.0 }));
+        assert!(app.ui.cx.chrome().maximized);
     }
 
     #[test]

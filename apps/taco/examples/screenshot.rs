@@ -3,13 +3,15 @@
 //! `cargo run -p taco-editor --example screenshot -- out.png folder [width height scale] [flags]`
 //!
 //! Flags: `open=src/main.rs` (repeatable), `palette`, `files=query`, `search=text`, `menu=File`,
-//! `terminal=command`, `problems`, `hc`, `touch`, `fold`, `type=text`, `nosidebar`.
+//! `terminal=command`, `problems`, `hc`, `touch`, `fold`, `type=text`, `nosidebar`, `frameless` (the
+//! window without a system title bar, as on Windows), `maximized` (with `frameless`),
+//! `hover=View` (the pointer over a menu title after `menu=` opened another menu).
 
 use std::time::Duration;
 
 use taco_app::{BottomView, HostPaths, MenuKind, Msg, PaletteMode, WorkspaceSpec, ids, new_app};
 use taco_render::Renderer;
-use taco_ui::{Button, Keystroke, Modifiers, TextInput};
+use taco_ui::{Button, Keystroke, Modifiers, TextInput, WindowChrome};
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -38,6 +40,10 @@ fn main() {
                 ui.frame(now, &mut |cx| app.view(cx));
             }
         };
+    }
+    if flag("frameless") || flag("maximized") {
+        ui.cx.set_chrome(WindowChrome { client_decorations: true, maximized: flag("maximized") });
+        frames!(3);
     }
     frames!(3);
     if flag("hc") {
@@ -106,6 +112,11 @@ fn main() {
         };
         let anchor = ui.rect_of(ids::menu_button(kind.name())).expect("the menu button");
         app.handle(&mut ui.cx, Msg::ShowMenu(kind, anchor));
+        frames!(4);
+    }
+    if let Some(m) = values("hover").first() {
+        let r = ui.rect_of(ids::menu_button(m)).expect("the menu button");
+        ui.pointer_move(r.x + r.w / 2.0, r.y + r.h / 2.0, Modifiers::NONE, false);
         frames!(4);
     }
     let mut renderer = Renderer::headless().expect("a GPU adapter");

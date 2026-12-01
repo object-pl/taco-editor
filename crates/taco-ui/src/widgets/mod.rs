@@ -48,6 +48,8 @@ pub fn default_keymap() -> Keymap {
         k.bind("enter", "list::activate", Some(context));
     }
     k.bind("space", "list::activate", Some("Menu"));
+    // Left and Right move between the menus of the menu bar while one is open.
+    k.bind("left", "menu::previous", Some("Menu")).bind("right", "menu::next", Some("Menu"));
     k.bind("right", "tree::expand", Some("Tree")).bind("left", "tree::collapse", Some("Tree"));
     k.bind("shift-f10", "tree::menu", Some("Tree")).bind("alt-enter", "tree::menu", Some("Tree"));
 
@@ -72,6 +74,10 @@ pub fn default_keymap() -> Keymap {
         ("mod-c", "input::copy"),
         ("mod-x", "input::cut"),
         ("mod-v", "input::paste"),
+        // The older clipboard keys of Windows and Linux.
+        ("ctrl-insert", "input::copy"),
+        ("shift-delete", "input::cut"),
+        ("shift-insert", "input::paste"),
         ("enter", "input::submit"),
         ("up", "input::up"),
         ("down", "input::down"),

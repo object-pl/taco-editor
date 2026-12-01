@@ -2,13 +2,15 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use accesskit_winit::{Adapter, WindowEvent as AccessEvent};
-use taco_platform::{App, Context, Event, Insets, Lifecycle, Platform, PlatformError, Window as _};
+use taco_platform::{
+    App, Context, CursorIcon, Event, Insets, Lifecycle, Platform, PlatformError, ResizeEdge, Window as _,
+};
 use taco_render::{Rect, Renderer, WindowSurface};
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalPosition, LogicalSize};
 use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
-use winit::window::{Window, WindowId};
+use winit::window::{CursorIcon as WinitCursor, Icon, ResizeDirection, Window, WindowId};
 
 use crate::convert::Converter;
 
@@ -34,11 +36,30 @@ pub struct Options {
     /// Exit after this many frames; for checks without a person at the keyboard. Falls back to
     /// `TACO_EXIT_AFTER`.
     pub exit_after_frames: Option<u32>,
+    /// Draw the title bar and the window buttons in the app: the system frame is off. The window
+    /// still has its title for the taskbar and Alt+Tab.
+    pub client_decorations: bool,
+    /// The icon of the window and the taskbar entry.
+    pub icon: Option<WindowIcon>,
+}
+
+/// An RGBA bitmap for the window icon.
+#[derive(Clone, Debug)]
+pub struct WindowIcon {
+    pub rgba: Vec<u8>,
+    pub width: u32,
+    pub height: u32,
 }
 
 impl Default for Options {
     fn default() -> Options {
-        Options { title: "Taco".to_owned(), size: (1280.0, 800.0), exit_after_frames: None }
+        Options {
+            title: "Taco".to_owned(),
+            size: (1280.0, 800.0),
+            exit_after_frames: None,
+            client_decorations: false,
+            icon: None,
+        }
     }
 }
 
@@ -99,6 +120,7 @@ struct WinitWindow<'a> {
     window: &'a Window,
     adapter: &'a mut Option<Adapter>,
     exit: &'a mut bool,
+    client_decorations: bool,
 }
 
 impl taco_platform::Window for WinitWindow<'_> {
@@ -131,6 +153,54 @@ impl taco_platform::Window for WinitWindow<'_> {
         *self.exit = true;
     }
 
+    fn client_decorations(&self) -> bool {
+        self.client_decorations
+    }
+
+    fn is_maximized(&self) -> bool {
+        self.window.is_maximized()
+    }
+
+    fn drag_window(&mut self) {
+        if let Err(e) = self.window.drag_window() {
+            log::warn!("drag the window: {e}");
+        }
+    }
+
+    fn drag_resize(&mut self, edge: ResizeEdge) {
+        let direction = match edge {
+            ResizeEdge::North => ResizeDirection::North,
+            ResizeEdge::South => ResizeDirection::South,
+            ResizeEdge::East => ResizeDirection::East,
+            ResizeEdge::West => ResizeDirection::West,
+            ResizeEdge::NorthEast => ResizeDirection::NorthEast,
+            ResizeEdge::NorthWest => ResizeDirection::NorthWest,
+            ResizeEdge::SouthEast => ResizeDirection::SouthEast,
+            ResizeEdge::SouthWest => ResizeDirection::SouthWest,
+        };
+        if let Err(e) = self.window.drag_resize_window(direction) {
+            log::warn!("resize the window: {e}");
+        }
+    }
+
+    fn minimize(&mut self) {
+        self.window.set_minimized(true);
+    }
+
+    fn toggle_maximize(&mut self) {
+        self.window.set_maximized(!self.window.is_maximized());
+    }
+
+    fn set_cursor(&mut self, cursor: CursorIcon) {
+        self.window.set_cursor(match cursor {
+            CursorIcon::Default => WinitCursor::Default,
+            CursorIcon::ResizeHorizontal => WinitCursor::EwResize,
+            CursorIcon::ResizeVertical => WinitCursor::NsResize,
+            CursorIcon::ResizeNwSe => WinitCursor::NwseResize,
+            CursorIcon::ResizeNeSw => WinitCursor::NeswResize,
+        });
+    }
+
     fn update_accessibility(&mut self, build: &mut dyn FnMut() -> accesskit::TreeUpdate) {
         if let Some(adapter) = self.adapter {
             adapter.update_if_active(build);
@@ -147,7 +217,12 @@ impl<P: Platform> Host<P> {
     fn with_context<R>(&mut self, f: impl FnOnce(&mut dyn App, &mut Context<'_>) -> R) -> Option<R> {
         let now = self.now();
         let window = self.window.as_deref()?;
-        let mut w = WinitWindow { window, adapter: &mut self.adapter, exit: &mut self.exit };
+        let mut w = WinitWindow {
+            window,
+            adapter: &mut self.adapter,
+            exit: &mut self.exit,
+            client_decorations: self.options.client_decorations,
+        };
         let mut cx = Context { platform: &mut self.platform, window: &mut w, now };
         Some(f(self.app.as_mut(), &mut cx))
     }
@@ -178,7 +253,12 @@ impl<P: Platform> Host<P> {
         let Some(window) = self.window.clone() else { return };
         let scale = window.scale_factor() as f32;
         let now = self.start.elapsed().as_secs_f64();
-        let mut w = WinitWindow { window: &window, adapter: &mut self.adapter, exit: &mut self.exit };
+        let mut w = WinitWindow {
+            window: &window,
+            adapter: &mut self.adapter,
+            exit: &mut self.exit,
+            client_decorations: self.options.client_decorations,
+        };
         let mut cx = Context { platform: &mut self.platform, window: &mut w, now };
         self.app.frame(&mut cx);
         let (scene, clear) = self.app.scene();
@@ -212,10 +292,23 @@ impl<P: Platform> ApplicationHandler<UserEvent> for Host<P> {
             Some(w) => w,
             None => {
                 // The accessibility adapter must exist before the window is shown.
-                let attributes = Window::default_attributes()
+                let mut attributes = Window::default_attributes()
                     .with_title(self.options.title.clone())
                     .with_inner_size(LogicalSize::new(self.options.size.0, self.options.size.1))
+                    .with_decorations(!self.options.client_decorations)
                     .with_visible(false);
+                if let Some(icon) = &self.options.icon {
+                    match Icon::from_rgba(icon.rgba.clone(), icon.width, icon.height) {
+                        Ok(icon) => attributes = attributes.with_window_icon(Some(icon)),
+                        Err(e) => log::warn!("window icon: {e}"),
+                    }
+                }
+                // A frameless window keeps the shadow and the border of the system.
+                #[cfg(windows)]
+                if self.options.client_decorations {
+                    use winit::platform::windows::WindowAttributesExtWindows as _;
+                    attributes = attributes.with_undecorated_shadow(true);
+                }
                 let w = Arc::new(event_loop.create_window(attributes).expect("create a window"));
                 self.adapter = Some(Adapter::with_event_loop_proxy(event_loop, &w, self.proxy.clone()));
                 w.set_visible(true);

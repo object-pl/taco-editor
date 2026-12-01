@@ -12,7 +12,7 @@
 use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::process::Child;
+use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
@@ -50,7 +50,7 @@ impl LspHandle {
         let (tx, rx) = channel();
         let (prog, dir) = (program.to_owned(), root.to_owned());
         std::thread::spawn(move || {
-            let result = LspClient::spawn(&prog, &[], Some(&dir)).and_then(|(mut client, child)| {
+            let result = spawn_server(&prog, &dir).and_then(|(mut client, child)| {
                 client.initialize(Some(&file_uri(&dir))).map_err(|e| io::Error::other(e.to_string()))?;
                 Ok((client, Some(child), None))
             });
@@ -101,7 +101,7 @@ impl LspHandle {
                         .map_err(|e| io::Error::other(e.to_string()))
                         .map(|()| (client, None, Some(format!("{prog} on {}", stream.node))))
                 }
-                Err(e) if fallback_local => LspClient::spawn(&prog, &[], Some(&dir)).and_then(|(mut client, child)| {
+                Err(e) if fallback_local => spawn_server(&prog, &dir).and_then(|(mut client, child)| {
                     client.initialize(Some(&file_uri(&dir))).map_err(|e| io::Error::other(e.to_string()))?;
                     Ok((client, Some(child), Some(format!("{prog} (here: {e})"))))
                 }),
@@ -130,6 +130,30 @@ impl Drop for LspHandle {
             let _ = child.kill();
         }
     }
+}
+
+/// Starts a server and talks to it over its stdin and stdout.
+fn spawn_server(program: &str, dir: &Path) -> io::Result<(LspClient, Child)> {
+    let mut command = Command::new(program);
+    command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).current_dir(dir);
+    no_console_window(&mut command);
+    let mut child = command.spawn()?;
+    let stdin = child.stdin.take().ok_or_else(|| io::Error::other("no stdin"))?;
+    let stdout = child.stdout.take().ok_or_else(|| io::Error::other("no stdout"))?;
+    Ok((LspClient::new(Connection::new(stdout, stdin)), child))
+}
+
+/// Keeps a console program from opening its own console window on Windows: the release
+/// build is a GUI program without a console, and a child would otherwise get a new one.
+fn no_console_window(command: &mut std::process::Command) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    #[cfg(not(windows))]
+    let _ = command;
 }
 
 /// `file:///C:/dir` or `file:///dir` for a local path.

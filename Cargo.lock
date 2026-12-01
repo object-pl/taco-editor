@@ -1233,7 +1233,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c54e03a951783e8b327515db3f2a2fd0e3bed362a96b066f341ce66ed49b4ead"
 dependencies = [
  "data-encoding",
- "syn 3.0.10",
+ "syn 2.0.119",
 ]
 
 [[package]]
@@ -5761,7 +5761,7 @@ dependencies = [
 [[package]]
 name = "rustaco-core"
 version = "1.0.0"
-source = "git+https://github.com/object-pl/rustaco?branch=taco-phase1#9fc4cb6139df38ea1108fb7cc43d4ddd19bc17a5"
+source = "git+https://github.com/object-pl/rustaco?branch=taco-phase1#d0884a528ae936b87b66362e280c0deba23c5c1f"
 dependencies = [
  "regex-lite",
  "ropey",
@@ -5771,7 +5771,7 @@ dependencies = [
 [[package]]
 name = "rustaco-input"
 version = "0.1.0"
-source = "git+https://github.com/object-pl/rustaco?branch=taco-phase1#9fc4cb6139df38ea1108fb7cc43d4ddd19bc17a5"
+source = "git+https://github.com/object-pl/rustaco?branch=taco-phase1#d0884a528ae936b87b66362e280c0deba23c5c1f"
 dependencies = [
  "rustaco-core",
  "rustaco-view",
@@ -5780,7 +5780,7 @@ dependencies = [
 [[package]]
 name = "rustaco-lsp"
 version = "1.0.0"
-source = "git+https://github.com/object-pl/rustaco?branch=taco-phase1#9fc4cb6139df38ea1108fb7cc43d4ddd19bc17a5"
+source = "git+https://github.com/object-pl/rustaco?branch=taco-phase1#d0884a528ae936b87b66362e280c0deba23c5c1f"
 dependencies = [
  "rustaco-core",
  "serde_json",
@@ -5789,7 +5789,7 @@ dependencies = [
 [[package]]
 name = "rustaco-syntax"
 version = "1.0.0"
-source = "git+https://github.com/object-pl/rustaco?branch=taco-phase1#9fc4cb6139df38ea1108fb7cc43d4ddd19bc17a5"
+source = "git+https://github.com/object-pl/rustaco?branch=taco-phase1#d0884a528ae936b87b66362e280c0deba23c5c1f"
 dependencies = [
  "ropey",
  "rustaco-core",
@@ -5810,7 +5810,7 @@ dependencies = [
 [[package]]
 name = "rustaco-view"
 version = "1.0.0"
-source = "git+https://github.com/object-pl/rustaco?branch=taco-phase1#9fc4cb6139df38ea1108fb7cc43d4ddd19bc17a5"
+source = "git+https://github.com/object-pl/rustaco?branch=taco-phase1#d0884a528ae936b87b66362e280c0deba23c5c1f"
 dependencies = [
  "rustaco-core",
  "unicode-width",

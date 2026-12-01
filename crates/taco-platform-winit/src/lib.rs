@@ -11,6 +11,6 @@ mod convert;
 mod host;
 mod watcher;
 
-pub use host::{Options, UserEvent, event_loop, run};
+pub use host::{Options, UserEvent, WindowIcon, event_loop, run};
 pub use watcher::NotifyWatcher;
 pub use winit;
