@@ -19,7 +19,15 @@ fn node_hosts_demo<'a>(w: &'a mut TacoWorld, _ctx: Context) -> LocalBoxFuture<'a
         w.driver = None;
         w.web = None;
         let settings = WebSettings::from_env();
-        let project = Project::demo_in_temp();
+        // TACO_WEB_KEEP keeps the project folder too, so a failure can be looked at afterwards.
+        let project = match std::env::var_os("TACO_WEB_KEEP") {
+            Some(_) => {
+                let dir = std::env::temp_dir().join("taco-web-kept-project");
+                std::fs::create_dir_all(&dir).expect("a folder for the kept project");
+                Project::demo_in(&dir)
+            }
+            None => Project::demo_in_temp(),
+        };
         let node = WebNode::start(&settings, project.dir()).unwrap_or_else(|e| panic!("starting the node: {e}"));
         w.project = Some(project);
         w.web = Some(node);
