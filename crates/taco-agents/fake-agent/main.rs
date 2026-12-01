@@ -166,7 +166,10 @@ impl Fake {
             }
             "mode" => {
                 let text = format!("mode:{}", self.mode);
-                self.update(session, json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}}));
+                self.update(
+                    session,
+                    json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}}),
+                );
             }
             "wait" => {
                 while !self.cancelled {
@@ -191,8 +194,9 @@ impl Fake {
 
 fn main() {
     let stdin: &'static io::Stdin = Box::leak(Box::new(io::stdin()));
-    let mut fake =
-        Fake { lines: stdin.lock().lines(), cwd: std::env::current_dir().unwrap(),
+    let mut fake = Fake {
+        lines: stdin.lock().lines(),
+        cwd: std::env::current_dir().unwrap(),
         next_request: 0,
         cancelled: false,
         mode: "auto".to_owned(),

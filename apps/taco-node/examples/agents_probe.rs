@@ -105,7 +105,10 @@ fn main() -> Result<(), String> {
         "approvals" => {
             let AgentResponse::Approvals(all) = call(AgentRequest::Approvals)? else { return Err("unexpected".into()) };
             for p in all {
-                println!("#{} {} asks {} ({}) paths={:?} outside={}", p.id, p.agent, p.title, p.kind, p.paths, p.outside_worktree);
+                println!(
+                    "#{} {} asks {} ({}) paths={:?} outside={}",
+                    p.id, p.agent, p.title, p.kind, p.paths, p.outside_worktree
+                );
                 for e in &p.edits {
                     println!("   edit {} old={:?} new={:?}", e.path, e.old.as_ref().map(String::len), e.new.len());
                 }

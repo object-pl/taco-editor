@@ -168,11 +168,7 @@ impl Dialect for V1 {
         if text(modes, "currentModeId") == Some("default") {
             return None;
         }
-        let offered = modes
-            .get("availableModes")?
-            .as_array()?
-            .iter()
-            .any(|m| text(m, "id") == Some("default"));
+        let offered = modes.get("availableModes")?.as_array()?.iter().any(|m| text(m, "id") == Some("default"));
         offered.then(|| json!({"sessionId": session, "modeId": "default"}))
     }
 
