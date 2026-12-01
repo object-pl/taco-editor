@@ -7,6 +7,9 @@ use taco_node_runner::node::NodeStatus;
 /// The Windows tooltip holds 127 characters and the terminating zero.
 const TOOLTIP_MAX: usize = 120;
 
+/// The longest information line; a Windows menu grows with its widest item.
+const LINE_MAX: usize = 90;
+
 /// Most tasks listed in the menu; the rest are counted.
 const TASKS_SHOWN: usize = 5;
 
@@ -31,7 +34,10 @@ fn shorten(text: &str, max: usize) -> String {
 pub fn describe(s: &NodeStatus) -> MenuModel {
     let online = s.peers_online.len();
     let mut info = Vec::new();
-    info.push(format!("Taco node {}{}", s.name, if s.paused { ", paused: takes no new tasks" } else { "" }));
+    info.push(shorten(
+        &format!("Taco node {}{}", s.name, if s.paused { ", paused: takes no new tasks" } else { "" }),
+        LINE_MAX,
+    ));
     info.push(if s.peers_known == 0 {
         format!("Group {}: no peers known yet", s.group)
     } else {
@@ -142,7 +148,7 @@ mod tests {
         s.running = vec![task; 8];
         let m = describe(&s);
         assert!(m.tooltip.chars().count() <= TOOLTIP_MAX, "{}", m.tooltip.len());
-        assert!(m.info.iter().all(|l| l.chars().count() <= 300));
+        assert!(m.info.iter().all(|l| l.chars().count() <= LINE_MAX), "{:?}", m.info);
         assert!(m.info.contains(&"and 3 more".to_owned()));
     }
 }
