@@ -34,6 +34,7 @@ web-sys = { version = "0.3", features = [
     "EventTarget",
     "HtmlButtonElement",
     "HtmlElement",
+    "History",
     "HtmlInputElement",
     "KeyboardEvent",
     "Location",
@@ -41,6 +42,7 @@ web-sys = { version = "0.3", features = [
     "Navigator",
     "Response",
     "Storage",
+    "UrlSearchParams",
     "Window",
     "console",
 ] }

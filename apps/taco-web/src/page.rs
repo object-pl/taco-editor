@@ -42,6 +42,22 @@ pub fn set_fact(name: &str, value: &str) {
     }
 }
 
+/// The pairing code in `?code=` of the address, if there is one; the parameter is removed from the
+/// address bar and the history entry so the code is not kept there.
+pub fn take_code_from_url() -> Option<String> {
+    let location = window().location();
+    let params = web_sys::UrlSearchParams::new_with_str(&location.search().ok()?).ok()?;
+    let code = params.get("code").filter(|c| !c.trim().is_empty())?;
+    params.delete("code");
+    let rest = params.to_string().as_string().unwrap_or_default();
+    let path = location.pathname().unwrap_or_else(|_| "/".into());
+    let clean = if rest.is_empty() { path } else { format!("{path}?{rest}") };
+    if let Ok(history) = window().history() {
+        let _ = history.replace_state_with_url(&JsValue::NULL, "", Some(&clean));
+    }
+    Some(code.trim().to_owned())
+}
+
 pub fn pointer_is_coarse() -> bool {
     window().match_media("(pointer: coarse)").ok().flatten().is_some_and(|m| m.matches())
 }

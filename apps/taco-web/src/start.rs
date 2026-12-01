@@ -151,9 +151,17 @@ pub async fn start(canvas_id: String) -> Result<(), JsValue> {
         Some(addr) => addr,
         None => {
             let mut note = None;
+            // A link that carries the code (`?code=taco-pair:1:...`, from a QR code or a message) pairs
+            // without typing. The code works once and leaves the address bar at once.
+            let mut from_link = page::take_code_from_url();
             loop {
-                set_phase("pairing", "waiting for a pairing code");
-                let code = ask_for_code(note.as_deref()).await?;
+                let code = match from_link.take() {
+                    Some(code) => code,
+                    None => {
+                        set_phase("pairing", "waiting for a pairing code");
+                        ask_for_code(note.as_deref()).await?
+                    }
+                };
                 set_phase("connecting", "pairing with the node");
                 match pair(&device, &code).await {
                     Ok(addr) => break addr,
