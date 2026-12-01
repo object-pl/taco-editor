@@ -64,6 +64,8 @@ pub struct RustacoEditor {
     pub animating: bool,
     /// Underline colours for errors, warnings and hints.
     diagnostic_colors: [Rgba; 3],
+    /// A long press fired since the host last looked (it is detected while time passes).
+    pub long_pressed: bool,
 }
 
 impl RustacoEditor {
@@ -83,6 +85,7 @@ impl RustacoEditor {
             caret_epoch: 0.0,
             animating: false,
             diagnostic_colors: [0; 3],
+            long_pressed: false,
         };
         editor.set_theme(theme);
         editor
@@ -211,6 +214,7 @@ impl RustacoEditor {
     pub fn tick(&mut self, now: f64) -> bool {
         let r = self.input.tick(&mut self.doc, &mut self.view, Self::duration(now));
         self.animating = r.animating;
+        self.long_pressed |= r.long_press;
         r.redraw || r.animating
     }
 

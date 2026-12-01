@@ -72,18 +72,23 @@ pub fn editor_slot_with(cx: &mut Cx, id: Id, editor: &Entity<RustacoEditor>, hoo
     }
 
     let paint_editor = *editor;
+    let on_long_press = hooks.on_long_press.clone();
     let surface = canvas(move |rect, scene, cx| {
         let focused = cx.is_focused(id);
         let now = cx.now();
         let reduced = cx.settings.reduced_motion;
         let ed = paint_editor;
-        let (next, animating) = cx.update(&ed, |e, cx| {
+        let (next, animating, long_press) = cx.update(&ed, |e, cx| {
             if e.animating {
                 e.tick(now);
             }
+            let long_press = std::mem::take(&mut e.long_pressed);
             let next = e.paint(scene, &mut cx.text, rect, focused, now, reduced);
-            (next, e.animating)
+            (next, e.animating, long_press)
         });
+        if long_press && let Some(hook) = &on_long_press {
+            hook(cx);
+        }
         if let Some(t) = next {
             cx.request_frame_at(t);
         }
@@ -95,8 +100,7 @@ pub fn editor_slot_with(cx: &mut Cx, id: Id, editor: &Entity<RustacoEditor>, hoo
     .h_full();
 
     let (ed_key, ed_text, ed_ptr, ed_scroll, ed_touch) = (*editor, *editor, *editor, *editor, *editor);
-    let (before_key, before_pointer, long_press) =
-        (hooks.before_key.clone(), hooks.before_pointer.clone(), hooks.on_long_press.clone());
+    let (before_key, before_pointer) = (hooks.before_key.clone(), hooks.before_pointer.clone());
     let mut slot = div()
         .id(id)
         .focusable()
@@ -166,11 +170,6 @@ pub fn editor_slot_with(cx: &mut Cx, id: Id, editor: &Entity<RustacoEditor>, hoo
                 e.touch(t.id, phase, t.x, t.y, now)
             });
             finish(cx, &ed_touch, &r);
-            if r.long_press
-                && let Some(hook) = &long_press
-            {
-                hook(cx);
-            }
         });
     if let Some(f) = hooks.on_hover.clone() {
         slot = slot.on_hover(move |cx, p| f(cx, p));

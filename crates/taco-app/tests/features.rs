@@ -473,3 +473,73 @@ fn changes_from_git_open_as_diffs_and_a_hunk_can_be_staged() {
         "pub fn answer() -> u32 {\n    42\n}\n"
     );
 }
+
+// ---- the pointer ----
+
+/// The window position of the char at `offset` of the buffer's text area.
+fn position_of(h: &Harness, path: &str, offset: usize) -> (f32, f32) {
+    let b = h.app.live().unwrap().buffer(path).unwrap();
+    let r = h.ui.cx.read(&b.editor, |e| e.view.position_rect(e.doc.rope(), offset)).expect("on screen");
+    let area = h.ui.rect_of(ids::editor(path)).expect("the text area");
+    (area.x + r.x + r.width / 2.0 + 2.0, area.y + r.y + r.height / 2.0)
+}
+
+#[test]
+fn a_resting_pointer_opens_the_hover_and_moving_away_closes_it() {
+    let dir = Project::new("pointer");
+    let mut h = Harness::with_server(&dir.0);
+    let text = h.text_of("src/lib.rs");
+    let at = text.find("answer").unwrap() + 2;
+    let (x, y) = position_of(&h, "src/lib.rs", at);
+    h.ui.pointer_move(x, y, taco_ui::Modifiers::NONE, false);
+    h.frames(2);
+    assert!(h.tree().by_role(Role::Tooltip).is_empty(), "not before the pointer rested");
+    // Half a second of rest, with a little time for the server.
+    let start = Instant::now();
+    loop {
+        h.frames(4);
+        if !h.tree().by_role(Role::Tooltip).is_empty() {
+            break;
+        }
+        assert!(start.elapsed() < Duration::from_secs(5), "{}", h.tree().dump());
+        std::thread::sleep(Duration::from_millis(15));
+    }
+    let label = h.tree().by_role(Role::Tooltip)[0].label().unwrap_or("").to_owned();
+    assert!(label.contains("fn answer() -> u32"), "{label}");
+    // The pointer moves to another word: the card goes.
+    let (x2, y2) = position_of(&h, "src/lib.rs", text.find("run").unwrap() + 1);
+    h.ui.pointer_move(x2, y2, taco_ui::Modifiers::NONE, false);
+    h.frames(3);
+    assert!(h.tree().by_role(Role::Tooltip).is_empty());
+}
+
+#[test]
+fn ctrl_click_goes_to_the_definition() {
+    let dir = Project::new("ctrlclick");
+    let mut h = Harness::with_server(&dir.0);
+    let text = h.text_of("src/lib.rs");
+    let (x, y) = position_of(&h, "src/lib.rs", text.find("answer").unwrap() + 2);
+    let ctrl = taco_ui::Modifiers { ctrl: true, ..taco_ui::Modifiers::NONE };
+    h.ui.pointer_down(x, y, taco_ui::Button::Primary, ctrl, false);
+    h.ui.pointer_up(x, y, taco_ui::Button::Primary, ctrl, false);
+    h.wait("the definition", |t| t.find(Role::MultilineTextInput, "src/util/mod.rs").is_some_and(|n| n.is_focused()));
+    assert_eq!(h.caret_of("src/util/mod.rs"), "pub fn ".len());
+    // The click did not move the caret in the file it started from, so the way back is exact.
+    h.key("alt-left");
+    h.wait("the way back", |t| t.find(Role::MultilineTextInput, "src/lib.rs").is_some_and(|n| n.is_focused()));
+}
+
+#[test]
+fn a_long_press_on_a_word_asks_for_the_hover() {
+    let dir = Project::new("longpress");
+    let mut h = Harness::with_server(&dir.0);
+    let text = h.text_of("src/lib.rs");
+    let (x, y) = position_of(&h, "src/lib.rs", text.find("answer").unwrap() + 2);
+    let touch = |h: &mut Harness, phase| h.ui.touch(taco_ui::Touch { id: 1, phase, x, y });
+    touch(&mut h, taco_ui::TouchPhase::Start);
+    h.frames(2);
+    h.now += 0.7;
+    h.frames(2);
+    touch(&mut h, taco_ui::TouchPhase::End);
+    h.wait("the hover card", |t| !t.by_role(Role::Tooltip).is_empty());
+}
