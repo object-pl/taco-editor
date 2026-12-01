@@ -6,6 +6,8 @@
 //! | Step | Meaning |
 //! |------|---------|
 //! | `Given the demo project is open` | starts the application on the demo project |
+//! | `Given the demo project is open with the fake language server` | adds `src/lib.rs` and the scripted server of `taco-fake-lsp`, which answers completion, hover, definitions, references and diagnostics from the words of a file |
+//! | `Given everything in the project is committed to git` | `git init` and a commit in the project folder (`@files`) |
 //! | `When I open "src/main.rs" from the file tree` | clicks down the path, expanding folders |
 //! | `When I click a list box option containing "x"` | by role and part of the label |
 //! | `When I type "text"` / `I press "ctrl-s"` | text as a soft keyboard sends it / a key or chord |
@@ -59,6 +61,15 @@ macro_rules! step {
 
 step!(open_demo, |w, a| {
     w.open_demo_project();
+});
+
+step!(open_demo_with_server, |w, a| {
+    w.fake_lsp = true;
+    w.open_demo_project();
+});
+
+step!(commit_project, |w, a| {
+    w.project.as_ref().expect("this step needs @files and a project folder").commit_everything();
 });
 
 step!(open_from_tree, |w, a| {
@@ -235,7 +246,10 @@ fn re(pattern: &str) -> Regex {
 /// reads naturally after either. A scenario step that matches none of these is skipped, which
 /// is how `@pending` scenarios are listed and not run.
 pub fn collection() -> Collection<TacoWorld> {
-    let mut c = Collection::new().given(None, re(r#"^the demo project is open$"#), open_demo as Run);
+    let mut c = Collection::new()
+        .given(None, re(r#"^the demo project is open$"#), open_demo as Run)
+        .given(None, re(r#"^the demo project is open with the fake language server$"#), open_demo_with_server as Run)
+        .given(None, re(r#"^everything in the project is committed to git$"#), commit_project as Run);
     let actions: [(&str, Run); 8] = [
         (r#"^I open "((?:[^"\\]|\\.)*)" from the file tree$"#, open_from_tree),
         (r#"^I type "((?:[^"\\]|\\.)*)"$"#, type_text),

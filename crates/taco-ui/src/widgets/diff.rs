@@ -97,7 +97,12 @@ pub struct DiffModel {
     new: Rope,
     old_lines: Vec<String>,
     new_lines: Vec<String>,
+    /// The hunks, with their line ranges inside the real lines of each text.
     changes: Vec<LineChange>,
+    /// The diff's own changes, which count the empty line after a final line break; reverting
+    /// goes by these. `raw_of[i]` is the one of `changes[i]`.
+    raw: Vec<LineChange>,
+    raw_of: Vec<usize>,
     old_spans: Spans,
     new_spans: Spans,
     old_marks: Vec<Vec<Range<usize>>>,
@@ -136,7 +141,21 @@ impl DiffModel {
     pub fn new(old: &str, new: &str) -> DiffModel {
         let (old, new) = (Rope::from_str(old), Rope::from_str(new));
         let d = diff(&old, &new, DiffOptions::default(), &mut || true);
-        let ((old_lines, _), (new_lines, _)) = (lines_of(&old), lines_of(&new));
+        let ((old_lines, old_real), (new_lines, new_real)) = (lines_of(&old), lines_of(&new));
+        // The empty "line" after a final line break is not a line: a change that only touches it
+        // is a change of the break, which the view does not show, and one that replaces it is
+        // an addition.
+        let mut changes = Vec::new();
+        let mut raw_of = Vec::new();
+        for (i, c) in d.changes.iter().enumerate() {
+            let mut c = c.clone();
+            c.old = c.old.start.min(old_real)..c.old.end.min(old_real);
+            c.new = c.new.start.min(new_real)..c.new.end.min(new_real);
+            if !c.old.is_empty() || !c.new.is_empty() {
+                changes.push(c);
+                raw_of.push(i);
+            }
+        }
         let mut old_marks = vec![Vec::new(); old_lines.len()];
         let mut new_marks = vec![Vec::new(); new_lines.len()];
         for c in &d.changes {
@@ -152,7 +171,9 @@ impl DiffModel {
             new,
             old_lines,
             new_lines,
-            changes: d.changes,
+            changes,
+            raw: d.changes,
+            raw_of,
             old_marks,
             new_marks,
         }
@@ -225,7 +246,7 @@ impl DiffModel {
     /// The edit to the new text that puts the old lines of hunk `i` back: the char range to
     /// replace and the text to put there.
     pub fn revert_edit(&self, i: usize) -> (Range<usize>, String) {
-        revert_edit(&self.old, &self.new, &self.changes[i])
+        revert_edit(&self.old, &self.new, &self.raw[self.raw_of[i]])
     }
 
     /// A unified patch of hunk `i` alone against `path`, without context lines, for

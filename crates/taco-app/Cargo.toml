@@ -7,7 +7,13 @@ license.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 
+[features]
+# The scripted language server of `taco-fake-lsp` inside this process, for tests and device runs:
+# `[lsp] rust = "taco-fake-lsp:in-process"` in a settings file starts it, also on Android.
+fake-lsp = ["dep:taco-fake-lsp"]
+
 [dependencies]
+taco-fake-lsp = { path = "../taco-fake-lsp", optional = true }
 taco-ui = { path = "../taco-ui" }
 taco-render = { path = "../taco-render" }
 taco-node = { path = "../taco-node" }

@@ -23,6 +23,10 @@ use crate::app::{App, Problem};
 mod requests;
 pub(crate) use requests::Answer;
 
+/// The program name that stands for the scripted server of `taco-fake-lsp` running inside this
+/// process (cargo feature `fake-lsp`). It needs no process, so it also works on Android.
+pub const FAKE_SERVER: &str = "taco-fake-lsp:in-process";
+
 enum State {
     Starting(Receiver<io::Result<(LspClient, Option<Child>)>>),
     // Boxed: the client is much larger than the other states.
@@ -49,9 +53,9 @@ impl LspHandle {
         let (tx, rx) = channel();
         let (prog, dir) = (program.to_owned(), root.to_owned());
         std::thread::spawn(move || {
-            let result = spawn_server(&prog, &dir).and_then(|(mut client, child)| {
+            let result = connect(&prog, &dir).and_then(|(mut client, child)| {
                 client.initialize(Some(&file_uri(&dir))).map_err(|e| io::Error::other(e.to_string()))?;
-                Ok((client, Some(child)))
+                Ok((client, child))
             });
             let _ = tx.send(result);
         });
@@ -90,6 +94,15 @@ impl Drop for LspHandle {
             let _ = child.kill();
         }
     }
+}
+
+/// A client on the server `program` names: the scripted one in this process, or a program.
+fn connect(program: &str, dir: &Path) -> io::Result<(LspClient, Option<Child>)> {
+    #[cfg(feature = "fake-lsp")]
+    if program == FAKE_SERVER {
+        return taco_fake_lsp::in_process().map(|client| (client, None));
+    }
+    spawn_server(program, dir).map(|(client, child)| (client, Some(child)))
 }
 
 /// Starts a server and talks to it over its stdin and stdout.
@@ -159,7 +172,7 @@ impl App {
     /// Android never starts one: rust-analyzer runs on a node and the editor reaches it through
     /// `set_language_server` (roadmap phase 7), so there is nothing to report as missing.
     pub(crate) fn start_language_server(&mut self) {
-        if cfg!(target_os = "android") {
+        if cfg!(target_os = "android") && self.settings.lsp_rust.as_deref() != Some(FAKE_SERVER) {
             return;
         }
         let Some(slot) = self.slots.get(self.active) else { return };

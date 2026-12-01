@@ -382,8 +382,11 @@ impl App {
                 let mut events = e.doc.model().events_since(w.version).ok()?;
                 let first = events.next()?;
                 let single = events.next().is_none();
-                (single && first.old_end == first.start && first.new_end == caret && first.text.chars().count() == 1)
-                    .then(|| first.text.chars().next())
+                // One char, or a whole word as a soft keyboard commits it.
+                let n = first.text.chars().count();
+                let word = n == 1 || (n <= 32 && first.text.chars().all(completion::is_word));
+                (single && first.old_end == first.start && first.new_end == caret && word)
+                    .then(|| first.text.chars().last())
                     .flatten()
             }),
             _ => None,

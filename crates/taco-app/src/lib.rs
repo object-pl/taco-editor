@@ -38,7 +38,7 @@ pub use app::{
 };
 pub use features::{ExtMsg, HunkOp, completion_option_id};
 pub use logo::{LOGO_PNG, icon_rgba, logo};
-pub use lsp::LspHandle;
+pub use lsp::{FAKE_SERVER, LspHandle};
 
 use std::cell::RefCell;
 use std::rc::Rc;

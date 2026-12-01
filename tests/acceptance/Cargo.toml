@@ -15,7 +15,7 @@ name = "acceptance"
 harness = false
 
 [dependencies]
-taco-app = { path = "../../crates/taco-app" }
+taco-app = { path = "../../crates/taco-app", features = ["fake-lsp"] }
 taco-platform = { path = "../../crates/taco-platform" }
 taco-platform-windows = { path = "../../crates/taco-platform-windows" }
 taco-automation = { path = "../../crates/taco-automation" }
