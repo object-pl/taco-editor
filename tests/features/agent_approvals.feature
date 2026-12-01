@@ -36,3 +36,13 @@ Feature: Agent permission requests
     When the user opens the review on the tablet
     Then the diff view lists the two files as changes
     And accepting a change merges it into the working branch
+
+  Scenario: An agent started from the panel is placed by bidding
+    Given the nodes of the group are up and the tablet shows the agents panel
+    When I focus the text input "Agent name"
+    And I type "scout"
+    And I focus the text input "Task for the agent"
+    And I type "say hello"
+    And I click the button "Start agent"
+    Then a list box option containing "scout on desktop" is shown
+    And the status line contains "started scout on desktop"

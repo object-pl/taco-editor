@@ -8,6 +8,7 @@
 //! | Step | Meaning |
 //! |------|---------|
 //! | `Given an agent runs on a node on the branch "agent/x"` | the nodes, the repository, the agent `x` |
+//! | `Given the nodes of the group are up and the tablet shows the agents panel` | the nodes and the tablet's application, no agent yet |
 //! | `Given no editor window is open on the desktop` | there is only the node on the desktop |
 //! | `When the agent asks for permission to run a command` | prompts the agent; the request waits |
 //! | `When the agent asks for permission to edit "src/a.rs"` | the same for an edit with a diff |
@@ -296,6 +297,11 @@ step!(agent_runs, |w, a| {
     w.agents = Some(rig);
 });
 
+step!(nodes_up, |w, a| {
+    w.agents = Some(Rig::start());
+    tablet_panel(w);
+});
+
 step!(no_editor_window, |w, a| {
     // The agent runs on a node. The only application instance is the tablet's, and it starts later.
     assert!(w.driver.is_none(), "an editor window is open");
@@ -472,7 +478,8 @@ pub fn add(c: cucumber::step::Collection<TacoWorld>) -> cucumber::step::Collecti
     use regex::Regex;
     type Run = for<'a> fn(&'a mut TacoWorld, Context) -> LocalBoxFuture<'a, ()>;
     let re = |p: &str| Regex::new(p).unwrap_or_else(|e| panic!("{p}: {e}"));
-    let steps: [(&str, Run); 16] = [
+    let steps: [(&str, Run); 17] = [
+        (r"^the nodes of the group are up and the tablet shows the agents panel$", nodes_up),
         (r#"^an agent runs on a node on the branch "([^"]*)"$"#, agent_runs),
         (r"^no editor window is open on the desktop$", no_editor_window),
         (r"^the agent asks for permission to run a command$", asks_to_run),
