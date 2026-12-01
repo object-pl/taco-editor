@@ -54,6 +54,19 @@ impl WebSettings {
     }
 }
 
+/// What `cargo test` puts in the environment of a test is not for the node and the language server it
+/// starts: rust-analyzer would build the project it serves into the target directory of this
+/// workspace. Only `CARGO_HOME` stays, so cargo still finds its registry.
+fn without_cargo_env(command: &mut Command) -> &mut Command {
+    for (name, _) in std::env::vars_os() {
+        let name_text = name.to_string_lossy();
+        if name_text.starts_with("CARGO") && name_text != "CARGO_HOME" || name_text == "RUSTFLAGS" {
+            command.env_remove(&name);
+        }
+    }
+    command
+}
+
 fn free_port() -> u16 {
     TcpListener::bind("127.0.0.1:0").and_then(|l| l.local_addr()).map(|a| a.port()).expect("a free port")
 }
@@ -128,7 +141,9 @@ impl WebNode {
             return Err(format!("taco-node init: {}", String::from_utf8_lossy(&init.stderr)));
         }
         let node_log = std::fs::File::create(work.join("node.log")).map_err(|e| e.to_string())?;
-        let mut node = Command::new(&settings.node)
+        let mut node = Command::new(&settings.node);
+        without_cargo_env(&mut node);
+        let mut node = node
             .args(["run", "--group-dir"])
             .arg(&group)
             .args(["--name", "test-node", "--relay"])

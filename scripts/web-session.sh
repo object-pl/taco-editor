@@ -61,7 +61,8 @@ TOML
     echo $! > "$work/relay.pid"
 
     "$node_bin" init --group-dir "$work/group" --name web-node > "$work/init.log" 2>&1
-    "$node_bin" run --group-dir "$work/group" --name web-node --relay "http://$host:$relay_port" \
+    # The language server the node starts must not build into this workspace's target directory.
+    env -u CARGO_TARGET_DIR -u CARGO_JOBS -u RUSTFLAGS "$node_bin" run --group-dir "$work/group" --name web-node --relay "http://$host:$relay_port" \
         --web-workspace "demo=$work/project" --web-listen "0.0.0.0:$port" --web-assets "$dist" \
         --web-pair-secs 86400 > "$work/node.log" 2>&1 &
     echo $! > "$work/node.pid"
