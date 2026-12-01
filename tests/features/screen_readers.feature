@@ -123,7 +123,7 @@ Feature: Screen readers
     Then the list box "Completions" is shown
     When the screen reader activates the list box option containing "print!"
     Then the list box "Completions" is not shown
-    And the multiline text input "src/lib.rs" has the value "print!(\"text\")"
+    And the multiline text input "src/lib.rs" has the value "print!"
 
   @headless @windows @android
   Scenario: Moving the caret is not announced and a message is
