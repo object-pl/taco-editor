@@ -317,7 +317,7 @@ Done on `night/tray-node` (2026-12-01), step 3 of the alpha plan:
   another repository taking that repository's `HEAD` as its snapshot, the reader thread of the client keeping a session open
   forever, a console allocated by the tray opening a Windows Terminal window (replaced by `CREATE_NO_WINDOW` on the programs the node
   starts) and the VM lacking `git` (the node needs it on the `PATH`). Under heavy load on the host the QEMU UDP forward to the VM
-  dropped the first handshake, so an announcement got "no answer" within its 3 s call timeout in three runs out of ten; the runs with
+  dropped the first handshake, so an announcement got "no answer" within its 3 s call timeout in three of eight runs; the runs with
   an idle host succeeded.
 
 Left in phase 7 after this: the snapshot a language server sees is the commit the client's folder is at (HEAD), so saved but
