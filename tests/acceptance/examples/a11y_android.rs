@@ -110,6 +110,10 @@ fn main() {
     };
 
     wait_for(&mut d, "the project files", 60, |t| t.find("tree item", "README.md").is_some());
+    // The first query of an accessibility service makes the adapter ask the app for its tree, which
+    // arrives a moment later; this dump only wakes it.
+    let _ = dump();
+    std::thread::sleep(Duration::from_secs(3));
     d.reset_ui().ok();
 
     // 1. Open a file.
