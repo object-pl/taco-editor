@@ -155,6 +155,28 @@ bundled monospace font on Android, mouse wheel scrollback in the terminal, a fil
 
 Update 2026-12-01 (branch `night/app-platform`): the editor runs on the platform layer. `apps/taco` is `taco-app` on `taco-platform-windows` and `-android` like the gallery; its copy of the winit runner is gone. `UiShell` carries the system clipboard (the UI keeps its own copy; the shell fills it before a paste key and writes it back after a copy). `taco-app` gets the platform once per frame (`App::service`): a file watcher on the folders of the tree (created, removed and renamed entries rescan the tree; an open file without changes reloads, a modified one is marked "changed on disk" and the second Ctrl+S overwrites, "File: Reload from disk" takes the disk), the terminal on the platform PTY sized to the panel, and lifecycle lines in the status stream. The editor starts no language server on Android. The Android workspace folder is created by the app; a folder made by `adb` is unreadable to the app until `chmod -R a+rwX` (the cause of the invisible files; the status line says so now, the README documents it and `scripts/android-push.sh` does it), and the intent extra `folder` opens another folder. The activity rail draws Phosphor Thin glyphs through the text system instead of 1 px quads (bundled font, MIT). Checked on the Galaxy Tab A9+ (open files, Gboard keys, Backspace, hardware-keyboard copy and paste, external change and conflict by `adb push`) and in the Windows VM (UI Automation: tree, tab, external change, clipboard, terminal). Left: a TalkBack pass over the editor, the insets with a docked soft keyboard, `onPause` for sessions, Ctrl+C from a hardware keyboard while the soft keyboard is up (the keyboard deletes the selection).
 
+## Phase 4b: test explorer (M)
+
+Editor feature B: running the tests of the user's own project from Taco. A plan; nothing of it
+is implemented. It depends on phase 4 (panels, terminal) and uses phase 7 for remote runs, so
+the first part (local runs, results panel) can land before alpha work on nodes.
+
+- Discovery and running: `cargo test` and `cargo nextest` with structured output (`taco-exec`
+  already parses libtest events), Gherkin features (cucumber) with the scenario tree and
+  jump-to-step, and JUnit XML from other tools as a read-only importer.
+- A results panel: a tree of suites and tests with status and duration, failed tests with their
+  output linked to source (the diagnostics path rewriting of `taco-exec` applies), a filter,
+  and an accessible list form like the diff view.
+- Rerun: all, the failed ones, the test at the caret, a single scenario.
+- Placement: a run is a task and goes through the bidding of phase 7, so a test run on the
+  tablet executes on a node; the place of execution shows in the panel next to the result.
+- Agents: test runs started by an agent (phase 8) appear in the same panel, marked with the
+  agent and its branch.
+- Taco's own features run in it: `tests/features` is the first project the explorer must read.
+
+Check: the tests of this repository run from the tablet on a node, the failed ones are listed
+with their source lines, and "rerun failed" runs only those.
+
 ## Phase 5: identity and networking (M)
 
 - `taco-identity`: the group key, device keys, the signed device list, pairing by QR code,
@@ -316,10 +338,45 @@ Check: alpha criterion 5.
 
 Check: all seven alpha criteria.
 
+## Testing (cross-cutting)
+
+The strategy is in `docs/testing.md`. Levels: unit, integration (real git, real iroh on loopback),
+UI on the accessibility tree, visual (a few offscreen renders against reference images), acceptance
+in Gherkin, device runs and agent runs.
+
+What exists on 2026-12-01 (branch `night/testing`):
+
+- Unit, integration and UI tests per crate, as before.
+- `taco-acceptance` (`tests/acceptance`, features in `tests/features/`): the `cucumber` runner
+  (MIT OR Apache-2.0, default features off, no licence added) over a `Driver` port with two
+  adapters, in-process headless and remote through the automation endpoint. Features for editing
+  basics, the command palette, find in files, the terminal and external file changes run on both
+  adapters in CI; one `@pending` feature per alpha criterion that cannot run yet.
+- `taco-automation`: the opt-in endpoint (cargo feature `automation` of `apps/taco`, environment
+  variable `TACO_AUTOMATION`, loopback only, a token on every request), a client, and the `taco-mcp`
+  server that lets an agent drive a running Taco.
+
+What each phase adds: a phase counts as done only when the acceptance feature of its alpha
+criterion is executable, with its `@pending` tag removed, on the drivers named in the file.
+
+| Criterion | Feature file | Turned on by |
+|-----------|--------------|--------------|
+| 1. Daily editing | `editing_basics`, `command_palette`, `find_in_files`, `terminal`, `external_change` | phase 4 (running) |
+| 2. Session handover | `session_handover` (`@multi-device`: two app instances) | phase 6 UI for "wait or take" |
+| 3. `cargo test` on a node | `remote_cargo_test` | phases 4b and 7 |
+| 4. Agent approvals and review | `agent_approvals` | phase 8 |
+| 5. Browser | `browser` | phase 9 |
+| 6. Screen readers | `screen_readers` (tree assertions run everywhere; NVDA and TalkBack by hand) | phase 10 |
+| 7. No data loss | `external_change` now, `no_data_loss` | phase 6 |
+
+Open items for the test setup itself: a second driver instance for `@multi-device` scenarios, the
+visual tests with reference images, a nightly job on LAPTOP-MZ1 that runs the suite against the
+tablet and the Windows VM and keeps the report, and a checklist file for agent runs.
+
 ## Order and parallel work
 
 ```
-0 → 1 → 2 → 3 → 4 ─────────────→ 10
+0 → 1 → 2 → 3 → 4 → 4b ────────→ 10
               └→ 5 → 6 → 7 → 8 ──┘
                            └→ 9 ─┘
 ```
