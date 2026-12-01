@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use parley::FontData;
 
-use crate::{Color, Rect, ShapedGlyph, ShapedText};
+use crate::{Color, Image, Rect, ShapedGlyph, ShapedText};
 
 /// One thing to draw. Coordinates are logical pixels.
 #[derive(Clone)]
@@ -16,6 +16,12 @@ pub enum Primitive {
         rect: Rect,
         color: Color,
         width: f32,
+    },
+    /// A bitmap stretched over `rect`, drawn with its own colours. The atlas holds a copy at the
+    /// size it is drawn at.
+    Image {
+        rect: Rect,
+        image: Image,
     },
     /// Glyphs of one font and size; glyph positions are relative to `origin`, the top left of
     /// the text box.
@@ -81,6 +87,13 @@ impl Scene {
     pub fn border(&mut self, rect: Rect, color: Color, width: f32) {
         if !rect.is_empty() && color.a > 0 && width > 0.0 {
             self.push(Primitive::Border { rect, color, width });
+        }
+    }
+
+    /// Draws `image` over `rect`.
+    pub fn image(&mut self, rect: Rect, image: &Image) {
+        if !rect.is_empty() {
+            self.push(Primitive::Image { rect, image: image.clone() });
         }
     }
 

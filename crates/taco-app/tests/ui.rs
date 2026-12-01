@@ -7,7 +7,7 @@ use std::time::Duration;
 use taco_app::{App, HostPaths, WorkspaceSpec, ids, new_app};
 use taco_platform::Platform;
 use taco_platform::headless::HeadlessPlatform;
-use taco_ui::{A11yTree, Button, Id, Keystroke, Modifiers, Role, TextInput, Toggled, Ui};
+use taco_ui::{A11yTree, Button, Id, Keystroke, Modifiers, Role, TextInput, Toggled, Ui, WindowChrome, WindowRequest};
 
 struct TempDir(PathBuf);
 
@@ -46,6 +46,16 @@ fn project(tag: &str) -> TempDir {
     d
 }
 
+/// Host settings with the language server off: the demo project has a `Cargo.toml`, and a
+/// rust-analyzer that happens to be installed would put its own messages in the status bar.
+fn quiet_host() -> HostPaths {
+    let dir = std::env::temp_dir().join(format!("taco-ui-host-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let machine = dir.join("machine.toml");
+    std::fs::write(&machine, "[lsp]\nrust = \"off\"\n").unwrap();
+    HostPaths { group: None, machine: Some(machine) }
+}
+
 struct Harness {
     ui: Ui,
     app: App,
@@ -68,7 +78,7 @@ impl Harness {
     }
 
     fn new(dir: &TempDir) -> Harness {
-        Harness::with(&[&dir.0], HostPaths::default())
+        Harness::with(&[&dir.0], quiet_host())
     }
 
     fn frames(&mut self, n: usize) {
@@ -317,7 +327,7 @@ fn an_inactive_workspace_keeps_only_its_status_stream() {
     let a = project("ws-a");
     let b = TempDir::new("ws-b");
     b.write("notes.md", "# Notes\n");
-    let mut h = Harness::with(&[&a.0, &b.0], HostPaths::default());
+    let mut h = Harness::with(&[&a.0, &b.0], quiet_host());
     h.open_from_tree("src/main.rs");
     h.open_from_tree("README.md");
     let entities_with_two_buffers = h.ui.cx.live_entities();
@@ -357,7 +367,7 @@ fn the_terminal_runs_a_program_on_the_local_pty() {
     let shell = if cfg!(windows) { "cmd.exe" } else { "sh" };
     dir.write(".taco/settings.toml", &format!("[terminal]\nshell = \"{shell}\"\n"));
     let platform = Box::new(taco_platform_windows::WindowsPlatform::new());
-    let mut h = Harness::on(&[&dir.0], HostPaths::default(), platform);
+    let mut h = Harness::on(&[&dir.0], quiet_host(), platform);
     h.key("ctrl-j");
     assert!(h.tree().expect(Role::Terminal, "Terminal").is_focused(), "{}", h.tree().dump());
     h.type_text("echo taco-pty-works");
@@ -390,7 +400,7 @@ fn every_command_is_reachable_from_the_palette() {
 
 /// A harness on the real platform, so the file watcher is the system's.
 fn on_disk(dir: &TempDir) -> Harness {
-    Harness::on(&[&dir.0], HostPaths::default(), Box::new(taco_platform_windows::WindowsPlatform::new()))
+    Harness::on(&[&dir.0], quiet_host(), Box::new(taco_platform_windows::WindowsPlatform::new()))
 }
 
 /// Runs frames until `done` holds; the watcher delivers from another thread.
@@ -505,4 +515,191 @@ fn the_explorer_is_the_side_view_at_the_start() {
     assert_eq!(t.expect(Role::Button, "Search").toggled(), Some(Toggled::False));
     t.expect(Role::Tree, "Project files");
     assert!(t.find(Role::Region, "Search").is_none(), "{}", t.dump());
+}
+
+// ---- menu bar, window frame, editor keys ----
+
+impl Harness {
+    fn hover(&mut self, id: Id) {
+        let r = self.ui.rect_of(id).unwrap_or_else(|| panic!("no element {id:?}\n{}", self.tree().dump()));
+        self.ui.pointer_move(r.x + r.w / 2.0, r.y + r.h / 2.0, Modifiers::NONE, false);
+        self.frames(4);
+    }
+
+    fn open_menu(&self) -> Option<String> {
+        self.tree().by_role(Role::Menu).first().and_then(|m| m.label().map(str::to_owned))
+    }
+
+    fn frameless(&mut self) {
+        self.ui.cx.set_chrome(WindowChrome { client_decorations: true, maximized: false });
+        self.frames(4);
+    }
+}
+
+#[test]
+fn hovering_another_menu_title_switches_the_open_menu() {
+    let dir = project("menu-hover");
+    let mut h = Harness::new(&dir);
+    // Without an open menu, hovering a title opens nothing.
+    h.hover(ids::menu_button("View"));
+    assert_eq!(h.open_menu(), None);
+    h.click(ids::menu_button("File"));
+    assert_eq!(h.open_menu().as_deref(), Some("File"));
+    h.hover(ids::menu_button("View"));
+    assert_eq!(h.open_menu().as_deref(), Some("View"), "{}", h.tree().dump());
+    h.tree().expect(Role::MenuItem, "View: Toggle side bar");
+    h.hover(ids::menu_button("Go"));
+    assert_eq!(h.open_menu().as_deref(), Some("Go"));
+    // Hovering the title of the open menu keeps it open.
+    h.hover(ids::menu_button("Go"));
+    assert_eq!(h.open_menu().as_deref(), Some("Go"));
+    // A click on the open title closes it.
+    h.click(ids::menu_button("Go"));
+    assert_eq!(h.open_menu(), None, "{}", h.tree().dump());
+}
+
+#[test]
+fn escape_closes_a_menu_and_left_and_right_move_between_menus() {
+    let dir = project("menu-keys");
+    let mut h = Harness::new(&dir);
+    h.click(ids::menu_button("File"));
+    h.key("arrowright");
+    assert_eq!(h.open_menu().as_deref(), Some("View"));
+    h.key("arrowright");
+    assert_eq!(h.open_menu().as_deref(), Some("Go"));
+    h.key("arrowright");
+    assert_eq!(h.open_menu().as_deref(), Some("File"), "the menus wrap around");
+    h.key("arrowleft");
+    assert_eq!(h.open_menu().as_deref(), Some("Go"));
+    h.key("escape");
+    assert_eq!(h.open_menu(), None);
+}
+
+#[test]
+fn a_window_with_a_system_frame_has_no_window_buttons() {
+    let dir = project("framed");
+    let h = Harness::new(&dir);
+    let t = h.tree();
+    for label in ["Minimize", "Maximize", "Restore", "Close"] {
+        assert!(t.find(Role::Button, label).is_none(), "{label}\n{}", t.dump());
+    }
+    t.expect(Role::Image, "Taco");
+}
+
+#[test]
+fn the_top_bar_of_a_frameless_window_has_the_window_buttons_and_asks_the_window() {
+    let dir = project("frameless");
+    let mut h = Harness::new(&dir);
+    h.frameless();
+    let t = h.tree();
+    t.validate().unwrap_or_else(|e| panic!("{e}\n{}", t.dump()));
+    for label in ["Minimize", "Maximize", "Close"] {
+        t.expect(Role::Button, label);
+    }
+    assert!(h.ui.audit_accessibility().is_empty(), "{:?}", h.ui.audit_accessibility());
+
+    h.click(Id::new("window").with("minimize"));
+    assert_eq!(h.ui.cx.take_window_requests(), [WindowRequest::Minimize]);
+    h.click(Id::new("window").with("maximize"));
+    assert_eq!(h.ui.cx.take_window_requests(), [WindowRequest::ToggleMaximize]);
+    h.click(Id::new("window").with("close"));
+    assert_eq!(h.ui.cx.take_window_requests(), [WindowRequest::Close]);
+
+    // Once the window is maximized the same button restores it.
+    h.ui.cx.set_chrome(WindowChrome { client_decorations: true, maximized: true });
+    h.frames(4);
+    h.tree().expect(Role::Button, "Restore");
+    assert!(h.tree().find(Role::Button, "Maximize").is_none());
+}
+
+#[test]
+fn an_empty_part_of_the_top_bar_drags_the_window_and_a_double_click_maximizes() {
+    let dir = project("drag");
+    let mut h = Harness::new(&dir);
+    h.frameless();
+    let space = h.ui.rect_of(Id::new("top-drag").with("space")).expect("the empty part of the bar");
+    let (x, y) = (space.x + space.w / 2.0, space.y + space.h / 2.0);
+    h.ui.pointer_down(x, y, Button::Primary, Modifiers::NONE, false);
+    h.ui.pointer_up(x, y, Button::Primary, Modifiers::NONE, false);
+    assert_eq!(h.ui.cx.take_window_requests(), [WindowRequest::Drag]);
+    h.now += 0.1;
+    h.ui.set_time(h.now);
+    h.ui.pointer_down(x, y, Button::Primary, Modifiers::NONE, false);
+    assert_eq!(h.ui.cx.take_window_requests(), [WindowRequest::ToggleMaximize]);
+    h.ui.pointer_up(x, y, Button::Primary, Modifiers::NONE, false);
+    // The buttons of the bar are not drag areas.
+    let (cx, cy) = {
+        let r = h.ui.rect_of(Id::new("top-save")).unwrap();
+        (r.x + r.w / 2.0, r.y + r.h / 2.0)
+    };
+    h.now += 1.0;
+    h.ui.set_time(h.now);
+    h.ui.pointer_down(cx, cy, Button::Primary, Modifiers::NONE, false);
+    assert!(h.ui.cx.take_window_requests().is_empty());
+}
+
+#[test]
+fn a_window_with_a_system_frame_ignores_drags_on_the_bar() {
+    let dir = project("no-drag");
+    let mut h = Harness::new(&dir);
+    let space = h.ui.rect_of(Id::new("top-drag").with("space")).expect("the empty part of the bar");
+    h.ui.pointer_down(space.x + 5.0, space.y + 5.0, Button::Primary, Modifiers::NONE, false);
+    assert!(h.ui.cx.take_window_requests().is_empty());
+}
+
+/// The caret line and the selection (anchor and focus columns) of the open editor.
+fn caret(h: &Harness) -> (String, (usize, usize)) {
+    let t = h.tree();
+    let editor = t.by_role(Role::MultilineTextInput).into_iter().next().expect("an editor");
+    (editor.value().unwrap_or("").to_owned(), editor.text_selection().unwrap_or((0, 0)))
+}
+
+#[test]
+fn word_keys_delete_move_and_select_in_the_editor() {
+    let dir = project("words");
+    dir.write("words.txt", "alpha beta gamma\n");
+    let mut h = Harness::new(&dir);
+    h.open_from_tree("words.txt");
+    h.key("ctrl-home");
+    h.key("ctrl-delete");
+    assert_eq!(caret(&h).0, " beta gamma", "Ctrl+Delete deletes the word to the right");
+    h.key("ctrl-right");
+    assert_eq!(caret(&h).1, (5, 5), "Ctrl+Right moves by a word");
+    h.key("ctrl-backspace");
+    assert_eq!(caret(&h).0, "  gamma", "Ctrl+Backspace deletes the word to the left");
+    h.key("ctrl-shift-right");
+    assert_eq!(caret(&h).1, (1, 7), "Ctrl+Shift+Right selects a word");
+    h.key("ctrl-shift-left");
+    assert_eq!(caret(&h).1, (1, 2));
+    h.key("ctrl-left");
+    assert_eq!(caret(&h).1, (0, 0));
+    h.key("end");
+    assert_eq!(caret(&h).1, (7, 7));
+    h.key("home");
+    assert_eq!(caret(&h).1, (2, 2), "Home goes to the first word before the line start");
+    h.key("home");
+    assert_eq!(caret(&h).1, (0, 0));
+    h.key("ctrl-end");
+    assert_eq!(caret(&h), (String::new(), (0, 0)), "Ctrl+End goes to the end of the text, the empty last line");
+    h.key("ctrl-home");
+    assert_eq!(caret(&h).0, "  gamma");
+}
+
+#[test]
+fn shift_delete_ctrl_insert_and_shift_insert_are_cut_copy_and_paste() {
+    let dir = project("old-clipboard");
+    dir.write("clip.txt", "one two\n");
+    let mut h = Harness::new(&dir);
+    h.open_from_tree("clip.txt");
+    h.key("ctrl-home");
+    h.key("ctrl-shift-right");
+    h.key("ctrl-insert");
+    assert_eq!(h.ui.cx.clipboard(), "one");
+    assert_eq!(caret(&h).0, "one two");
+    h.key("shift-delete");
+    assert_eq!(h.ui.cx.clipboard(), "one");
+    assert_eq!(caret(&h).0, " two");
+    h.key("end");
+    h.key("shift-insert");
+    assert_eq!(caret(&h).0, " twoone");
 }

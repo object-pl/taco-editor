@@ -19,6 +19,7 @@ mod app;
 pub mod commands;
 pub mod fs;
 mod icons;
+mod logo;
 mod lsp;
 pub mod search;
 mod services;
@@ -33,6 +34,7 @@ pub use app::{
     App, BottomView, Buffer, BufferKind, HostPaths, Live, MenuKind, Msg, PROJECT_SETTINGS, PaletteItem, PaletteMode,
     Problem, SideView, Slot, WorkspaceSpec, display_keys, ids,
 };
+pub use logo::{LOGO_PNG, icon_rgba, logo};
 pub use lsp::LspHandle;
 
 use std::cell::RefCell;

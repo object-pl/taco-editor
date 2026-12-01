@@ -20,6 +20,10 @@ pub enum Icon {
     Search,
     Terminal,
     Problems,
+    Minimize,
+    Maximize,
+    Restore,
+    Close,
 }
 
 impl Icon {
@@ -34,6 +38,14 @@ impl Icon {
             Icon::Terminal => '\u{eae8}',
             // ph-warning-circle
             Icon::Problems => '\u{e4e2}',
+            // ph-minus
+            Icon::Minimize => '\u{e32a}',
+            // ph-square
+            Icon::Maximize => '\u{e45e}',
+            // ph-copy: two sheets, the usual sign of a window that can be restored
+            Icon::Restore => '\u{e1ca}',
+            // ph-x
+            Icon::Close => '\u{e4f6}',
         }
     }
 }
@@ -67,7 +79,16 @@ mod tests {
     fn the_icon_font_registers_and_every_icon_has_a_glyph_of_one_em() {
         let mut text = TextSystem::new();
         assert!(text.register_font(PHOSPHOR_THIN.to_vec()) >= 1);
-        for kind in [Icon::Files, Icon::Search, Icon::Terminal, Icon::Problems] {
+        for kind in [
+            Icon::Files,
+            Icon::Search,
+            Icon::Terminal,
+            Icon::Problems,
+            Icon::Minimize,
+            Icon::Maximize,
+            Icon::Restore,
+            Icon::Close,
+        ] {
             let mut buf = [0u8; 4];
             let shaped = text.shape(kind.glyph().encode_utf8(&mut buf), &style(), None);
             // A missing glyph would fall back to another font with another advance.

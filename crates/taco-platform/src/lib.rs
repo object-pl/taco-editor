@@ -19,7 +19,7 @@ pub mod headless;
 mod pty;
 mod shell;
 
-pub use app::{App, Context, ImeClient, ImeTarget, Window};
+pub use app::{App, Context, CursorIcon, ImeClient, ImeTarget, ResizeEdge, Window};
 pub use event::{Event, Insets, Lifecycle};
 pub use fs::{FileWatcher, FsEvent, FsEventKind};
 pub use pty::{Pty, PtyEvent, PtySpec};

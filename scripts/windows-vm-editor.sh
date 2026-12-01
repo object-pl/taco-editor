@@ -126,6 +126,7 @@ if run_interactive e2.cmd e-up2.txt 300; then
     if command -v magick >/dev/null; then magick "$ppm" "$png" && rm -f "$ppm"; else png="$ppm"; fi
     vmscp "taco@127.0.0.1:C:/taco/e-title.txt" "$out/editor-title.txt" 2>/dev/null
     vmscp "taco@127.0.0.1:C:/taco/uia-editor.txt" "$out/editor-uia.txt" 2>/dev/null
+    vmscp "taco@127.0.0.1:C:/taco/menu-hover.png" "$out/editor-menu-hover-$stamp.png" 2>/dev/null
     title="$(tr -d '\r' < "$out/editor-title.txt" 2>/dev/null | head -1)"
     echo "window title: ${title:-none}"
     echo "screenshot: $png"

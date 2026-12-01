@@ -91,6 +91,27 @@ impl Frame {
                 self.push_quad(clip, Rect::new(x0, y0 + t, t, r.h - 2.0 * t), *color);
                 self.push_quad(clip, Rect::new(x1 - t, y0 + t, t, r.h - 2.0 * t), *color);
             }
+            Primitive::Image { rect, image } => {
+                let r = snap(rect, scale);
+                let Some(slot) = atlas.image(image, r.w as u32, r.h as u32)? else { return Ok(()) };
+                let (u0, v0) = (slot.x as f32, slot.y as f32);
+                let v = |px: f32, py: f32, u: f32, vv: f32| GlyphVertex {
+                    position: [px, py],
+                    texel: [u, vv],
+                    color: [1.0; 4],
+                    kind: 1.0,
+                    _pad: 0.0,
+                };
+                let (a, b, cc, d) = (
+                    v(r.x, r.y, u0, v0),
+                    v(r.right(), r.y, u0 + r.w, v0),
+                    v(r.right(), r.bottom(), u0 + r.w, v0 + r.h),
+                    v(r.x, r.bottom(), u0, v0 + r.h),
+                );
+                let start = self.glyphs.len() as u32;
+                self.glyphs.extend([a, b, cc, a, cc, d]);
+                self.extend_batch(BatchKind::Glyphs, clip, start..start + 6);
+            }
             Primitive::Glyphs { font, coords, size: font_size, origin, glyphs, color } => {
                 let px = font_size * scale;
                 for g in glyphs.iter() {
@@ -214,6 +235,26 @@ mod tests {
         let f = Frame::build(&s, &mut GlyphAtlas::default(), 2.0, (800, 600)).unwrap();
         assert_eq!(f.batches[0].clip, Some([2, 2, 20, 20]));
         assert_eq!(f.quads[2].position, [40.0, 40.0]);
+    }
+
+    #[test]
+    fn an_image_is_one_textured_quad_at_the_size_it_is_drawn() {
+        let image = crate::Image::from_rgba(4, 4, vec![200; 64]).unwrap();
+        let mut s = Scene::new();
+        s.image(Rect::new(10.0, 10.0, 12.0, 9.0), &image);
+        let mut atlas = GlyphAtlas::default();
+        let f = Frame::build(&s, &mut atlas, 1.5, (800, 600)).unwrap();
+        assert_eq!(f.glyphs.len(), 6);
+        // 12 x 9 logical pixels at 1.5 are 18 x 14 physical (13.5 rounds with the edges).
+        let (x0, x1) = (f.glyphs[0].position[0], f.glyphs[1].position[0]);
+        assert_eq!(x1 - x0, 18.0);
+        assert_eq!(f.glyphs[0].kind, 1.0);
+        let uploads = atlas.take_uploads();
+        assert_eq!(uploads.len(), 1);
+        assert_eq!(uploads[0].rgba.len(), (uploads[0].w * uploads[0].h * 4) as usize);
+        // The same image at the same size is not uploaded again.
+        Frame::build(&s, &mut atlas, 1.5, (800, 600)).unwrap();
+        assert!(atlas.take_uploads().is_empty());
     }
 
     #[test]

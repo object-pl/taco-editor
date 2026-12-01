@@ -33,7 +33,7 @@ pub mod widgets;
 
 pub use a11y::{A11yNode, A11yTree, Access};
 pub use accesskit::{Live, Orientation, Role, Toggled};
-pub use context::{Cx, Entity};
+pub use context::{Cx, Entity, WindowChrome, WindowRequest};
 pub use editor::{PointerPhaseKind, RustacoEditor};
 pub use element::{Element, Id, Side, canvas, div, text};
 pub use input::{Button, Keystroke, Modifiers, Pointer, PointerPhase, TextInput, Touch, TouchPhase};
