@@ -158,13 +158,17 @@ sleep 2
 printf '[[exclude]]\nkind = "build"\n' > "$group/machine.toml"
 repo_copy="$work/demo"; mkdir -p "$repo_copy"; (cd "$repo_copy" && git init -q && echo hi > f.txt && git add . \
     && git -c user.name=t -c user.email=t@example.com commit -q -m one)
-git -C "$repo_copy" daemon --base-path="$work" --export-all --reuseaddr --listen=127.0.0.1 --port=9419 "$repo_copy" \
-    > "$work/git-daemon.log" 2>&1 &
+# The VM fetches the snapshot over plain HTTP from a bare copy served by python (git daemon is not
+# installed everywhere); a server that serves no bare commit ids makes the node fetch every branch.
+mkdir -p "$work/srv"
+git clone -q --bare "$repo_copy" "$work/srv/demo.git" && git -C "$work/srv/demo.git" update-server-info
+python3 -m http.server 9419 --bind 127.0.0.1 --directory "$work/srv" > "$work/http.log" 2>&1 &
 pids+=($!)
+sleep 1
 head="$(git -C "$repo_copy" rev-parse HEAD)"
 timeout 120 "$host_node" run --group-dir "$group" --name host --relay none --bind "0.0.0.0:$host_port" \
     --form-factor desktop --repo "$repo_copy" --project demo --kind build --expect 2 --snapshot "$head" \
-    --remote git://10.0.2.2:9419/demo --announce "git --version" --exit-when-done > "$out/tray-announce.txt" 2>&1
+    --remote http://10.0.2.2:9419/demo.git --announce "git --version" --exit-when-done > "$out/tray-announce.txt" 2>&1
 echo "announce exit: $?"
 grep -E "chosen|dropped out|ran on|exit code" "$out/tray-announce.txt" | head -10
 vmscp "taco@127.0.0.1:C:/taco/node/node.log" "$out/tray-node.log" 2>/dev/null

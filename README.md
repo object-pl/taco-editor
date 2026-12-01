@@ -75,6 +75,9 @@ other devices. Commands:
 `scripts/windows-vm-tray.sh` builds the tray for Windows, runs it in the test VM, opens its menu for a screenshot and has it bid
 for a task announced from the Linux host (see `scripts/windows-vm/README.md`). Only one tray runs per group directory.
 
+The node needs `git` on the `PATH` to fetch the snapshot of a task (on Windows, Git for Windows or MinGit); a node without it answers bids and
+then fails the task with "cannot run git".
+
 The tray has no console, so every program the node starts for itself (`git`, version probes, language servers) is started with
 `CREATE_NO_WINDOW` (`taco_exec::quiet`). A console of its own, even a hidden one, opens a window when Windows Terminal is the
 default terminal, as the check in the test VM showed.
