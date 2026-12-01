@@ -154,8 +154,7 @@ mod tests {
         let spec = PtySpec { program: "sh".into(), ..PtySpec::default() };
         let mut session = TerminalSession::spawn(&mut platform, spec, 100, 24).expect("spawn");
         assert_eq!(platform.pty_size(), (24, 100));
-        session.write(b"taco-terminal-ok
-");
+        session.write(b"taco-terminal-ok\r\n");
         assert!(session.pump());
         assert!(session.term.text().contains("taco-terminal-ok"), "{:?}", session.term.text());
         session.resize(60, 10);

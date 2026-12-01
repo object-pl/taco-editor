@@ -32,7 +32,6 @@ use crate::status::StatusStream;
 use crate::syntax::{FileSyntax, language_id, style_table};
 use crate::terminal::TerminalSession;
 
-
 /// Where a project's own settings live inside its workspace.
 pub const PROJECT_SETTINGS: &str = ".taco/settings.toml";
 

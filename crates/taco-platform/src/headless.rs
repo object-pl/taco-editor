@@ -302,8 +302,8 @@ mod tests {
 
     #[test]
     fn copy_reaches_the_system_clipboard_and_paste_reads_it() {
-        use taco_ui::widgets::{InputState, input};
         use taco_ui::Keystroke;
+        use taco_ui::widgets::{InputState, input};
 
         let state = RefCell::new(None);
         let mut app = {
