@@ -6863,6 +6863,7 @@ dependencies = [
  "cucumber",
  "futures",
  "regex",
+ "serde_json",
  "taco-app",
  "taco-automation",
  "taco-platform",
