@@ -89,6 +89,12 @@ vmscp "$win/taco-tray.exe" "$win/taco-node.exe" "taco@127.0.0.1:C:/taco/" || { e
 vmscp "$repo/scripts/windows-vm/uia-tray.ps1" "taco@127.0.0.1:C:/taco/uia-tray.ps1" || { echo "FAIL: scp ps1"; exit 1; }
 vmssh 'netsh advfirewall firewall delete rule name=taco-tray | Out-Null; netsh advfirewall firewall add rule name=taco-tray dir=in action=allow protocol=UDP localport=2224 | Out-Null' >/dev/null 2>&1
 
+# The node needs git on the PATH to fetch snapshots. MINGIT_ZIP names a MinGit zip to install in the VM.
+if [ -n "${MINGIT_ZIP:-}" ]; then
+    vmscp "$MINGIT_ZIP" "taco@127.0.0.1:C:/taco/mingit.zip" || { echo "FAIL: scp mingit"; exit 1; }
+    vmssh 'Remove-Item -Recurse -Force C:\taco\mingit -ErrorAction SilentlyContinue; Expand-Archive C:\taco\mingit.zip C:\taco\mingit -Force; $p=[Environment]::GetEnvironmentVariable("Path","Machine"); if ($p -notlike "*C:\taco\mingit\cmd*") { [Environment]::SetEnvironmentVariable("Path", "$p;C:\taco\mingit\cmd", "Machine") }' >/dev/null 2>&1
+fi
+
 echo "== group"
 group="$work/group"
 "$host_node" init --group-dir "$group" --name host >/dev/null || { echo "FAIL: init"; exit 1; }
