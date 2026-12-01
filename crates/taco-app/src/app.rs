@@ -96,6 +96,8 @@ pub enum BottomView {
     References,
     /// The files git reports as changed.
     Changes,
+    /// The agents of the group, the approval inbox and starting an agent (phase 8).
+    Agents,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -147,6 +149,8 @@ pub enum Msg {
     Ext(ExtMsg),
     /// A button of a session or pairing dialog.
     Session(SessionAction),
+    /// A button of the agents panel or of the review of an agent's branch.
+    Agents(crate::agents_panel::AgentsMsg),
 }
 
 /// The message queue, an entity so closures can carry its handle.
@@ -338,6 +342,8 @@ pub struct App {
     pub(crate) identity: Option<Identity>,
     /// The session or pairing dialog on screen.
     pub dialog: Option<Dialog>,
+    /// The agents panel: the nodes' agents, the approval inbox, the review of a branch.
+    pub(crate) agents: crate::agents_panel::AgentsPanel,
 }
 
 /// Height of a terminal row and the font size behind it.
@@ -389,6 +395,7 @@ impl App {
             logo: crate::logo::logo(),
             identity: None,
             dialog: None,
+            agents: Default::default(),
         };
         app.load_host_settings();
         if !app.slots.is_empty() {
@@ -1033,6 +1040,7 @@ impl App {
             "editor.fold_all" => self.with_active_editor(cx, |e| e.view.fold_all(e.doc.model())),
             "editor.unfold_all" => self.with_active_editor(cx, |e| e.view.unfold_all(e.doc.model())),
             c if self.session_command(cx, c) => {}
+            c if self.agents_command(cx, c) => {}
             "settings.open_project" => self.open_file(cx, PROJECT_SETTINGS),
             "settings.open_machine" => self.open_host_settings(cx, Layer::Machine),
             "settings.open_group" => self.open_host_settings(cx, Layer::Group),
@@ -1103,6 +1111,7 @@ impl App {
             Msg::RestoreFocus => {}
             Msg::Ext(m) => self.handle_ext(cx, m),
             Msg::Session(action) => self.session_action(cx, action),
+            Msg::Agents(a) => self.agents_action(cx, a),
         }
     }
 
