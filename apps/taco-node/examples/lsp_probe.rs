@@ -103,10 +103,15 @@ fn main() -> Result<(), String> {
                     break;
                 }
             }
-            Ok(ServerMessage::Request { id, .. }) => {
+            Ok(ServerMessage::Request { id, method, .. }) => {
+                println!("request from the server: {method}");
                 let _ = conn.respond(id, serde_json::Value::Null);
             }
-            Ok(_) | Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            Ok(ServerMessage::Notification { method, params }) => {
+                let text = params["message"].as_str().unwrap_or("");
+                println!("notification: {method} {}", text.lines().next().unwrap_or(""));
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
             Err(e) => return Err(e.to_string()),
         }
     }
