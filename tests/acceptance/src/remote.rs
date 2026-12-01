@@ -60,10 +60,13 @@ impl RemoteDriver {
             self.client.key("ctrl-w")?;
             self.client.key("ctrl-w")?;
         }
-        let tree = self.client.tree()?;
-        if tree.find("button", "Terminal").and_then(|n| n.toggled.as_deref()) == Some("true") {
-            // A click works with any focus; Ctrl+J would go to the terminal when it has focus.
-            self.client.act(Target::find("button", "Terminal"), ActionKind::Click)?;
+        // The bottom panel: a click works with any focus; Ctrl+J would go to the terminal when
+        // it has focus, and a key that toggles the Problems panel would close one that is open.
+        for panel in ["Terminal", "Problems"] {
+            let tree = self.client.tree()?;
+            if tree.find("button", panel).and_then(|n| n.toggled.as_deref()) == Some("true") {
+                self.client.act(Target::find("button", panel), ActionKind::Click)?;
+            }
         }
         self.client.key("ctrl-shift-e")?;
         // On the tablet a fresh start has no focused element and chords do nothing until

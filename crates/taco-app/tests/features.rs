@@ -543,3 +543,32 @@ fn a_long_press_on_a_word_asks_for_the_hover() {
     touch(&mut h, taco_ui::TouchPhase::End);
     h.wait("the hover card", |t| !t.by_role(Role::Tooltip).is_empty());
 }
+
+#[test]
+fn ctrl_w_closes_a_diff_tab_also_when_it_is_the_only_tab() {
+    let dir = Project::new("diffclose");
+    let mut h = Harness::new(&dir.0);
+    h.app.handle(&mut h.ui.cx, Msg::Open("README.md".into()));
+    h.frames(3);
+    std::fs::write(dir.0.join("README.md"), "# Demo\n").unwrap();
+    h.app.handle(&mut h.ui.cx, Msg::Open("src/lib.rs".into()));
+    h.frames(3);
+    h.place_caret("src/lib.rs", 0);
+    h.type_text("x");
+    h.command("diff.saved");
+    assert!(h.tree().find(Role::Tab, "lib.rs (saved)").is_some());
+    // Closing the diff leaves the buffers; closing them too leaves nothing, and a diff of a
+    // file that is not open stays reachable with Ctrl+W.
+    h.key("ctrl-w");
+    assert!(h.tree().find(Role::Tab, "lib.rs (saved)").is_none());
+    assert!(h.tree().find(Role::Tab, "lib.rs").is_some());
+    h.command("diff.saved");
+    h.key("ctrl-w");
+    h.key("ctrl-w");
+    h.key("ctrl-w");
+    h.key("ctrl-w");
+    assert!(h.tree().by_role(Role::Tab).len() <= 1, "{}", h.tree().dump());
+    h.key("ctrl-w");
+    h.key("ctrl-w");
+    assert!(h.tree().by_role(Role::Tab).is_empty(), "{}", h.tree().dump());
+}

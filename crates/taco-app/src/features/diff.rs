@@ -340,7 +340,7 @@ impl App {
     pub(crate) fn diff_upkeep(&mut self, cx: &mut Cx) {
         let Some(live) = self.live() else { return };
         let ext = live.ext;
-        let active = cx.read(&live.tabs, |t| t.active.clone());
+        let Some(active) = self.displayed_tab(cx) else { return };
         let stale = cx.read(&ext, |s| {
             let d = s.diffs.iter().find(|d| d.id == active)?;
             let version = self.live()?.buffer(&d.path).map(|b| cx.read(&b.editor, |e| e.doc.model().version()));
@@ -357,7 +357,7 @@ impl App {
         let Some(i) = cx.read(&ext, |s| s.diffs.iter().position(|d| d.id == id)) else { return false };
         let tab = cx.update(&ext, |s, _| s.diffs.remove(i));
         tab.handles.release(cx);
-        if cx.read(&tabs_entity, |t| t.active == id) {
+        if self.displayed_tab(cx).is_none_or(|shown| shown == id) || cx.read(&tabs_entity, |t| t.active == id) {
             let next = self.live().and_then(|l| l.buffers.first().map(|b| b.id.clone())).unwrap_or_default();
             cx.update(&tabs_entity, |t, _| t.active = next.clone());
             if !next.is_empty() {
@@ -367,11 +367,19 @@ impl App {
         true
     }
 
+    /// The id of the tab the strip shows as active: the one named in the state, else the first
+    /// (the strip does the same when the state names no open tab).
+    fn displayed_tab(&self, cx: &Cx) -> Option<String> {
+        let live = self.live()?;
+        let active = cx.read(&live.tabs, |t| t.active.clone());
+        let items = self.tabs(cx);
+        if items.iter().any(|t| t.id == active) { Some(active) } else { items.first().map(|t| t.id.clone()) }
+    }
+
     /// Closes the diff tab that is showing, for Ctrl+W.
     pub(crate) fn close_active_diff(&mut self, cx: &mut Cx) -> bool {
-        let Some(live) = self.live() else { return false };
-        let active = cx.read(&live.tabs, |t| t.active.clone());
-        self.close_diff(cx, &active)
+        let Some(shown) = self.displayed_tab(cx) else { return false };
+        self.close_diff(cx, &shown)
     }
 
     pub(crate) fn diff_tab_items(&self, cx: &Cx) -> Vec<Tab> {
@@ -382,7 +390,7 @@ impl App {
     /// The editor area with a diff in it, when the active tab is a diff.
     pub(crate) fn diff_area(&self, cx: &mut Cx) -> Option<Element> {
         let live = self.live()?;
-        let active = cx.read(&live.tabs, |t| t.active.clone());
+        let active = self.displayed_tab(cx)?;
         let (title, handles, model, source) = cx.read(&live.ext, |s| {
             s.diffs.iter().find(|d| d.id == active).map(|d| (d.title.clone(), d.handles, d.model.clone(), d.source))
         })?;

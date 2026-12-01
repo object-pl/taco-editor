@@ -19,7 +19,8 @@ Text editing comes from [Rustaco](https://crates.io/crates/rustaco-core) (`rusta
 | `taco-platform-windows` | implemented | clipboard (arboard), ConPTY (through `taco-exec`), UI Automation through AccessKit; also builds on Linux for development |
 | `taco-platform-android` | implemented | window insets, clipboard and soft keyboard text model over JNI, TalkBack through AccessKit's Android adapter |
 | `taco-platform-web` | skeleton | compiles for wasm32; canvas, hidden input and ARIA mirror are listed in the crate docs |
-| `taco-app` | implemented | editor application as a mediator: workspaces, file tree, tabs, command palette, find in files, settings layers, syntax, terminal panel on the platform PTY, file watching with conflicts, LSP client |
+| `taco-app` | implemented | editor application as a mediator: workspaces, file tree, tabs, command palette, find in files, settings layers, syntax, terminal panel on the platform PTY, file watching with conflicts, LSP client with completion, hover, definitions, references and underlined diagnostics, diff tabs (saved, git) |
+| `taco-fake-lsp` | implemented | a scripted language server for tests and device runs, over stdio or inside the process |
 | `taco-term` | implemented | terminal model: vte parser into a cell grid with scrollback |
 | `apps/taco` | app | the editor on the platform crates (Windows, Linux, Android), `taco [folder...]` |
 | `taco-agents` | core | ACP version 1 client behind a `Dialect` trait, agent processes in `agent/<name>` worktrees, status model, approvals inbox |
@@ -135,6 +136,19 @@ Keys: Ctrl+P go to file, Ctrl+Shift+P commands, Ctrl+Shift+F find in files, Ctrl
 Settings are three TOML files and the more specific one wins: the group file (`group.toml`) and the machine file (`machine.toml`) in `%APPDATA%\Taco` or `~/.config/taco` (`TACO_CONFIG_DIR` overrides), and `.taco/settings.toml` in the workspace. Keys: `theme` (`dark`, `high-contrast`), `reduced_motion`, `editor.tab_size`, `files.exclude`, `terminal.shell`, `lsp.rust` (a program, or `off`). Settings commands open the files in tabs and apply them on save.
 
 The language server for Rust is rust-analyzer when the workspace has a `Cargo.toml` and it is installed. On Android the editor starts no language server and says nothing about it: rust-analyzer is to run on a node (roadmap phase 7). Syntax highlighting needs no server.
+
+What the server gives the text, with the keys:
+
+| Feature | Keys and gestures |
+|---------|-------------------|
+| Completion | opens after a trigger character or a typed word start; Ctrl+Space asks without typing; Up, Down, PageUp and PageDown move, Enter or Tab inserts (with the item's additional edits; snippets become plain text with the first placeholder selected), Escape closes, a click inserts |
+| Hover | the pointer resting half a second on a word; Ctrl+K then Ctrl+I at the caret; a long press on a touch screen. The server's markdown is shown as plain styled text; a key or a click closes it. It also shows the message of a diagnostic under the pointer |
+| Definitions | F12 or Ctrl+click goes to the definition, Alt+Left goes back; Shift+F12 lists the references in the References panel |
+| Problems | diagnostics are underlined in the text (red for errors, orange for warnings); F8 and Shift+F8 step through them; the Problems panel (Ctrl+Shift+M) links each entry to its position |
+
+The diff view opens as a tab. "File: Compare with saved" compares the active buffer with its file; "Source control: Changes (git)" (Ctrl+Shift+G) lists the files git reports (it runs the `git` program in the workspace folder, so it needs git installed) and opens the diff of the one you choose. A diff is a list of changes: F7 and Shift+F7 move between them, "Side by side" switches the layout, and each change has buttons. "Revert" puts the old lines back in the buffer (or in the file, when it is not open); "Stage" applies that one change to the git index. Unchanged stretches longer than six lines are folded and open on a click.
+
+For tests and device runs `lsp.rust = "taco-fake-lsp:in-process"` starts a scripted server inside the application (cargo feature `fake-lsp` of `taco-app`, on in the `automation` build of `apps/taco`), which answers from the words of a file; it is what the acceptance scenarios for these features use, also on Android.
 
 What the editor takes from the platform (`taco-platform`):
 
