@@ -6527,8 +6527,10 @@ dependencies = [
  "lz4_flex",
  "postcard",
  "serde",
+ "taco-exec",
  "taco-identity",
  "taco-node",
+ "taco-policy",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
@@ -6542,6 +6544,19 @@ dependencies = [
  "sysinfo",
  "taco-exec",
  "taco-policy",
+]
+
+[[package]]
+name = "taco-node-runner"
+version = "0.0.0"
+dependencies = [
+ "taco-exec",
+ "taco-identity",
+ "taco-net",
+ "taco-node",
+ "taco-policy",
+ "taco-session",
+ "tokio",
 ]
 
 [[package]]
@@ -6593,6 +6608,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha1 0.10.7",
+ "taco-identity",
  "ureq",
 ]
 

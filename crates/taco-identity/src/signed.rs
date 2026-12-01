@@ -54,6 +54,21 @@ fn signing_input(context: &str, body: &[u8]) -> Vec<u8> {
     input
 }
 
+/// Signs raw bytes under a context string, for callers that keep their own envelope (the
+/// session documents). The signature is domain separated like [`Signed`]: it never verifies
+/// under another context.
+pub fn sign_raw(signer: &impl Signer, context: &str, bytes: &[u8]) -> Vec<u8> {
+    signer.sign_bytes(&signing_input(context, bytes)).to_vec()
+}
+
+/// Checks a signature made by [`sign_raw`]. The caller still decides whether `signer` is
+/// allowed to sign.
+pub fn verify_raw(signer: &[u8; 32], context: &str, bytes: &[u8], signature: &[u8]) -> Result<()> {
+    let key = VerifyingKey::from_bytes(signer).map_err(|_| IdentityError::BadSignature)?;
+    let signature = Signature::from_slice(signature).map_err(|_| IdentityError::BadSignature)?;
+    key.verify_strict(&signing_input(context, bytes), &signature).map_err(|_| IdentityError::BadSignature)
+}
+
 impl<T: Document> Signed<T> {
     pub fn sign(signer: &impl Signer, document: &T) -> Result<Self> {
         let body = postcard::to_stdvec(document).map_err(|e| IdentityError::Encoding(e.to_string()))?;
@@ -118,6 +133,16 @@ mod tests {
     struct Other(String);
     impl Document for Other {
         const CONTEXT: &'static str = "test/other/1";
+    }
+
+    #[test]
+    fn raw_signatures_are_bound_to_their_context() {
+        let key = DeviceKey::generate();
+        let sig = sign_raw(&key, "taco/test/1", b"bytes");
+        assert!(verify_raw(key.id().as_bytes(), "taco/test/1", b"bytes", &sig).is_ok());
+        assert!(verify_raw(key.id().as_bytes(), "taco/test/2", b"bytes", &sig).is_err());
+        assert!(verify_raw(key.id().as_bytes(), "taco/test/1", b"other", &sig).is_err());
+        assert!(verify_raw(key.id().as_bytes(), "taco/test/1", b"bytes", &sig[..10]).is_err());
     }
 
     #[test]
