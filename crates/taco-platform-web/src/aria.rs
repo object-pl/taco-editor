@@ -186,6 +186,12 @@ pub fn spec_of(node: &Node) -> AriaSpec {
     if let Some(d) = node.active_descendant() {
         attrs.insert("data-activedescendant", d.0.to_string());
     }
+    // The AccessKit role under its own name and the box in physical pixels: what tests and tools that
+    // know the tree of the other platforms read, and where a click lands.
+    attrs.insert("data-role", format!("{role:?}"));
+    if let Some(b) = node.bounds() {
+        attrs.insert("data-bounds", format!("{},{},{},{}", b.x0, b.y0, b.x1, b.y1));
+    }
     let focusable =
         !matches!(role, Role::Window | Role::Unknown | Role::TextRun | Role::Label | Role::GenericContainer);
     AriaSpec { role: aria_role(role), attrs, text, children: node.children().iter().map(|c| c.0).collect(), focusable }

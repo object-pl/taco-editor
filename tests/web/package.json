@@ -1,0 +1,9 @@
+{
+  "name": "taco-web-tests",
+  "private": true,
+  "type": "module",
+  "description": "Browser automation for the web build of Taco: kept out of the shipped code, used by tests/acceptance and scripts/web-smoke.sh",
+  "devDependencies": {
+    "playwright": "1.62.1"
+  }
+}
