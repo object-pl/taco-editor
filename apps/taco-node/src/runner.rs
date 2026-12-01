@@ -165,11 +165,19 @@ fn now_millis() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
 }
 
+/// How long a node keeps trying to reach the device that announced a task before it gives the
+/// task up as abandoned and cancels it.
+const ANNOUNCER_PATIENCE: Duration = Duration::from_secs(30);
+
 /// Sends the chunks of a running task to the device that announced it, in order. While one call
 /// is in flight the chunks that come meanwhile are joined into the next, so a slow link batches
-/// output and never reorders it.
+/// output and never reorders it. A batch that was not acknowledged is sent again unchanged under
+/// the same number (the announcer drops a number it has seen), and if the announcer stays
+/// unreachable for [`ANNOUNCER_PATIENCE`] the task is cancelled: its result has nowhere to go and
+/// the announcer, seeing this node gone, announces the task again.
 async fn forward_output(
     net: ContractNet<Wire>,
+    executor: Arc<Executor>,
     to: taco_identity::DeviceId,
     task: TaskId,
     node: NodeId,
@@ -177,22 +185,35 @@ async fn forward_output(
 ) {
     const MAX_BATCH: usize = 256 * 1024;
     let mut seq = 0u64;
-    let mut failed = false;
+    let mut abandoned = false;
     while let Some(mut bytes) = chunks.recv().await {
         while bytes.len() < MAX_BATCH
             && let Ok(more) = chunks.try_recv()
         {
             bytes.extend_from_slice(&more);
         }
-        if failed {
+        if abandoned {
             continue;
         }
         let chunk = TaskOutput { task, node: node.clone(), seq, bytes };
-        seq += 1;
-        if let Err(e) = net.output(&to, chunk).await {
-            // The final report still tries; the announcer sees the tail of the output there.
-            say(format!("could not stream output of {task} to {}: {e}", to.short()));
-            failed = true;
+        let started = std::time::Instant::now();
+        loop {
+            match net.output(&to, chunk.clone()).await {
+                Ok(()) => {
+                    seq += 1;
+                    break;
+                }
+                Err(e) if started.elapsed() < ANNOUNCER_PATIENCE => {
+                    say(format!("output of {task} not delivered to {} yet: {e}", to.short()));
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                }
+                Err(e) => {
+                    say(format!("{} is gone ({e}): cancelling {task}", to.short()));
+                    executor.cancel(task);
+                    abandoned = true;
+                    break;
+                }
+            }
         }
     }
 }
@@ -297,7 +318,10 @@ pub async fn run(config: RunConfig, shutdown: impl Future<Output = ()>) -> std::
                         .await;
                         match result {
                             Ok(Ok(())) => say("peer list: published this node's address"),
-                            Ok(Err(e)) => say(format!("peer list: not published: {e}")),
+                            Ok(Err(e)) => {
+                                say(format!("peer list: not published: {e}"));
+                                last_publish = Some(std::time::Instant::now() - Duration::from_secs(115));
+                            }
                             Err(e) => say(format!("peer list: {e}")),
                         }
                     }
@@ -305,8 +329,18 @@ pub async fn run(config: RunConfig, shutdown: impl Future<Output = ()>) -> std::
                         last_poll = Some(std::time::Instant::now());
                         let (remote, state) = (remote.clone(), state.clone());
                         match tokio::task::spawn_blocking(move || remote.peers(&state)).await {
-                            Ok(Ok(list)) => from_remote = list.into_iter().filter(|p| p.device != me).collect(),
-                            Ok(Err(e)) => say(format!("peer list: {e}")),
+                            Ok(Ok(list)) => {
+                                let list: Vec<PeerAddr> = list.into_iter().filter(|p| p.device != me).collect();
+                                if list != from_remote {
+                                    say(format!("peer list: {} other node(s) on the remote", list.len()));
+                                }
+                                from_remote = list;
+                            }
+                            Ok(Err(e)) => {
+                                say(format!("peer list: {e}"));
+                                // A failed read (a dropped ssh connection) is tried again soon.
+                                last_poll = Some(std::time::Instant::now() - poll + Duration::from_secs(1));
+                            }
                             Err(e) => say(format!("peer list: {e}")),
                         }
                     }
@@ -378,8 +412,16 @@ pub async fn run(config: RunConfig, shutdown: impl Future<Output = ()>) -> std::
                     ));
                     let local = from == me;
                     let (chunks_tx, chunks_rx) = mpsc::unbounded_channel::<Vec<u8>>();
-                    let forwarder = (!local)
-                        .then(|| tokio::spawn(forward_output(net.clone(), from, task.id, name.clone(), chunks_rx)));
+                    let forwarder = (!local).then(|| {
+                        tokio::spawn(forward_output(
+                            net.clone(),
+                            executor.clone(),
+                            from,
+                            task.id,
+                            name.clone(),
+                            chunks_rx,
+                        ))
+                    });
                     let task_for_run = task.clone();
                     let report = tokio::task::spawn_blocking(move || {
                         let mut emit = |bytes: &[u8]| {
@@ -473,6 +515,32 @@ pub async fn run(config: RunConfig, shutdown: impl Future<Output = ()>) -> std::
     }
     node.close().await;
     Ok(finished)
+}
+
+/// Puts the chunks of one task's output in order: a number seen before is a repeat (the node sent
+/// it again because it never got the acknowledgement) and is dropped. Another node starts at 0.
+#[derive(Default)]
+struct OutputOrder {
+    node: Option<NodeId>,
+    next: u64,
+}
+
+impl OutputOrder {
+    /// Whether the chunk is new and should be shown.
+    fn accept(&mut self, chunk: &TaskOutput) -> bool {
+        if self.node.as_ref() != Some(&chunk.node) {
+            self.node = Some(chunk.node.clone());
+            self.next = 0;
+        }
+        if chunk.seq < self.next {
+            return false;
+        }
+        if chunk.seq > self.next {
+            say(format!("output: {} chunk(s) lost before number {}", chunk.seq - self.next, chunk.seq));
+        }
+        self.next = chunk.seq + 1;
+        true
+    }
 }
 
 /// What to look up to find the snapshot of an announcement.
@@ -633,10 +701,11 @@ impl Announcer<'_> {
         // next round. Ctrl+C from the user is passed to the node that runs the task.
         let output = &config.output;
         let mut cancel_sent = false;
+        let mut stream = OutputOrder::default();
         loop {
             tokio::select! {
                 Some(chunk) = outputs.recv() => {
-                    if chunk.task == task_id {
+                    if chunk.task == task_id && stream.accept(&chunk) {
                         output(&chunk.bytes);
                     }
                 }
@@ -646,7 +715,7 @@ impl Announcer<'_> {
                         // The node sent every chunk before the report, and each chunk was queued
                         // before its call was answered, so what is queued now is all of it.
                         while let Ok(chunk) = outputs.try_recv() {
-                            if chunk.task == task_id {
+                            if chunk.task == task_id && stream.accept(&chunk) {
                                 output(&chunk.bytes);
                             }
                         }
@@ -702,5 +771,41 @@ impl Announcer<'_> {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn chunk(node: &str, seq: u64) -> TaskOutput {
+        TaskOutput { task: TaskId(1), node: NodeId::new(node), seq, bytes: vec![b'x'] }
+    }
+
+    #[test]
+    fn a_repeated_chunk_is_dropped_and_a_new_node_starts_over() {
+        let mut order = OutputOrder::default();
+        assert!(order.accept(&chunk("b", 0)));
+        assert!(order.accept(&chunk("b", 1)));
+        assert!(!order.accept(&chunk("b", 1)), "sent again after a lost acknowledgement");
+        assert!(!order.accept(&chunk("b", 0)));
+        assert!(order.accept(&chunk("b", 2)));
+        // A gap is shown anyway: later output is worth more than waiting for the lost one.
+        assert!(order.accept(&chunk("b", 5)));
+        // The task was announced again and another node runs it from the start.
+        assert!(order.accept(&chunk("c", 0)));
+        assert!(!order.accept(&chunk("c", 0)));
+    }
+
+    #[test]
+    fn peers_in_the_file_win_over_the_remote_list() {
+        let a = taco_identity::DeviceKey::generate().id();
+        let b = taco_identity::DeviceKey::generate().id();
+        let on_remote = PeerAddr::from_hints(a, &["addr=10.0.0.1:1".into()]);
+        let in_file = PeerAddr::from_hints(a, &["addr=10.0.0.2:2".into()]);
+        let only_remote = PeerAddr::from_hints(b, &["addr=10.0.0.3:3".into()]);
+        let merged = merge_peers(vec![on_remote, only_remote.clone()], vec![in_file.clone()]);
+        assert_eq!(merged.len(), 2);
+        assert!(merged.contains(&in_file) && merged.contains(&only_remote));
     }
 }

@@ -33,12 +33,17 @@ impl PeerRemote {
     /// The list as it is on the remote now; empty if nobody published yet. Records that do not
     /// verify are dropped (their number is the second value).
     pub fn load(&self, state: &GroupState) -> Result<(PeerList, usize), String> {
-        let Some(tip) = self.store.read(&self.name).map_err(store_err)? else { return Ok((PeerList::new(), 0)) };
+        if self.store.read(&self.name).map_err(store_err)?.is_none() {
+            return Ok((PeerList::new(), 0));
+        }
+        // The tip that came with the objects, not the one read a moment ago: another node may
+        // have published in between.
         let fetched = self.store.fetch(std::slice::from_ref(&self.name), &[]).map_err(store_err)?;
+        let tip = fetched.tip(&self.name).ok_or("the peer list ref vanished")?;
         let blob = fetched
             .objects
             .iter()
-            .find(|o| o.kind == Kind::Blob && o.id().to_vec() == tip)
+            .find(|o| o.kind == Kind::Blob && o.id() == tip)
             .ok_or("the peer list ref does not point at a blob")?;
         let loaded = PeerList::from_bytes(&blob.data, state).map_err(|e| e.to_string())?;
         Ok((loaded.list, loaded.ignored))
