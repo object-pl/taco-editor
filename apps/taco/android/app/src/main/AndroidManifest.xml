@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- The app hosts a node of its own (language servers on the group) and pushes sessions. -->
+    <uses-permission android:name="android.permission.INTERNET" />
     <application
         android:label="Taco"
         android:icon="@mipmap/ic_launcher"
