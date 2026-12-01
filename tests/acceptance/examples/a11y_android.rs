@@ -100,6 +100,8 @@ fn main() {
         d.act(&Target::find(role, label), ActionKind::Click).unwrap_or_else(|e| panic!("click {label}: {e}"));
     };
     let stage = |name: &str| {
+        // The platform learns of a change of the tree a moment after the app has made it.
+        std::thread::sleep(Duration::from_millis(1500));
         let xml = dump();
         std::fs::write(dir.join(format!("{name}.xml")), &xml).expect("write the dump");
         let nodes = parse(&xml);
