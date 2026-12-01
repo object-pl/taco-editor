@@ -12,6 +12,7 @@ pub mod env;
 pub mod pty;
 pub mod quiet;
 pub mod run;
+pub mod stream;
 pub mod task;
 pub mod testevents;
 

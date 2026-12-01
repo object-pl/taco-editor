@@ -20,6 +20,7 @@ pub mod agents_client;
 pub mod cli;
 pub mod executor;
 pub mod groupdir;
+pub mod launch;
 pub mod log;
 pub mod lsp_client;
 pub mod lsp_host;

@@ -17,6 +17,7 @@ use std::sync::Arc;
 
 use taco_agents::AgentsConnector;
 use taco_app::HostPaths;
+use taco_node::launch::{LaunchHandle, LaunchSpec, TaskLauncher};
 use taco_node::lsp::{LspConnector, LspStream, LspTarget};
 use taco_node_runner::node::Node;
 
@@ -56,10 +57,31 @@ impl AgentsConnector for Agents {
     }
 }
 
+struct Tasks {
+    _link: Link,
+    launcher: Arc<dyn TaskLauncher>,
+}
+
+impl TaskLauncher for Tasks {
+    fn place(&self) -> String {
+        self.launcher.place()
+    }
+
+    fn needs_snapshot(&self) -> bool {
+        self.launcher.needs_snapshot()
+    }
+
+    fn launch(&self, spec: LaunchSpec) -> std::io::Result<LaunchHandle> {
+        self.launcher.launch(spec)
+    }
+}
+
 /// What a device with a node of its own reaches the group with.
 pub struct GroupLink {
     pub lsp: Arc<dyn LspConnector>,
     pub agents: Arc<dyn AgentsConnector>,
+    /// Runs tasks on the group.
+    pub tasks: Arc<dyn TaskLauncher>,
     /// The group directory of the node: the device key and the signed device list the editor signs
     /// its decisions with, when it has no identity folder of its own.
     pub identity: std::path::PathBuf,
@@ -97,11 +119,13 @@ pub fn connect(host: &HostPaths) -> Option<GroupLink> {
         Ok(node) => {
             let lsp = node.lsp_connector();
             let agents = node.agents_connector();
+            let launcher = node.launcher();
             let node = Arc::new(node);
             Some(GroupLink {
                 identity: dir,
                 lsp: Arc::new(Lsp { _link: Link { _node: node.clone() }, connector: lsp }),
-                agents: Arc::new(Agents { _link: Link { _node: node }, connector: agents }),
+                agents: Arc::new(Agents { _link: Link { _node: node.clone() }, connector: agents }),
+                tasks: Arc::new(Tasks { _link: Link { _node: node }, launcher }),
             })
         }
         Err(e) => {

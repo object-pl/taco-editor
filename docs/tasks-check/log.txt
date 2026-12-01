@@ -1,0 +1,10 @@
+connected to taco on android (1920x1200)
+running: cargo test: running on laptop, 0 s
+screenshot 1-streaming
+ended: cargo test: exit code 101 after 60.2 s on laptop
+screenshot 2-ended-why-here
+listed: FAILED  fails_on_purpose  0.00 s
+details: FAILED: tests::fails_on_purpose, 0.00 s, ran on laptop | failed at src/lib.rs:16
+screenshot 3-failed-test-source-line
+stopped after 101.270354ms: cargo test: stopped (interrupted) after 0.3 s on laptop
+screenshot 4-ctrl-c

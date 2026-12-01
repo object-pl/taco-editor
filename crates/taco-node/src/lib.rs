@@ -13,6 +13,7 @@
 pub mod bid;
 pub mod caps;
 pub mod history;
+pub mod launch;
 pub mod lsp;
 pub mod sched;
 pub mod score;

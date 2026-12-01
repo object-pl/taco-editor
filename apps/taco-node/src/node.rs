@@ -6,7 +6,10 @@
 use std::sync::Arc;
 use std::thread::JoinHandle;
 
+use taco_node::launch::TaskLauncher;
 use taco_node::lsp::LspConnector;
+
+use crate::launch::NodeLauncher;
 
 use crate::lsp_client::NodeLspConnector;
 use crate::lsp_host::LspSessionInfo;
@@ -147,6 +150,12 @@ impl Node {
     /// The editor's way to a language server on another node.
     pub fn lsp_connector(&self) -> Arc<dyn LspConnector> {
         Arc::new(NodeLspConnector::new(self.handles.clone()))
+    }
+
+    /// The editor's way to run tasks on the group: announced through this node, bid for, run on
+    /// the chosen node, the output streamed back.
+    pub fn launcher(&self) -> Arc<dyn TaskLauncher> {
+        Arc::new(NodeLauncher::new(self.handles.clone()))
     }
 
     /// Whether the node's thread has ended (it failed or was stopped).

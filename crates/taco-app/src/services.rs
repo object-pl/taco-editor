@@ -81,6 +81,7 @@ impl App {
         }
         self.apply_fs_events(cx);
         self.pump_session(cx);
+        self.pump_tasks(cx);
         self.pump_agents(cx);
     }
 

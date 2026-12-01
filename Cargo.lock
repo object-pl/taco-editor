@@ -6867,6 +6867,7 @@ dependencies = [
  "taco-agents",
  "taco-app",
  "taco-automation",
+ "taco-exec",
  "taco-identity",
  "taco-net",
  "taco-node",
@@ -6896,12 +6897,14 @@ name = "taco-app"
 version = "0.0.0"
 dependencies = [
  "log",
+ "regex",
  "rustaco-core",
  "rustaco-lsp",
  "rustaco-syntax",
  "rustaco-view",
  "serde_json",
  "taco-agents",
+ "taco-exec",
  "taco-fake-lsp",
  "taco-identity",
  "taco-node",

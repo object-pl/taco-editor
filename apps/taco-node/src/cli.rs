@@ -171,6 +171,7 @@ pub fn run_config(args: &Args) -> Result<RunConfig, String> {
                 profile: BiddingProfile::standard(),
                 snapshot: args.get("snapshot").map(str::to_owned),
                 remote: args.get("remote").map(str::to_owned),
+                ..Announce::new("", &[], WorkKind::Build, "")
             })
         }
     };

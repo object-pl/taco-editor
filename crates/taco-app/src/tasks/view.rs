@@ -1,0 +1,382 @@
+//! The two panels: Tasks (buttons, status, "why here", the output grid) and Tests (the tree of
+//! suites and tests, a summary, and the details of the selected one).
+
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
+use taco_render::{Rect, Scene, TextStyle};
+use taco_term::Terminal;
+use taco_ui::widgets::{ButtonKind, InputHooks, TreeCallbacks, button, input, tree};
+use taco_ui::{Access, Cx, Element, Id, Live, Role, canvas, div, text};
+
+use super::model::{Model, Status, strip_escapes};
+use super::{TaskMsg, TasksState};
+use crate::app::{App, Msg, send};
+use crate::termview::{colours, runs};
+
+/// The rows of the grid that are in use: the scrollback and the screen down to its last
+/// non-blank row.
+fn used_rows(term: &Terminal) -> usize {
+    let mut last = 0;
+    for r in 0..term.rows() {
+        if term.row(r).iter().any(|c| c.ch != ' ' && !c.spacer) {
+            last = r + 1;
+        }
+    }
+    term.scrollback_len() + last
+}
+
+fn row_at(term: &Terminal, i: usize) -> Option<&[taco_term::Cell]> {
+    let sb = term.scrollback_len();
+    if i < sb { term.scrollback_row(i) } else { (i - sb < term.rows()).then(|| term.row(i - sb)) }
+}
+
+fn row_text(row: &[taco_term::Cell]) -> String {
+    row.iter().filter(|c| !c.spacer).map(|c| c.ch).collect::<String>().trim_end().to_owned()
+}
+
+/// The last `n` lines of the grid as text, for the accessibility tree.
+fn tail_text(term: &Terminal, n: usize) -> String {
+    let total = used_rows(term);
+    (total.saturating_sub(n)..total).filter_map(|i| row_at(term, i)).map(row_text).collect::<Vec<_>>().join("\n")
+}
+
+fn paint(scene: &mut Scene, cx: &mut Cx, rect: Rect, term: &Terminal, back: &Cell<usize>, cell: (f32, f32)) {
+    let theme = cx.theme.clone();
+    let (cw, lh) = cell;
+    let visible = ((rect.h / lh).floor() as usize).max(1);
+    let total = used_rows(term);
+    // Never scrolled past the first line.
+    back.set(back.get().min(total.saturating_sub(visible)));
+    let end = total.saturating_sub(back.get());
+    let start = end.saturating_sub(visible);
+    let style = TextStyle::mono(12.5).line_height(lh);
+    for (n, i) in (start..end).enumerate() {
+        let Some(row) = row_at(term, i) else { continue };
+        let y = rect.y + n as f32 * lh;
+        for (first, count, run, attrs) in runs(row) {
+            let x = rect.x + first as f32 * cw;
+            if x > rect.x + rect.w {
+                break;
+            }
+            let (fg, bg) = colours(&attrs, &theme);
+            if let Some(bg) = bg {
+                scene.quad(Rect::new(x, y, count as f32 * cw, lh), bg);
+            }
+            if !run.trim().is_empty() {
+                let mut st = style.clone();
+                if attrs.bold {
+                    st.weight = 700;
+                }
+                if run.is_ascii() {
+                    let shaped = cx.text.shape(&run, &st, None);
+                    scene.text(&shaped, (x, y), fg);
+                } else {
+                    let mut at = x;
+                    let mut buf = [0u8; 4];
+                    for ch in run.chars() {
+                        if !ch.is_whitespace() {
+                            let shaped = cx.text.shape(ch.encode_utf8(&mut buf), &st, None);
+                            scene.text(&shaped, (at, y), fg);
+                        }
+                        at += unicode_width::UnicodeWidthChar::width(ch).unwrap_or(1).max(1) as f32 * cw;
+                    }
+                }
+            }
+        }
+    }
+    if back.get() > 0 {
+        let label = format!("{} lines below", back.get());
+        let shaped = cx.text.shape(&label, &TextStyle::mono(11.0), None);
+        scene.text(&shaped, (rect.x + rect.w - shaped.width - 8.0, rect.y + rect.h - 18.0), theme.text_muted);
+    }
+}
+
+/// The output of a task: a terminal grid that follows the end, scrolls with the wheel and
+/// Page Up and Page Down, and stops the task on Ctrl+C.
+pub(crate) fn output_view(
+    cx: &mut Cx,
+    queue: taco_ui::Entity<crate::app::Queue>,
+    term: &Rc<RefCell<Terminal>>,
+    back: &Rc<Cell<usize>>,
+    cell: (f32, f32),
+) -> Element {
+    let t = cx.theme.clone();
+    let value = tail_text(&term.borrow(), 80);
+    let (painter, scroll_back) = (Rc::clone(term), Rc::clone(back));
+    let surface =
+        canvas(move |rect, scene, cx| paint(scene, cx, rect, &painter.borrow(), &scroll_back, cell)).w_full().h_full();
+    let (for_keys, for_wheel) = (Rc::clone(back), Rc::clone(back));
+    let lh = cell.1;
+    div()
+        .id(Id::new("task-output"))
+        .focusable()
+        .key_context("TaskOutput")
+        .focus_ring(t.focus)
+        .clip()
+        .bg(t.paper)
+        .p(4.0)
+        .child(surface)
+        .on_scroll(move |cx, _, dy| {
+            let lines = (dy / lh).round() as isize;
+            let lines = if lines == 0 && dy != 0.0 { dy.signum() as isize } else { lines };
+            for_wheel.set((for_wheel.get() as isize - lines).max(0) as usize);
+            cx.notify();
+        })
+        .on_key(move |cx, key| {
+            if key.key == "c" && key.mods.ctrl && !key.mods.shift {
+                send(cx, queue, Msg::Tasks(TaskMsg::Stop));
+                return true;
+            }
+            let page = 20;
+            match key.key.as_str() {
+                "pageup" => for_keys.set(for_keys.get() + page),
+                "pagedown" => for_keys.set(for_keys.get().saturating_sub(page)),
+                "home" => for_keys.set(usize::MAX / 2),
+                "end" => for_keys.set(0),
+                _ => return false,
+            }
+            cx.notify();
+            true
+        })
+        .access(Access::new(Role::Terminal).label("Task output").value(value))
+}
+
+fn muted_lines(cx: &Cx, body: &str, limit: usize) -> Element {
+    let t = &cx.theme;
+    let mut col = div().col().gap(2.0);
+    for line in body.lines().take(limit) {
+        col = col.child(text(strip_escapes(line), t.code_text().line_height(16.0), t.text_muted));
+    }
+    col
+}
+
+impl App {
+    fn tasks_status_text(&self) -> String {
+        let s: &TasksState = &self.tasks;
+        match (&s.run, &s.last) {
+            (Some(run), _) if run.snapshotting => format!("{}: taking a snapshot of the project", run.planned.name),
+            (Some(run), _) => {
+                let secs = run.started.elapsed().as_secs();
+                let place = run.place.as_deref().map(|p| format!(" on {p}")).unwrap_or_default();
+                let stop = if run.stop_asked { ", stopping" } else { "" };
+                format!("{}: running{place}, {secs} s{stop}", run.planned.name)
+            }
+            (None, Some(o)) => o.describe(),
+            (None, None) => "No task has run yet.".to_owned(),
+        }
+    }
+
+    fn why_text(&self) -> String {
+        match &self.tasks.run {
+            Some(run) if !run.why_here.is_empty() => run.why_here.clone(),
+            Some(_) => "The group is being asked for offers.".to_owned(),
+            None => self.tasks.last_why.clone(),
+        }
+    }
+
+    /// The body of the Tasks panel.
+    pub(crate) fn tasks_body(&self, cx: &mut Cx) -> Element {
+        let t = cx.theme.clone();
+        let q = self.queue;
+        let running = self.tasks.running();
+        let mut bar = div().row().items_center().gap(4.0).px(8.0).py(4.0).no_shrink();
+        for (i, def) in self.task_defs().iter().enumerate() {
+            bar = bar.child(button(
+                cx,
+                Id::new("task-run").with(&def.name),
+                &def.name,
+                ButtonKind::Secondary,
+                move |cx| send(cx, q, Msg::Tasks(TaskMsg::Run(i))),
+            ));
+        }
+        if running {
+            bar = bar.child(button(cx, Id::new("task-stop"), "Stop", ButtonKind::Primary, move |cx| {
+                send(cx, q, Msg::Tasks(TaskMsg::Stop))
+            }));
+        }
+        let status = self.tasks_status_text();
+        let status_line = div()
+            .row()
+            .px(12.0)
+            .h(t.row_height())
+            .items_center()
+            .no_shrink()
+            .child(text(&status, t.ui_text(), t.text))
+            .access(Access::new(Role::Status).label("Task status").value(status).live(Live::Polite));
+        let mut col = div().col().child(bar).child(status_line);
+        let notices: Vec<&String> = self.tasks.file_problems.iter().chain(self.tasks.notice.as_ref()).collect();
+        for n in notices {
+            col = col.child(div().px(12.0).py(2.0).no_shrink().child(text(n, t.ui_text(), t.error).wrapped()));
+        }
+        let why = self.why_text();
+        let output = output_view(cx, q, &self.tasks.grid, &self.tasks.back, self.cell);
+        let mut main = div().row().gap(4.0).child(output.grow(1.0));
+        if !why.is_empty() {
+            let open = self.tasks.why_open;
+            let toggle = button(
+                cx,
+                Id::new("task-why-toggle"),
+                if open { "Hide why here" } else { "Why here" },
+                ButtonKind::Ghost,
+                move |cx| send(cx, q, Msg::Tasks(TaskMsg::ToggleWhy)),
+            );
+            let mut block = div().col().w(if open { 380.0 } else { 120.0 }).no_shrink().px(4.0).clip().child(toggle);
+            if open {
+                block = block.child(
+                    div()
+                        .col()
+                        .px(4.0)
+                        .py(2.0)
+                        .child(muted_lines(cx, &why, 12))
+                        .access(Access::new(Role::Group).label("Why here").value(why.clone())),
+                );
+            }
+            main = main.child(block);
+        }
+        col.child(main.grow(1.0))
+    }
+
+    fn detail_of(&self, cx: &mut Cx, node: Option<&str>) -> Element {
+        let t = cx.theme.clone();
+        let model: &Model = &self.tasks.model;
+        let mut col = div().col().gap(6.0).p(12.0);
+        let Some(node) = node else {
+            return col.child(text("Select a test to see its output.", t.ui_text(), t.text_muted));
+        };
+        let index =
+            node.strip_prefix("t:").or_else(|| node.strip_prefix("s:")).and_then(|r| r.split(':').next()?.parse().ok());
+        let Some(case) = index.and_then(|i| model.case(i)) else {
+            return col.child(text("A group: Run selected runs every test in it.", t.ui_text(), t.text_muted));
+        };
+        let mut head = format!("{}: {}", case.status.word(), case.id);
+        if let Some(s) = case.seconds {
+            head.push_str(&format!(", {s:.2} s"));
+        }
+        if let Some(p) = &case.place {
+            head.push_str(&format!(", ran on {p}"));
+        }
+        col =
+            col.child(text(&head, t.ui_text(), if case.status == Status::Failed { t.error } else { t.text }).wrapped());
+        let mut details = head.clone();
+        if let Some(at) = case.target() {
+            let where_ = if case.failed_at.is_some() { "failed at" } else { "defined at" };
+            details.push_str(&format!("\n{where_} {}:{}", at.path, at.line));
+            col = col.child(text(
+                format!("{where_} {}:{}", at.path, at.line),
+                t.code_text().line_height(16.0),
+                t.text_muted,
+            ));
+        }
+        let output = strip_escapes(&case.output);
+        details.push('\n');
+        details.push_str(&output);
+        if !output.trim().is_empty() {
+            col = col.child(
+                div()
+                    .col()
+                    .gap(2.0)
+                    .child(muted_lines(cx, &output, 40))
+                    .access(Access::new(Role::Group).label("Test output").value(output.clone())),
+            );
+        }
+        col.access(Access::new(Role::Group).label("Test details").value(details))
+    }
+
+    /// The body of the Tests panel.
+    pub(crate) fn tests_body(&self, cx: &mut Cx) -> Element {
+        let t = cx.theme.clone();
+        let q = self.queue;
+        let running = self.tasks.running();
+        let mut bar = div().row().items_center().gap(4.0).px(8.0).py(4.0).no_shrink();
+        let actions: [(&str, &str, TaskMsg); 5] = [
+            ("tests-run-all", "Run all", TaskMsg::TestsRunAll),
+            ("tests-run-failed", "Rerun failed", TaskMsg::TestsRunFailed),
+            ("tests-run-caret", "Run at caret", TaskMsg::TestsRunAtCaret),
+            ("tests-run-selected", "Run selected", TaskMsg::TestsRunSelected),
+            ("tests-refresh", "Refresh", TaskMsg::TestsRefresh),
+        ];
+        for (id, label, msg) in actions {
+            bar = bar.child(button(cx, Id::new(id), label, ButtonKind::Secondary, move |cx| {
+                send(cx, q, Msg::Tasks(msg.clone()))
+            }));
+        }
+        bar = bar.child(button(cx, Id::new("tests-open"), "Open source", ButtonKind::Ghost, move |cx| {
+            send(cx, q, Msg::Tasks(TaskMsg::TestsOpenSelected))
+        }));
+        if running {
+            bar = bar.child(button(cx, Id::new("task-stop"), "Stop", ButtonKind::Primary, move |cx| {
+                send(cx, q, Msg::Tasks(TaskMsg::Stop))
+            }));
+        }
+        let filter = input(
+            cx,
+            Id::new("tests-filter"),
+            "Filter tests",
+            "Filter by name or status (failed, passed)",
+            &self.tasks.filter,
+            InputHooks::default(),
+        );
+        let import = input(
+            cx,
+            Id::new("tests-junit"),
+            "JUnit XML file",
+            "Import a JUnit XML file (path), Enter",
+            &self.tasks.junit,
+            InputHooks {
+                on_submit: Some(Rc::new(move |cx, _| send(cx, q, Msg::Tasks(TaskMsg::TestsImport)))),
+                ..InputHooks::default()
+            },
+        );
+        let fields = div().row().gap(8.0).px(8.0).no_shrink().child(filter.grow(1.0)).child(import.grow(1.0));
+        let summary = if self.tasks.model.is_empty() {
+            "No tests found yet. Run all, or Refresh to read the project's files.".to_owned()
+        } else {
+            self.tasks.model.summary()
+        };
+        let summary_line = div()
+            .row()
+            .px(12.0)
+            .h(t.row_height())
+            .items_center()
+            .no_shrink()
+            .child(text(&summary, t.ui_text(), t.text))
+            .access(Access::new(Role::Status).label("Test summary").value(summary).live(Live::Polite));
+        let filter_text = cx.read(&self.tasks.filter, |i| i.text.clone());
+        let nodes = self.tasks.model.tree(&filter_text);
+        let selected = cx.read(&self.tasks.tree, |s| s.selected.clone());
+        let callbacks = TreeCallbacks {
+            on_open: Some(Rc::new(move |cx, id| send(cx, q, Msg::Tasks(TaskMsg::TestsOpen(id.to_owned()))))),
+            on_menu: None,
+        };
+        let tests_tree = tree(cx, Id::new("tests-tree"), "Tests", &self.tasks.tree, &nodes, callbacks, t.row_height());
+        let detail = self.detail_of(cx, selected.as_deref());
+        let run_status = self.tasks_status_text();
+        let run_line = div()
+            .row()
+            .px(12.0)
+            .h(t.row_height())
+            .items_center()
+            .no_shrink()
+            .child(text(&run_status, t.ui_text(), t.text_muted))
+            .access(Access::new(Role::Status).label("Task status").value(run_status).live(Live::Polite));
+        let mut col = div().col().child(bar).child(fields).child(summary_line).child(run_line);
+        if let Some(n) = &self.tasks.notice {
+            col = col.child(div().px(12.0).py(2.0).no_shrink().child(text(n, t.ui_text(), t.text_muted).wrapped()));
+        }
+        col.child(
+            div()
+                .row()
+                .gap(1.0)
+                .child(tests_tree.grow(1.0))
+                .child(div().w(420.0).no_shrink().bg(t.panel).child(detail))
+                .grow(1.0),
+        )
+    }
+
+    /// The tests the failed run left, for the title of the panel switch.
+    pub(crate) fn tests_title(&self) -> String {
+        let n = self.tasks.model.counts();
+        if n.failed > 0 { format!("Tests {} failed", n.failed) } else { "Tests".to_owned() }
+    }
+}

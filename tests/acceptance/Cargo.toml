@@ -22,6 +22,7 @@ taco-node = { path = "../../crates/taco-node" }
 taco-node-runner = { path = "../../apps/taco-node" }
 taco-policy = { path = "../../crates/taco-policy" }
 taco-app = { path = "../../crates/taco-app", features = ["fake-lsp"] }
+taco-exec = { path = "../../crates/taco-exec" }
 taco-platform = { path = "../../crates/taco-platform" }
 taco-platform-windows = { path = "../../crates/taco-platform-windows" }
 taco-automation = { path = "../../crates/taco-automation" }

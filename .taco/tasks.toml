@@ -1,0 +1,13 @@
+# The tasks and the way the test explorer runs this repository's tests (docs/testing.md).
+# The acceptance suite is a cucumber binary, so it is listed apart from the Rust tests; the
+# explorer reads the scenarios from tests/features and runs them with --name.
+
+[[task]]
+name = "cargo fmt check"
+kind = "format"
+command = "cargo fmt --all --check"
+
+[tests]
+rust = "cargo test --workspace --exclude taco-acceptance --no-fail-fast"
+gherkin = "cargo test -p taco-acceptance --test acceptance --"
+features = "tests/features"

@@ -96,6 +96,10 @@ pub enum BottomView {
     References,
     /// The files git reports as changed.
     Changes,
+    /// The tasks of the project and their output.
+    Tasks,
+    /// The test explorer.
+    Tests,
     /// The agents of the group, the approval inbox and starting an agent (phase 8).
     Agents,
 }
@@ -149,6 +153,8 @@ pub enum Msg {
     Ext(ExtMsg),
     /// A button of a session or pairing dialog.
     Session(SessionAction),
+    /// Tasks and the test explorer (see `tasks`).
+    Tasks(crate::tasks::TaskMsg),
     /// A button of the agents panel or of the review of an agent's branch.
     Agents(crate::agents_panel::AgentsMsg),
 }
@@ -342,6 +348,8 @@ pub struct App {
     pub(crate) identity: Option<Identity>,
     /// The session or pairing dialog on screen.
     pub dialog: Option<Dialog>,
+    /// Tasks and the test explorer.
+    pub(crate) tasks: crate::tasks::TasksState,
     /// The agents panel: the nodes' agents, the approval inbox, the review of a branch.
     pub(crate) agents: crate::agents_panel::AgentsPanel,
 }
@@ -395,6 +403,7 @@ impl App {
             logo: crate::logo::logo(),
             identity: None,
             dialog: None,
+            tasks: crate::tasks::TasksState::new(cx),
             agents: Default::default(),
         };
         app.load_host_settings();
@@ -929,6 +938,9 @@ impl App {
 
     fn show_bottom(&mut self, cx: &mut Cx, view: BottomView) {
         self.bottom = Some(view);
+        if view == BottomView::Tests {
+            self.show_tests_room(cx);
+        }
         if view == BottomView::Terminal {
             self.ensure_terminal(cx);
             cx.request_focus(ids::terminal());
@@ -1026,6 +1038,32 @@ impl App {
                     self.bottom = Some(BottomView::Problems);
                 }
             }
+            "view.tasks" => {
+                if self.bottom == Some(BottomView::Tasks) {
+                    self.bottom = None;
+                } else {
+                    self.tasks_load(false);
+                    self.bottom = Some(BottomView::Tasks);
+                }
+            }
+            "view.tests" => {
+                if self.bottom == Some(BottomView::Tests) {
+                    self.bottom = None;
+                } else {
+                    self.tasks_load(false);
+                    if self.tasks.model.is_empty() {
+                        self.tests_discover(cx);
+                    }
+                    self.show_tests_room(cx);
+                    self.bottom = Some(BottomView::Tests);
+                }
+            }
+            "task.stop" => self.handle_tasks(cx, crate::tasks::TaskMsg::Stop),
+            "task.build" => self.handle_tasks(cx, crate::tasks::TaskMsg::Run(0)),
+            "tests.run_all" => self.handle_tasks(cx, crate::tasks::TaskMsg::TestsRunAll),
+            "tests.run_failed" => self.handle_tasks(cx, crate::tasks::TaskMsg::TestsRunFailed),
+            "tests.run_caret" => self.handle_tasks(cx, crate::tasks::TaskMsg::TestsRunAtCaret),
+            "tests.refresh" => self.handle_tasks(cx, crate::tasks::TaskMsg::TestsRefresh),
             "terminal.new" => self.restart_terminal(cx),
             "tab.next" => self.step_tab(cx, 1),
             "tab.previous" => self.step_tab(cx, -1),
@@ -1087,6 +1125,7 @@ impl App {
                 }
             }
             Msg::SwitchWorkspace(i) => self.switch_workspace(cx, i),
+            Msg::Tasks(m) => self.handle_tasks(cx, m),
             Msg::ShowMenu(kind, anchor) => {
                 if self.menu.is_none() {
                     self.restore_focus = cx.focused_id();

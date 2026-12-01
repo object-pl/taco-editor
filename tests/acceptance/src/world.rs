@@ -89,6 +89,8 @@ pub struct TacoWorld {
     pub current_device: Option<usize>,
     /// The node and the relay of a browser scenario, kept until the scenario ends.
     pub web: Option<crate::browser::WebNode>,
+    /// The nodes of a scenario about tasks.
+    pub nodes: Option<crate::tasks_steps::Nodes>,
     /// The nodes, the repository and the agent of an agent scenario (phase 8).
     pub agents: Option<crate::agents::Rig>,
 }
@@ -111,6 +113,7 @@ impl World for TacoWorld {
             multi: None,
             current_device: None,
             web: None,
+            nodes: None,
             agents: None,
         })
     }

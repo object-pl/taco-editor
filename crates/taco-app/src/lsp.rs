@@ -317,6 +317,21 @@ impl App {
         }
     }
 
+    /// Rebuilds the problems list from the language server's diagnostics and the compiler
+    /// messages of the last task.
+    pub(crate) fn refresh_problems(&mut self, cx: &mut Cx) {
+        let extra = self.tasks.diagnostics.clone();
+        let Some(live) = self.slots.get_mut(self.active).and_then(|s| s.live.as_mut()) else { return };
+        let mut all: Vec<Problem> =
+            live.lsp.as_ref().map(|l| l.diagnostics.values().flatten().cloned().collect()).unwrap_or_default();
+        all.extend(extra);
+        all.sort_by(|a, b| (&a.path, a.line, a.column).cmp(&(&b.path, b.line, b.column)));
+        if all != live.problems {
+            live.problems = all;
+            cx.notify();
+        }
+    }
+
     pub(crate) fn lsp_did_save(&mut self, _path: &str) {}
 
     /// Picks up the handshake result, sends edits, and turns published diagnostics into the
@@ -382,6 +397,7 @@ impl App {
             }
             if changed {
                 let mut all: Vec<Problem> = lsp.diagnostics.values().flatten().cloned().collect();
+                all.extend(self.tasks.diagnostics.iter().cloned());
                 all.sort_by(|a, b| (&a.path, a.line, a.column).cmp(&(&b.path, b.line, b.column)));
                 if all != live.problems {
                     live.problems = all;
