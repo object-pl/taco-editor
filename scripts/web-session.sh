@@ -57,7 +57,7 @@ http_bind_addr = "0.0.0.0:$relay_port"
 enable_quic_addr_discovery = false
 enable_metrics = false
 TOML
-    "$relay_bin" --config-path "$work/relay.toml" > "$work/relay.log" 2>&1 &
+    "$relay_bin" --dev --config-path "$work/relay.toml" > "$work/relay.log" 2>&1 &
     echo $! > "$work/relay.pid"
 
     "$node_bin" init --group-dir "$work/group" --name web-node > "$work/init.log" 2>&1
