@@ -8,7 +8,8 @@
 //!   the text the editor sent (the unsaved buffer), with a related location in another file.
 //! - `taco/pid` answers with the pid; `shutdown` and `exit` end it.
 //!
-//! `--log FILE` appends one line per message received, so a test sees what the server saw.
+//! It appends one line per message received to `fake-lsp.log` beside its working directory, so a test
+//! sees what the server saw.
 
 use std::io::{BufRead, BufReader, Write};
 
@@ -56,15 +57,10 @@ fn path_of(uri: &str) -> String {
 }
 
 fn main() {
-    let mut log: Option<std::fs::File> = None;
-    let mut args = std::env::args().skip(1);
-    while let Some(a) = args.next() {
-        if a == "--log"
-            && let Some(path) = args.next()
-        {
-            log = std::fs::OpenOptions::new().create(true).append(true).open(path).ok();
-        }
-    }
+    // The node starts the server in its worktree and a client may give no arguments, so the log
+    // sits next to the worktree: `<worktree>/../fake-lsp.log`.
+    let log_path = std::env::current_dir().ok().and_then(|d| d.parent().map(|p| p.join("fake-lsp.log")));
+    let mut log = log_path.and_then(|p| std::fs::OpenOptions::new().create(true).append(true).open(p).ok());
     let mut note = |line: String| {
         if let Some(f) = log.as_mut() {
             let _ = writeln!(f, "{line}");

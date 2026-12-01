@@ -340,7 +340,10 @@ pub async fn run_with(
         config.project_remotes.clone(),
         config.session_token.clone(),
     ));
-    let lsp_host = LspHost::new(worktrees.clone(), config.lsp.clone(), log.clone());
+    // The allowlist of language servers: the flags and the `[lsp]` table of machine.toml.
+    let mut lsp_config = config.lsp.clone();
+    lsp_config.programs.extend(config.machine.lsp.programs.iter().cloned());
+    let lsp_host = LspHost::new(worktrees.clone(), lsp_config, log.clone());
     let service = ContractService::new(agent.clone(), cache.clone(), awards_tx.clone(), reports_tx.clone())
         .with_outputs(outputs_tx)
         .with_cancels(cancels_tx);

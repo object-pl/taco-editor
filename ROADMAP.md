@@ -157,6 +157,28 @@ Update 2026-12-01 (branch `night/app-platform`): the editor runs on the platform
 
 Update 2026-12-01 (branch `night/desktop-polish`): desktop papercuts from daily use on Windows. The window has no system title bar on Windows: the top bar is the title bar (`Options::client_decorations`, winit `with_decorations(false)`), with minimize, maximize or restore and close buttons right of Save, a drag area (the empty part of the bar and the mark, `Window::drag_window`), a double click that maximizes, a 5 px resize border with the right cursors (`Window::drag_resize`, `set_cursor`), a 1 px border that disappears when maximized, and the title kept for the taskbar. The `Window` port gained drag, resize, minimize, toggle maximize, `is_maximized` and cursor; `UiShell` carries them (the UI asks through `Cx::request_window` and learns the frame through `Cx::chrome`). With a menu open, the pointer over another menu title opens that menu (`Element::on_hover_enter`), Left and Right move between menus, a click on the open title or Escape closes. The Rustaco mark replaces the text "TACO" in the bar, is the window and taskbar icon and the Android launcher icon (`taco-render` has an image primitive: a PNG is decoded once and resampled into the atlas at the size it is shown at). Ctrl+Delete and the other word keys work in the text area (tested against the accessibility tree); Shift+Delete, Ctrl+Insert and Shift+Insert cut, copy and paste in the text area and in fields (a change in `rustaco-input`). Left: Snap Layouts on hovering the maximize button (needs a window subclass answering `WM_NCHITTEST` with `HTMAXBUTTON` and handling the non-client clicks itself, so it is not cheap with winit 0.30), Alt+Space system menu, and Aero Snap by dragging the bar to a screen edge is left to the system's drag.
 
+## Phase 4b: test explorer (M)
+
+Editor feature B: running the tests of the user's own project from Taco. A plan; nothing of it
+is implemented. It depends on phase 4 (panels, terminal) and uses phase 7 for remote runs, so
+the first part (local runs, results panel) can land before alpha work on nodes.
+
+- Discovery and running: `cargo test` and `cargo nextest` with structured output (`taco-exec`
+  already parses libtest events), Gherkin features (cucumber) with the scenario tree and
+  jump-to-step, and JUnit XML from other tools as a read-only importer.
+- A results panel: a tree of suites and tests with status and duration, failed tests with their
+  output linked to source (the diagnostics path rewriting of `taco-exec` applies), a filter,
+  and an accessible list form like the diff view.
+- Rerun: all, the failed ones, the test at the caret, a single scenario.
+- Placement: a run is a task and goes through the bidding of phase 7, so a test run on the
+  tablet executes on a node; the place of execution shows in the panel next to the result.
+- Agents: test runs started by an agent (phase 8) appear in the same panel, marked with the
+  agent and its branch.
+- Taco's own features run in it: `tests/features` is the first project the explorer must read.
+
+Check: the tests of this repository run from the tablet on a node, the failed ones are listed
+with their source lines, and "rerun failed" runs only those.
+
 ## Phase 5: identity and networking (M)
 
 - `taco-identity`: the group key, device keys, the signed device list, pairing by QR code,
@@ -323,8 +345,9 @@ Done on `night/tray-node` (2026-12-01), step 3 of the alpha plan:
 Left in phase 7 after this: the snapshot a language server sees is the commit the client's folder is at (HEAD), so saved but
 uncommitted changes in files that are not open reach the server only when the session's snapshot is used; the server of
 another device and project is not shared (one server per device, project and program); a server is not moved to another node
-when its node vanishes (the client sees the end of the stream and the editor starts over); the program a client names is run
-as it is (`--lsp-program` limits it); the tray has no "why here" history window and no QR pairing; a Windows service.
+when its node vanishes (the client sees the end of the stream and the editor starts over); the allowlist of language servers
+is closed (only `rust-analyzer` unless `[lsp] programs` in `machine.toml` or `--lsp-program` say more; bare names on the node's `PATH`, no
+arguments from the client), so a server that needs arguments needs an owner's wrapper on the node; the tray has no "why here" history window and no QR pairing; a Windows service.
 
 ## Phase 8: agents (M to L)
 
@@ -366,10 +389,45 @@ Check: alpha criterion 5.
 
 Check: all seven alpha criteria.
 
+## Testing (cross-cutting)
+
+The strategy is in `docs/testing.md`. Levels: unit, integration (real git, real iroh on loopback),
+UI on the accessibility tree, visual (a few offscreen renders against reference images), acceptance
+in Gherkin, device runs and agent runs.
+
+What exists on 2026-12-01 (branch `night/testing`):
+
+- Unit, integration and UI tests per crate, as before.
+- `taco-acceptance` (`tests/acceptance`, features in `tests/features/`): the `cucumber` runner
+  (MIT OR Apache-2.0, default features off, no licence added) over a `Driver` port with two
+  adapters, in-process headless and remote through the automation endpoint. Features for editing
+  basics, the command palette, find in files, the terminal and external file changes run on both
+  adapters in CI; one `@pending` feature per alpha criterion that cannot run yet.
+- `taco-automation`: the opt-in endpoint (cargo feature `automation` of `apps/taco`, environment
+  variable `TACO_AUTOMATION`, loopback only, a token on every request), a client, and the `taco-mcp`
+  server that lets an agent drive a running Taco.
+
+What each phase adds: a phase counts as done only when the acceptance feature of its alpha
+criterion is executable, with its `@pending` tag removed, on the drivers named in the file.
+
+| Criterion | Feature file | Turned on by |
+|-----------|--------------|--------------|
+| 1. Daily editing | `editing_basics`, `command_palette`, `find_in_files`, `terminal`, `external_change` | phase 4 (running) |
+| 2. Session handover | `session_handover` (`@multi-device`: two app instances) | phase 6 UI for "wait or take" |
+| 3. `cargo test` on a node | `remote_cargo_test` | phases 4b and 7 |
+| 4. Agent approvals and review | `agent_approvals` | phase 8 |
+| 5. Browser | `browser` | phase 9 |
+| 6. Screen readers | `screen_readers` (tree assertions run everywhere; NVDA and TalkBack by hand) | phase 10 |
+| 7. No data loss | `external_change` now, `no_data_loss` | phase 6 |
+
+Open items for the test setup itself: a second driver instance for `@multi-device` scenarios, the
+visual tests with reference images, a nightly job on LAPTOP-MZ1 that runs the suite against the
+tablet and the Windows VM and keeps the report, and a checklist file for agent runs.
+
 ## Order and parallel work
 
 ```
-0 → 1 → 2 → 3 → 4 ─────────────→ 10
+0 → 1 → 2 → 3 → 4 → 4b ────────→ 10
               └→ 5 → 6 → 7 → 8 ──┘
                            └→ 9 ─┘
 ```

@@ -1,6 +1,6 @@
 # Taco
 
-Taco is a code editor written in Rust for Windows, Android and the browser, whose devices share one pool of compute: a session moves between machines in the same state, and builds, tests, language servers and agents run on whichever machine suits them best. The design is in `docs/spec.md` (Polish), the plan to an alpha in `ROADMAP.md`, and the review checklist in `docs/review.md`. This repository is at the start: the crate skeleton and the first spike, which runs on Windows and on an Android tablet.
+Taco is a code editor written in Rust for Windows, Android and the browser, whose devices share one pool of compute: a session moves between machines in the same state, and builds, tests, language servers and agents run on whichever machine suits them best. The design is in `docs/spec.md` (Polish), the plan to an alpha in `ROADMAP.md`, the review checklist in `docs/review.md` and the test strategy in `docs/testing.md`. This repository is at the start: the crate skeleton and the first spike, which runs on Windows and on an Android tablet.
 
 Text editing comes from [Rustaco](https://crates.io/crates/rustaco-core) (`rustaco-core`, `rustaco-view` 1.x, MIT). Taco uses it as a library.
 
@@ -117,8 +117,10 @@ locations come back in the client's paths. Files the server reads come from the 
 A server belongs to one device and one project. A client that disconnects and comes back (a restarted editor, a link that
 dropped) finds it running: `initialize` is answered from the node's copy, the last diagnostics are sent again, and an
 open document the server already has becomes a `didChange`. A server nobody has attached to for two minutes
-(`--lsp-linger-secs`) is stopped. `--lsp-program NAME` limits the programs clients may start; without it any program is
-allowed, which is no wider than the commands a group member can already announce as a task.
+(`--lsp-linger-secs`) is stopped. The list of programs a client may start is closed: `[lsp] programs = ["rust-analyzer"]` in `machine.toml` and
+`--lsp-program NAME` (repeatable) add to it, and with neither only `rust-analyzer` is allowed. A client names a bare program
+resolved on the node's `PATH`; a name with a path separator and any argument from the client are refused. A refusal comes back
+to the editor as an error and is a line in the node log (`lsp: this node does not run ...`), which the tray's "Open log" shows.
 
 In the editor, `lsp.rust = "node:auto"` lets the group choose by bidding for the work kind `lsp` (the warm worktree weighs
 most, a machine that excludes `lsp` or is paused sends no offer), `"node:<name>"` names a node. On a desktop the server

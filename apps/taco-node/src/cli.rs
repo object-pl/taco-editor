@@ -50,9 +50,10 @@ run options:
                           fetch the snapshot; default the session remote). The output streams here
                           live; Ctrl+C cancels the task on the node that runs it.
   --exit-when-done        leave when the announced task has ended
-  --lsp-program NAME      language server clients may start on this node (repeatable; default: any).
-                          The node serves language servers to other devices (service taco/lsp/1)
-                          in the warm worktree of the project.
+  --lsp-program NAME      language server clients may start on this node (repeatable), added to
+                          `[lsp] programs` of machine.toml; with neither, only rust-analyzer. Bare names
+                          resolved on the PATH; clients cannot give paths or arguments. The node serves
+                          language servers to other devices (service taco/lsp/1) in the warm worktree.
   --lsp-linger-secs N     how long a server without a client stays alive (default 120)
 
 The peers come from the signed list in refs/taco/<group>/peers on the session or peers remote
@@ -177,10 +178,7 @@ pub fn run_config(args: &Args) -> Result<RunConfig, String> {
     if let Some(secs) = args.get("lsp-linger-secs") {
         lsp.linger = Duration::from_secs(secs.parse().map_err(|e| format!("--lsp-linger-secs: {e}"))?);
     }
-    let programs = args.all("lsp-program");
-    if !programs.is_empty() {
-        lsp.programs = Some(programs.into_iter().map(str::to_owned).collect());
-    }
+    lsp.programs.extend(args.all("lsp-program").into_iter().map(str::to_owned));
     Ok(RunConfig {
         group_dir,
         repo,

@@ -28,7 +28,25 @@ use taco_node_runner::runner::RunConfig;
 use taco_node_runner::worktree::WarmWorktrees;
 use taco_policy::MachineSettings;
 
-const FAKE: &str = env!("CARGO_BIN_EXE_taco-fake-lsp");
+/// The scripted server by its bare name: a node runs only bare names from its allowlist, resolved
+/// on its `PATH`, so the directory of the test binaries goes on the `PATH` of this process.
+const FAKE: &str = "taco-fake-lsp";
+const MISSING: &str = "taco-no-such-language-server";
+
+fn fake_on_path() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let dir = Path::new(env!("CARGO_BIN_EXE_taco-fake-lsp")).parent().unwrap().to_owned();
+        let mut paths = vec![dir];
+        paths.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()));
+        // Before any node starts a thread that reads the environment.
+        unsafe { std::env::set_var("PATH", std::env::join_paths(paths).unwrap()) };
+    });
+}
+
+fn allow(c: &mut RunConfig, names: &[&str]) {
+    c.lsp.programs.extend(names.iter().map(|n| (*n).to_owned()));
+}
 
 fn temp(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("taco-lsp-{name}-{}", std::process::id()));
@@ -99,7 +117,9 @@ fn pair(tag: &str, linger_secs: u64) -> Pair {
     std::fs::write(b_dir.join("peers.txt"), format!("{a_id} addr=127.0.0.1:{a_port}\n")).unwrap();
     let root = client_project(tag);
 
+    fake_on_path();
     let mut b_config = config(&b_dir, "b", b_port, "", FormFactor::Desktop);
+    allow(&mut b_config, &[FAKE, MISSING]);
     b_config.project_remotes.insert("demo".into(), root.to_string_lossy().into_owned());
     b_config.lsp.linger = Duration::from_secs(linger_secs);
     let server = Node::start(b_config).unwrap();
@@ -109,18 +129,14 @@ fn pair(tag: &str, linger_secs: u64) -> Pair {
         assert!(Instant::now() < deadline, "a never heard b by gossip");
         std::thread::sleep(Duration::from_millis(100));
     }
-    let log = temp(&format!("{tag}-serverlog")).join("fake.log");
+    // The scripted server writes its log beside its worktree.
+    let log = b_dir.join("work").join("fake-lsp.log");
     Pair { client, server, root, server_dir: b_dir, log }
 }
 
 impl Pair {
     fn target(&self, choice: NodeChoice) -> LspTarget {
-        LspTarget {
-            choice,
-            program: FAKE.to_owned(),
-            args: vec!["--log".into(), self.log.to_string_lossy().into_owned()],
-            root: self.root.clone(),
-        }
+        LspTarget { choice, program: FAKE.to_owned(), args: Vec::new(), root: self.root.clone() }
     }
 
     /// A connection to the server on b, initialized as an editor would.
@@ -151,8 +167,7 @@ impl Pair {
     }
 
     fn cleanup(self) {
-        let dirs =
-            [self.root.parent().unwrap().to_owned(), self.server_dir.clone(), self.log.parent().unwrap().to_owned()];
+        let dirs = [self.root.parent().unwrap().to_owned(), self.server_dir.clone()];
         drop(self.client);
         drop(self.server);
         for d in dirs {
@@ -286,7 +301,7 @@ fn the_node_is_chosen_by_bidding_and_a_paused_or_unknown_node_is_not() {
 
     // A program that is not there is the node's error, passed on.
     let mut missing = pair.target(NodeChoice::Named("b".into()));
-    missing.program = "taco-no-such-language-server".into();
+    missing.program = MISSING.into();
     let failed = error(connector.connect(&missing));
     assert!(failed.contains("cannot start"), "{failed}");
     pair.cleanup();
@@ -321,10 +336,11 @@ async fn a_link_that_loses_requests_and_answers_loses_no_message_and_repeats_non
     let root_on_node = work.join("demo");
     std::fs::create_dir_all(root_on_node.join("src")).unwrap();
     std::fs::write(root_on_node.join("src/main.rs"), "fn main() {}\n").unwrap();
-    let log = dir.join("fake.log");
+    let log = work.join("fake-lsp.log");
+    fake_on_path();
     let host = LspHost::new(
         Arc::new(WarmWorktrees::new(&work, Default::default(), None)),
-        LspHostConfig::default(),
+        LspHostConfig { programs: [FAKE.to_owned()].into(), ..LspHostConfig::default() },
         Logger::silent(),
     );
     let caller = DeviceKey::generate().id();
@@ -332,7 +348,7 @@ async fn a_link_that_loses_requests_and_answers_loses_no_message_and_repeats_non
     let spec = OpenSpec {
         project: "demo".into(),
         program: FAKE.into(),
-        args: vec!["--log".into(), log.to_string_lossy().into_owned()],
+        args: Vec::new(),
         client_uri: "file:///C:/Users/me/demo".into(),
         client_path: "C:\\Users\\me\\demo".into(),
         snapshot: None,
@@ -391,4 +407,37 @@ async fn a_link_that_loses_requests_and_answers_loses_no_message_and_repeats_non
     assert_eq!(seen.lines().filter(|l| l.starts_with("recv textDocument/didChange")).count(), 60, "{seen}");
     host.stop_all();
     let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn the_allowlist_is_closed_a_refusal_reaches_the_editor_and_the_node_log() {
+    let pair = pair("allow", 120);
+    let connector = pair.client.lsp_connector();
+    let refused = |target: &LspTarget| connector.connect(target).err().expect("refused").to_string();
+
+    let mut other = pair.target(NodeChoice::Named("b".into()));
+    other.program = "git".into();
+    let e = refused(&other);
+    assert!(e.contains("does not run `git` for clients") && e.contains(FAKE), "{e}");
+
+    // A name that points somewhere is refused, even when it is the listed program's full path.
+    for path_like in [env!("CARGO_BIN_EXE_taco-fake-lsp"), "/bin/sh", "./taco-fake-lsp", "..\\evil.exe"] {
+        let mut t = pair.target(NodeChoice::Named("b".into()));
+        t.program = path_like.into();
+        let e = refused(&t);
+        assert!(e.contains("not a bare program name"), "{path_like}: {e}");
+    }
+
+    // The client gives no arguments.
+    let mut with_args = pair.target(NodeChoice::Named("b".into()));
+    with_args.args = vec!["--evil".into()];
+    assert!(refused(&with_args).contains("arguments"));
+
+    // The listed program still works, and the node's log says what it refused.
+    let conn = pair.connect(NodeChoice::Named("b".into()));
+    assert_eq!(pair.initialize(&conn)["serverInfo"]["name"], "taco-fake-lsp");
+    let log = pair.server.handles().log.recent();
+    assert!(log.iter().any(|l| l.contains("lsp: this node does not run `git` for clients")), "{log:?}");
+    drop(conn);
+    pair.cleanup();
 }

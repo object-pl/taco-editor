@@ -26,6 +26,11 @@ jobs:
       # The session tests commit to local repositories and need a git identity.
       - run: git config --global user.name "Taco CI" && git config --global user.email "ci@taco.invalid"
       - run: cargo test --workspace
+      # The acceptance features again, with the editor behind the automation endpoint (loopback).
+      # The headless run is part of the workspace tests above. docs/testing.md.
+      - run: cargo test -p taco-acceptance --test acceptance
+        env:
+          TACO_DRIVER: loopback
 
   windows:
     name: build and tests (Windows)
@@ -36,6 +41,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: git config --global user.name "Taco CI"; git config --global user.email "ci@taco.invalid"
       - run: cargo test --workspace
+      - run: cargo test -p taco-acceptance --test acceptance
+        env:
+          TACO_DRIVER: loopback
 
   licenses:
     name: cargo deny

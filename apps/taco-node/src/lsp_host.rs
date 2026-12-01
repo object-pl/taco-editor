@@ -9,9 +9,10 @@
 //! stopped. The node rewrites the paths of the client's workspace root into the worktree and
 //! back in every message.
 //!
-//! Trust: the program to run is named by the client. Any device of the group may already
-//! announce a task, which is a command, so a language server is no larger an opening; a node
-//! that wants less lists the programs it allows in [`LspHostConfig::programs`].
+//! Trust: the allowlist is closed. A client names a program, and the node runs it only if the
+//! name is a bare name on the list ([`LspHostConfig::programs`], from `machine.toml` and
+//! `--lsp-program`; `rust-analyzer` when nothing is configured), resolved on the node's own
+//! `PATH`. Names with path separators and arguments from the client are refused.
 
 use std::collections::{BTreeSet, HashMap};
 use std::io::{Read, Write};
@@ -36,16 +37,42 @@ use crate::worktree::WarmWorktrees;
 pub struct LspHostConfig {
     /// How long a server without a client stays alive.
     pub linger: Duration,
-    /// The programs clients may start; `None` allows any.
-    pub programs: Option<BTreeSet<String>>,
+    /// The programs clients may start, besides nothing else: bare names resolved on the node's
+    /// `PATH`. Empty means the default, [`DEFAULT_PROGRAM`] only.
+    pub programs: BTreeSet<String>,
     /// The longest a `Poll` waits for output, whatever the client asks.
     pub max_wait: Duration,
 }
 
 impl Default for LspHostConfig {
     fn default() -> Self {
-        Self { linger: Duration::from_secs(120), programs: None, max_wait: Duration::from_secs(5) }
+        Self { linger: Duration::from_secs(120), programs: BTreeSet::new(), max_wait: Duration::from_secs(5) }
     }
+}
+
+/// The only program a node runs for clients when its owner lists none.
+pub const DEFAULT_PROGRAM: &str = "rust-analyzer";
+
+/// Whether a client may have `program` with `args` started, given the owner's list.
+pub fn check_program(allowed: &BTreeSet<String>, program: &str, args: &[String]) -> Result<(), String> {
+    let list = || {
+        if allowed.is_empty() {
+            DEFAULT_PROGRAM.to_owned()
+        } else {
+            allowed.iter().cloned().collect::<Vec<_>>().join(", ")
+        }
+    };
+    if program.is_empty() || program.contains(['/', '\\', ':']) || program.starts_with('-') {
+        return Err(format!(
+            "`{program}` is not a bare program name: a client may name only a program on the node's allowlist ({})",
+            list()
+        ));
+    }
+    if !args.is_empty() {
+        return Err("a client may not give arguments to a language server on a node".to_owned());
+    }
+    let ok = if allowed.is_empty() { program == DEFAULT_PROGRAM } else { allowed.contains(program) };
+    if ok { Ok(()) } else { Err(format!("this node does not run `{program}` for clients (allowed: {})", list())) }
 }
 
 /// What the tray shows about a language server.
@@ -325,11 +352,7 @@ impl LspHost {
     }
 
     fn open(&self, from: DeviceId, spec: OpenSpec) -> Result<LspResponse, String> {
-        if let Some(allowed) = &self.config.programs
-            && !allowed.contains(&spec.program)
-        {
-            return Err(format!("this node does not run `{}` for clients", spec.program));
-        }
+        check_program(&self.config.programs, &spec.program, &spec.args)?;
         let key: Key = (from, spec.project.clone(), spec.program.clone());
         let worktree = self.worktree_for(&spec)?;
         let root = canonical(&worktree);
@@ -607,6 +630,36 @@ fn start_server(spec: &OpenSpec, root: &Path, device: DeviceId) -> Result<Arc<Se
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn list(names: &[&str]) -> BTreeSet<String> {
+        names.iter().map(|n| (*n).to_owned()).collect()
+    }
+
+    #[test]
+    fn with_nothing_configured_only_rust_analyzer_is_allowed() {
+        let none = BTreeSet::new();
+        assert_eq!(check_program(&none, "rust-analyzer", &[]), Ok(()));
+        let refused = check_program(&none, "taplo", &[]).unwrap_err();
+        assert!(refused.contains("allowed: rust-analyzer"), "{refused}");
+    }
+
+    #[test]
+    fn a_configured_list_replaces_the_default() {
+        let set = list(&["taplo", "marksman"]);
+        assert_eq!(check_program(&set, "taplo", &[]), Ok(()));
+        assert!(check_program(&set, "rust-analyzer", &[]).is_err());
+    }
+
+    #[test]
+    fn path_like_names_and_client_arguments_are_refused_even_when_listed() {
+        let set = list(&["rust-analyzer", "/bin/sh", "..\\evil"]);
+        for name in ["/bin/sh", "./rust-analyzer", "..\\evil", "C:evil", "bin/rust-analyzer", "-x", ""] {
+            let e = check_program(&set, name, &[]).unwrap_err();
+            assert!(e.contains("bare program name"), "{name}: {e}");
+        }
+        let e = check_program(&set, "rust-analyzer", &["--help".into()]).unwrap_err();
+        assert!(e.contains("arguments"), "{e}");
+    }
 
     #[test]
     fn the_outbox_forgets_what_is_acknowledged_and_keeps_offsets() {

@@ -1,0 +1,230 @@
+# Testing
+
+This file is the test strategy of Taco: which levels exist, where their tests live, what runs
+on every pull request and what runs on devices, how acceptance scenarios are written in
+Gherkin, and how an agent drives a running editor. The test explorer for the user's own
+projects (part B) is a roadmap phase, see `ROADMAP.md`, phase 4b.
+
+## Levels
+
+| Level | Lives in | Checks | Runs |
+|-------|----------|--------|------|
+| Unit | `#[cfg(test)]` in each crate | one type or function, no I/O or a temporary folder | every PR |
+| Integration | `tests/` of a crate | several modules with real git (`git http-backend`), real iroh endpoints on loopback, real PTY and file watcher | every PR |
+| UI | `crates/taco-app/tests/ui.rs`, `apps/gallery/tests` | the application on synthetic events, asserted on the AccessKit tree (`A11yTree`); no window, no GPU, deterministic | every PR |
+| Visual | `tests/visual/` (planned, see below) | an offscreen render of a few key screens against a reference image with a tolerance | every PR, where a GPU or a software rasterizer exists |
+| Acceptance | `tests/features/*.feature`, steps in `tests/acceptance` | one feature per alpha criterion and per key flow, in Gherkin, through the Driver port | headless on every PR, device drivers on demand and nightly |
+| Device runs | `scripts/windows-vm-*.sh`, `scripts/android-push.sh`, the acceptance suite with the remote driver | the real window, UI Automation, the tablet | manual or nightly on LAPTOP-MZ1, with a report and screenshots |
+| Agent runs | an agent (Claude Code) on the MCP server `taco-mcp` | exploratory checks and written checklists on a real app | on demand |
+
+A level answers one kind of question. A parser bug is a unit test. A handover that needs a git
+server and two keys is an integration test. A tab that must be selected after Ctrl+PageUp is a
+UI test or an acceptance scenario. Only the acceptance level names the alpha criteria.
+
+Rules for every level:
+
+- Fake data only. Names, paths and texts in tests are invented (`demo`, `notes.md`,
+  `# Theirs`); no client names, no real hostnames or tokens.
+- No test depends on the user's configuration: settings come from a temporary folder, the
+  shell of the terminal is set in the project settings.
+- Integration tests start their own servers on loopback ports chosen by the system.
+- A test that needs the network beyond loopback, a GPU or a device says so in its tags or its
+  name, and is skipped, not failed, where the thing is missing.
+
+## Acceptance scenarios
+
+Scenarios are Gherkin in English, in `tests/features/`. Each alpha criterion has a feature
+file; criteria whose phase has not landed have `@pending` scenarios that are listed and
+skipped, so the file exists from the start and the phase turns it on.
+
+The runner is the `cucumber` crate (MIT OR Apache-2.0, 0.23). Its default feature `macros`
+pulls in `synthez`, which is Blue Oak Model License 1.0.0 and not in `deny.toml`, so the crate
+is used with default features off and the steps are registered with the plain API
+(`tests/acceptance/src/steps.rs`). No licence was added.
+
+### The Driver port
+
+Steps know one trait, `Driver` (`tests/acceptance/src/driver.rs`): tree, act (click or focus a
+node by role and label), key, text, screenshot, wait. Two adapters implement it.
+
+| Adapter | What it drives | Used for |
+|---------|----------------|----------|
+| `HeadlessDriver` | `taco-app` in the test process on the platform services of the machine (real file watcher and PTY), no window, no GPU | CI, local runs |
+| `RemoteDriver` | any running Taco with the automation endpoint on, over TCP | a window on Windows, the Windows VM, the tablet through `adb forward` |
+
+`RemoteDriver` also has a loopback mode: the editor runs on a thread of the test process
+behind a real endpoint. The whole remote path (socket, token, JSON, settling) is then tested in
+CI without a device, with the same feature files.
+
+The adapter is chosen by environment variables:
+
+| Variable | Meaning |
+|----------|---------|
+| `TACO_DRIVER` | `headless` (default), `loopback` or `remote` |
+| `TACO_REMOTE_ADDR`, `TACO_REMOTE_TOKEN` | the endpoint of the running app (remote) |
+| `TACO_PLATFORM` | `windows` (default) or `android`, which scenarios the remote driver runs |
+| `TACO_PROJECT_DIR` | the folder the remote app has open, if this machine can write to it; its content is replaced by the demo project |
+| `TACO_REPORT_DIR` | screenshots and tree dumps of failed scenarios are written here |
+| `TACO_WAIT_SECONDS` | how long a `Then` step polls before it fails (10) |
+
+### Tags
+
+| Tag | Meaning |
+|-----|---------|
+| `@headless`, `@windows`, `@android` | the drivers or platforms the scenario runs on; loopback runs `@headless` scenarios |
+| `@files` | the scenario writes or reads the project folder; skipped where the driver cannot reach it (the tablet) |
+| `@multi-device` | needs two app instances, for example session handover |
+| `@pending` | the steps are not defined yet; the scenario is listed and skipped |
+
+A scenario without a tag for the current driver is not run. Feature-level tags apply to all
+scenarios of the file.
+
+### Steps
+
+The step table is in the header of `tests/acceptance/src/steps.rs`. Actions are `Given` and
+`When` steps (`I open "src/main.rs" from the file tree`, `I type "Hi "`, `I press
+"ctrl-shift-p"`, `I click the tab "main.rs"`, `the file "README.md" changes outside the editor
+to "..."`). Assertions are `Then` steps (`the tab "main.rs" is shown`, `the multiline text
+input "README.md" has the value "..."`, `the status line contains "unsaved"`). Every
+assertion polls the tree until it holds or `TACO_WAIT_SECONDS` pass, so a file watcher or a
+terminal that answers late does not need a sleep in the scenario, and a failure prints the
+whole tree.
+
+### Adding a scenario
+
+1. Pick the feature file for the criterion or flow, or add one named after it.
+2. Write the scenario with the existing steps; tag the drivers it can run on. Start with
+   `Given the demo project is open` (a `Background` does it for the whole file).
+3. A missing step is a function in `steps.rs` and one line in `collection()`. A step does one
+   thing and goes through the `Driver`; it never reaches into `taco-app`.
+4. Run `cargo test -p taco-acceptance` (headless) and `TACO_DRIVER=loopback cargo test -p
+   taco-acceptance`. Labels come from the accessibility tree: when a label changes in the UI
+   the feature changes in the same pull request.
+5. A scenario for a phase that is not done is written with `@pending` and steps that match no
+   definition. The phase turns it on by defining the steps and removing the tag.
+
+## The automation endpoint
+
+`crates/taco-automation` lets a test or an agent drive a running Taco through its
+accessibility tree.
+
+- Protocol: one JSON object per line over TCP. Every request carries the token:
+  `{"token":"...","id":1,"op":"key","keys":"ctrl-s"}`; the answer is
+  `{"id":1,"ok":true,"result":{...}}` or `{"id":1,"ok":false,"error":"..."}`.
+- Operations: `hello`, `tree` (every node with id, role, label, value, state and bounds),
+  `action` (`click` or `focus`, by node (id from the tree) or by role and label), `key`, `text`,
+  `screenshot` (PNG, base64), `status` (the status line messages after a sequence number).
+- Input goes through the same event path as a window, then the app runs four frames before
+  it answers, so the next request sees a settled state.
+
+Security:
+
+- Off by default. The program starts the endpoint only when it was built with the cargo feature
+  `automation` (`cargo build -p taco-editor --features automation`) and `TACO_AUTOMATION` is set
+  (`TACO_AUTOMATION=127.0.0.1:7878`, port 0 picks one). A release build made without the
+  feature contains no endpoint code. Android takes the address from the intent extra
+  `automation` and the token from `automation_token`.
+- Bound to the loopback interface. An address that is not loopback is refused at startup, and
+  the peer address of every connection is checked again.
+- Every request carries a token: 128 random bits made at startup, printed to stderr and the
+  log as `taco automation: listening on 127.0.0.1:PORT token=...`. `TACO_AUTOMATION_TOKEN` fixes
+  the token for a launcher that cannot read stderr (a test setting, never a default). A wrong
+  token gets one error answer and the connection is closed.
+- The endpoint can type text and press keys, so it can edit files and run commands in the
+  terminal panel with the rights of the user who started Taco. It is a development and test
+  tool; it is not shown to users and has no setting in the UI.
+- For the tablet the endpoint stays on the tablet's localhost; `adb forward tcp:PORT tcp:PORT`
+  makes it reachable from the laptop and nowhere else.
+
+### MCP server for agents
+
+`taco-mcp` (`cargo build -p taco-automation --bin taco-mcp`) is a stdio MCP server with the
+same operations as tools: `taco_connect`, `taco_tree`, `taco_click`, `taco_focus`, `taco_key`,
+`taco_type`, `taco_status`, `taco_screenshot`. Register it with Claude Code:
+
+```
+claude mcp add taco -e TACO_AUTOMATION_ADDR=127.0.0.1:7878 -e TACO_AUTOMATION_TOKEN=<token> -- <path>/taco-mcp
+```
+
+Without the two variables the agent calls `taco_connect` with the address and token printed by
+the app. An agent run follows a checklist (a feature file read as text works) or explores; the
+findings are filed as issues with the tree and a screenshot attached.
+
+## Visual tests
+
+A few key screens (the shell with a file open, the palette, the high contrast theme) are
+rendered offscreen with `Renderer::render_to_image` and compared with reference PNGs in
+`tests/visual/`, per channel with a tolerance, and a small share of pixels may differ. A
+rasterizer difference between a GPU and the CI software renderer is the reason for the
+tolerance. The test skips where no adapter exists. A reference image changes only in a pull
+request that says why. Visual tests are few on purpose: the accessibility tree already pins
+the structure, and screenshots decide only what the tree cannot.
+
+## Where things run
+
+- Every pull request, CI on Linux and Windows: unit, integration, UI, headless acceptance and
+  the loopback run. Time added by acceptance is in the CI notes below.
+- Device runs, manual or nightly on LAPTOP-MZ1: the acceptance suite with the remote driver
+  against the app on the tablet (`adb forward`) and in the Windows VM, plus the scripts in
+  `scripts/`. Each run writes a report folder with the console log, a screenshot per scenario
+  and the tree of every failed scenario. Tablet access takes `flock ~/tablet.lock`.
+- Agent runs: on demand. An agent works through `taco-mcp`, follows a checklist or explores,
+  and reports findings with screenshots. An agent run never counts as a pass of a criterion;
+  a finding that can be a scenario becomes one.
+
+## Flaky tests
+
+A test that fails once without a code change is a bug in the test or in the code. The order
+of handling:
+
+1. The failing run is kept: log, tree dump, screenshot.
+2. The cause is a missing wait, a shared resource or a real race. A sleep is not a fix; the
+   waits in the steps poll for a condition.
+3. While the cause is open the test is tagged `@flaky` (acceptance) or `#[ignore = "flaky:
+   <issue>"]` (Rust), with the issue number, and it still runs in a separate non-blocking job
+   so it keeps producing evidence.
+4. A flaky tag older than two weeks is removed by fixing or by deleting the test.
+
+Retries inside a step are limited to polling for the awaited state. A whole scenario is not
+retried to turn red into green.
+
+## Device scripts
+
+Both scripts are for LAPTOP-MZ1 (they use its adb, its libvirt VM and its Rust targets), take
+the device lock where one exists and write a report folder under `target/`.
+
+- `scripts/acceptance-android.sh`: builds the APK with `--features automation`, installs it,
+  pushes the demo project (`cargo run -p taco-acceptance --example seed`), starts the app with
+  the intent extras `automation` and `automation_token`, runs `adb forward` and the suite with
+  `TACO_DRIVER=remote TACO_PLATFORM=android`. `@files` and desktop-only scenarios are skipped.
+- `scripts/acceptance-windows-vm.sh`: cross-builds `taco.exe` with `--features automation`
+  (cargo xwin), copies exe and demo project into the VM, starts the app in the interactive
+  session with the endpoint on the VM's localhost, forwards that port over the ssh connection
+  to the VM and runs the suite with `TACO_DRIVER=remote TACO_PLATFORM=windows`.
+
+A window on a Windows desktop works the same way: start `taco.exe` built with the feature, set
+`TACO_AUTOMATION` (and `TACO_PROJECT_DIR` for the folder it opened, which enables `@files`).
+
+## Findings of the first device runs (2026-12-01)
+
+- Windows VM: 12 scenarios, 90 steps pass (the `@files` ones are skipped because the project
+  folder is inside the VM; the terminal scenario runs on ConPTY with `cmd.exe`).
+- Tablet (Galaxy Tab A9+, Android 16): 11 scenarios, 82 steps pass. The terminal and `@files`
+  scenarios are not part of the Android set.
+- The suite found that on the tablet a fresh start has no focused element, and chords such as
+  Ctrl+Shift+P do nothing until a click or a focus action puts focus somewhere; the same chord
+  works at once in the headless run. The driver focuses the file tree when it resets the
+  application. Whether a hardware keyboard on the tablet is affected the same way is not
+  checked yet.
+- Search keeps its query between uses; a scenario that types into it clears it first.
+- The Android manifest gets `android.permission.INTERNET`, which a loopback socket needs (and
+  sessions will).
+
+## CI notes
+
+The Linux and Windows jobs run `cargo test --workspace`, which includes the acceptance
+harness (`taco-acceptance`, `harness = false`) with the headless driver. The loopback run
+is a second invocation of the same test binary with `TACO_DRIVER=loopback`, with nothing to
+rebuild. Measured on LAPTOP-MZ1 (Linux, warm cache): the headless run takes 9 seconds and the
+loopback run 8 seconds, 18 scenarios each. The first build adds the `cucumber` dependency
+tree (about 40 small crates) and the three new crates to the cached build.
