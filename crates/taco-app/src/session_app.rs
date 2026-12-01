@@ -471,7 +471,7 @@ impl App {
             "bottom": self.bottom.and_then(|b| match b {
                 crate::BottomView::Terminal => Some("terminal"),
                 crate::BottomView::Problems => Some("problems"),
-                crate::BottomView::References | crate::BottomView::Changes => None,
+                crate::BottomView::References | crate::BottomView::Changes | crate::BottomView::Agents => None,
             }),
         });
         UiState { tabs, active_tab, layout }
