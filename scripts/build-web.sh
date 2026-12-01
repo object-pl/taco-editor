@@ -44,8 +44,15 @@ if [ "${WEB_GRAMMARS:-1}" != "0" ]; then
     cargo fetch --locked --target wasm32-unknown-unknown -q
     ts_dir=$(find "${CARGO_HOME:-$HOME/.cargo}/registry/src" -maxdepth 2 -type d -name 'tree-sitter-language-*' 2>/dev/null | sort | tail -1)
     if [ -n "$ts_dir" ]; then
-        # After the compiler's own headers (-idirafter): ring brings its own and must keep clang's stdint.h.
-        export CFLAGS_wasm32_unknown_unknown="-idirafter $ts_dir/wasm/include"
+        # The shim has a stdint.h of its own, which would replace clang's and break ring (UINT32_C). Take the
+        # other headers (stdlib.h, string.h, ...) into a folder of ours and leave that one out.
+        libc="${CARGO_TARGET_DIR:-target}/wasm-libc-subset"
+        rm -rf "$libc"
+        mkdir -p "$libc"
+        for h in "$ts_dir"/wasm/include/*.h; do
+            case "$(basename "$h")" in stdint.h) ;; *) cp "$h" "$libc/" ;; esac
+        done
+        export CFLAGS_wasm32_unknown_unknown="-I$libc"
         features=(--features grammars)
     else
         echo "tree-sitter-language not found: building without the grammars" >&2
