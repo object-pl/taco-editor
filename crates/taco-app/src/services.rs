@@ -157,7 +157,8 @@ impl App {
             match platform.file_watcher() {
                 Ok(watcher) => {
                     let canonical = root.canonicalize().ok().filter(|c| *c != root);
-                    self.services.watch = Some(Watch { watcher, root, canonical, folders: HashSet::new(), refused: HashSet::new() });
+                    self.services.watch =
+                        Some(Watch { watcher, root, canonical, folders: HashSet::new(), refused: HashSet::new() });
                 }
                 Err(e) => {
                     self.services.watch_failed = Some(active);

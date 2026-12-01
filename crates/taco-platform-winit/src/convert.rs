@@ -60,7 +60,10 @@ impl Converter {
 
     #[cfg(target_os = "android")]
     fn is_modifier(&self, key: &Key) -> bool {
-        matches!(key, Key::Named(NamedKey::Control | NamedKey::Shift | NamedKey::Alt | NamedKey::Super | NamedKey::Meta))
+        matches!(
+            key,
+            Key::Named(NamedKey::Control | NamedKey::Shift | NamedKey::Alt | NamedKey::Super | NamedKey::Meta)
+        )
     }
 
     pub fn modifiers(&self) -> Modifiers {
