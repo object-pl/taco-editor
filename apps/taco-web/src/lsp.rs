@@ -137,6 +137,7 @@ async fn send_loop<T: Transport>(wire: &T, peer: &PeerAddr, session: u64, shared
         match call(wire, peer, &LspRequest::Send { session, offset: sent, bytes: chunk.clone() }).await {
             Ok(LspResponse::Received(upto)) => {
                 failures = 0;
+                log::info!("lsp: sent {} bytes at {sent}, the node has {upto}", chunk.len());
                 // The node has the bytes up to `upto`; what was added meanwhile stays queued.
                 let taken = (upto.saturating_sub(sent) as usize).min(chunk.len());
                 shared.outbox.borrow_mut().drain(..taken);
@@ -160,6 +161,9 @@ async fn poll_loop<T: Transport>(wire: &T, peer: &PeerAddr, session: u64, shared
         match call(wire, peer, &LspRequest::Poll { session, acked, wait_ms: POLL_WAIT_MS }).await {
             Ok(LspResponse::Data { offset, bytes, ended }) => {
                 failures = 0;
+                if !bytes.is_empty() || ended.is_some() {
+                    log::info!("lsp: {} bytes from the server at {offset}, ended {ended:?}", bytes.len());
+                }
                 // A repeated answer starts before what was already taken in.
                 let skip = (acked.saturating_sub(offset) as usize).min(bytes.len());
                 reader.push(&bytes[skip..]);
@@ -325,6 +329,7 @@ impl WebLsp {
                     }
                     None => {
                         self.session.initialized(&message["result"]);
+                        log::info!("lsp: initialized");
                         self.notify("initialized", json!({}));
                         self.phase = Phase::Ready;
                     }
