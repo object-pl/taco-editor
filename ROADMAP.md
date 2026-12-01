@@ -397,6 +397,58 @@ review, routing an agent's builds and tests through the bidding, placing the age
 filter chain, the ACP version 2 dialect, running the real Claude Code, Codex and Gemini adapters, the
 file system and terminal methods of ACP, the agents of other nodes in one panel (needs `taco-net`).
 
+State on 2026-12-01 (branch `night/agents-ui`): the agents run on nodes, are seen and answered from other devices, and the
+check of alpha criterion 4 passes, headless in CI and by hand with a real Claude Code on the Galaxy Tab A9+.
+- Agents on a node (`taco-agents::host`): `AgentHost` owns the agent processes in worktrees on `agent/<name>`, the approvals
+  inbox and a thread that drives all agents; no editor window is involved. A device names an agent kind and a repository, never a
+  program or a path: the node's `[agents.repos]` and `[agents.kinds.<name>]` in `machine.toml` map them (`taco-policy`
+  `AgentSettings`). The service `taco/agents/1` (`taco-agents::wire`, postcard over the node's request and response transport,
+  members of the group only) offers info, list, activity lines, pending requests with the proposed edit, start, stop, prompt,
+  cancel, a signed decision, the review of a branch and its acceptance. A decision is a `Signed<ApprovalDecision>` that the inbox
+  opens against the group's device list again, bound to the request by its nonce: a device outside the group, a forged nonce and
+  a replayed decision are refused. A node that hosts agents adds the label `agents` to its machine labels, which gossip carries,
+  so other devices list the hosts without asking every node. `apps/taco-node`: `agent_service` (the handler),
+  `agents_client` (`NodeAgentsConnector`: hosts by label, `place` by bidding for `WorkKind::Agent` and the filter chain,
+  or a pinned node). The editor knows only the `AgentsConnector` port; the second implementation is `InProcess`.
+- Review (`taco-agents::review`): the agent's branch against the merge base with the branch checked out in the repository,
+  with the worktree staged first so that uncommitted work is part of it; the two sides of each file; accept commits the work on
+  the agent's branch and merges it with a merge commit into the checked out branch after two presses, refuses a repository with
+  uncommitted changes to tracked files and aborts a conflicting merge, so a failed accept changes nothing; keeping the branch is
+  doing nothing. Per-hunk actions are not used: a change is taken whole.
+- The agents panel (`taco-app::agents_panel`, `View: Show agents`, `Ctrl+Shift+A`): agents of all nodes with status, task,
+  branch, changed files, tokens and cost; a start row (name, task, node by bidding or pinned, agent kind, repository);
+  prompt, cancel and stop; the approval inbox with Allow once, Reject and Show diff; a badge in the status bar and a line in the
+  status stream when a request arrives; Review changes opens the branch in `taco_ui::widgets::diff_view` in place of the
+  editor, with a list of files, and Accept changes (second press confirms). The request carries the edit as ACP `diff`
+  content (Claude Code sends the replaced and the new snippet of an Edit, not the whole file). Polling once a second; no
+  system notification (`Platform` has no such service yet) and no Android notification through JNI.
+- Devices: `apps/taco` starts the app's own node from `node/` in the configuration folder on every system now (it was Android
+  only), hands the editor its `AgentsConnector` next to the `LspConnector`, and uses the node's key to sign decisions when the
+  editor has no identity folder of its own.
+- Real Claude Code (decision D4): `@agentclientprotocol/claude-agent-acp` 0.113.0 (Apache-2.0; the successor of
+  `@zed-industries/claude-code-acp`, which npm marks as renamed) runs as the agent kind `claude`. It starts in an auto mode in
+  which it edits and runs commands without asking, so no request reached the inbox; the dialect now puts a new session
+  into the mode `default` with `session/set_mode` when the agent offers it, and what may happen without asking is the project's
+  `[agents]` policy. Run on LAPTOP-MZ1 (Claude Code 2.1.311, signed in on the machine, never by this work) with a headless
+  `taco-node` hosting it on a fake crate: the request of the Edit arrived on the tablet over the home network, the proposed edit was
+  shown, Allow once on the tablet let the edit land in the worktree on `agent/claude4`, the review listed `src/lib.rs` in the diff
+  view and Accept changes merged it into `main` of the fake crate. The same feature passed in the Windows 11 VM (taco-win11) against the same node
+  (`scripts/agents-devices.sh`, `agent_devices.feature`; screenshots in `docs/screenshots/`, `tablet-*` and `vm-*`).
+- Tests: `taco-agents` (31 unit, 20 + 4 integration: the wire, the host with the scripted agent and real worktrees, an outsider,
+  replay, a forged nonce, a dirty repository, a conflicting merge, the asking mode), `taco-node-runner` `tests/agents.rs` (two nodes
+  over iroh on loopback: found by label, placed by bidding, a request on the other device, a signed decision, review and accept on
+  the node), the Gherkin feature `agent_approvals` without `@pending`: five scenarios on the headless driver (a node of the
+  process hosts the scripted agent, a second node and an application instance are the tablet): a request reaches the tablet and
+  its approval lets the agent continue, an edit waits and lands in the worktree only, a device outside the group cannot approve,
+  the review lists two files and accepting merges them, an agent started from the panel is placed by bidding.
+- Left: routing an agent's own builds and tests through the bidding (ACP terminal methods), the file system methods of ACP, the
+  ACP version 2 dialect, Codex and Gemini CLI adapters, agents surviving a node restart (the worktrees and branches do), per-hunk
+  accept, system notifications, `Cargo.lock` and other files an agent makes are part of the review unless the project ignores
+  them, a request of several tool calls shows only its first two rows, the diff of a proposed edit shows the snippet Claude Code
+  sends, the wasm32 build of the browser client was not run for this branch (no clang on LAPTOP-MZ1; the new code is plain std and is only
+  reached when a connector is set). Whole workspace on LAPTOP-MZ1: 551 tests passed, the acceptance suite 41 scenarios and 364 steps, clippy and
+  `cargo deny check` clean.
+
 ## Phase 9: the browser client (M)
 
 - The web build of `taco-app` connecting through the relay to a node session; editing,
@@ -469,7 +521,7 @@ criterion is executable, with its `@pending` tag removed, on the drivers named i
 | 1. Daily editing | `editing_basics`, `command_palette`, `find_in_files`, `terminal`, `external_change`, `completion`, `hover_and_definitions`, `problems`, `diff_view` | phase 4 (running) |
 | 2. Session handover | `session_handover` (`@multi-device`: two app instances) | phase 6 UI for "wait or take" |
 | 3. `cargo test` on a node | `remote_cargo_test` | phases 4b and 7 |
-| 4. Agent approvals and review | `agent_approvals` | phase 8 |
+| 4. Agent approvals and review | `agent_approvals` (`@agents`, nodes of the test process), `agent_devices` (by hand on the tablet and the VM) | phase 8 (running) |
 | 5. Browser | `browser` (`@browser`, `TACO_DRIVER=browser`) | phase 9 (running on LAPTOP-MZ1 in Firefox and Chrome) |
 | 6. Screen readers | `screen_readers` (tree assertions run everywhere; NVDA and TalkBack by hand) | phase 10 |
 | 7. No data loss | `external_change` now, `no_data_loss` | phase 6 |

@@ -29,6 +29,7 @@ use crate::lsp::Answer;
 
 pub(crate) use completion::Completion;
 pub use diff::HunkOp;
+pub(crate) use diff::spans_of;
 pub(crate) use hover::HoverCard;
 pub(crate) use navigate::{Jump, RefList};
 

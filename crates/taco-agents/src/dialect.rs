@@ -22,6 +22,7 @@ pub struct Methods {
     pub cancel: &'static str,
     pub update: &'static str,
     pub request_permission: &'static str,
+    pub set_mode: &'static str,
 }
 
 pub trait Dialect: Send + Sync {
@@ -30,6 +31,10 @@ pub trait Dialect: Send + Sync {
     fn initialize_params(&self) -> Value;
     fn new_session_params(&self, cwd: &str) -> Value;
     fn session_id(&self, result: &Value) -> Result<String>;
+    /// The parameters of the call that puts a new session into the mode in which the agent asks before it
+    /// acts, when the agent offers one and the session is not in it already. Taco decides what is
+    /// allowed without asking in the project's `[agents]` rules, not in the agent's own settings.
+    fn ask_mode_params(&self, new_session: &Value, session: &str) -> Option<Value>;
     fn prompt_params(&self, session: &str, text: &str) -> Value;
     fn cancel_params(&self, session: &str) -> Value;
     /// `None` for updates Taco has no use for (user message echoes, mode changes, command lists).
@@ -62,6 +67,7 @@ static V1_METHODS: Methods = Methods {
     cancel: "session/cancel",
     update: "session/update",
     request_permission: "session/request_permission",
+    set_mode: "session/set_mode",
 };
 
 fn text<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
@@ -91,6 +97,23 @@ fn paths_of(update: &Value) -> Vec<String> {
     }
     out.dedup();
     out
+}
+
+/// The proposed edits of a tool call: its `diff` content.
+fn edits_of(call: &Value) -> Vec<EditPreview> {
+    call.get("content")
+        .and_then(Value::as_array)
+        .map(|content| {
+            content
+                .iter()
+                .filter(|c| text(c, "type") == Some("diff"))
+                .filter_map(|c| {
+                    let path = text(c, "path")?;
+                    Some(EditPreview::new(path, text(c, "oldText"), text(c, "newText").unwrap_or("")))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 fn usage_of(v: &Value) -> UsageReport {
@@ -138,6 +161,15 @@ impl Dialect for V1 {
         text(result, "sessionId")
             .map(str::to_owned)
             .ok_or_else(|| AgentError::Protocol("session/new answered without a sessionId".into()))
+    }
+
+    fn ask_mode_params(&self, new_session: &Value, session: &str) -> Option<Value> {
+        let modes = new_session.get("modes")?;
+        if text(modes, "currentModeId") == Some("default") {
+            return None;
+        }
+        let offered = modes.get("availableModes")?.as_array()?.iter().any(|m| text(m, "id") == Some("default"));
+        offered.then(|| json!({"sessionId": session, "modeId": "default"}))
     }
 
     fn prompt_params(&self, session: &str, prompt: &str) -> Value {
@@ -208,7 +240,7 @@ impl Dialect for V1 {
                 })
             })
             .collect();
-        Ok(RawPermission { session, tool, options })
+        Ok(RawPermission { session, tool, options, edits: edits_of(call) })
     }
 
     fn encode_outcome(&self, outcome: &Outcome) -> Value {
@@ -297,6 +329,37 @@ mod tests {
         assert_eq!(raw.options.len(), 2);
         assert_eq!(raw.tool.kind, ToolKind::Execute);
         assert!(V1.decode_permission(&json!({"sessionId": "s"})).is_err());
+    }
+
+    #[test]
+    fn a_proposed_edit_is_kept_with_both_sides_and_cut_when_huge() {
+        let raw = V1
+            .decode_permission(&json!({
+                "sessionId": "s",
+                "toolCall": {"toolCallId": "t", "kind": "edit", "content": [
+                    {"type": "diff", "path": "/w/a.rs", "oldText": "a\n", "newText": "b\n"},
+                    {"type": "diff", "path": "/w/new.rs", "oldText": null, "newText": "x".repeat(EditPreview::LIMIT + 10)},
+                    {"type": "content", "content": {"type": "text", "text": "ignored"}}
+                ]},
+                "options": []
+            }))
+            .unwrap();
+        assert_eq!(raw.edits.len(), 2);
+        assert_eq!(raw.edits[0], EditPreview::new("/w/a.rs", Some("a\n"), "b\n"));
+        assert_eq!(raw.edits[1].old, None);
+        assert!(raw.edits[1].truncated);
+        assert_eq!(raw.edits[1].new.len(), EditPreview::LIMIT);
+    }
+
+    #[test]
+    fn a_session_in_another_mode_is_put_into_the_asking_mode() {
+        let auto = json!({"sessionId": "s", "modes": {"currentModeId": "auto", "availableModes": [{"id": "auto"}, {"id": "default"}]}});
+        assert_eq!(V1.ask_mode_params(&auto, "s"), Some(json!({"sessionId": "s", "modeId": "default"})));
+        let asking = json!({"modes": {"currentModeId": "default", "availableModes": [{"id": "default"}]}});
+        assert_eq!(V1.ask_mode_params(&asking, "s"), None);
+        let none_offered = json!({"modes": {"currentModeId": "auto", "availableModes": [{"id": "auto"}]}});
+        assert_eq!(V1.ask_mode_params(&none_offered, "s"), None);
+        assert_eq!(V1.ask_mode_params(&json!({"sessionId": "s"}), "s"), None);
     }
 
     #[test]

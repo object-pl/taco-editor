@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use taco_agents::{AGENTS_ALPN, AgentHost};
 use taco_exec::{Command, SnapshotSource, Task, TaskId, WorkKind};
 use taco_identity::DeviceId;
 use taco_net::contract::{
@@ -27,6 +28,7 @@ use taco_policy::{MachineSettings, NodeId, ProjectPolicy};
 use taco_session::IdentityCrypto;
 use tokio::sync::{Notify, mpsc};
 
+use crate::agent_service::{AGENTS_LABEL, AgentService, host_config, hosts_agents};
 use crate::executor::{DEFAULT_GRACE, Executor, sccache_on_path};
 use crate::groupdir::{GroupDir, peer_line};
 use crate::log::Logger;
@@ -289,6 +291,10 @@ pub struct NodeHandles {
     /// The calling transport of the language server service.
     pub lsp_wire: Arc<Wire>,
     pub lsp_host: Arc<LspHost>,
+    /// The agents this node hosts, when `[agents]` of machine.toml lists any.
+    pub agent_host: Option<Arc<AgentHost>>,
+    /// The calling transport of the agents service.
+    pub agents_wire: Arc<Wire>,
     pub running: Arc<Mutex<BTreeMap<TaskId, RunningTask>>>,
     pub log: Logger,
     /// Where snapshots of projects come from by default, for language servers on other nodes.
@@ -321,7 +327,12 @@ pub async fn run_with(
     log.say(format!("node {} listening as device {}", config.name, me.short()));
     log.say(format!("peer line: {}", peer_line(&addr)));
 
-    let caps = Capabilities::gather_local(&config.machine, config.form_factor, &SystemPower);
+    // A node that hosts agents says so in its labels, which gossip carries to the other devices.
+    let mut machine = config.machine.clone();
+    if hosts_agents(&machine) {
+        machine.labels.insert(AGENTS_LABEL.to_owned());
+    }
+    let caps = Capabilities::gather_local(&machine, config.form_factor, &SystemPower);
     log.say(format!(
         "capabilities: {} {}, {} cores, {} MB, form factor {}",
         caps.os.map_or("unknown", |o| o.as_str()),
@@ -331,7 +342,7 @@ pub async fn run_with(
         caps.form_factor
     ));
     let cores = caps.cores;
-    let agent = Arc::new(Mutex::new(NodeAgent::new(NodeState::new(&config.name, caps), config.machine.clone())));
+    let agent = Arc::new(Mutex::new(NodeAgent::new(NodeState::new(&config.name, caps), machine)));
     let cache = Arc::new(GossipCache::new(config.gossip_interval * 4));
     let (awards_tx, mut awards_rx) = mpsc::unbounded_channel::<Awarded>();
     let (reports_tx, mut reports_rx) = mpsc::unbounded_channel::<TaskReport>();
@@ -348,6 +359,11 @@ pub async fn run_with(
     let mut lsp_config = config.lsp.clone();
     lsp_config.programs.extend(config.machine.lsp.programs.iter().cloned());
     let lsp_host = LspHost::new(worktrees.clone(), lsp_config, log.clone());
+    let agent_host: Option<Arc<AgentHost>> = {
+        let group = membership.clone();
+        host_config(&config.name, &config.machine, &config.group_dir.work_dir(), Arc::new(move || group.snapshot()))
+            .map(AgentHost::start)
+    };
     let service = ContractService::new(agent.clone(), cache.clone(), awards_tx.clone(), reports_tx.clone())
         .with_outputs(outputs_tx)
         .with_cancels(cancels_tx);
@@ -355,6 +371,10 @@ pub async fn run_with(
         .serve(membership.clone())
         .service(NODE_ALPN, Compressed(Logged::new("node", service)))
         .service(LSP_ALPN, Compressed(Logged::new("lsp", lsp_host.clone())));
+    if let Some(host) = &agent_host {
+        log.say("hosting agents for the group (taco/agents/1)");
+        server = server.service(AGENTS_ALPN, Compressed(Logged::new("agents", AgentService(host.clone()))));
+    }
     if let Some(web) = &config.web {
         let cx = crate::web::AttachContext {
             group_dir: &config.group_dir,
@@ -377,6 +397,11 @@ pub async fn run_with(
         2,
         Duration::from_millis(100),
     ));
+    let agents_wire: Arc<Wire> = Arc::new(Reconnecting::new(
+        Compressed(Logged::new("agents", node.transport(AGENTS_ALPN, Auto))),
+        2,
+        Duration::from_millis(100),
+    ));
     let peers = PeerBook::new(config.group_dir.read_peers()?);
     let net =
         ContractNet::new(me, agent.clone(), wire, peers.clone(), cache.clone(), awards_tx, Duration::from_secs(3));
@@ -393,6 +418,8 @@ pub async fn run_with(
             net: net.clone(),
             lsp_wire,
             lsp_host: lsp_host.clone(),
+            agent_host: agent_host.clone(),
+            agents_wire,
             running: running.clone(),
             log: log.clone(),
             session_remote: config.session_remote.clone(),
@@ -642,6 +669,9 @@ pub async fn run_with(
 
     reload.abort();
     lsp_host.stop_all();
+    if let Some(host) = &agent_host {
+        host.shutdown();
+    }
     cancel_loop.abort();
     run_loop.abort();
     if let Some(session) = session {

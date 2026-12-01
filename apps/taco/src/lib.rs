@@ -71,18 +71,35 @@ pub fn config_dir() -> Option<PathBuf> {
     std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config").join("taco"))
 }
 
+/// The group connection of this device, if it has a node: the connectors, and the node's group
+/// directory as the identity of the editor when the editor has none of its own (the key that
+/// signs a decision of the approval inbox is the device's, the same one the node uses).
+type Linked = (
+    taco_app::HostPaths,
+    Option<std::sync::Arc<dyn taco_node::lsp::LspConnector>>,
+    Option<std::sync::Arc<dyn taco_agents::AgentsConnector>>,
+);
+
+fn linked(mut host: taco_app::HostPaths) -> Linked {
+    let Some(link) = node_link::connect(&host) else { return (host, None, None) };
+    if !host.identity.as_ref().is_some_and(|d| d.join("device.key").is_file()) {
+        host.identity = Some(link.identity.clone());
+    }
+    (host, Some(link.lsp), Some(link.agents))
+}
+
 /// The editor as an app for a platform host; `touch` makes rows and controls larger.
 #[cfg(not(feature = "automation"))]
 pub fn new_app(touch: bool, launch: Launch) -> taco_platform::UiShell {
-    let lsp = node_link::connect(&launch.host);
-    taco_app::new_shell_with_lsp(touch, launch.specs(), launch.host, lsp)
+    let (host, lsp, agents) = linked(launch.host.clone());
+    taco_app::new_shell_with_connectors(touch, launch.specs(), host, lsp, agents)
 }
 
 /// The same, wrapped for the automation endpoint, which starts when the launch asks for it.
 #[cfg(feature = "automation")]
 pub fn new_app(touch: bool, launch: Launch) -> impl taco_platform::App {
-    let lsp = node_link::connect(&launch.host);
-    let shell = taco_app::new_shell_with_lsp(touch, launch.specs(), launch.host, lsp);
+    let (host, lsp, agents) = linked(launch.host.clone());
+    let shell = taco_app::new_shell_with_connectors(touch, launch.specs(), host, lsp, agents);
     let config = launch.automation.map(|(addr, token)| taco_automation::Config { addr, token });
     taco_automation::host::Hosted::new(shell, config)
 }

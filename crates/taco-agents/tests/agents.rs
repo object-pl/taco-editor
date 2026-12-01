@@ -521,6 +521,26 @@ fn submit_decides_by_policy_without_an_agent() {
         options: vec![PermissionOption { id: "ok".into(), name: "ok".into(), kind: OptionKind::AllowOnce }],
         paths: vec![],
         outside_worktree: false,
+        edits: vec![],
     };
     assert!(matches!(inbox.submit(&AgentPolicy::default(), request, NOW), Submitted::Pending(_)));
+}
+
+#[test]
+fn a_session_that_starts_in_an_auto_mode_is_put_where_the_agent_asks() {
+    if !have_git() {
+        return;
+    }
+    let fx = Fixture::new();
+    let mut inbox = Inbox::new();
+    // This agent offers modes, like the Claude adapter, and starts in `auto`, where it asks nothing.
+    let mut asking = fx.start_with("one", AgentPolicy::default(), &[("TACO_FAKE_MODES", "1")]);
+    asking.prompt("mode").unwrap();
+    let events = pump_until(&mut asking, &mut inbox, idle);
+    assert!(events.contains(&AgentEvent::Message("mode:default".into())), "{events:?}");
+    // An agent that offers no modes is left as it is.
+    let mut plain = fx.start("two", AgentPolicy::default());
+    plain.prompt("mode").unwrap();
+    let events = pump_until(&mut plain, &mut inbox, idle);
+    assert!(events.contains(&AgentEvent::Message("mode:auto".into())), "{events:?}");
 }

@@ -338,6 +338,9 @@ impl App {
     // ---- editor area ----
 
     fn editor_area(&self, cx: &mut Cx) -> Element {
+        if let Some(review) = self.review_area(cx) {
+            return review;
+        }
         if let Some(diff) = self.diff_area(cx) {
             return diff;
         }
@@ -395,6 +398,7 @@ impl App {
         if let Some(title) = self.changes_title(cx) {
             actions.push(switch(cx, "bottom-changes", &title, BottomView::Changes));
         }
+        actions.push(switch(cx, "bottom-agents", &self.agents_title(), BottomView::Agents));
         actions.push(button(cx, Id::new("bottom-close"), "Close", ButtonKind::Ghost, move |cx| {
             send(cx, q, Msg::HideBottom)
         }));
@@ -413,6 +417,7 @@ impl App {
             BottomView::Problems => ("Problems", self.problems_body(cx)),
             BottomView::References => ("References", self.references_body(cx)),
             BottomView::Changes => ("Changes", self.changes_body(cx)),
+            BottomView::Agents => ("Agents", self.agents_body(cx)),
         };
         panel(cx, Id::new("bottom-panel"), title, actions, body)
     }
@@ -487,6 +492,9 @@ impl App {
         if let Some(line) = self.session_line() {
             right.push(line);
         }
+        if let Some(line) = self.agents_line() {
+            right.push(line);
+        }
         if let Some(message) = slot.and_then(|s| s.status.last()) {
             right.push(message.to_owned());
         }
@@ -520,6 +528,8 @@ impl App {
                 "view.terminal",
                 "view.problems",
                 "git.changes",
+                "view.agents",
+                "agents.review",
                 "view.sidebar",
                 "theme.toggle_contrast",
                 "theme.toggle_motion",

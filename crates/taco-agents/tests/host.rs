@@ -1,0 +1,302 @@
+//! The agent host on a node: start an agent through the wire requests, a permission request that
+//! waits for a device, a signed decision, the review of the agent's branch and its acceptance.
+//! Needs `git` on the PATH; without it the tests say so and pass, unless `TACO_REQUIRE_GIT` is set.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::{Duration, Instant};
+
+use taco_agents::model::OptionKind;
+use taco_agents::review::ChangeKind;
+use taco_agents::{
+    AgentHost, AgentRequest, AgentResponse, AgentStatus, AgentsConnector, HostConfig, InProcess, Outcome, PendingView,
+    StartSpec,
+};
+use taco_identity::{DeviceKey, GroupKey, GroupState};
+
+const FAKE: &str = env!("CARGO_BIN_EXE_taco-fake-acp-agent");
+
+fn have_git() -> bool {
+    let ok = Command::new("git").arg("--version").output().is_ok_and(|o| o.status.success());
+    if !ok {
+        assert!(std::env::var_os("TACO_REQUIRE_GIT").is_none(), "git is missing");
+        eprintln!("skipped: git not found");
+    }
+    ok
+}
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["-c", "user.name=Test User", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false"])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    String::from_utf8_lossy(&out.stdout).trim().to_owned()
+}
+
+struct Fixture {
+    root: PathBuf,
+    repo: PathBuf,
+    desktop: DeviceKey,
+    tablet: DeviceKey,
+    outsider: DeviceKey,
+    host: Arc<AgentHost>,
+    connector: InProcess,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        static N: AtomicU32 = AtomicU32::new(0);
+        let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
+            "host-{}-{}",
+            std::process::id(),
+            N.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let repo = root.join("repo");
+        std::fs::create_dir_all(repo.join("src")).unwrap();
+        git(&repo, &["init", "-q", "-b", "main"]);
+        git(&repo, &["config", "core.autocrlf", "false"]);
+        std::fs::write(repo.join("README.md"), "demo\n").unwrap();
+        std::fs::write(repo.join("src/lib.rs"), "pub fn one() -> u32 { 1 }\n").unwrap();
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-q", "-m", "first"]);
+
+        let gk = GroupKey::generate();
+        let desktop = DeviceKey::generate();
+        let mut group = GroupState::create(&gk, &desktop, "desktop", 1).unwrap();
+        let tablet = DeviceKey::generate();
+        group.add_device(&gk, tablet.id(), "tablet", 2).unwrap();
+        let outsider = DeviceKey::generate();
+
+        let config = HostConfig::new("node-a", root.join("worktrees"), Arc::new(move || group.clone()))
+            .repo("demo", &repo)
+            .kind("fake", taco_exec::Command::new(FAKE, &[]));
+        let host = AgentHost::start(config);
+        let connector = InProcess::new(vec![host.clone()]);
+        Self { root, repo, desktop, tablet, outsider, host, connector }
+    }
+
+    fn call(&self, request: AgentRequest) -> AgentResponse {
+        self.connector.call("node-a", &request).unwrap()
+    }
+
+    fn start(&self, name: &str, task: &str) {
+        let answer = self.call(AgentRequest::Start(StartSpec {
+            name: name.into(),
+            kind: "fake".into(),
+            repo: "demo".into(),
+            base: String::new(),
+            task: task.into(),
+        }));
+        assert_eq!(answer, AgentResponse::Done, "start");
+    }
+
+    fn snapshot(&self, name: &str) -> taco_agents::AgentSnapshot {
+        let AgentResponse::Agents(all) = self.call(AgentRequest::List) else { panic!("not a list") };
+        all.into_iter().find(|a| a.name == name).expect("the agent is listed")
+    }
+
+    fn wait<T>(&self, what: &str, mut check: impl FnMut(&Self) -> Option<T>) -> T {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            if let Some(v) = check(self) {
+                return v;
+            }
+            assert!(Instant::now() < deadline, "timed out waiting for {what}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    fn pending(&self) -> Vec<PendingView> {
+        let AgentResponse::Approvals(p) = self.call(AgentRequest::Approvals) else { panic!("not approvals") };
+        p
+    }
+
+    fn decide(&self, view: &PendingView, device: &DeviceKey, kind: OptionKind) -> AgentResponse {
+        let option = view.option(kind).expect("the option is offered");
+        let signed = view.sign(device, Outcome::Selected(option.id.clone())).unwrap();
+        self.call(AgentRequest::Decide { signed })
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = &self.host;
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
+#[test]
+fn an_edit_waits_for_the_tablet_and_is_reviewed_and_accepted() {
+    if !have_git() {
+        return;
+    }
+    let fx = Fixture::new();
+    fx.start("claude", "edit src/new.rs pub fn two() -> u32 { 2 }");
+
+    // The request waits in the inbox, with the proposed edit.
+    let view = fx.wait("a pending request", |fx| fx.pending().into_iter().next());
+    assert_eq!(view.agent, "claude");
+    assert_eq!(view.kind, "edit");
+    assert_eq!(view.paths, ["src/new.rs"]);
+    assert_eq!(view.edits.len(), 1);
+    assert_eq!(view.edits[0].old, None);
+    assert_eq!(view.edits[0].new, "pub fn two() -> u32 { 2 }\n");
+    assert_eq!(fx.snapshot("claude").status, AgentStatus::WaitingForApproval);
+    assert_eq!(fx.snapshot("claude").pending_approvals, 1);
+    // Nothing is written before the answer.
+    let worktree = fx.root.join("worktrees/demo/claude");
+    assert!(!worktree.join("src/new.rs").exists());
+
+    // The tablet allows it once.
+    assert_eq!(fx.decide(&view, &fx.tablet, OptionKind::AllowOnce), AgentResponse::Decided(view.id));
+    fx.wait("the turn to end", |fx| (fx.snapshot("claude").status == AgentStatus::Idle).then_some(()));
+    assert_eq!(std::fs::read_to_string(worktree.join("src/new.rs")).unwrap(), "pub fn two() -> u32 { 2 }\n");
+    assert!(fx.pending().is_empty());
+    let snap = fx.snapshot("claude");
+    assert_eq!(snap.branch, "agent/claude");
+    assert_eq!(snap.changed_files, ["src/new.rs"]);
+    assert!(snap.tokens.is_some_and(|t| t.spent > 0));
+    assert!(snap.cost.is_some());
+
+    // The activity says what happened.
+    let AgentResponse::Activity { lines, .. } = fx.call(AgentRequest::Activity { agent: "claude".into(), since: 0 })
+    else {
+        panic!("not activity")
+    };
+    assert!(lines.iter().any(|l| l.starts_with("tool edit")), "{lines:?}");
+
+    // The review lists the file; the user's branch has nothing yet.
+    let AgentResponse::Review(review) = fx.call(AgentRequest::Review { agent: "claude".into() }) else {
+        panic!("not a review")
+    };
+    assert_eq!((review.into.as_str(), review.branch.as_str()), ("main", "agent/claude"));
+    assert_eq!(review.files.len(), 1);
+    assert_eq!((review.files[0].path.as_str(), review.files[0].kind), ("src/new.rs", ChangeKind::Added));
+    let AgentResponse::File(sides) =
+        fx.call(AgentRequest::ReviewFile { agent: "claude".into(), path: "src/new.rs".into() })
+    else {
+        panic!("not a file")
+    };
+    assert_eq!((sides.old, sides.new.as_deref()), (None, Some("pub fn two() -> u32 { 2 }\n")));
+    assert!(!fx.repo.join("src/new.rs").exists());
+
+    // Accepting merges the branch into main.
+    let AgentResponse::Accepted(done) =
+        fx.call(AgentRequest::Accept { agent: "claude".into(), message: "Add two".into() })
+    else {
+        panic!("not accepted")
+    };
+    assert_eq!((done.into.as_str(), done.files), ("main", 1));
+    assert_eq!(std::fs::read_to_string(fx.repo.join("src/new.rs")).unwrap(), "pub fn two() -> u32 { 2 }\n");
+    assert!(git(&fx.repo, &["log", "--format=%s", "-3"]).contains("Merge agent/claude into main"));
+    // A second accept has nothing left to take.
+    assert!(matches!(
+        fx.call(AgentRequest::Accept { agent: "claude".into(), message: String::new() }),
+        AgentResponse::Error(_)
+    ));
+}
+
+#[test]
+fn a_device_outside_the_group_cannot_approve_and_a_decision_cannot_be_replayed() {
+    if !have_git() {
+        return;
+    }
+    let fx = Fixture::new();
+    fx.start("a1", "run cargo test");
+    let first = fx.wait("a pending request", |fx| fx.pending().into_iter().next());
+    assert_eq!(first.kind, "execute");
+
+    // A signature of a key that is not in the device list.
+    let AgentResponse::Error(e) = fx.decide(&first, &fx.outsider, OptionKind::AllowOnce) else {
+        panic!("an outsider was accepted")
+    };
+    assert!(e.contains("not valid") || e.contains("not"), "{e}");
+    assert_eq!(fx.pending().len(), 1, "the request still waits");
+    assert_eq!(fx.snapshot("a1").status, AgentStatus::WaitingForApproval);
+
+    // A decision for another request's nonce is refused too.
+    let mut forged = first.clone();
+    forged.nonce ^= 1;
+    assert!(matches!(fx.decide(&forged, &fx.desktop, OptionKind::AllowOnce), AgentResponse::Error(_)));
+    assert_eq!(fx.pending().len(), 1);
+
+    // The desktop rejects; the same signed bytes sent again change nothing.
+    let option = first.option(OptionKind::RejectOnce).unwrap();
+    let signed = first.sign(&fx.desktop, Outcome::Selected(option.id.clone())).unwrap();
+    assert_eq!(fx.call(AgentRequest::Decide { signed: signed.clone() }), AgentResponse::Decided(first.id));
+    assert!(matches!(fx.call(AgentRequest::Decide { signed }), AgentResponse::Error(_)));
+    fx.wait("the turn to end", |fx| (fx.snapshot("a1").status == AgentStatus::Idle).then_some(()));
+}
+
+#[test]
+fn a_node_runs_only_what_its_owner_listed_and_only_one_agent_per_name() {
+    if !have_git() {
+        return;
+    }
+    let fx = Fixture::new();
+    let start = |name: &str, kind: &str, repo: &str, base: &str| {
+        fx.call(AgentRequest::Start(StartSpec {
+            name: name.into(),
+            kind: kind.into(),
+            repo: repo.into(),
+            base: base.into(),
+            task: String::new(),
+        }))
+    };
+    for answer in [
+        start("x", "rm -rf", "demo", ""),
+        start("x", "fake", "/etc", ""),
+        start("../x", "fake", "demo", ""),
+        start("x", "fake", "demo", "--help"),
+    ] {
+        assert!(matches!(answer, AgentResponse::Error(_)), "{answer:?}");
+    }
+    assert_eq!(start("one", "fake", "demo", ""), AgentResponse::Done);
+    assert!(matches!(start("one", "fake", "demo", ""), AgentResponse::Error(e) if e.contains("already running")));
+    let AgentResponse::Info(info) = fx.call(AgentRequest::Info) else { panic!("not info") };
+    assert_eq!(
+        (info.node.as_str(), info.repos, info.kinds),
+        ("node-a", vec!["demo".to_owned()], vec!["fake".to_owned()])
+    );
+    assert_eq!(fx.connector.place("demo").as_deref(), Ok("node-a"));
+    assert!(fx.connector.place("other").is_err());
+}
+
+#[test]
+fn accepting_refuses_a_dirty_repository_and_undoes_a_conflicting_merge() {
+    if !have_git() {
+        return;
+    }
+    let fx = Fixture::new();
+    fx.start("w", "edit src/lib.rs pub fn one() -> u32 { 11 }");
+    let view = fx.wait("a pending request", |fx| fx.pending().into_iter().next());
+    fx.decide(&view, &fx.desktop, OptionKind::AllowOnce);
+    fx.wait("the turn to end", |fx| (fx.snapshot("w").status == AgentStatus::Idle).then_some(()));
+
+    // Uncommitted work of the user in the repository: refused, nothing changes.
+    std::fs::write(fx.repo.join("README.md"), "demo, edited\n").unwrap();
+    let AgentResponse::Error(e) = fx.call(AgentRequest::Accept { agent: "w".into(), message: String::new() }) else {
+        panic!("accepted into a dirty repository")
+    };
+    assert!(e.contains("uncommitted"), "{e}");
+    git(&fx.repo, &["checkout", "--", "README.md"]);
+
+    // The user changed the same line on main: the merge conflicts and is undone.
+    std::fs::write(fx.repo.join("src/lib.rs"), "pub fn one() -> u32 { 111 }\n").unwrap();
+    git(&fx.repo, &["commit", "-q", "-am", "user edit"]);
+    let AgentResponse::Error(e) = fx.call(AgentRequest::Accept { agent: "w".into(), message: String::new() }) else {
+        panic!("a conflicting merge was accepted")
+    };
+    assert!(e.contains("undone"), "{e}");
+    assert_eq!(git(&fx.repo, &["status", "--porcelain"]), "");
+    assert_eq!(std::fs::read_to_string(fx.repo.join("src/lib.rs")).unwrap(), "pub fn one() -> u32 { 111 }\n");
+    // The branch keeps the work.
+    assert!(git(&fx.repo, &["show", "agent/w:src/lib.rs"]).contains("11 }"));
+}

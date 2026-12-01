@@ -2,7 +2,8 @@
 //! and the approvals inbox. A request is handled by the automatic policy first and then by the
 //! user, and only devices of the session owner's group can approve (spec 9).
 //!
-//! This is the local core: everything a node needs to run agents, with no UI and no network.
+//! The core runs agents locally; [`host`] hosts them on a node and [`wire`] is the service the
+//! devices of the group talk to it with (`taco/agents/1`). The network itself is in `apps/taco-node`.
 //!
 //! - [`rpc`]: JSON-RPC lines on the agent's stdio.
 //! - [`dialect`]: [`Dialect`], the protocol version. [`dialect::V1`] is the only one so far.
@@ -17,20 +18,27 @@
 //! the policy and the clock (`now`, unix seconds) are passed in.
 
 pub mod agent;
+pub mod connector;
 pub mod dialect;
 pub mod error;
+pub mod host;
 pub mod inbox;
 pub mod model;
+pub mod review;
 pub mod rpc;
 pub mod status;
+pub mod wire;
 pub mod worktree;
 
 pub use agent::{Agent, AgentSpec, relative_to_worktree};
+pub use connector::{AgentsConnector, InProcess};
 pub use dialect::{Dialect, V1};
 pub use error::AgentError;
+pub use host::{AgentHost, HostConfig};
 pub use inbox::{
     ApprovalDecision, Change, Inbox, InboxError, Pending, PermissionRequest, RequestId, ResolvedBy, Submitted,
 };
 pub use model::{Outcome, StopReason, ToolKind};
 pub use status::{AgentEvent, AgentSnapshot, AgentStatus, Tokens};
+pub use wire::{AGENTS_ALPN, AgentRequest, AgentResponse, NodeInfo, PendingView, StartSpec};
 pub use worktree::{Worktree, WorktreeManager};

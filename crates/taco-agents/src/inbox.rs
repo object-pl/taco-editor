@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use taco_identity::{DeviceId, DeviceKey, Document, GroupState, IdentityError, Signed};
 use taco_policy::{AgentPolicy, Verdict};
 
-use crate::model::{OptionKind, Outcome, PermissionOption, ToolCall};
+use crate::model::{EditPreview, OptionKind, Outcome, PermissionOption, ToolCall};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct RequestId(pub u64);
@@ -39,6 +39,9 @@ pub struct PermissionRequest {
     pub options: Vec<PermissionOption>,
     pub paths: Vec<String>,
     pub outside_worktree: bool,
+    /// The edits the call proposes, when the agent sent them (ACP `diff` content). Paths are
+    /// as the agent wrote them.
+    pub edits: Vec<EditPreview>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -288,6 +291,7 @@ mod tests {
             ],
             paths: paths.iter().map(|s| s.to_string()).collect(),
             outside_worktree: outside,
+            edits: vec![],
         }
     }
 
