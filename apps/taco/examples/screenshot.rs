@@ -26,6 +26,7 @@ fn main() {
     let host = HostPaths { group: Some(config.join("group.toml")), machine: Some(config.join("machine.toml")) };
     let spec = WorkspaceSpec::local(&folder).expect("a folder");
     let (mut ui, mut app) = new_app(flag("touch"), vec![spec], host);
+    let mut platform = taco_platform_windows::WindowsPlatform::new();
     ui.set_viewport(w, h, scale);
     let mut now = 0.0;
     macro_rules! frames {
@@ -33,6 +34,7 @@ fn main() {
             for _ in 0..$n {
                 now += 0.05;
                 ui.set_time(now);
+                app.service(&mut ui.cx, &mut platform);
                 ui.frame(now, &mut |cx| app.view(cx));
             }
         };
