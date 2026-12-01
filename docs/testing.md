@@ -188,6 +188,23 @@ of handling:
 Retries inside a step are limited to polling for the awaited state. A whole scenario is not
 retried to turn red into green.
 
+## Device scripts
+
+Both scripts are for LAPTOP-MZ1 (they use its adb, its libvirt VM and its Rust targets), take
+the device lock where one exists and write a report folder under `target/`.
+
+- `scripts/acceptance-android.sh`: builds the APK with `--features automation`, installs it,
+  pushes the demo project (`cargo run -p taco-acceptance --example seed`), starts the app with
+  the intent extras `automation` and `automation_token`, runs `adb forward` and the suite with
+  `TACO_DRIVER=remote TACO_PLATFORM=android`. `@files` and desktop-only scenarios are skipped.
+- `scripts/acceptance-windows-vm.sh`: cross-builds `taco.exe` with `--features automation`
+  (cargo xwin), copies exe and demo project into the VM, starts the app in the interactive
+  session with the endpoint on the VM's localhost, forwards that port over the ssh connection
+  to the VM and runs the suite with `TACO_DRIVER=remote TACO_PLATFORM=windows`.
+
+A window on a Windows desktop works the same way: start `taco.exe` built with the feature, set
+`TACO_AUTOMATION` (and `TACO_PROJECT_DIR` for the folder it opened, which enables `@files`).
+
 ## CI notes
 
 The Linux and Windows jobs run `cargo test --workspace`, which includes the acceptance

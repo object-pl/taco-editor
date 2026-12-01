@@ -33,7 +33,7 @@ adb shell "rm -rf /sdcard/Android/data/$pkg/files/workspace"
 adb shell am start -n "$pkg/.MainActivity" >/dev/null
 sleep 5
 adb shell am force-stop "$pkg"
-scripts/android-push.sh "$seed" workspace
+bash scripts/android-push.sh "$seed" workspace
 adb shell am start -S -n "$pkg/.MainActivity" --es automation "127.0.0.1:$port" --es automation_token "$token" >/dev/null
 sleep 6
 adb forward "tcp:$port" "tcp:$port"
