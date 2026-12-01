@@ -92,6 +92,8 @@ pub enum BottomView {
     Problems,
     /// References or definitions found by the language server.
     References,
+    /// The files git reports as changed.
+    Changes,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -568,14 +570,17 @@ impl App {
 
     pub fn tabs(&self, cx: &Cx) -> Vec<Tab> {
         let Some(live) = self.live() else { return Vec::new() };
-        live.buffers
+        let mut items: Vec<Tab> = live
+            .buffers
             .iter()
             .map(|b| {
                 let label = if b.conflict { format!("{} (changed on disk)", b.label) } else { b.label.clone() };
                 let t = Tab::new(&b.id, &label);
                 if cx.read(&b.editor, |e| e.doc.model().version()) != b.saved { t.modified() } else { t }
             })
-            .collect()
+            .collect();
+        items.extend(self.diff_tab_items(cx));
+        items
     }
 
     fn make_buffer(&self, cx: &mut Cx, id: &str, label: &str, kind: BufferKind, text: &str) -> Buffer {
@@ -664,6 +669,9 @@ impl App {
     }
 
     fn close_buffer(&mut self, cx: &mut Cx, id: &str) {
+        if self.close_diff(cx, id) {
+            return;
+        }
         let Some(live) = self.live() else { return };
         let Some(buffer) = live.buffer(id) else { return };
         let dirty = cx.read(&buffer.editor, |e| e.doc.model().version()) != buffer.saved;
@@ -941,6 +949,9 @@ impl App {
                 }
             }
             "file.close" => {
+                if self.close_active_diff(cx) {
+                    return;
+                }
                 if let Some(b) = self.active_buffer_id(cx) {
                     self.close_buffer(cx, &b);
                 }

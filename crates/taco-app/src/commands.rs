@@ -46,6 +46,8 @@ pub const COMMANDS: &[Command] = &[
     c!("editor.unfold", "Editor: Unfold at caret", Some("ctrl-shift-]")),
     c!("editor.fold_all", "Editor: Fold all", None),
     c!("editor.unfold_all", "Editor: Unfold all", None),
+    c!("diff.saved", "File: Compare with saved", None),
+    c!("git.changes", "Source control: Changes (git)", Some("ctrl-shift-g")),
     c!("editor.complete", "Editor: Show completions", Some("ctrl-space")),
     c!("editor.hover", "Editor: Show hover (Ctrl+K Ctrl+I)", None),
     c!("editor.definition", "Editor: Go to definition", Some("f12")),

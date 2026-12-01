@@ -326,14 +326,6 @@ impl App {
     }
 }
 
-/// Releases the entities of the features when a workspace is deactivated.
-pub(crate) fn release(cx: &mut Cx, ext: Entity<super::EditorExt>) {
-    if let Some(r) = cx.update(&ext, |s, _| s.refs.take()) {
-        cx.remove(r.list);
-    }
-    cx.remove(ext);
-}
-
 /// The index of the problem after (or before) `here`, wrapping, among `problems` sorted by
 /// path and position.
 fn pick_problem(problems: &[(&str, usize, usize)], here: Option<(&str, usize, usize)>, forward: bool) -> Option<usize> {

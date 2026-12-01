@@ -335,6 +335,9 @@ impl App {
     // ---- editor area ----
 
     fn editor_area(&self, cx: &mut Cx) -> Element {
+        if let Some(diff) = self.diff_area(cx) {
+            return diff;
+        }
         let t = cx.theme.clone();
         let q = self.queue;
         let items = self.tabs(cx);
@@ -386,6 +389,9 @@ impl App {
         if let Some(title) = self.references_title(cx) {
             actions.push(switch(cx, "bottom-references", &title, BottomView::References));
         }
+        if let Some(title) = self.changes_title(cx) {
+            actions.push(switch(cx, "bottom-changes", &title, BottomView::Changes));
+        }
         actions.push(button(cx, Id::new("bottom-close"), "Close", ButtonKind::Ghost, move |cx| {
             send(cx, q, Msg::HideBottom)
         }));
@@ -403,6 +409,7 @@ impl App {
             }
             BottomView::Problems => ("Problems", self.problems_body(cx)),
             BottomView::References => ("References", self.references_body(cx)),
+            BottomView::Changes => ("Changes", self.changes_body(cx)),
         };
         panel(cx, Id::new("bottom-panel"), title, actions, body)
     }

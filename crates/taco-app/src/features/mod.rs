@@ -12,6 +12,7 @@
 //! in the text area, so the soft keyboard and the IME are not disturbed.
 
 mod completion;
+mod diff;
 pub(crate) mod hover;
 mod navigate;
 
@@ -27,8 +28,9 @@ use crate::app::{App, Msg, Queue, ids, send};
 use crate::lsp::Answer;
 
 pub(crate) use completion::Completion;
+pub use diff::HunkOp;
 pub(crate) use hover::HoverCard;
-pub(crate) use navigate::{Jump, RefList, release};
+pub(crate) use navigate::{Jump, RefList};
 
 /// Seconds the pointer rests on the text before a hover is asked for.
 const HOVER_DELAY: f64 = 0.5;
@@ -58,6 +60,18 @@ pub enum ExtMsg {
     OpenReference(usize),
     /// Move to the next or previous problem.
     Problem(bool),
+    /// Compare the active buffer with its file.
+    CompareSaved,
+    /// List the files git reports as changed.
+    ShowChanges,
+    /// Open the diff of the file with this index in the changes list.
+    OpenChange(usize),
+    /// An action of a hunk of the diff in tab `tab`.
+    HunkAction {
+        tab: String,
+        op: HunkOp,
+        hunk: usize,
+    },
 }
 
 /// The state of the features of the active workspace.
@@ -82,6 +96,10 @@ pub(crate) struct EditorExt {
     pub marks: HashMap<String, Vec<Mark>>,
     /// The next pointer release belongs to a Ctrl+click that was handled on press.
     pub swallow_up: bool,
+    /// The diff tabs.
+    pub diffs: Vec<diff::DiffTab>,
+    /// The list of changed files shown in the bottom panel.
+    pub changes: Option<diff::ChangeList>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -217,6 +235,10 @@ impl App {
             ExtMsg::Back => self.go_back(cx),
             ExtMsg::OpenReference(i) => self.open_reference(cx, i),
             ExtMsg::Problem(forward) => self.step_problem(cx, forward),
+            ExtMsg::CompareSaved => self.compare_with_saved(cx),
+            ExtMsg::ShowChanges => self.show_changes(cx),
+            ExtMsg::OpenChange(i) => self.open_change(cx, i),
+            ExtMsg::HunkAction { tab, op, hunk } => self.hunk_action(cx, &tab, op, hunk),
         }
     }
 
@@ -230,6 +252,8 @@ impl App {
             "editor.back" => ExtMsg::Back,
             "problem.next" => ExtMsg::Problem(true),
             "problem.previous" => ExtMsg::Problem(false),
+            "diff.saved" => ExtMsg::CompareSaved,
+            "git.changes" => ExtMsg::ShowChanges,
             _ => return false,
         };
         self.handle_ext(cx, msg);
@@ -243,6 +267,7 @@ impl App {
         self.poll_features(cx);
         self.watch_typing(cx);
         self.hover_upkeep(cx);
+        self.diff_upkeep(cx);
     }
 
     /// Puts the diagnostics the server published on the buffers they belong to.
@@ -445,4 +470,14 @@ fn before_pointer(
         }
         _ => false,
     }
+}
+
+/// Gives the entities of the features back when a workspace is deactivated.
+pub(crate) fn release(cx: &mut Cx, ext: Entity<EditorExt>) {
+    let mut state = cx.update(&ext, |s, _| std::mem::take(s));
+    if let Some(r) = state.refs.take() {
+        cx.remove(r.list);
+    }
+    diff::release_all(cx, &mut state);
+    cx.remove(ext);
 }

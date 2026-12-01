@@ -117,6 +117,21 @@ impl Harness {
         self.ui.cx.read(&b.editor, |e| e.doc.selections().primary().head)
     }
 
+    fn click_labeled(&mut self, role: Role, label: &str) {
+        let tree = self.tree();
+        let node = tree.find(role, label).unwrap_or_else(|| panic!("no {role:?} {label:?}\n{}", tree.dump()));
+        let b = node.bounds().expect("bounds");
+        let (x, y) = (((b.x0 + b.x1) / 2.0) as f32, ((b.y0 + b.y1) / 2.0) as f32);
+        self.ui.pointer_down(x, y, taco_ui::Button::Primary, taco_ui::Modifiers::NONE, false);
+        self.ui.pointer_up(x, y, taco_ui::Button::Primary, taco_ui::Modifiers::NONE, false);
+        self.frames(4);
+    }
+
+    fn command(&mut self, id: &'static str) {
+        self.app.handle(&mut self.ui.cx, Msg::Command(id));
+        self.frames(4);
+    }
+
     /// The labels of the list box options on screen.
     fn options(&self) -> Vec<String> {
         self.tree().by_role(Role::ListBoxOption).iter().filter_map(|n| n.label().map(str::to_owned)).collect()
@@ -326,4 +341,135 @@ fn hover_on_a_diagnostic_shows_its_message() {
     h.wait("the hover card", |t| !t.by_role(Role::Tooltip).is_empty());
     let label = h.tree().by_role(Role::Tooltip)[0].label().unwrap_or("").to_owned();
     assert!(label.contains("error: FIXME must be fixed before release"), "{label}");
+}
+
+// ---- the diff view ----
+
+fn lines_of(h: &Harness) -> Vec<String> {
+    h.tree().by_role(Role::ListItem).iter().filter_map(|n| n.label().map(str::to_owned)).collect()
+}
+
+#[test]
+fn compare_with_saved_lists_the_changes_and_a_hunk_can_be_reverted() {
+    let dir = Project::new("diffsaved");
+    let mut h = Harness::new(&dir.0);
+    h.app.handle(&mut h.ui.cx, Msg::Open("src/lib.rs".into()));
+    h.frames(3);
+    h.place_caret("src/lib.rs", 0);
+    h.type_text("// note\n");
+    h.command("diff.saved");
+
+    let tree = h.tree();
+    assert!(tree.find(Role::Tab, "lib.rs (saved)").is_some(), "{}", tree.dump());
+    assert!(tree.find(Role::Group, "Diff: lib.rs (saved)").is_some());
+    // The list of changes has one option per hunk, named the way a screen reader says it.
+    let options = h.options();
+    assert_eq!(options.len(), 1, "{options:?}");
+    assert_eq!(options[0], "Added line 1: // note");
+    let lines = lines_of(&h);
+    assert!(lines.iter().any(|l| l == "added: // note"), "{lines:?}");
+    assert!(lines.iter().any(|l| l == "unchanged: mod util;"), "{lines:?}");
+    assert!(h.tree().find(Role::Status, "No differences").is_none());
+
+    // Revert puts the saved lines back in the buffer and the diff has nothing to show.
+    h.click_labeled(Role::Button, "Revert hunk 1");
+    assert_eq!(h.text_of("src/lib.rs"), "mod util;\n\npub fn run() -> u32 {\n    util::answer()\n}\n");
+    assert!(h.tree().find(Role::Status, "No differences").is_some(), "{}", h.tree().dump());
+}
+
+#[test]
+fn the_split_layout_pairs_lines_and_f7_moves_between_hunks() {
+    let dir = Project::new("diffsplit");
+    let mut h = Harness::new(&dir.0);
+    h.app.handle(&mut h.ui.cx, Msg::Open("src/lib.rs".into()));
+    h.frames(3);
+    h.place_caret("src/lib.rs", 4);
+    h.type_text("X");
+    let end = h.text_of("src/lib.rs").len();
+    h.place_caret("src/lib.rs", end);
+    h.type_text("// tail");
+    h.command("diff.saved");
+    assert_eq!(h.options().len(), 2, "{:?}", h.options());
+    let selected =
+        |h: &Harness| h.tree().by_role(Role::ListBoxOption).iter().position(|n| n.is_selected() == Some(true));
+    assert_eq!(selected(&h), Some(0));
+    h.key("f7");
+    assert_eq!(selected(&h), Some(1));
+    h.key("f7");
+    assert_eq!(selected(&h), Some(0), "F7 wraps round");
+    h.key("shift-f7");
+    assert_eq!(selected(&h), Some(1));
+
+    h.click_labeled(Role::Button, "Side by side");
+    let lines = lines_of(&h);
+    assert!(lines.iter().any(|l| l == "removed: mod util;; added: mod Xutil;"), "{lines:?}");
+    assert_eq!(h.tree().find(Role::Button, "Side by side").unwrap().toggled(), Some(taco_ui::Toggled::True));
+}
+
+fn have_git() -> bool {
+    std::process::Command::new("git").arg("--version").output().is_ok_and(|o| o.status.success())
+}
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["-c", "user.name=Demo", "-c", "user.email=demo@example.invalid"])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+#[test]
+fn changes_from_git_open_as_diffs_and_a_hunk_can_be_staged() {
+    if !have_git() {
+        return;
+    }
+    let dir = Project::new("diffgit");
+    git(&dir.0, &["init", "-q"]);
+    git(&dir.0, &["add", "."]);
+    git(&dir.0, &["commit", "-q", "-m", "first"]);
+    std::fs::write(dir.0.join("src/lib.rs"), "mod util;\n\npub fn run() -> u32 {\n    util::answer() + 1\n}\n")
+        .unwrap();
+    std::fs::write(dir.0.join("notes.md"), "# Notes\n").unwrap();
+
+    let mut h = Harness::new(&dir.0);
+    h.command("git.changes");
+    assert_eq!(h.app.bottom, Some(BottomView::Changes));
+    let options = h.options();
+    assert!(options.contains(&"modified: src/lib.rs".to_owned()), "{options:?}");
+    assert!(options.contains(&"untracked: notes.md".to_owned()), "{options:?}");
+
+    // Opening a file's change shows its diff against the index, without the file being open.
+    let index = options.iter().position(|o| o == "modified: src/lib.rs").unwrap();
+    h.app.handle(&mut h.ui.cx, Msg::Ext(ExtMsg::OpenChange(index)));
+    h.frames(4);
+    assert!(h.tree().find(Role::Tab, "lib.rs (changes)").is_some(), "{}", h.tree().dump());
+    let lines = lines_of(&h);
+    assert!(
+        lines.iter().any(|l| l == "removed:     util::answer()")
+            && lines.iter().any(|l| l == "added:     util::answer() + 1"),
+        "{lines:?}"
+    );
+
+    // Staging the hunk moves it into the index: git agrees, and the diff is empty.
+    h.click_labeled(Role::Button, "Stage hunk 1");
+    assert!(git(&dir.0, &["diff", "--cached", "--stat"]).contains("src/lib.rs"));
+    assert_eq!(git(&dir.0, &["diff", "--stat", "--", "src/lib.rs"]).trim(), "");
+    assert!(h.tree().find(Role::Status, "No differences").is_some());
+
+    // Reverting works on the file when it is not open.
+    std::fs::write(dir.0.join("src/util/mod.rs"), "pub fn answer() -> u32 {\n    43\n}\n").unwrap();
+    h.command("git.changes");
+    let options = h.options();
+    let index = options.iter().position(|o| o == "modified: src/util/mod.rs").unwrap();
+    h.app.handle(&mut h.ui.cx, Msg::Ext(ExtMsg::OpenChange(index)));
+    h.frames(4);
+    h.click_labeled(Role::Button, "Revert hunk 1");
+    assert_eq!(
+        std::fs::read_to_string(dir.0.join("src/util/mod.rs")).unwrap(),
+        "pub fn answer() -> u32 {\n    42\n}\n"
+    );
 }

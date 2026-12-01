@@ -525,6 +525,10 @@ pub fn diff_view(
     let all_rows = model.rows(mode, &expanded);
     let (added, removed) = model.stats();
 
+    // A diff that got shorter may leave the current hunk past its end.
+    if n_hunks > 0 && cx.read(&handles.state, |s| s.current) >= n_hunks {
+        cx.update(&handles.state, |s, _| s.goto(n_hunks - 1));
+    }
     // Keep the list, F7 and the scroll position in step.
     let (current, listed, jump) = cx.read(&handles.state, |s| (s.current, s.listed, s.jump));
     let selected = cx.read(&handles.hunks, |l| l.selected);
