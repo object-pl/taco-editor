@@ -46,7 +46,27 @@ impl HeadlessDriver {
         tasks: Option<std::sync::Arc<dyn taco_node::launch::TaskLauncher>>,
     ) -> HeadlessDriver {
         let specs = vec![WorkspaceSpec::local(folder).expect("the project folder")];
-        let shell = taco_app::new_shell_with_group(false, specs, host, None, tasks);
+        let shell = taco_app::new_shell_with_connectors(false, specs, host, None, None, tasks);
+        let mut d = HeadlessDriver {
+            profile: Profile { name: "headless", files: true },
+            shell,
+            platform: Box::new(WindowsPlatform::new()),
+            window: HeadlessWindow::default(),
+            now: 0.0,
+            renderer: None,
+        };
+        d.frames(SETTLE);
+        d
+    }
+
+    /// The editor with the way to the agents of the group, as a device that has a node of its own has.
+    pub fn start_with_agents(
+        folder: &Path,
+        host: taco_app::HostPaths,
+        agents: std::sync::Arc<dyn taco_agents::AgentsConnector>,
+    ) -> HeadlessDriver {
+        let specs = vec![WorkspaceSpec::local(folder).expect("the project folder")];
+        let shell = taco_app::new_shell_with_connectors(false, specs, host, None, Some(agents), None);
         let mut d = HeadlessDriver {
             profile: Profile { name: "headless", files: true },
             shell,

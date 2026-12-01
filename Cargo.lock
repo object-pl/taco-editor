@@ -6864,16 +6864,24 @@ dependencies = [
  "futures",
  "regex",
  "serde_json",
+ "taco-agents",
  "taco-app",
  "taco-automation",
+ "taco-exec",
+ "taco-identity",
+ "taco-net",
+ "taco-node",
+ "taco-node-runner",
  "taco-platform",
  "taco-platform-windows",
+ "taco-policy",
 ]
 
 [[package]]
 name = "taco-agents"
 version = "0.0.0"
 dependencies = [
+ "postcard",
  "rand 0.8.8",
  "serde",
  "serde_json",
@@ -6889,11 +6897,14 @@ name = "taco-app"
 version = "0.0.0"
 dependencies = [
  "log",
+ "regex",
  "rustaco-core",
  "rustaco-lsp",
  "rustaco-syntax",
  "rustaco-view",
  "serde_json",
+ "taco-agents",
+ "taco-exec",
  "taco-fake-lsp",
  "taco-identity",
  "taco-node",
@@ -6930,6 +6941,7 @@ version = "0.0.0"
 dependencies = [
  "log",
  "png",
+ "taco-agents",
  "taco-app",
  "taco-automation",
  "taco-net",
@@ -7028,6 +7040,7 @@ version = "0.0.0"
 dependencies = [
  "rustaco-lsp",
  "serde_json",
+ "taco-agents",
  "taco-exec",
  "taco-identity",
  "taco-net",

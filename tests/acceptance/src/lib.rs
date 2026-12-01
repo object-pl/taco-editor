@@ -7,6 +7,7 @@
 //! are listed and left out of the run because their steps are not defined yet. The driver is chosen by the
 //! environment; see [`world::Settings`] and `docs/testing.md`.
 
+pub mod agents;
 pub mod browser;
 pub mod browser_steps;
 pub mod driver;
@@ -51,6 +52,7 @@ fn after_scenario<'a>(
             world.multi = None;
             world.nodes = None;
             world.web = None;
+            world.agents = None;
             return;
         };
         let name = format!("{}--{}", steps::slug(&feature.name), steps::slug(&scenario.name));
@@ -69,6 +71,7 @@ fn after_scenario<'a>(
         world.driver = None;
         world.multi = None;
         world.web = None;
+        world.agents = None;
     })
 }
 

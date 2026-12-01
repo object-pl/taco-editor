@@ -91,6 +91,8 @@ pub struct TacoWorld {
     pub web: Option<crate::browser::WebNode>,
     /// The nodes of a scenario about tasks.
     pub nodes: Option<crate::tasks_steps::Nodes>,
+    /// The nodes, the repository and the agent of an agent scenario (phase 8).
+    pub agents: Option<crate::agents::Rig>,
 }
 
 impl std::fmt::Debug for TacoWorld {
@@ -112,6 +114,7 @@ impl World for TacoWorld {
             current_device: None,
             web: None,
             nodes: None,
+            agents: None,
         })
     }
 }

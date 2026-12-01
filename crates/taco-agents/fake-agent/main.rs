@@ -8,6 +8,10 @@
 //! - `wait`: does nothing until the client cancels.
 //! - `crash`: writes to stderr and exits with status 3.
 //! - `unknown`: calls a client method that does not exist, then ends the turn.
+//! - `run <command>`: asks permission to run a command (nothing is run).
+//! - `mode`: says the session mode (`TACO_FAKE_MODES=1` offers the modes of the Claude adapter).
+//!
+//! `edit <file> [text]` writes the text (a fixed line by default).
 //!
 //! `TACO_FAKE_VERSION` changes the protocol version it answers `initialize` with.
 
@@ -21,6 +25,8 @@ struct Fake {
     cwd: PathBuf,
     next_request: u64,
     cancelled: bool,
+    /// The session mode, changed by `session/set_mode`.
+    mode: String,
 }
 
 fn send(value: Value) {
@@ -97,17 +103,42 @@ impl Fake {
                     json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": argument}}),
                 );
             }
+            "run" => {
+                // A command the agent wants to run; nothing is executed.
+                let call = json!({
+                    "toolCallId": "call-1", "title": format!("run {argument}"), "kind": "execute",
+                    "status": "pending", "content": [{"type": "content", "content": {"type": "text", "text": argument}}]
+                });
+                let mut announced = call.clone();
+                announced["sessionUpdate"] = json!("tool_call");
+                self.update(session, announced);
+                let Some(allowed) = self.permission(session, call) else { return "cancelled" };
+                let status = if allowed { "completed" } else { "failed" };
+                self.update(
+                    session,
+                    json!({"sessionUpdate": "tool_call_update", "toolCallId": "call-1", "status": status}),
+                );
+            }
             "edit" | "read" | "escape" => {
+                // `edit <file> [text]`: the text defaults to a fixed line.
+                let (argument, body) = match (command, argument.split_once(' ')) {
+                    ("edit", Some((file, text))) => (file, format!("{text}\n")),
+                    _ => (argument, "edited by the fake agent\n".to_owned()),
+                };
                 let (kind, path) = match command {
                     "edit" => ("edit", self.cwd.join(argument)),
                     "read" => ("read", self.cwd.join(argument)),
                     _ => ("edit", self.cwd.join("..").join("outside.txt")),
                 };
                 let path_text = path.to_string_lossy().into_owned();
-                let call = json!({
+                let mut call = json!({
                     "toolCallId": "call-1", "title": format!("{kind} {argument}"), "kind": kind,
                     "status": "pending", "locations": [{"path": path_text}]
                 });
+                if kind == "edit" {
+                    let before = std::fs::read_to_string(&path).ok();
+                    call["content"] = json!([{"type": "diff", "path": path_text, "oldText": before, "newText": body}]);
+                }
                 let mut announced = call.clone();
                 announced["sessionUpdate"] = json!("tool_call");
                 self.update(session, announced);
@@ -117,17 +148,27 @@ impl Fake {
                 }
                 let writes = allowed && command == "edit";
                 if writes {
-                    std::fs::write(&path, "edited by the fake agent\n").unwrap();
+                    if let Some(parent) = path.parent() {
+                        std::fs::create_dir_all(parent).unwrap();
+                    }
+                    std::fs::write(&path, &body).unwrap();
                 }
                 let status = if allowed { "completed" } else { "failed" };
                 let mut done = json!({"sessionUpdate": "tool_call_update", "toolCallId": "call-1", "status": status});
                 if writes {
-                    done["content"] = json!([{"type": "diff", "path": path_text, "oldText": null, "newText": "edited by the fake agent\n"}]);
+                    done["content"] = json!([{"type": "diff", "path": path_text, "oldText": null, "newText": body}]);
                 }
                 self.update(session, done);
                 self.update(
                     session,
                     json!({"sessionUpdate": "usage_update", "used": 1500, "size": 200000, "cost": {"amount": 0.0125, "currency": "USD"}}),
+                );
+            }
+            "mode" => {
+                let text = format!("mode:{}", self.mode);
+                self.update(
+                    session,
+                    json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}}),
                 );
             }
             "wait" => {
@@ -153,8 +194,13 @@ impl Fake {
 
 fn main() {
     let stdin: &'static io::Stdin = Box::leak(Box::new(io::stdin()));
-    let mut fake =
-        Fake { lines: stdin.lock().lines(), cwd: std::env::current_dir().unwrap(), next_request: 0, cancelled: false };
+    let mut fake = Fake {
+        lines: stdin.lock().lines(),
+        cwd: std::env::current_dir().unwrap(),
+        next_request: 0,
+        cancelled: false,
+        mode: "auto".to_owned(),
+    };
     let version: u64 = std::env::var("TACO_FAKE_VERSION").ok().and_then(|v| v.parse().ok()).unwrap_or(1);
     let session = "fake-session-1";
     while let Some(message) = fake.read() {
@@ -164,7 +210,18 @@ fn main() {
                 &id,
                 json!({"protocolVersion": version, "agentCapabilities": {"loadSession": false}, "agentInfo": {"name": "fake", "version": "0"}}),
             ),
-            (Some("session/new"), Some(id)) => result(&id, json!({"sessionId": session})),
+            (Some("session/new"), Some(id)) => {
+                let mut created = json!({"sessionId": session});
+                if std::env::var_os("TACO_FAKE_MODES").is_some() {
+                    created["modes"] = json!({"currentModeId": "auto", "availableModes": [
+                        {"id": "auto", "name": "Auto"}, {"id": "default", "name": "Ask before acting"}]});
+                }
+                result(&id, created);
+            }
+            (Some("session/set_mode"), Some(id)) => {
+                fake.mode = message["params"]["modeId"].as_str().unwrap_or("").to_owned();
+                result(&id, json!({}));
+            }
             (Some("session/prompt"), Some(id)) => {
                 fake.cancelled = false;
                 let text = message["params"]["prompt"][0]["text"].as_str().unwrap_or("").to_owned();

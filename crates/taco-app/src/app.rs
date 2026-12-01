@@ -100,6 +100,8 @@ pub enum BottomView {
     Tasks,
     /// The test explorer.
     Tests,
+    /// The agents of the group, the approval inbox and starting an agent (phase 8).
+    Agents,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -153,6 +155,8 @@ pub enum Msg {
     Session(SessionAction),
     /// Tasks and the test explorer (see `tasks`).
     Tasks(crate::tasks::TaskMsg),
+    /// A button of the agents panel or of the review of an agent's branch.
+    Agents(crate::agents_panel::AgentsMsg),
 }
 
 /// The message queue, an entity so closures can carry its handle.
@@ -346,6 +350,8 @@ pub struct App {
     pub dialog: Option<Dialog>,
     /// Tasks and the test explorer.
     pub(crate) tasks: crate::tasks::TasksState,
+    /// The agents panel: the nodes' agents, the approval inbox, the review of a branch.
+    pub(crate) agents: crate::agents_panel::AgentsPanel,
 }
 
 /// Height of a terminal row and the font size behind it.
@@ -398,6 +404,7 @@ impl App {
             identity: None,
             dialog: None,
             tasks: crate::tasks::TasksState::new(cx),
+            agents: Default::default(),
         };
         app.load_host_settings();
         if !app.slots.is_empty() {
@@ -1071,6 +1078,7 @@ impl App {
             "editor.fold_all" => self.with_active_editor(cx, |e| e.view.fold_all(e.doc.model())),
             "editor.unfold_all" => self.with_active_editor(cx, |e| e.view.unfold_all(e.doc.model())),
             c if self.session_command(cx, c) => {}
+            c if self.agents_command(cx, c) => {}
             "settings.open_project" => self.open_file(cx, PROJECT_SETTINGS),
             "settings.open_machine" => self.open_host_settings(cx, Layer::Machine),
             "settings.open_group" => self.open_host_settings(cx, Layer::Group),
@@ -1142,6 +1150,7 @@ impl App {
             Msg::RestoreFocus => {}
             Msg::Ext(m) => self.handle_ext(cx, m),
             Msg::Session(action) => self.session_action(cx, action),
+            Msg::Agents(a) => self.agents_action(cx, a),
         }
     }
 

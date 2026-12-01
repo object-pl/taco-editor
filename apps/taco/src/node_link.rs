@@ -1,48 +1,74 @@
-//! The editor's connection to its group, for a device that cannot run a language server itself.
+//! The editor's connection to its group: language servers and agents on the other nodes.
 //!
-//! On Android the app hosts a node of its own (`taco_node_runner::node::Node`) when the app's
-//! configuration folder has a group directory in `node/` (`device.key`, `group.state` and
-//! `peers.txt`, made with `taco-node` on another device and copied here). The node excludes
-//! every kind of work, so the tablet never takes a task: it is in the group to gossip, to hear
-//! the bids of the others and to reach their language servers. The editor gets the node's
-//! `LspConnector`, and `lsp.rust = "node:auto"` (the default on Android once there is a
-//! connection) picks a node by bidding.
+//! The app hosts a node of its own (`taco_node_runner::node::Node`) when the app's configuration
+//! folder has a group directory in `node/` (`device.key`, `group.state` and `peers.txt`, made
+//! with `taco-node` on another device and copied here). The node excludes every kind of work, so
+//! the device never takes a task: it is in the group to gossip, to hear the bids of the others and
+//! to reach their language servers and agents. The editor gets the node's `LspConnector` and
+//! `AgentsConnector`; `lsp.rust = "node:auto"` (the default on Android once there is a connection)
+//! picks a node by bidding, and the agents panel lists the agents of every node that hosts any.
 //!
-//! Other systems return no connection: a desktop runs rust-analyzer itself, and its node is the
-//! tray process, which owns the device key.
+//! This is on for every system that has the `node/` folder, and it is the way of the tablet and of
+//! a desktop that is not the owner of a tray node. A desktop without the folder returns no
+//! connection: it runs rust-analyzer itself, and its own node is the tray process, which owns the
+//! device key.
 
 use std::sync::Arc;
 
+use taco_agents::AgentsConnector;
 use taco_app::HostPaths;
-use taco_node::launch::TaskLauncher;
-#[cfg(target_os = "android")]
-use taco_node::launch::{LaunchHandle, LaunchSpec};
-use taco_node::lsp::LspConnector;
-#[cfg(target_os = "android")]
-use taco_node::lsp::{LspStream, LspTarget};
-#[cfg(target_os = "android")]
+use taco_node::launch::{LaunchHandle, LaunchSpec, TaskLauncher};
+use taco_node::lsp::{LspConnector, LspStream, LspTarget};
 use taco_node_runner::node::Node;
 
-/// What the editor gets from the node of this app: a way to language servers and a way to run
-/// tasks on the group.
-pub struct GroupLink {
-    pub lsp: Arc<dyn LspConnector>,
-    pub tasks: Arc<dyn TaskLauncher>,
+/// The node of this app and the connectors that reach the group through it. Every connector
+/// keeps the node alive: dropping the last `Arc` stops it.
+struct Link {
+    _node: Arc<Node>,
 }
 
-/// The node of this app and what reaches the group through it. Both ends keep the node alive:
-/// dropping the `Node` stops it.
-#[cfg(target_os = "android")]
-struct OwnedNode {
-    _node: Node,
+struct Lsp {
+    _link: Link,
     connector: Arc<dyn LspConnector>,
+}
+
+impl LspConnector for Lsp {
+    fn connect(&self, target: &LspTarget) -> std::io::Result<LspStream> {
+        self.connector.connect(target)
+    }
+}
+
+struct Agents {
+    _link: Link,
+    connector: Arc<dyn AgentsConnector>,
+}
+
+impl AgentsConnector for Agents {
+    fn nodes(&self) -> Vec<String> {
+        self.connector.nodes()
+    }
+
+    fn call(&self, node: &str, request: &taco_agents::AgentRequest) -> Result<taco_agents::AgentResponse, String> {
+        self.connector.call(node, request)
+    }
+
+    fn place(&self, repo: &str) -> Result<String, String> {
+        self.connector.place(repo)
+    }
+}
+
+struct Tasks {
+    _link: Link,
     launcher: Arc<dyn TaskLauncher>,
 }
 
-#[cfg(target_os = "android")]
-impl TaskLauncher for OwnedNode {
+impl TaskLauncher for Tasks {
     fn place(&self) -> String {
         self.launcher.place()
+    }
+
+    fn needs_snapshot(&self) -> bool {
+        self.launcher.needs_snapshot()
     }
 
     fn launch(&self, spec: LaunchSpec) -> std::io::Result<LaunchHandle> {
@@ -50,15 +76,18 @@ impl TaskLauncher for OwnedNode {
     }
 }
 
-#[cfg(target_os = "android")]
-impl LspConnector for OwnedNode {
-    fn connect(&self, target: &LspTarget) -> std::io::Result<LspStream> {
-        self.connector.connect(target)
-    }
+/// What a device with a node of its own reaches the group with.
+pub struct GroupLink {
+    pub lsp: Arc<dyn LspConnector>,
+    pub agents: Arc<dyn AgentsConnector>,
+    /// Runs tasks on the group.
+    pub tasks: Arc<dyn TaskLauncher>,
+    /// The group directory of the node: the device key and the signed device list the editor signs
+    /// its decisions with, when it has no identity folder of its own.
+    pub identity: std::path::PathBuf,
 }
 
-/// Starts the node of this app and returns its connector, if there is a group to join.
-#[cfg(target_os = "android")]
+/// Starts the node of this app and returns its connectors, if there is a group to join.
 pub fn connect(host: &HostPaths) -> Option<GroupLink> {
     use taco_net::RelayChoice;
     use taco_node::caps::FormFactor;
@@ -71,8 +100,8 @@ pub fn connect(host: &HostPaths) -> Option<GroupLink> {
     if !dir.join("device.key").is_file() || !dir.join("group.state").is_file() {
         return None;
     }
-    let mut config = RunConfig::new(GroupDir::new(&dir), "tablet");
-    config.form_factor = FormFactor::Tablet;
+    let mut config = RunConfig::new(GroupDir::new(&dir), &device_name());
+    config.form_factor = if cfg!(target_os = "android") { FormFactor::Tablet } else { FormFactor::Laptop };
     // Nothing runs here for the others: no tasks, no agents, no language servers.
     config.machine = MachineSettings::from_toml(
         "[[exclude]]\nkind = \"build\"\n[[exclude]]\nkind = \"test\"\n[[exclude]]\nkind = \"format\"\n\
@@ -88,9 +117,16 @@ pub fn connect(host: &HostPaths) -> Option<GroupLink> {
     config.output = Arc::new(|_| {});
     match Node::start(config) {
         Ok(node) => {
-            let (connector, launcher) = (node.lsp_connector(), node.launcher());
-            let owner = Arc::new(OwnedNode { _node: node, connector, launcher });
-            Some(GroupLink { lsp: owner.clone(), tasks: owner })
+            let lsp = node.lsp_connector();
+            let agents = node.agents_connector();
+            let launcher = node.launcher();
+            let node = Arc::new(node);
+            Some(GroupLink {
+                identity: dir,
+                lsp: Arc::new(Lsp { _link: Link { _node: node.clone() }, connector: lsp }),
+                agents: Arc::new(Agents { _link: Link { _node: node.clone() }, connector: agents }),
+                tasks: Arc::new(Tasks { _link: Link { _node: node }, launcher }),
+            })
         }
         Err(e) => {
             log::error!("the node of this app did not start: {e}");
@@ -99,7 +135,14 @@ pub fn connect(host: &HostPaths) -> Option<GroupLink> {
     }
 }
 
-#[cfg(not(target_os = "android"))]
-pub fn connect(_host: &HostPaths) -> Option<GroupLink> {
-    None
+/// The name of this device in the group's bids:
+/// `tablet` on Android and the computer's name elsewhere.
+fn device_name() -> String {
+    if cfg!(target_os = "android") {
+        return "tablet".to_owned();
+    }
+    ["COMPUTERNAME", "HOSTNAME"]
+        .iter()
+        .find_map(|k| std::env::var(k).ok().filter(|v| !v.trim().is_empty()))
+        .map_or_else(|| "device".to_owned(), |n| n.to_lowercase())
 }

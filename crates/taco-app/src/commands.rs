@@ -47,6 +47,8 @@ pub const COMMANDS: &[Command] = &[
     c!("tests.run_failed", "Tests: Rerun failed", None),
     c!("tests.run_caret", "Tests: Run the test at the caret", None),
     c!("tests.refresh", "Tests: Refresh the list from the files", None),
+    c!("view.agents", "View: Show agents", Some("ctrl-shift-a")),
+    c!("agents.review", "Agents: Review the selected agent's branch", None),
     c!("terminal.new", "Terminal: Restart terminal", None),
     c!("tab.next", "Tab: Next tab", Some("ctrl-pagedown")),
     c!("tab.previous", "Tab: Previous tab", Some("ctrl-pageup")),

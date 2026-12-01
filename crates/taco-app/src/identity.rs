@@ -184,6 +184,11 @@ impl Identity {
         self.id
     }
 
+    /// This device's key, for signing a decision of the approval inbox. Handle it like any secret.
+    pub fn device_key(&self) -> DeviceKey {
+        DeviceKey::from_secret_bytes(self.secret)
+    }
+
     pub fn group_key(&self) -> Option<GroupKey> {
         self.group_key_secret.map(GroupKey::from_secret_bytes)
     }

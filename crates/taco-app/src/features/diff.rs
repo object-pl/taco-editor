@@ -95,13 +95,13 @@ fn color_of(rgba: u32) -> Color {
 
 /// Without the grammars (the browser build) a diff has no syntax colours.
 #[cfg(not(feature = "grammars"))]
-fn spans_of(_path: &str, _text: &str, _theme: &Theme) -> Spans {
+pub(crate) fn spans_of(_path: &str, _text: &str, _theme: &Theme) -> Spans {
     Vec::new()
 }
 
 /// Syntax colours for each line of `text`, empty for a file without a grammar or a very large one.
 #[cfg(feature = "grammars")]
-fn spans_of(path: &str, text: &str, theme: &Theme) -> Spans {
+pub(crate) fn spans_of(path: &str, text: &str, theme: &Theme) -> Spans {
     let first = text.lines().next().unwrap_or("");
     let Some(def) = language_id(path, first).and_then(rustaco_syntax::by_id) else { return Vec::new() };
     let rope = Rope::from_str(text);

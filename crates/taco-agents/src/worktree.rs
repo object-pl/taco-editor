@@ -38,7 +38,7 @@ pub fn validate_name(name: &str) -> Result<()> {
     if ok { Ok(()) } else { Err(AgentError::BadName(name.to_owned())) }
 }
 
-fn git(dir: &Path, args: &[&str]) -> Result<String> {
+pub(crate) fn git(dir: &Path, args: &[&str]) -> Result<String> {
     let mut command = Command::new("git");
     command.arg("-C").arg(dir).args(args).env("GIT_TERMINAL_PROMPT", "0");
     #[cfg(windows)]
@@ -135,7 +135,7 @@ impl WorktreeManager {
 /// The files that differ from the last commit in a worktree: modified, added, deleted,
 /// renamed (the new name) and untracked ones. Paths are relative and use `/`.
 pub fn changed_files(worktree: &Path) -> Result<Vec<String>> {
-    let text = git(worktree, &["status", "--porcelain=v1", "-z", "--untracked-files=all"])?;
+    let text = git(worktree, &["--no-optional-locks", "status", "--porcelain=v1", "-z", "--untracked-files=all"])?;
     let mut entries = text.split('\0').filter(|e| !e.is_empty());
     let mut out = Vec::new();
     while let Some(entry) = entries.next() {

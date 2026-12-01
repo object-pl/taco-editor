@@ -82,6 +82,7 @@ impl App {
         self.apply_fs_events(cx);
         self.pump_session(cx);
         self.pump_tasks(cx);
+        self.pump_agents(cx);
     }
 
     /// The platform's lifecycle changed. For now this is a line in the status stream; a session

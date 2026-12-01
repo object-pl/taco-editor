@@ -15,6 +15,7 @@
     reason = "callbacks are boxed closures; an alias per signature would hide the signatures"
 )]
 
+mod agents_panel;
 mod app;
 pub mod commands;
 mod features;
@@ -37,6 +38,7 @@ pub mod terminal;
 mod termview;
 mod view;
 
+pub use agents_panel::AgentsMsg;
 pub use app::{
     App, BottomView, Buffer, BufferKind, HostPaths, Live, MenuKind, Msg, PROJECT_SETTINGS, PaletteItem, PaletteMode,
     Problem, SideView, Slot, WorkspaceSpec, display_keys, ids,
@@ -76,21 +78,26 @@ pub fn new_shell_with_lsp(
     host: HostPaths,
     lsp: Option<std::sync::Arc<dyn taco_node::lsp::LspConnector>>,
 ) -> UiShell {
-    new_shell_with_group(touch, specs, host, lsp, None)
+    new_shell_with_connectors(touch, specs, host, lsp, None, None)
 }
 
-/// Like [`new_shell_with_lsp`], with the way to run tasks on the group as well (`App::set_task_launcher`).
-pub fn new_shell_with_group(
+/// Like [`new_shell_with_lsp`], with the way to the agents of the group (`App::set_agents_connector`)
+/// and the way to run tasks on it (`App::set_task_launcher`) as well.
+pub fn new_shell_with_connectors(
     touch: bool,
     specs: Vec<WorkspaceSpec>,
     host: HostPaths,
     lsp: Option<std::sync::Arc<dyn taco_node::lsp::LspConnector>>,
+    agents: Option<std::sync::Arc<dyn taco_agents::AgentsConnector>>,
     tasks: Option<std::sync::Arc<dyn taco_node::launch::TaskLauncher>>,
 ) -> UiShell {
     let mut cx = Cx::new(Theme::dark().with_touch(touch));
     let mut app = App::new(&mut cx, specs, host);
     if let Some(connector) = lsp {
         app.set_lsp_connector(connector);
+    }
+    if let Some(connector) = agents {
+        app.set_agents_connector(connector);
     }
     if let Some(launcher) = tasks {
         app.set_task_launcher(launcher);

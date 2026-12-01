@@ -22,5 +22,7 @@ pub use chain::{
     ExclusionFilter, Filter, FilterChain, LabelFilter, MachineRulesFilter, PinFilter, PolicyFilter, Rejection, Request,
     RequirementsFilter,
 };
-pub use machine::{Exclusion, Machine, MachineRules, MachineSettings, NodeId, PowerState};
+pub use machine::{
+    AgentKindSettings, AgentSettings, Exclusion, Machine, MachineRules, MachineSettings, NodeId, PowerState,
+};
 pub use project::{ExecutionPolicy, PolicyError, ProjectPolicy};

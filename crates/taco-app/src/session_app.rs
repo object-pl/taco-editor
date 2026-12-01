@@ -472,7 +472,7 @@ impl App {
                 crate::BottomView::Problems => Some("problems"),
                 crate::BottomView::Tasks => Some("tasks"),
                 crate::BottomView::Tests => Some("tests"),
-                crate::BottomView::References | crate::BottomView::Changes => None,
+                crate::BottomView::References | crate::BottomView::Changes | crate::BottomView::Agents => None,
             }),
         });
         UiState { tabs, active_tab, layout }
