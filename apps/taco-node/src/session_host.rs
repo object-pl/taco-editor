@@ -26,10 +26,26 @@ pub struct SessionConfig {
     pub workdir: PathBuf,
     /// The git remote that holds `refs/taco/<group>/...`.
     pub remote: String,
-    /// The bare repository the store stages objects in.
+    /// The git directory the store stages objects in. A snapshot commit has the project's `HEAD`
+    /// as its parent, so the objects of the project must be in it: use [`project_git_dir`], not a
+    /// separate bare repository.
     pub git_dir: PathBuf,
     /// A token for the remote, sent as the password of HTTP Basic. Never logged.
     pub token: Option<String>,
+}
+
+/// The git directory of the project checkout at `workdir` (`.git`, or what a linked worktree
+/// points at), or `fallback` if `workdir` is not a git checkout.
+pub fn project_git_dir(workdir: &std::path::Path, fallback: PathBuf) -> PathBuf {
+    std::process::Command::new("git")
+        .arg("-C")
+        .arg(workdir)
+        .args(["rev-parse", "--absolute-git-dir"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| PathBuf::from(String::from_utf8_lossy(&o.stdout).trim()))
+        .unwrap_or(fallback)
 }
 
 pub struct SessionHost {
