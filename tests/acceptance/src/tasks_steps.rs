@@ -314,7 +314,8 @@ step!(explorer_project, |w, a| {
 
 step!(file_lists, |w, a| {
     let (path, name, want): (String, String, usize) = (a[0].clone(), a[1].clone(), a[2].parse().expect("a number"));
-    let deadline = std::time::Instant::now() + w.settings.wait;
+    // A run of cargo is part of what is waited for.
+    let deadline = std::time::Instant::now() + w.settings.wait.max(Duration::from_secs(120));
     loop {
         let text = w.project.as_ref().expect("a project folder").read(&path).unwrap_or_default();
         let got = text.lines().filter(|l| l.trim() == name).count();

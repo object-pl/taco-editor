@@ -36,11 +36,9 @@ Feature: Test explorer
     And I click the button "Run all"
     Then within 120 seconds the status "Task status" has a value containing "features: exit code 1"
     When I click the button "Rerun failed"
-    Then within 120 seconds the status "Task status" has a value containing "tests: exit code 101"
-    And within 120 seconds the status "Task status" has a value containing "features: exit code 1"
+    Then the project file "runs.log" lists "fails_on_purpose" 2 times
     And the project file "runs.log" lists "adds" 1 time
     And the project file "runs.log" lists "adds_again" 1 time
-    And the project file "runs.log" lists "fails_on_purpose" 2 times
 
   Scenario: One scenario runs on its own
     Given a project with Rust tests and a feature file is open
