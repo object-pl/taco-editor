@@ -155,6 +155,9 @@ pub struct NodeInfo {
     pub live: Option<String>,
     #[serde(default)]
     pub read_only: bool,
+    /// A dialog that blocks what is behind it.
+    #[serde(default)]
+    pub modal: bool,
     /// The actions the node offers: `click`, `focus`, `set_text_selection`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub actions: Vec<String>,

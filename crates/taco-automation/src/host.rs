@@ -175,6 +175,7 @@ pub fn snapshot(ui: &Ui) -> (TreeSnapshot, Option<String>) {
                 accesskit::Live::Assertive => Some("assertive".to_owned()),
             }),
             read_only: n.is_read_only(),
+            modal: n.is_modal(),
             actions: tree.actions_of(id).into_iter().map(str::to_owned).collect(),
             selection: a.filter(|_| text.is_some()).and_then(|a| a.text_selection_offsets()).map(|(x, y)| [x, y]),
             column: a.filter(|_| text.is_some()).and_then(|a| a.caret_column()),

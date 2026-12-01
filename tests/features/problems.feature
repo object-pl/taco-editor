@@ -25,6 +25,8 @@ Feature: Problems in the text
     And I press "ctrl-shift-m"
     Then a list box option containing "error: FIXME must be fixed before release" is shown
     And I take a screenshot "diagnostics-underlined"
+    # Opening the panel moved the focus into it; Escape gives it back to the text.
+    When I press "escape"
     When I press "left"
     And I press "left"
     And I press "left"
