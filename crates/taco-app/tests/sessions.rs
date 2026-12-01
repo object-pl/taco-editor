@@ -198,7 +198,8 @@ fn project(remote: &Remote) -> Project {
     git(&seed.0, &["push", "-q", &remote.url(), "main"]);
     let (a, b) = (TempDir::new("dev-a"), TempDir::new("dev-b"));
     for d in [&a, &b] {
-        std::fs::remove_dir_all(&d.0).unwrap();
+        // git clones into an empty folder; removing it first races with Windows, which may
+        // still be deleting it when git creates it again.
         git(&seed.0, &["clone", "-q", &remote.url(), d.0.to_str().unwrap()]);
     }
     Project { a, b, _seed: seed }
