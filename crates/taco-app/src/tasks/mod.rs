@@ -678,6 +678,7 @@ impl App {
         let line = outcome.describe();
         self.tasks.grid.borrow_mut().feed(format!("\r\n[{line}]\r\n").as_bytes());
         self.say(line);
+        self.open_folders(cx);
         let ok = outcome.error.is_none() && !outcome.cancelled;
         self.tasks.last = Some(outcome);
         // The next part of a plan runs after a part that ended, failing tests included.
@@ -746,7 +747,18 @@ impl App {
             }
         }
         self.say(format!("Test explorer: {found} tests and scenarios in {scanned} files"));
+        self.open_folders(cx);
         cx.notify();
+    }
+
+    /// Opens the folders (suites and modules) of a small tree, so the results are in view.
+    fn open_folders(&mut self, cx: &mut Cx) {
+        if self.tasks.model.cases().len() > 150 {
+            return;
+        }
+        let ids: Vec<String> =
+            Model::folder_ids(&self.tasks.model.tree("")).into_iter().filter(|id| id.starts_with("d:")).collect();
+        cx.update(&self.tasks.tree, |t, _| t.expanded.extend(ids));
     }
 
     /// The test or scenario the caret is in, from the active buffer.
@@ -850,6 +862,7 @@ impl App {
             Ok(events) => {
                 let n = events.len();
                 self.tasks.model.import(&events, &format!("junit: {path}"));
+                self.open_folders(cx);
                 self.tasks.notice = Some(format!("Imported {path} ({n} events). Results from a file are read only."));
             }
             Err(e) => self.tasks.notice = Some(format!("{path}: {e}")),

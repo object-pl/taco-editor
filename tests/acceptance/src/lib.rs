@@ -15,6 +15,7 @@ pub mod multi;
 pub mod project;
 pub mod remote;
 pub mod steps;
+pub mod tasks_steps;
 pub mod world;
 
 use std::path::PathBuf;
@@ -48,6 +49,7 @@ fn after_scenario<'a>(
         let Some(dir) = world.settings.report_dir.clone() else {
             world.driver = None;
             world.multi = None;
+            world.nodes = None;
             world.web = None;
             return;
         };
@@ -63,6 +65,7 @@ fn after_scenario<'a>(
                 let _ = std::fs::write(dir.join(format!("{name}.tree.txt")), tree.dump());
             }
         }
+        world.nodes = None;
         world.driver = None;
         world.multi = None;
         world.web = None;

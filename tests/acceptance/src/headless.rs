@@ -5,7 +5,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use base64::Engine as _;
-use taco_app::{WorkspaceSpec, new_shell};
+use taco_app::WorkspaceSpec;
 use taco_automation::host::{Renderer, apply_input, render_png, snapshot};
 use taco_automation::protocol::Request;
 use taco_automation::{ActionKind, Target, TreeSnapshot};
@@ -35,8 +35,18 @@ impl HeadlessDriver {
     /// The editor on `folder` with the given host settings: a device of a multi-device scenario
     /// has its own identity folder and machine settings.
     pub fn start_with(folder: &Path, host: taco_app::HostPaths) -> HeadlessDriver {
+        HeadlessDriver::start_with_group(folder, host, None)
+    }
+
+    /// Like [`start_with`](Self::start_with), with the way to run tasks on a group when the
+    /// device has a node.
+    pub fn start_with_group(
+        folder: &Path,
+        host: taco_app::HostPaths,
+        tasks: Option<std::sync::Arc<dyn taco_node::launch::TaskLauncher>>,
+    ) -> HeadlessDriver {
         let specs = vec![WorkspaceSpec::local(folder).expect("the project folder")];
-        let shell = new_shell(false, specs, host);
+        let shell = taco_app::new_shell_with_group(false, specs, host, None, tasks);
         let mut d = HeadlessDriver {
             profile: Profile { name: "headless", files: true },
             shell,

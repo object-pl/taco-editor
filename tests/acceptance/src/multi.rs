@@ -212,6 +212,9 @@ pub struct Device {
     driver: Option<HeadlessDriver>,
     checkout: Temp,
     config: Temp,
+    /// The way to run tasks on the group, for a device whose application has a node (set before
+    /// the application starts).
+    pub launcher: Option<std::sync::Arc<dyn taco_node::launch::TaskLauncher>>,
 }
 
 impl Device {
@@ -225,10 +228,10 @@ impl Device {
             format!("[lsp]\nrust = \"off\"\n[session]\nremote = \"{remote_url}\"\n"),
         )
         .expect("machine settings");
-        Device { name, driver: None, checkout, config }
+        Device { name, driver: None, checkout, config, launcher: None }
     }
 
-    fn identity(&self) -> GroupDir {
+    pub(crate) fn identity(&self) -> GroupDir {
         GroupDir::new(self.config.0.join("identity"))
     }
 
@@ -242,7 +245,7 @@ impl Device {
 
     fn start(&mut self) {
         if self.driver.is_none() {
-            self.driver = Some(HeadlessDriver::start_with(&self.checkout.0, self.host()));
+            self.driver = Some(HeadlessDriver::start_with_group(&self.checkout.0, self.host(), self.launcher.clone()));
         }
     }
 }
@@ -259,6 +262,16 @@ pub struct Multi {
 }
 
 impl Multi {
+    /// The folder of the device `name` and the session remote its settings name.
+    pub(crate) fn device_dir(&self, name: &str) -> std::path::PathBuf {
+        self.devices[self.index(name)].checkout.0.clone()
+    }
+
+    pub(crate) fn device(&mut self, name: &str) -> &mut Device {
+        let i = self.index(name);
+        &mut self.devices[i]
+    }
+
     pub fn driver(&mut self, i: usize) -> Option<&mut dyn Driver> {
         self.devices[i].driver.as_mut().map(|d| d as &mut dyn Driver)
     }
@@ -302,12 +315,12 @@ fn setup(w: &mut TacoWorld) {
     w.multi = Some(Multi { devices: vec![desktop, tablet], proxy, remote, _origin: origin, closed_at: None });
 }
 
-fn multi(w: &mut TacoWorld) -> &mut Multi {
+pub(crate) fn multi(w: &mut TacoWorld) -> &mut Multi {
     w.multi.as_mut().expect("Given the desktop and the tablet belong to one group")
 }
 
 /// Makes `name` the device the steps act on, starting its application.
-fn switch(w: &mut TacoWorld, name: &str) {
+pub(crate) fn switch(w: &mut TacoWorld, name: &str) {
     let m = multi(w);
     let i = m.index(name);
     m.devices[i].start();
@@ -329,7 +342,7 @@ fn wait_status(w: &mut TacoWorld, secs: u64, what: &str, want: &str) {
 }
 
 /// The desktop or tablet is working when its session is held here.
-fn wait_held(w: &mut TacoWorld) {
+pub(crate) fn wait_held(w: &mut TacoWorld) {
     w.eventually("the session to be held on this device", |t| {
         let s = status_text(t);
         (s.contains("Session: held") && !s.contains("another device")).then_some(())

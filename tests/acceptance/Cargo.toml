@@ -16,6 +16,11 @@ harness = false
 
 [dependencies]
 taco-app = { path = "../../crates/taco-app", features = ["fake-lsp"] }
+taco-node = { path = "../../crates/taco-node" }
+taco-exec = { path = "../../crates/taco-exec" }
+taco-net = { path = "../../crates/taco-net" }
+taco-policy = { path = "../../crates/taco-policy" }
+taco-node-runner = { path = "../../apps/taco-node" }
 taco-platform = { path = "../../crates/taco-platform" }
 taco-platform-windows = { path = "../../crates/taco-platform-windows" }
 taco-automation = { path = "../../crates/taco-automation" }
