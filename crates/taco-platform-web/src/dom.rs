@@ -42,9 +42,11 @@ pub struct WebHandle {
 }
 
 impl WebHandle {
-    /// Asks for a frame: something the app polls for has changed.
+    /// Asks for a frame: something the app polls for has changed. A frame is drawn even when the UI
+    /// itself has nothing to animate, because the app reads what arrived at the start of a frame.
     pub fn wake(&self) {
         if let Ok(mut inner) = self.inner.try_borrow_mut() {
+            inner.win.redraw = true;
             inner.schedule();
         }
     }
