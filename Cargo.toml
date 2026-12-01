@@ -53,3 +53,9 @@ serde = { version = "1", features = ["derive"] }
 thiserror = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "io-std", "io-util"] }
 tracing = "0.1"
+
+# The web bundle (scripts/build-web.sh): smaller than a plain release build, linked once.
+[profile.web]
+inherits = "release"
+opt-level = "s"
+lto = "thin"

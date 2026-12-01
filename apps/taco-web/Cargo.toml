@@ -1,0 +1,53 @@
+[package]
+name = "taco-web"
+description = "Taco in the browser: the web build of taco-app, a client of a node session"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+taco-app = { path = "../../crates/taco-app", default-features = false }
+taco-ui = { path = "../../crates/taco-ui" }
+taco-net = { path = "../../crates/taco-net" }
+taco-identity = { path = "../../crates/taco-identity" }
+rustaco-lsp.workspace = true
+n0-future = "0.3"
+serde_json = "1"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+taco-platform = { path = "../../crates/taco-platform" }
+taco-platform-web = { path = "../../crates/taco-platform-web" }
+taco-node = { path = "../../crates/taco-node" }
+log = "0.4"
+wasm-bindgen = "=0.2.130"
+wasm-bindgen-futures = "0.4"
+js-sys = "0.3"
+web-sys = { version = "0.3", features = [
+    "Document",
+    "Element",
+    "Event",
+    "EventTarget",
+    "HtmlButtonElement",
+    "HtmlElement",
+    "HtmlInputElement",
+    "KeyboardEvent",
+    "Location",
+    "MediaQueryList",
+    "Navigator",
+    "Response",
+    "Storage",
+    "Window",
+    "console",
+] }
+# Random bytes from `crypto.getRandomValues`: the device key and every nonce need them. Two
+# versions are in the tree (rand 0.8 through getrandom 0.2, iroh through 0.4).
+getrandom02 = { package = "getrandom", version = "0.2", features = ["js"] }
+getrandom = { version = "0.4", features = ["wasm_js"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }

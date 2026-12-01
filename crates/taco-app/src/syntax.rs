@@ -13,16 +13,15 @@ use rustaco_syntax::{detect, themes};
 use rustaco_view::paint::TextStyle;
 use taco_ui::{RustacoEditor, Theme};
 
-/// The id of the language of a file, if a grammar for it is compiled in.
+/// The id of the language of a file. With the grammars compiled in it is only a language that has
+/// one; without them (the browser) it is every language the catalog knows, which is what the
+/// editing rules (indent after a brace, closing brackets) and a language server need.
 pub fn language_id(path: &str, first_line: &str) -> Option<&'static str> {
     let info = detect(path, first_line)?;
     #[cfg(feature = "grammars")]
     return by_id(info.id).map(|_| info.id);
     #[cfg(not(feature = "grammars"))]
-    {
-        let _ = info;
-        None
-    }
+    Some(info.id)
 }
 
 /// The colours for the style ids of the highlighter, matching the UI theme.

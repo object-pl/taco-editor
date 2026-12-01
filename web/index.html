@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<title>Taco</title>
+<style>
+@font-face { font-family: "IBM Plex Sans"; src: url("fonts/IBMPlexSans-Variable.ttf"); font-weight: 100 700; }
+@font-face { font-family: "IBM Plex Mono"; src: url("fonts/IBMPlexMono-Regular.ttf"); }
+html, body { margin: 0; height: 100%; background: #0e1013; color: #e4e6ea; overflow: hidden; }
+body { font: 15px/1.5 "IBM Plex Sans", system-ui, sans-serif; }
+canvas { display: block; }
+#taco-pair { max-width: 34rem; margin: 12vh auto 0; padding: 1.5rem; border: 1px solid #2b3038; background: #14171c; }
+#taco-pair h1 { margin: 0 0 1rem; font-size: 1.25rem; font-weight: 600; }
+#taco-pair p { margin: 0 0 1rem; color: #aab0ba; }
+#taco-pair label { display: block; margin-bottom: .3rem; }
+#taco-pair input { box-sizing: border-box; width: 100%; padding: .6rem; border: 1px solid #3a414c; border-radius: 0; background: #0e1013; color: inherit; font: 14px "IBM Plex Mono", monospace; }
+#taco-pair button { margin-top: .8rem; padding: .55rem 1.1rem; border: 1px solid #6aa6ff; border-radius: 0; background: transparent; color: #6aa6ff; font: inherit; cursor: pointer; }
+#taco-pair-message:empty { display: none; }
+#taco-pair-message { margin: 1rem 0 0; color: #ff8a80; }
+#taco-error { max-width: 34rem; margin: 12vh auto 0; padding: 0 1.5rem; color: #ff8a80; }
+</style>
+</head>
+<body>
+<canvas id="taco" aria-hidden="true"></canvas>
+<p id="taco-error" role="alert"></p>
+<noscript>Taco needs JavaScript to load its WebAssembly module, and nothing else.</noscript>
+<script type="module">
+import init, { start } from "./taco_web.js";
+try {
+  await init();
+  await start("taco");
+} catch (e) {
+  document.getElementById("taco-error").textContent = String(e);
+}
+</script>
+</body>
+</html>
