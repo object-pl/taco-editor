@@ -321,6 +321,7 @@ impl WebLsp {
     fn take(&mut self, message: Value) -> bool {
         let method = message.get("method").and_then(Value::as_str).map(str::to_owned);
         let id = message.get("id").cloned();
+        log::info!("lsp: message {} id {:?}", method.as_deref().unwrap_or("(response)"), id);
         match (method, id) {
             (None, Some(id)) if id.as_i64() == Some(self.init_id) && self.phase == Phase::Starting => {
                 match message.get("error") {
