@@ -10,7 +10,7 @@ use taco_app::{App, HostPaths, LspHandle, Msg, WorkspaceSpec, ids, new_app};
 use taco_automation::Unit;
 use taco_automation::reader::traverse;
 use taco_platform::headless::HeadlessPlatform;
-use taco_ui::{A11yNode, A11yTree, Button, Id, Keystroke, Modifiers, Role, TextInput, Ui};
+use taco_ui::{A11yNode, A11yTree, Button, Id, Keystroke, Modifiers, ReaderProfile, Role, TextInput, Ui};
 
 struct TempDir(PathBuf);
 
@@ -587,4 +587,90 @@ fn the_browser_mirror_has_a_textbox_with_a_line_per_element_and_the_open_list() 
     assert!(html.contains("data-activedescendant="));
     // The mirror names its own focus.
     assert!(html.contains("aria-activedescendant=\"taco-a-"));
+}
+
+impl Harness {
+    /// With the tree a platform's screen readers get (`ReaderProfile`).
+    fn with_profile(dir: &Path, profile: ReaderProfile) -> Harness {
+        let mut h = Harness::new(dir);
+        h.ui.cx.set_reader_profile(profile);
+        h.frames(3);
+        h
+    }
+}
+
+#[test]
+fn on_windows_the_char_after_the_caret_at_the_end_of_a_line_is_not_the_line_break() {
+    let dir = TempDir::new("filler");
+    let mut h = Harness::with_profile(&dir.0, ReaderProfile::WINDOWS);
+    h.open("src/lib.rs");
+    let t = h.tree();
+    t.validate().unwrap_or_else(|e| panic!("{e}\n{}", t.dump()));
+    let editor = t.expect(Role::MultilineTextInput, "src/lib.rs");
+    let runs = editor.text_runs();
+    // A line with text has the invisible char before its break; an empty line keeps the plain
+    // break, which NVDA says "blank" for; the last line has no break.
+    assert_eq!(runs[0].value(), Some("mod util;\u{200B}\n"));
+    assert_eq!(runs[1].value(), Some("\n"));
+    assert_eq!(runs[5].value(), Some(""));
+    assert_eq!(runs[0].word_starts(), vec![0, 4, 8], "the filler is not a word of its own");
+    // End on the first line: the caret is before the filler, which is what NVDA reads.
+    h.key("end");
+    let t = h.tree();
+    let editor = t.expect(Role::MultilineTextInput, "src/lib.rs");
+    assert_eq!(editor.text_selection_offsets(), Some((9, 9)));
+    assert_eq!(editor.caret_column(), Some(9));
+    assert_eq!(h.read(Unit::Character, true), "\u{200B}");
+    // Two lines down is the third line, after the empty one.
+    h.key("ctrl-home");
+    h.key("down");
+    h.key("down");
+    let t = h.tree();
+    let editor = t.expect(Role::MultilineTextInput, "src/lib.rs");
+    assert_eq!(editor.description(), Some("Line 3 of 6, column 1."));
+    // Placing the caret from the reader: in the run of the third line, and after the filler of
+    // the first line (which is the end of its text).
+    let request = |editor: &A11yNode<'_>, at: usize| accesskit::ActionRequest {
+        action: accesskit::Action::SetTextSelection,
+        target_tree: accesskit::TreeId::ROOT,
+        target_node: editor.id(),
+        data: Some(accesskit::ActionData::SetTextSelection(accesskit::TextSelection {
+            anchor: run_at(editor, at),
+            focus: run_at(editor, at),
+        })),
+    };
+    // Run offsets: the first line is 9 chars, the filler and the break, 11 in all; the empty line
+    // is 1 char, so the third line starts at 12 and its fifth column is 4 further.
+    assert!(h.ui.accessibility_action(&request(&editor, 12 + 4)));
+    h.frames(3);
+    let t = h.tree();
+    let editor = t.expect(Role::MultilineTextInput, "src/lib.rs");
+    assert_eq!(editor.description(), Some("Line 3 of 6, column 5."));
+    assert!(h.ui.accessibility_action(&request(&editor, 10)));
+    h.frames(3);
+    let t = h.tree();
+    let editor = t.expect(Role::MultilineTextInput, "src/lib.rs");
+    assert_eq!(editor.description(), Some("Line 1 of 6, column 10."), "after the filler is the end of the text");
+}
+
+#[test]
+fn on_android_the_text_area_exposes_only_the_lines_round_the_caret() {
+    let dir = TempDir::new("window");
+    let lines: String = (0..60).map(|i| format!("line {i}\n")).collect();
+    std::fs::write(dir.0.join("many.txt"), lines).unwrap();
+    let mut h = Harness::with_profile(&dir.0, ReaderProfile::ANDROID);
+    h.open("many.txt");
+    let t = h.tree();
+    let editor = t.expect(Role::MultilineTextInput, "many.txt");
+    assert_eq!(editor.text_runs().len(), 4, "the first line and three below it");
+    for _ in 0..20 {
+        h.key("down");
+    }
+    let t = h.tree();
+    let editor = t.expect(Role::MultilineTextInput, "many.txt");
+    let runs = editor.text_runs();
+    assert_eq!(runs.len(), 7, "the caret line and three on each side");
+    assert_eq!(runs[3].value(), Some("line 20\n"));
+    assert_eq!(editor.description(), Some("Line 21 of 61, column 1."));
+    assert_eq!(editor.text().map(|t| t.lines().count()), Some(7));
 }

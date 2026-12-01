@@ -162,7 +162,9 @@ function Wait($s, [scriptblock]$cond) {
     return $false
 }
 function Keys($k) { [System.Windows.Forms.SendKeys]::SendWait($k); Start-Sleep -Milliseconds 350 }
-function Strip($s) { $s.TrimEnd("`r", "`n") }
+# The invisible char before a line break (taco_ui::ReaderProfile::WINDOWS) goes with the break.
+$zw = [string][char]0x200B
+function Strip($s) { $s.TrimEnd("`r", "`n", [char]0x200B) }
 # The live region of the status bar: the other status element, whose name is its text.
 function Announce($root) {
     $c = New-Object System.Windows.Automation.PropertyCondition($UIA::ControlTypeProperty, [System.Windows.Automation.ControlType]::StatusBar)
@@ -245,7 +247,7 @@ Check 'the text area has keyboard focus' ($ed.Current.HasKeyboardFocus)
 Check 'the text area is a multi-line edit with the Text pattern' ($ed.GetSupportedPatterns().ProgrammaticName -contains 'TextPatternIdentifiers.Pattern')
 
 # ---- the text ----
-$want = "fn main() {`n    println!(`"hello`");`n}`n"
+$want = "fn main() {$zw`n    println!(`"hello`");$zw`n}$zw`n"
 $got = (TextOf $ed) -replace "`r`n", "`n"
 Note "document text: [$(Esc $got)]"
 Check 'the document range is the whole file' ($got -eq $want)
@@ -276,6 +278,12 @@ $r = $caret.Clone(); $r.Move($Unit::Character, 1) | Out-Null
 Check 'Move by character reads n after f' ((UnitText $r $Unit::Character) -eq 'n')
 $r = $caret.Clone()
 Check 'Move before the start of the document moves nothing' (($r.Move($Unit::Character, -1)) -eq 0)
+# At the end of a line the char after the caret is the invisible filler: NVDA says nothing for it
+# (it named the line break "line feed").
+Keys '{END}'
+$end = (Caret $ed).Clone(); $end.ExpandToEnclosingUnit($Unit::Character)
+Check 'at the end of a line the char after the caret is the invisible filler, not the line break' ($end.GetText(-1) -eq $zw)
+Keys '^{HOME}'
 
 # ---- Select: the application takes the selection from the reader ----
 $r = $caret.Clone(); $r.Move($Unit::Line, 1) | Out-Null; $r.ExpandToEnclosingUnit($Unit::Line)

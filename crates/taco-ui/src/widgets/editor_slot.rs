@@ -52,8 +52,9 @@ pub fn editor_slot(cx: &mut Cx, id: Id, editor: &Entity<RustacoEditor>) -> Eleme
 
 /// [`editor_slot`] with hooks of the application.
 pub fn editor_slot_with(cx: &mut Cx, id: Id, editor: &Entity<RustacoEditor>, hooks: &EditorHooks) -> Element {
+    let reader = cx.settings.reader;
     let (label, snapshot, lines, read_only) =
-        cx.read(editor, |e| (e.label.clone(), e.accessibility(), e.access_lines(), e.read_only));
+        cx.read(editor, |e| (e.label.clone(), e.accessibility(), e.access_lines(&reader), e.read_only));
     // A multi-line text area has no value of its own: its text is the runs, one per line, so a
     // screen reader reads and moves through lines, words and characters. The description says
     // where the caret is and what is under it.

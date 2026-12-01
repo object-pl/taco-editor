@@ -17,7 +17,7 @@ check: a text area named src/main.rs appears: True
 check: the tab main.rs is selected: True
 check: the text area has keyboard focus: True
 check: the text area is a multi-line edit with the Text pattern: True
-note: document text: [fn main() {\n    println!("hello");\n}\n]
+note: document text: [fn main() {?\n    println!("hello");?\n}?\n]
 check: the document range is the whole file: True
 check: there is one selection and it is a caret: True
 check: the line at the caret is the first line: True
@@ -31,14 +31,15 @@ note: words after the second line start: println | !(" | hello | ");
 check: Move by word reads println, then the symbols, then hello: True
 check: Move by character reads n after f: True
 check: Move before the start of the document moves nothing: True
+check: at the end of a line the char after the caret is the invisible filler, not the line break: True
 note: selected through Range.Select: [println], the editor now selects [println]
 check: Range.Select moves the selection of the editor: True
 check: the description reports the selection: True
 check: after Down the caret line is the second line: True
 check: after End the description says column 23: True
 check: moving the caret raises nothing on the live region: True
-note: event: event|src/main.rs|TextPatternIdentifiers.TextSelectionChangedEvent
 note: event: property|Status|ValuePatternIdentifiers.ValueProperty|Ln 2, Col 24, Rust, Spaces: 4, 1 unsaved, Opened src/main.rs, demo, dark
+note: event: event|src/main.rs|TextPatternIdentifiers.TextSelectionChangedEvent
 note: event: property|Status|ValuePatternIdentifiers.ValueProperty|Ln 2, Col 24, Rust, Spaces: 4, Saved src/main.rs, demo, dark
 note: event: property|Saved src/main.rs|AutomationElementIdentifiers.NameProperty|Saved src/main.rs
 note: event: event|Saved src/main.rs|AutomationElementIdentifiers.LiveRegionChangedEvent
@@ -53,16 +54,16 @@ check: Escape gives the focus back to the text area: True
 note: description at the diagnostic: [Line 6 of 6, column 4. error: FIXME must be fixed before release.]
 check: the description of the text area names the error at the caret: True
 note: live region now: [error: FIXME must be fixed before release]
-note: event: property|Status|ValuePatternIdentifiers.ValueProperty|Ln 6, Col 1, Rust, Spaces: 4, 1 unsaved, Opened src/lib.rs, demo, dark
 note: event: event|src/lib.rs|TextPatternIdentifiers.TextSelectionChangedEvent
+note: event: property|Status|ValuePatternIdentifiers.ValueProperty|Ln 6, Col 1, Rust, Spaces: 4, 1 unsaved, Opened src/lib.rs, demo, dark
 note: event: property|Status|ValuePatternIdentifiers.ValueProperty|Ln 6, Col 2, Rust, Spaces: 4, 1 unsaved, Opened src/lib.rs, demo, dark
 note: event: event|src/lib.rs|TextPatternIdentifiers.TextSelectionChangedEvent
 note: event: property|Status|ValuePatternIdentifiers.ValueProperty|Ln 6, Col 3, Rust, Spaces: 4, 1 unsaved, Opened src/lib.rs, demo, dark
 note: event: event|src/lib.rs|TextPatternIdentifiers.TextSelectionChangedEvent
-note: event: property|Status|ValuePatternIdentifiers.ValueProperty|Ln 6, Col 4, Rust, Spaces: 4, 1 unsaved, error: FIXME must be fixed before release, demo, dark
+note: event: event|src/lib.rs|TextPatternIdentifiers.TextSelectionChangedEvent
 note: event: property|error: FIXME must be fixed before release|AutomationElementIdentifiers.NameProperty|error: FIXME must be fixed before release
 note: event: event|error: FIXME must be fixed before release|AutomationElementIdentifiers.LiveRegionChangedEvent
-note: event: event|src/lib.rs|TextPatternIdentifiers.TextSelectionChangedEvent
+note: event: property|Status|ValuePatternIdentifiers.ValueProperty|Ln 6, Col 4, Rust, Spaces: 4, 1 unsaved, error: FIXME must be fixed before release, demo, dark
 note: event: com-event|20024|error: FIXME must be fixed before release|live=1
 check: the live region says the error when the caret arrives: True
 check: arriving on the error raises LiveRegionChanged with the error as the name: True
