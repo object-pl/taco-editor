@@ -131,7 +131,12 @@ fn cleanup(dirs: &[&Path]) {
 /// A command that prints `one`, stays alive for `secs` seconds and prints `two`, on either system.
 fn slow_command(secs: u32) -> (&'static str, Vec<String>) {
     if cfg!(windows) {
-        ("cmd", vec!["/c".into(), format!("echo one & ping -n {} 127.0.0.1 >nul & echo two", secs + 1)])
+        // Not cmd.exe: on Ctrl+C it stops only the running command and goes on with the rest
+        // of the line, so the run would still print "two".
+        (
+            "powershell",
+            vec!["-NoProfile".into(), "-Command".into(), format!("echo one; Start-Sleep -Seconds {secs}; echo two")],
+        )
     } else {
         ("sh", vec!["-c".into(), format!("echo one; sleep {secs}; echo two")])
     }
