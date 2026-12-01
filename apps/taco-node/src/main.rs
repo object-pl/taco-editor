@@ -11,7 +11,7 @@ use taco_net::RelayChoice;
 use taco_node::caps::FormFactor;
 use taco_node::score::BiddingProfile;
 use taco_node_runner::groupdir::GroupDir;
-use taco_node_runner::runner::{Announce, RunConfig, run};
+use taco_node_runner::runner::{Announce, RunConfig, run, stdout_sink};
 use taco_policy::MachineSettings;
 
 const HELP: &str = "\
@@ -26,7 +26,9 @@ taco-node: the node process of a Taco group
   taco-node run    --group-dir DIR [options]          host the node
 
 run options:
-  --repo DIR              checkout that tasks run in (and the project of the session)
+  --repo DIR              checkout of the project: the session works on it, an announcement reads
+                          the policy and HEAD from it (tasks run on snapshots in warm worktrees
+                          under DIR/work, not here)
   --name NAME             name of this node in bids (default: the computer name)
   --bind IP:PORT          local address of the endpoint (default 0.0.0.0, random port)
   --relay none|public     relays to use (default public)
@@ -35,24 +37,33 @@ run options:
   --gossip-ms N           gossip interval in milliseconds (default 1000)
   --session-remote URL    git remote for the session refs; needs --repo
                           (the token, if any, is read from TACO_SESSION_TOKEN)
+  --peers-remote URL      git remote that holds refs/taco/<group>/peers (default: the session remote)
+  --project-remote P=URL  fetch snapshots of project P from URL on this node, whatever the
+                          announcer names (repeatable; a path or host valid on this machine)
+  --cancel-grace-ms N     time a cancelled task gets to end before it is killed (default 5000)
   --announce \"CMD ARGS\"   announce one task (needs --repo); --kind build|test|format (default build),
-                          --project NAME, --pin NODE, --expect N (nodes to wait for, default 2)
+                          --project NAME, --pin NODE, --expect N (nodes to wait for, default 2),
+                          --snapshot COMMIT|wip (default: HEAD of --repo), --remote URL (where nodes
+                          fetch the snapshot; default the session remote). The output streams here
+                          live; Ctrl+C cancels the task on the node that runs it.
   --exit-when-done        leave when the announced task has ended
 
-The peers are read from DIR/peers.txt (one line per peer: <device id> addr=IP:PORT) every two seconds.
+The peers come from the signed list in refs/taco/<group>/peers on the session or peers remote
+(every node publishes its address there) and from DIR/peers.txt, which is a bootstrap and wins for
+a device in both (one line per peer: <device id> addr=IP:PORT).
 `run` writes its own line to DIR/self.addr.
 ";
 
 struct Args {
     command: String,
-    flags: BTreeMap<String, String>,
+    flags: BTreeMap<String, Vec<String>>,
     switches: Vec<String>,
 }
 
 fn parse(args: Vec<String>) -> Result<Args, String> {
     let mut iter = args.into_iter();
     let command = iter.next().unwrap_or_else(|| "help".into());
-    let mut flags = BTreeMap::new();
+    let mut flags: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut switches = Vec::new();
     while let Some(arg) = iter.next() {
         let name = arg.strip_prefix("--").ok_or_else(|| format!("unexpected argument `{arg}`"))?;
@@ -60,7 +71,7 @@ fn parse(args: Vec<String>) -> Result<Args, String> {
             switches.push(name.to_owned());
         } else {
             let value = iter.next().ok_or_else(|| format!("`--{name}` needs a value"))?;
-            flags.insert(name.to_owned(), value);
+            flags.entry(name.to_owned()).or_default().push(value);
         }
     }
     Ok(Args { command, flags, switches })
@@ -68,7 +79,11 @@ fn parse(args: Vec<String>) -> Result<Args, String> {
 
 impl Args {
     fn get(&self, name: &str) -> Option<&str> {
-        self.flags.get(name).map(String::as_str)
+        self.flags.get(name).and_then(|v| v.last()).map(String::as_str)
+    }
+
+    fn all(&self, name: &str) -> Vec<&str> {
+        self.flags.get(name).map(|v| v.iter().map(String::as_str).collect()).unwrap_or_default()
     }
 
     fn need(&self, name: &str) -> Result<&str, String> {
@@ -130,12 +145,22 @@ fn run_config(args: &Args) -> Result<RunConfig, String> {
                 pin: args.get("pin").map(str::to_owned),
                 expect_members: args.get("expect").unwrap_or("2").parse().map_err(|e| format!("--expect: {e}"))?,
                 profile: BiddingProfile::standard(),
+                snapshot: args.get("snapshot").map(str::to_owned),
+                remote: args.get("remote").map(str::to_owned),
             })
         }
     };
     if announce.is_some() && repo.is_none() {
         return Err("--announce needs --repo".into());
     }
+    let mut project_remotes = BTreeMap::new();
+    for pair in args.all("project-remote") {
+        let (project, url) =
+            pair.split_once('=').ok_or_else(|| format!("--project-remote needs PROJECT=URL, got `{pair}`"))?;
+        project_remotes.insert(project.to_owned(), url.to_owned());
+    }
+    let cancel_grace_ms: u64 =
+        args.get("cancel-grace-ms").unwrap_or("5000").parse().map_err(|e| format!("--cancel-grace-ms: {e}"))?;
     Ok(RunConfig {
         group_dir,
         repo,
@@ -147,8 +172,13 @@ fn run_config(args: &Args) -> Result<RunConfig, String> {
         gossip_interval: Duration::from_millis(gossip_ms),
         session_remote: args.get("session-remote").map(str::to_owned),
         session_token: std::env::var("TACO_SESSION_TOKEN").ok().filter(|t| !t.is_empty()),
+        peers_remote: args.get("peers-remote").map(str::to_owned),
+        peers_poll: Duration::from_secs(5),
+        project_remotes,
+        cancel_grace: Duration::from_millis(cancel_grace_ms),
         announce,
         exit_when_done: args.switches.iter().any(|s| s == "exit-when-done"),
+        output: stdout_sink(),
     })
 }
 

@@ -77,7 +77,7 @@ impl Auth {
     }
 
     /// The value of the `Authorization` header, if there are credentials.
-    pub(crate) fn header(&self) -> Option<String> {
+    pub fn header(&self) -> Option<String> {
         match self {
             Auth::None => None,
             Auth::Basic { user, password } => {

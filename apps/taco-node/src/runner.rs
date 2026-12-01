@@ -1,26 +1,47 @@
-//! The node process: binds the endpoint, gossips, answers bids, runs awarded tasks through
-//! `taco-exec`, keeps the session pushes going and, when asked, announces one task.
+//! The node process: binds the endpoint, gossips, answers bids, runs awarded tasks on snapshots
+//! in warm worktrees, streams their output to the announcer, keeps the session pushes going and,
+//! when asked, announces one task.
 
+use std::collections::BTreeMap;
 use std::future::Future;
+use std::io::Write as _;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use taco_exec::{Command, Task, WorkKind};
-use taco_net::contract::{Awarded, ContractNet, ContractService, GossipCache, NODE_ALPN, PeerBook, Tail, TaskReport};
-use taco_net::{Auto, Compressed, Logged, Membership, NetConfig, Node, Reconnecting, RelayChoice};
+use taco_exec::{Command, SnapshotSource, Task, TaskId, WorkKind};
+use taco_net::contract::{
+    Awarded, ContractNet, ContractService, GossipCache, NODE_ALPN, PeerBook, TaskOutput, TaskReport,
+};
+use taco_net::{Auto, Compressed, Logged, Membership, NetConfig, Node, PeerAddr, Reconnecting, RelayChoice};
 use taco_node::bid::NodeAgent;
 use taco_node::caps::{Capabilities, FormFactor, NodeState, SystemPower};
+use taco_node::history::History;
 use taco_node::sched::{Outcome, Pin, Scheduler};
 use taco_node::score::BiddingProfile;
 use taco_node::transport::Transport as NodeTransport;
 use taco_policy::{MachineSettings, NodeId, ProjectPolicy};
 use taco_session::IdentityCrypto;
-use tokio::sync::mpsc;
+use tokio::sync::{Notify, mpsc};
 
+use crate::executor::{DEFAULT_GRACE, Executor, sccache_on_path};
 use crate::groupdir::{GroupDir, peer_line};
-use crate::session_host::{SessionConfig, SessionHost};
+use crate::peerlist::PeerRemote;
+use crate::session_host::{SessionConfig, SessionHandle, SessionHost, project_git_dir};
+use crate::worktree::{WarmWorktrees, remote_ref};
+
+/// Receives the raw terminal bytes of the task this node announced, as they arrive.
+pub type OutputSink = Arc<dyn Fn(&[u8]) + Send + Sync>;
+
+/// Writes the bytes to this process's standard output, escape sequences included.
+pub fn stdout_sink() -> OutputSink {
+    Arc::new(|bytes| {
+        let mut out = std::io::stdout().lock();
+        let _ = out.write_all(bytes);
+        let _ = out.flush();
+    })
+}
 
 /// A task to announce once the group is in view.
 pub struct Announce {
@@ -33,11 +54,33 @@ pub struct Announce {
     /// Wait until this many nodes (this one included) are in the gossip list.
     pub expect_members: usize,
     pub profile: BiddingProfile,
+    /// The snapshot to run on: a commit id, `wip` for the tip of this session's snapshot chain on
+    /// the remote, or `None` for `HEAD` of `--repo`.
+    pub snapshot: Option<String>,
+    /// The remote the snapshot is fetched from; the session remote when `None`.
+    pub remote: Option<String>,
+}
+
+impl Announce {
+    pub fn new(program: &str, args: &[&str], kind: WorkKind, project: &str) -> Self {
+        Self {
+            program: program.to_owned(),
+            args: args.iter().map(|a| (*a).to_owned()).collect(),
+            kind,
+            project: project.to_owned(),
+            pin: None,
+            expect_members: 2,
+            profile: BiddingProfile::standard(),
+            snapshot: None,
+            remote: None,
+        }
+    }
 }
 
 pub struct RunConfig {
     pub group_dir: GroupDir,
-    /// The checkout tasks run in, and the project of the session.
+    /// The checkout of the project: the session works on it and an announcement reads the policy
+    /// and `HEAD` from it. Tasks never run in it; they run on snapshots in warm worktrees.
     pub repo: Option<PathBuf>,
     pub name: String,
     pub bind: Option<SocketAddr>,
@@ -47,9 +90,43 @@ pub struct RunConfig {
     pub gossip_interval: Duration,
     pub session_remote: Option<String>,
     pub session_token: Option<String>,
+    /// The remote that holds `refs/taco/<group>/peers`; the session remote when `None`.
+    pub peers_remote: Option<String>,
+    /// How often the peer list on the remote is read.
+    pub peers_poll: Duration,
+    /// A remote this node fetches a project's snapshots from instead of the announcer's.
+    pub project_remotes: BTreeMap<String, String>,
+    /// Time a task gets to end after Ctrl+C before it is killed.
+    pub cancel_grace: Duration,
     pub announce: Option<Announce>,
     /// Leave when the announced task has ended.
     pub exit_when_done: bool,
+    /// Where the output of the announced task goes.
+    pub output: OutputSink,
+}
+
+impl RunConfig {
+    pub fn new(group_dir: GroupDir, name: &str) -> Self {
+        Self {
+            group_dir,
+            repo: None,
+            name: name.to_owned(),
+            bind: None,
+            relay: RelayChoice::Public,
+            form_factor: FormFactor::Laptop,
+            machine: MachineSettings::default(),
+            gossip_interval: Duration::from_secs(1),
+            session_remote: None,
+            session_token: None,
+            peers_remote: None,
+            peers_poll: Duration::from_secs(5),
+            project_remotes: BTreeMap::new(),
+            cancel_grace: DEFAULT_GRACE,
+            announce: None,
+            exit_when_done: false,
+            output: stdout_sink(),
+        }
+    }
 }
 
 /// What an announced task came to: the "why here" record (with any later announcements) and
@@ -58,70 +135,111 @@ pub struct RunConfig {
 pub struct Finished {
     pub why_here: String,
     pub report: Option<TaskReport>,
+    /// The snapshot the task ran on.
+    pub snapshot: String,
 }
 
 type Wire = Reconnecting<Compressed<Logged<taco_net::IrohTransport<Auto>>>>;
 
 fn say(line: impl AsRef<str>) {
-    println!("{}", line.as_ref());
+    // Standard error: standard output carries the task's output.
+    eprintln!("{}", line.as_ref());
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-fn git_head(repo: &Path) -> String {
+fn git_line(repo: &Path, args: &[&str]) -> Option<String> {
     std::process::Command::new("git")
         .arg("-C")
         .arg(repo)
-        .args(["rev-parse", "HEAD"])
+        .args(args)
         .output()
         .ok()
         .filter(|o| o.status.success())
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
-        .unwrap_or_else(|| "unknown".into())
 }
 
 fn now_millis() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
 }
 
-/// Runs one awarded task in `repo` and describes how it ended.
-fn run_task(node: &NodeId, task: &Task, repo: Option<&Path>) -> TaskReport {
-    let failed = |tail: String| TaskReport {
-        task: task.id,
-        node: node.clone(),
-        kind: task.kind,
-        elapsed_ms: 0,
-        exit_code: -1,
-        tail,
-    };
-    let Some(repo) = repo else { return failed("this node has no --repo to run tasks in".into()) };
-    let mut tail = Tail::default();
-    let result = taco_node::bid::execute(node, task, repo, |event| {
-        if let taco_exec::run::TaskEvent::Output(chunk) = event {
-            tail.push(&chunk);
+/// How long a node keeps trying to reach the device that announced a task before it gives the
+/// task up as abandoned and cancels it.
+const ANNOUNCER_PATIENCE: Duration = Duration::from_secs(30);
+
+/// Sends the chunks of a running task to the device that announced it, in order. While one call
+/// is in flight the chunks that come meanwhile are joined into the next, so a slow link batches
+/// output and never reorders it. A batch that was not acknowledged is sent again unchanged under
+/// the same number (the announcer drops a number it has seen), and if the announcer stays
+/// unreachable for [`ANNOUNCER_PATIENCE`] the task is cancelled: its result has nowhere to go and
+/// the announcer, seeing this node gone, announces the task again.
+async fn forward_output(
+    net: ContractNet<Wire>,
+    executor: Arc<Executor>,
+    to: taco_identity::DeviceId,
+    task: TaskId,
+    node: NodeId,
+    mut chunks: mpsc::UnboundedReceiver<Vec<u8>>,
+) {
+    const MAX_BATCH: usize = 256 * 1024;
+    let mut seq = 0u64;
+    let mut abandoned = false;
+    while let Some(mut bytes) = chunks.recv().await {
+        while bytes.len() < MAX_BATCH
+            && let Ok(more) = chunks.try_recv()
+        {
+            bytes.extend_from_slice(&more);
         }
-    });
-    match result {
-        Ok((executed, _)) => TaskReport {
-            task: task.id,
-            node: node.clone(),
-            kind: task.kind,
-            elapsed_ms: executed.elapsed.as_millis() as u64,
-            exit_code: executed.exit_code,
-            tail: tail.text(),
-        },
-        Err(e) => failed(format!("cannot run the task: {e}")),
+        if abandoned {
+            continue;
+        }
+        let chunk = TaskOutput { task, node: node.clone(), seq, bytes };
+        let started = std::time::Instant::now();
+        loop {
+            match net.output(&to, chunk.clone()).await {
+                Ok(()) => {
+                    seq += 1;
+                    break;
+                }
+                Err(e) if started.elapsed() < ANNOUNCER_PATIENCE => {
+                    say(format!("output of {task} not delivered to {} yet: {e}", to.short()));
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                }
+                Err(e) => {
+                    say(format!("{} is gone ({e}): cancelling {task}", to.short()));
+                    executor.cancel(task);
+                    abandoned = true;
+                    break;
+                }
+            }
+        }
     }
 }
 
-/// Runs until `shutdown` resolves, or until the announced task ended if `exit_when_done`.
+/// Merges the peers of the remote list with the local file; the file wins for a device in both.
+pub fn merge_peers(remote: Vec<PeerAddr>, file: Vec<PeerAddr>) -> Vec<PeerAddr> {
+    let mut out: Vec<PeerAddr> = remote.into_iter().filter(|r| !file.iter().any(|f| f.device == r.device)).collect();
+    out.extend(file);
+    out
+}
+
+fn unix_secs() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+/// Runs until `shutdown` resolves, or until the announced task has ended if `exit_when_done`.
+/// On a node that announced a task, `shutdown` is Ctrl+C for that task: it is cancelled on the
+/// node that runs it, and the process leaves once the task has ended.
 pub async fn run(config: RunConfig, shutdown: impl Future<Output = ()>) -> std::io::Result<Option<Finished>> {
     let loaded = config.group_dir.load()?;
     let me = loaded.device.id();
+    let group_id = loaded.state.group();
     let shared_state = Arc::new(std::sync::RwLock::new(loaded.state.clone()));
-    let membership = Membership::new(loaded.state);
+    let membership = Membership::new(loaded.state.clone());
+    let group_state = loaded.state.clone();
+    let device_secret = loaded.device.secret_bytes();
 
     let mut net_config = NetConfig::default().with_relay(config.relay.clone());
     if let Some(bind) = config.bind {
@@ -142,12 +260,17 @@ pub async fn run(config: RunConfig, shutdown: impl Future<Output = ()>) -> std::
         caps.memory_mb.unwrap_or(0),
         caps.form_factor
     ));
+    let cores = caps.cores;
     let agent = Arc::new(Mutex::new(NodeAgent::new(NodeState::new(&config.name, caps), config.machine.clone())));
     let cache = Arc::new(GossipCache::new(config.gossip_interval * 4));
     let (awards_tx, mut awards_rx) = mpsc::unbounded_channel::<Awarded>();
     let (reports_tx, mut reports_rx) = mpsc::unbounded_channel::<TaskReport>();
+    let (outputs_tx, mut outputs_rx) = mpsc::unbounded_channel::<TaskOutput>();
+    let (cancels_tx, mut cancels_rx) = mpsc::unbounded_channel::<TaskId>();
 
-    let service = ContractService::new(agent.clone(), cache.clone(), awards_tx.clone(), reports_tx.clone());
+    let service = ContractService::new(agent.clone(), cache.clone(), awards_tx.clone(), reports_tx.clone())
+        .with_outputs(outputs_tx)
+        .with_cancels(cancels_tx);
     let _server = node.serve(membership).service(NODE_ALPN, Compressed(Logged::new("node", service))).spawn();
     let wire: Wire = Reconnecting::new(
         Compressed(Logged::new("node", node.transport(NODE_ALPN, Auto))),
@@ -158,17 +281,75 @@ pub async fn run(config: RunConfig, shutdown: impl Future<Output = ()>) -> std::
     let net = ContractNet::new(me, agent.clone(), wire, peers, cache, awards_tx, Duration::from_secs(3));
     let _gossip = net.spawn_gossip(config.gossip_interval);
 
-    // Peers may be added while the process runs.
+    // Peers: the signed list on the remote (every node publishes its address there) plus
+    // peers.txt, which is read every second and wins for a device that is in both.
+    let peers_remote_url = config.peers_remote.clone().or_else(|| config.session_remote.clone());
+    let remote_peers: Option<Arc<PeerRemote>> = match &peers_remote_url {
+        Some(url) => {
+            match PeerRemote::new(url, config.session_token.as_deref(), &config.group_dir.peers_git_dir(), &group_id) {
+                Ok(r) => Some(Arc::new(r)),
+                Err(e) => {
+                    say(format!("peer list: {e}"));
+                    None
+                }
+            }
+        }
+        None => None,
+    };
     let reload = {
         let net = net.clone();
         let group_dir = GroupDir::new(config.group_dir.path());
+        let state = group_state.clone();
+        let poll = config.peers_poll;
+        let own_addr = addr.clone();
         tokio::spawn(async move {
+            let mut from_remote: Vec<PeerAddr> = Vec::new();
+            let mut last_poll = None::<std::time::Instant>;
+            let mut last_publish = None::<std::time::Instant>;
             loop {
-                tokio::time::sleep(Duration::from_secs(2)).await;
+                if let Some(remote) = &remote_peers {
+                    if last_publish.is_none_or(|t| t.elapsed() >= Duration::from_secs(120)) {
+                        last_publish = Some(std::time::Instant::now());
+                        let (remote, state, own) = (remote.clone(), state.clone(), own_addr.clone());
+                        let result = tokio::task::spawn_blocking(move || {
+                            let key = taco_identity::DeviceKey::from_secret_bytes(device_secret);
+                            remote.publish(&key, &state, own, unix_secs())
+                        })
+                        .await;
+                        match result {
+                            Ok(Ok(())) => say("peer list: published this node's address"),
+                            Ok(Err(e)) => {
+                                say(format!("peer list: not published: {e}"));
+                                last_publish = Some(std::time::Instant::now() - Duration::from_secs(115));
+                            }
+                            Err(e) => say(format!("peer list: {e}")),
+                        }
+                    }
+                    if last_poll.is_none_or(|t| t.elapsed() >= poll) {
+                        last_poll = Some(std::time::Instant::now());
+                        let (remote, state) = (remote.clone(), state.clone());
+                        match tokio::task::spawn_blocking(move || remote.peers(&state)).await {
+                            Ok(Ok(list)) => {
+                                let list: Vec<PeerAddr> = list.into_iter().filter(|p| p.device != me).collect();
+                                if list != from_remote {
+                                    say(format!("peer list: {} other node(s) on the remote", list.len()));
+                                }
+                                from_remote = list;
+                            }
+                            Ok(Err(e)) => {
+                                say(format!("peer list: {e}"));
+                                // A failed read (a dropped ssh connection) is tried again soon.
+                                last_poll = Some(std::time::Instant::now() - poll + Duration::from_secs(1));
+                            }
+                            Err(e) => say(format!("peer list: {e}")),
+                        }
+                    }
+                }
                 match group_dir.read_peers() {
-                    Ok(peers) => net.set_peers(peers),
+                    Ok(file) => net.set_peers(merge_peers(from_remote.clone(), file)),
                     Err(e) => say(format!("peers.txt: {e}")),
                 }
+                tokio::time::sleep(Duration::from_secs(1)).await;
             }
         })
     };
@@ -180,7 +361,7 @@ pub async fn run(config: RunConfig, shutdown: impl Future<Output = ()>) -> std::
             let cfg = SessionConfig {
                 workdir: repo.clone(),
                 remote: remote.clone(),
-                git_dir: config.group_dir.session_git_dir(),
+                git_dir: project_git_dir(repo, config.group_dir.session_git_dir()),
                 token: config.session_token.clone(),
             };
             Some(SessionHost::start(crypto, cfg, say)?)
@@ -192,44 +373,91 @@ pub async fn run(config: RunConfig, shutdown: impl Future<Output = ()>) -> std::
         _ => None,
     };
 
-    // Awarded tasks run here. The announcer hears how they ended.
-    let executor = {
+    // Awarded tasks run here, in the warm worktree of their project, on their snapshot.
+    let worktrees = Arc::new(WarmWorktrees::new(
+        config.group_dir.work_dir(),
+        config.project_remotes.clone(),
+        config.session_token.clone(),
+    ));
+    let executor =
+        Executor::with_options(NodeId::new(&config.name), cores, worktrees, config.cancel_grace, sccache_on_path());
+    let cancel_loop = {
+        let executor = executor.clone();
+        tokio::spawn(async move {
+            while let Some(task) = cancels_rx.recv().await {
+                say(format!("cancel requested for {task}"));
+                executor.cancel(task);
+            }
+        })
+    };
+    let run_loop = {
         let net = net.clone();
         let agent = agent.clone();
-        let repo = config.repo.clone();
-        let name = NodeId::new(&config.name);
+        let executor = executor.clone();
+        let sink = config.output.clone();
         let reports_tx = reports_tx.clone();
+        let name = NodeId::new(&config.name);
         tokio::spawn(async move {
             while let Some(Awarded { task, from }) = awards_rx.recv().await {
-                let (net, agent, repo, name, reports_tx) =
-                    (net.clone(), agent.clone(), repo.clone(), name.clone(), reports_tx.clone());
+                let (net, agent, executor, sink, reports_tx, name) =
+                    (net.clone(), agent.clone(), executor.clone(), sink.clone(), reports_tx.clone(), name.clone());
                 tokio::spawn(async move {
                     say(format!(
-                        "running {} ({}): {} {}",
+                        "running {} ({}) on {}: {} {}",
                         task.id,
                         task.kind,
+                        &task.snapshot.0[..task.snapshot.0.len().min(12)],
                         task.command.program,
                         task.command.args.join(" ")
                     ));
+                    let local = from == me;
+                    let (chunks_tx, chunks_rx) = mpsc::unbounded_channel::<Vec<u8>>();
+                    let forwarder = (!local).then(|| {
+                        tokio::spawn(forward_output(
+                            net.clone(),
+                            executor.clone(),
+                            from,
+                            task.id,
+                            name.clone(),
+                            chunks_rx,
+                        ))
+                    });
                     let task_for_run = task.clone();
-                    let name_for_run = name.clone();
-                    let report =
-                        tokio::task::spawn_blocking(move || run_task(&name_for_run, &task_for_run, repo.as_deref()))
-                            .await
-                            .unwrap_or_else(|e| TaskReport {
-                                task: task.id,
-                                node: name.clone(),
-                                kind: task.kind,
-                                elapsed_ms: 0,
-                                exit_code: -1,
-                                tail: format!("the task thread failed: {e}"),
-                            });
+                    let report = tokio::task::spawn_blocking(move || {
+                        let mut emit = |bytes: &[u8]| {
+                            if local {
+                                sink(bytes);
+                            } else {
+                                let _ = chunks_tx.send(bytes.to_vec());
+                            }
+                        };
+                        executor.run(&task_for_run, &mut emit)
+                    })
+                    .await;
+                    // Every chunk is out before the report goes.
+                    if let Some(f) = forwarder {
+                        let _ = f.await;
+                    }
+                    let report = report.unwrap_or_else(|e| TaskReport {
+                        task: task.id,
+                        node: name.clone(),
+                        kind: task.kind,
+                        elapsed_ms: 0,
+                        exit_code: -1,
+                        tail: format!("the task thread failed: {e}"),
+                        cancelled: false,
+                        warm: false,
+                        cores: 0,
+                    });
                     lock(&agent).finish(&task, report.exit_code == 0);
                     say(format!(
-                        "finished {} with exit code {} in {} ms",
-                        task.id, report.exit_code, report.elapsed_ms
+                        "finished {} with exit code {} in {} ms{}",
+                        task.id,
+                        report.exit_code,
+                        report.elapsed_ms,
+                        if report.cancelled { " (cancelled)" } else { "" }
                     ));
-                    if from == me {
+                    if local {
                         let _ = reports_tx.send(report);
                     } else if let Err(e) = net.report(&from, report).await {
                         say(format!("could not report {} to {}: {e}", task.id, from.short()));
@@ -239,28 +467,48 @@ pub async fn run(config: RunConfig, shutdown: impl Future<Output = ()>) -> std::
         })
     };
 
+    let session_handle = session.as_ref().map(SessionHost::handle);
+    let cancel_announced = Notify::new();
     let announcing = async {
         let Some(spec) = &config.announce else { return std::future::pending::<Option<Finished>>().await };
-        let finished = announce(&config, spec, &net, &mut reports_rx).await;
+        let ctx = Announcer {
+            config: &config,
+            group: group_id.to_string(),
+            net: &net,
+            executor: &executor,
+            cancel: &cancel_announced,
+            session: session_handle,
+        };
+        let finished = ctx.announce(spec, &mut reports_rx, &mut outputs_rx).await;
         if !config.exit_when_done {
             std::future::pending::<()>().await;
         }
         finished
     };
+    tokio::pin!(announcing);
+    tokio::pin!(shutdown);
 
     let finished = tokio::select! {
-        () = shutdown => {
-            say("shutting down");
-            None
+        () = &mut shutdown => {
+            if config.announce.is_some() {
+                say("interrupted: cancelling the announced task");
+                cancel_announced.notify_one();
+                let wait = config.cancel_grace + Duration::from_secs(15);
+                tokio::time::timeout(wait, &mut announcing).await.unwrap_or(None)
+            } else {
+                say("shutting down");
+                None
+            }
         }
-        finished = announcing => {
+        finished = &mut announcing => {
             say("announced task has ended");
             finished
         }
     };
 
     reload.abort();
-    executor.abort();
+    cancel_loop.abort();
+    run_loop.abort();
     if let Some(session) = session {
         // Joins the session thread, which releases the lease.
         let _ = tokio::task::spawn_blocking(move || session.stop()).await;
@@ -269,84 +517,295 @@ pub async fn run(config: RunConfig, shutdown: impl Future<Output = ()>) -> std::
     Ok(finished)
 }
 
-async fn announce(
-    config: &RunConfig,
-    spec: &Announce,
-    net: &ContractNet<Wire>,
-    reports: &mut mpsc::UnboundedReceiver<TaskReport>,
-) -> Option<Finished> {
-    let wait = {
-        let net = net.clone();
-        let expect = spec.expect_members;
-        tokio::task::spawn_blocking(move || {
-            let deadline = std::time::Instant::now() + Duration::from_secs(30);
-            while net.members().len() < expect && std::time::Instant::now() < deadline {
-                std::thread::sleep(Duration::from_millis(100));
-            }
-            net.members().len()
-        })
-    };
-    let seen = wait.await.unwrap_or(0);
-    say(format!("{seen} node(s) in the gossip list"));
+/// Puts the chunks of one task's output in order: a number seen before is a repeat (the node sent
+/// it again because it never got the acknowledgement) and is dropped. Another node starts at 0.
+#[derive(Default)]
+struct OutputOrder {
+    node: Option<NodeId>,
+    next: u64,
+}
 
-    let repo = config.repo.clone().unwrap_or_else(|| PathBuf::from("."));
-    let policy = match std::fs::read_to_string(repo.join(".taco/policy.toml")) {
-        Ok(text) => ProjectPolicy::from_toml(&text).unwrap_or_else(|e| {
-            say(format!("policy.toml ignored: {e}"));
-            ProjectPolicy::default()
-        }),
-        Err(_) => ProjectPolicy::default(),
-    };
-    let args: Vec<&str> = spec.args.iter().map(String::as_str).collect();
-    let task = Task::new(now_millis(), &spec.project, &git_head(&repo), spec.kind, Command::new(&spec.program, &args));
-    let task_id = task.id;
-
-    let scheduler = Arc::new(Mutex::new(Scheduler::new(net.clone(), spec.profile.clone())));
-    if let Some(pin) = &spec.pin {
-        lock(&scheduler).pins.add(Pin { project: None, kind: None, node: NodeId::new(pin) });
+impl OutputOrder {
+    /// Whether the chunk is new and should be shown.
+    fn accept(&mut self, chunk: &TaskOutput) -> bool {
+        if self.node.as_ref() != Some(&chunk.node) {
+            self.node = Some(chunk.node.clone());
+            self.next = 0;
+        }
+        if chunk.seq < self.next {
+            return false;
+        }
+        if chunk.seq > self.next {
+            say(format!("output: {} chunk(s) lost before number {}", chunk.seq - self.next, chunk.seq));
+        }
+        self.next = chunk.seq + 1;
+        true
     }
-    let placement = {
-        let scheduler = scheduler.clone();
-        tokio::task::spawn_blocking(move || lock(&scheduler).place(&task, &policy, None)).await
-    };
-    let Ok(placement) = placement else {
-        say("the scheduler thread failed");
-        return None;
-    };
-    let mut why_here = format!("{}{}\n", placement.why.render(), placement.message());
-    say("--- why here ---");
-    say(&why_here);
-    if !matches!(placement.outcome, Outcome::Awarded(_)) {
-        return Some(Finished { why_here, report: None });
-    }
+}
 
-    // Wait for the report. A node that stops answering loses its tasks to the next round.
-    loop {
-        tokio::select! {
-            report = reports.recv() => {
-                let report = report?;
-                if report.task == task_id {
-                    lock(&scheduler).finished(task_id);
-                    say(format!(
-                        "{} ran on {}: exit code {} in {} ms",
-                        report.task, report.node, report.exit_code, report.elapsed_ms
-                    ));
-                    say("--- output (end) ---");
-                    say(report.tail.trim_end());
-                    return Some(Finished { why_here, report: Some(report) });
+/// What to look up to find the snapshot of an announcement.
+struct SnapshotRequest {
+    snapshot: Option<String>,
+    remote: Option<String>,
+    token: Option<String>,
+    group: String,
+    repo: PathBuf,
+}
+
+/// The commit id to run on and where nodes fetch it from.
+fn resolve_snapshot(req: SnapshotRequest) -> Result<(String, Option<SnapshotSource>), String> {
+    let source = |refname: Option<String>| req.remote.clone().map(|remote| SnapshotSource { remote, refname });
+    match req.snapshot.as_deref() {
+        None => {
+            let head = git_line(&req.repo, &["rev-parse", "HEAD"]).ok_or("cannot read HEAD of --repo")?;
+            Ok((head, source(None)))
+        }
+        Some("wip") => {
+            let remote = req.remote.clone().ok_or("`wip` needs a remote (--remote or --session-remote)")?;
+            let branch = git_line(&req.repo, &["rev-parse", "--abbrev-ref", "HEAD"])
+                .filter(|b| b != "HEAD")
+                .unwrap_or_else(|| "detached".into());
+            let refname = format!("refs/taco/{}/wip/{branch}", req.group);
+            let tip = remote_ref(&remote, &refname, req.token.as_deref())?
+                .ok_or_else(|| format!("{refname} does not exist on the remote: no snapshot has been pushed"))?;
+            Ok((tip, source(Some(refname))))
+        }
+        Some(commit) => Ok((commit.to_owned(), source(None))),
+    }
+}
+
+/// The announcing side of one run.
+struct Announcer<'a> {
+    config: &'a RunConfig,
+    group: String,
+    net: &'a ContractNet<Wire>,
+    executor: &'a Arc<Executor>,
+    cancel: &'a Notify,
+    /// The session of the announcing device, to snapshot the working state for `wip`.
+    session: Option<SessionHandle>,
+}
+
+impl Announcer<'_> {
+    async fn announce(
+        &self,
+        spec: &Announce,
+        reports: &mut mpsc::UnboundedReceiver<TaskReport>,
+        outputs: &mut mpsc::UnboundedReceiver<TaskOutput>,
+    ) -> Option<Finished> {
+        let (config, net) = (self.config, self.net);
+        let wait = {
+            let net = net.clone();
+            let expect = spec.expect_members;
+            tokio::task::spawn_blocking(move || {
+                let deadline = std::time::Instant::now() + Duration::from_secs(30);
+                // Members heard by gossip are only callable once their address is known as well.
+                while (net.members().len() < expect || net.peer_count() + 1 < expect)
+                    && std::time::Instant::now() < deadline
+                {
+                    std::thread::sleep(Duration::from_millis(100));
                 }
+                net.members().len()
+            })
+        };
+        let seen = wait.await.unwrap_or(0);
+        say(format!("{seen} node(s) in the gossip list"));
+
+        let repo = config.repo.clone().unwrap_or_else(|| PathBuf::from("."));
+        let policy = match std::fs::read_to_string(repo.join(".taco/policy.toml")) {
+            Ok(text) => ProjectPolicy::from_toml(&text).unwrap_or_else(|e| {
+                say(format!("policy.toml ignored: {e}"));
+                ProjectPolicy::default()
+            }),
+            Err(_) => ProjectPolicy::default(),
+        };
+        if spec.snapshot.as_deref() == Some("wip")
+            && let Some(session) = self.session.clone()
+        {
+            // The working state, unsaved buffers included, goes to the remote as a snapshot first.
+            match tokio::task::spawn_blocking(move || session.snapshot_now()).await {
+                Ok(Ok(Some(commit))) => say(format!("session snapshot {} pushed", &commit[..commit.len().min(12)])),
+                Ok(Ok(None)) => say("session: nothing changed since the last snapshot"),
+                Ok(Err(e)) => say(format!("session snapshot failed: {e}")),
+                Err(e) => say(format!("the session thread failed: {e}")),
             }
-            () = tokio::time::sleep(Duration::from_secs(1)) => {
-                let scheduler = scheduler.clone();
-                let again = tokio::task::spawn_blocking(move || lock(&scheduler).reap()).await.unwrap_or_default();
-                for p in again {
-                    let text = format!("{}{}\n", p.why.render(), p.message());
-                    say("--- announced again (a node disappeared) ---");
-                    say(&text);
-                    why_here.push_str("--- announced again (a node disappeared) ---\n");
-                    why_here.push_str(&text);
+        }
+        let request = SnapshotRequest {
+            snapshot: spec.snapshot.clone(),
+            remote: spec.remote.clone().or_else(|| config.session_remote.clone()),
+            token: config.session_token.clone(),
+            group: self.group.clone(),
+            repo: repo.clone(),
+        };
+        let resolved = tokio::task::spawn_blocking(move || resolve_snapshot(request)).await;
+        let (snapshot, source) = match resolved {
+            Ok(Ok(r)) => r,
+            Ok(Err(e)) => {
+                say(format!("cannot determine the snapshot: {e}"));
+                return Some(Finished {
+                    why_here: format!("no snapshot: {e}\n"),
+                    report: None,
+                    snapshot: String::new(),
+                });
+            }
+            Err(e) => {
+                say(format!("the snapshot thread failed: {e}"));
+                return None;
+            }
+        };
+        if source.is_none() {
+            say("warning: no remote for the snapshot; a node must already have it");
+        }
+        say(format!("snapshot {}", &snapshot[..snapshot.len().min(12)]));
+        let args: Vec<&str> = spec.args.iter().map(String::as_str).collect();
+        let mut task = Task::new(now_millis(), &spec.project, &snapshot, spec.kind, Command::new(&spec.program, &args));
+        if let Some(source) = source {
+            task = task.with_source(source);
+        }
+        let task_id = task.id;
+
+        let history_path = config.group_dir.history_path();
+        let mut history = std::fs::read_to_string(&history_path).map(|t| History::from_text(&t)).unwrap_or_default();
+        let scheduler = Arc::new(Mutex::new(Scheduler::new(net.clone(), spec.profile.clone())));
+        match history.estimate(&spec.project, spec.kind) {
+            Some(e) => {
+                say(format!(
+                    "estimate from {} earlier run(s): {:.0} s warm on the reference machine, cold {:.1}x",
+                    e.samples, e.baseline_secs, e.cold_factor
+                ));
+                let mut s = lock(&scheduler);
+                s.hints.baseline_secs = e.baseline_secs;
+                s.hints.cold_factor = Some(e.cold_factor);
+            }
+            None => say("no earlier runs of this project: default estimate"),
+        }
+        if let Some(pin) = &spec.pin {
+            lock(&scheduler).pins.add(Pin { project: None, kind: None, node: NodeId::new(pin) });
+        }
+        let placement = {
+            let scheduler = scheduler.clone();
+            let task = task.clone();
+            tokio::task::spawn_blocking(move || lock(&scheduler).place(&task, &policy, None)).await
+        };
+        let Ok(placement) = placement else {
+            say("the scheduler thread failed");
+            return None;
+        };
+        let mut why_here = format!("{}{}\n", placement.why.render(), placement.message());
+        say("--- why here ---");
+        say(&why_here);
+        if !matches!(placement.outcome, Outcome::Awarded(_)) {
+            return Some(Finished { why_here, report: None, snapshot });
+        }
+
+        // Output arrives while the task runs. A node that stops answering loses its tasks to the
+        // next round. Ctrl+C from the user is passed to the node that runs the task.
+        let output = &config.output;
+        let mut cancel_sent = false;
+        let mut stream = OutputOrder::default();
+        loop {
+            tokio::select! {
+                Some(chunk) = outputs.recv() => {
+                    if chunk.task == task_id && stream.accept(&chunk) {
+                        output(&chunk.bytes);
+                    }
+                }
+                report = reports.recv() => {
+                    let report = report?;
+                    if report.task == task_id {
+                        // The node sent every chunk before the report, and each chunk was queued
+                        // before its call was answered, so what is queued now is all of it.
+                        while let Ok(chunk) = outputs.try_recv() {
+                            if chunk.task == task_id && stream.accept(&chunk) {
+                                output(&chunk.bytes);
+                            }
+                        }
+                        lock(&scheduler).finished(task_id);
+                        say(format!(
+                            "{} ran on {}: exit code {} in {} ms{}",
+                            report.task,
+                            report.node,
+                            report.exit_code,
+                            report.elapsed_ms,
+                            if report.cancelled { " (cancelled)" } else { "" }
+                        ));
+                        if report.exit_code == 0 && !report.cancelled {
+                            history.record(
+                                &spec.project,
+                                spec.kind,
+                                report.warm,
+                                report.cores,
+                                report.elapsed_ms as f64 / 1000.0,
+                            );
+                            if let Err(e) = std::fs::write(&history_path, history.to_text()) {
+                                say(format!("history not saved: {e}"));
+                            }
+                        }
+                        return Some(Finished { why_here, report: Some(report), snapshot });
+                    }
+                }
+                () = self.cancel.notified(), if !cancel_sent => {
+                    cancel_sent = true;
+                    let node = lock(&scheduler).node_of(task_id).cloned();
+                    match node {
+                        Some(node) if node.0 == config.name => self.executor.cancel(task_id),
+                        Some(node) => {
+                            say(format!("asking {node} to cancel {task_id}"));
+                            if let Err(e) = net.cancel(&node, task_id).await {
+                                say(format!("could not reach {node}: {e}"));
+                            }
+                        }
+                        None => say("no node holds the task"),
+                    }
+                }
+                () = tokio::time::sleep(Duration::from_secs(1)) => {
+                    let scheduler = scheduler.clone();
+                    let again =
+                        tokio::task::spawn_blocking(move || lock(&scheduler).reap()).await.unwrap_or_default();
+                    for p in again {
+                        let text = format!("{}{}\n", p.why.render(), p.message());
+                        say("--- announced again (a node disappeared) ---");
+                        say(&text);
+                        why_here.push_str("--- announced again (a node disappeared) ---\n");
+                        why_here.push_str(&text);
+                    }
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn chunk(node: &str, seq: u64) -> TaskOutput {
+        TaskOutput { task: TaskId(1), node: NodeId::new(node), seq, bytes: vec![b'x'] }
+    }
+
+    #[test]
+    fn a_repeated_chunk_is_dropped_and_a_new_node_starts_over() {
+        let mut order = OutputOrder::default();
+        assert!(order.accept(&chunk("b", 0)));
+        assert!(order.accept(&chunk("b", 1)));
+        assert!(!order.accept(&chunk("b", 1)), "sent again after a lost acknowledgement");
+        assert!(!order.accept(&chunk("b", 0)));
+        assert!(order.accept(&chunk("b", 2)));
+        // A gap is shown anyway: later output is worth more than waiting for the lost one.
+        assert!(order.accept(&chunk("b", 5)));
+        // The task was announced again and another node runs it from the start.
+        assert!(order.accept(&chunk("c", 0)));
+        assert!(!order.accept(&chunk("c", 0)));
+    }
+
+    #[test]
+    fn peers_in_the_file_win_over_the_remote_list() {
+        let a = taco_identity::DeviceKey::generate().id();
+        let b = taco_identity::DeviceKey::generate().id();
+        let on_remote = PeerAddr::from_hints(a, &["addr=10.0.0.1:1".into()]);
+        let in_file = PeerAddr::from_hints(a, &["addr=10.0.0.2:2".into()]);
+        let only_remote = PeerAddr::from_hints(b, &["addr=10.0.0.3:3".into()]);
+        let merged = merge_peers(vec![on_remote, only_remote.clone()], vec![in_file.clone()]);
+        assert_eq!(merged.len(), 2);
+        assert!(merged.contains(&in_file) && merged.contains(&only_remote));
     }
 }

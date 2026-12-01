@@ -149,11 +149,12 @@ impl Placement {
 pub struct Hints {
     pub baseline_secs: f64,
     pub snapshot_mb: f64,
+    pub cold_factor: Option<f64>,
 }
 
 impl Default for Hints {
     fn default() -> Self {
-        Hints { baseline_secs: 60.0, snapshot_mb: 100.0 }
+        Hints { baseline_secs: 60.0, snapshot_mb: 100.0, cold_factor: None }
     }
 }
 
@@ -225,6 +226,7 @@ impl<T: Transport> Scheduler<T> {
             profile: self.profile.clone(),
             baseline_secs: self.hints.baseline_secs,
             snapshot_mb: self.hints.snapshot_mb,
+            cold_factor: self.hints.cold_factor,
         };
         let replies: Vec<(NodeId, Bid)> =
             self.transport.announce(&ann).into_iter().filter(|(n, _)| !excluded.contains(n)).collect();

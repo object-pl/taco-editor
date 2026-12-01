@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use crate::artifacts::{self, Collection};
 use crate::diagnostics::{self, Diagnostic, PathRewriter};
-use crate::pty::{ExitInfo, LineBuffer, PtyRun, RunEvent};
+use crate::pty::{ExitInfo, Interrupter, LineBuffer, PtyRun, RunEvent};
 use crate::task::Task;
 use crate::testevents::{self, TestEvent};
 
@@ -63,6 +63,11 @@ impl TaskRun {
 
     pub fn ctrl_c(&self) -> io::Result<()> {
         self.pty.ctrl_c()
+    }
+
+    /// A handle that cancels the run from another thread while this one reads its events.
+    pub fn interrupter(&self) -> Interrupter {
+        self.pty.interrupter()
     }
 
     pub fn kill(&mut self) -> io::Result<()> {
