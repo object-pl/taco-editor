@@ -10,6 +10,10 @@
 //! - `Announce`: step 1 of Contract Net. The answer is the node's offer or the reason it
 //!   dropped out in the filter phase.
 //! - `Award`: the task goes to the node that won.
+//! - `Output`: while the task runs, the node sends the announcer the terminal bytes as they
+//!   come, numbered, in order (each call waits for its answer, so a slow link batches chunks
+//!   instead of reordering them). The bytes are raw, escape sequences included.
+//! - `Cancel`: the announcer asks the node to interrupt a task (Ctrl+C).
 //! - `Done`: the node that ran the task tells the announcer how it ended.
 //!
 //! `taco_node`'s transport trait is synchronous (the scheduler is plain code). The adapter
@@ -47,6 +51,8 @@ enum Request {
     Announce(Box<Announcement>),
     Award(Task),
     Done(TaskReport),
+    Output(TaskOutput),
+    Cancel(TaskId),
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -65,8 +71,25 @@ pub struct TaskReport {
     pub kind: WorkKind,
     pub elapsed_ms: u64,
     pub exit_code: i32,
-    /// The end of the terminal output, lossy UTF-8, at most [`TAIL_BYTES`].
+    /// The end of the terminal output, lossy UTF-8, at most [`TAIL_BYTES`]. The whole output
+    /// arrives as [`TaskOutput`] chunks; the tail is what a client that missed them still has.
     pub tail: String,
+    /// The task was interrupted at the announcer's request.
+    pub cancelled: bool,
+    /// The node had a warm worktree (a `target/` from an earlier run) for the project.
+    pub warm: bool,
+    /// Cores of the node, to normalise the elapsed time into the history of the project.
+    pub cores: u32,
+}
+
+/// A chunk of the terminal output of a running task, in the order the program wrote it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskOutput {
+    pub task: TaskId,
+    pub node: NodeId,
+    /// 0, 1, 2, ... per task; a gap means a chunk was lost.
+    pub seq: u64,
+    pub bytes: Vec<u8>,
 }
 
 /// A task that was awarded to this node and the device that awarded it.
@@ -158,6 +181,8 @@ pub struct ContractService {
     cache: Arc<GossipCache>,
     awards: mpsc::UnboundedSender<Awarded>,
     reports: mpsc::UnboundedSender<TaskReport>,
+    outputs: Option<mpsc::UnboundedSender<TaskOutput>>,
+    cancels: Option<mpsc::UnboundedSender<TaskId>>,
 }
 
 impl ContractService {
@@ -167,7 +192,19 @@ impl ContractService {
         awards: mpsc::UnboundedSender<Awarded>,
         reports: mpsc::UnboundedSender<TaskReport>,
     ) -> Self {
-        Self { agent, cache, awards, reports }
+        Self { agent, cache, awards, reports, outputs: None, cancels: None }
+    }
+
+    /// Where output chunks of tasks this node announced go. Without it they are dropped.
+    pub fn with_outputs(mut self, outputs: mpsc::UnboundedSender<TaskOutput>) -> Self {
+        self.outputs = Some(outputs);
+        self
+    }
+
+    /// Where requests to cancel a task running on this node go.
+    pub fn with_cancels(mut self, cancels: mpsc::UnboundedSender<TaskId>) -> Self {
+        self.cancels = Some(cancels);
+        self
     }
 }
 
@@ -193,6 +230,18 @@ impl Handler for ContractService {
             }
             Request::Done(report) => {
                 let _ = self.reports.send(report);
+                Response::Ack
+            }
+            Request::Output(chunk) => {
+                if let Some(outputs) = &self.outputs {
+                    let _ = outputs.send(chunk);
+                }
+                Response::Ack
+            }
+            Request::Cancel(task) => {
+                if let Some(cancels) = &self.cancels {
+                    let _ = cancels.send(task);
+                }
                 Response::Ack
             }
         };
@@ -238,6 +287,11 @@ impl<T: Transport + 'static> ContractNet<T> {
     ) -> Self {
         let inner = Inner { me, agent, transport, peers, cache, awards, handle: Handle::current(), call_timeout };
         Self { inner: Arc::new(inner) }
+    }
+
+    /// How many peers this node has an address for (itself not counted).
+    pub fn peer_count(&self) -> usize {
+        self.inner.peers.all().iter().filter(|p| p.device != self.inner.me).count()
     }
 
     /// Replaces the addresses this node calls.
@@ -335,6 +389,25 @@ impl<T: Transport + 'static> ContractNet<T> {
         match self.call(&peer, &Request::Done(report)).await? {
             Response::Ack => Ok(()),
             _ => Err(NetError::Frame("unexpected answer to a report")),
+        }
+    }
+
+    /// Sends the device that awarded a task a chunk of its output.
+    pub async fn output(&self, to: &DeviceId, chunk: TaskOutput) -> Result<()> {
+        let peer = self.inner.peers.get(to).ok_or_else(|| NetError::NoPath(to.short()))?;
+        match self.call(&peer, &Request::Output(chunk)).await? {
+            Response::Ack => Ok(()),
+            _ => Err(NetError::Frame("unexpected answer to output")),
+        }
+    }
+
+    /// Asks the node that runs `task` to interrupt it (Ctrl+C, then a kill if it lingers).
+    pub async fn cancel(&self, node: &NodeId, task: TaskId) -> Result<()> {
+        let device = self.inner.cache.device_of(node).ok_or_else(|| NetError::NoPath(node.to_string()))?;
+        let peer = self.inner.peers.get(&device).ok_or_else(|| NetError::NoPath(device.short()))?;
+        match self.call(&peer, &Request::Cancel(task)).await? {
+            Response::Ack => Ok(()),
+            _ => Err(NetError::Frame("unexpected answer to a cancel")),
         }
     }
 }

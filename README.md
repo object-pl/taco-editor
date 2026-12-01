@@ -10,8 +10,8 @@ Text editing comes from [Rustaco](https://crates.io/crates/rustaco-core) (`rusta
 |---|---|---|
 | `taco-platform` | traits | the ports: `Platform` (clipboard, file watcher, PTY, insets, soft keyboard text model), `Window`, `App`, normalized `Event`; `UiShell` drives a `taco-ui` `Ui`; a headless implementation for tests |
 | `taco-session` | implemented | `SessionStore` port with two git adapters, snapshots, lease, `Coordinator`, `GroupCrypto` (the real `IdentityCrypto` on `taco-identity`, and a test fake) |
-| `taco-node` | implemented | `Workspace` (the remote proxy in `taco-net` is its second implementation), capabilities, bidding and scheduler (Contract Net), "why here"; `Transport` has an in-process hub and `taco_net::ContractNet` |
-| `taco-exec` | implemented | task model (`WorkKind`, `Task`), PTY runner, test events, diagnostics, artifacts |
+| `taco-node` | implemented | `Workspace` (the remote proxy in `taco-net` is its second implementation), capabilities, bidding and scheduler (Contract Net), "why here", the history of how long a project's tasks took (the cold-cache estimate); `Transport` has an in-process hub and `taco_net::ContractNet` |
+| `taco-exec` | implemented | task model (`WorkKind`, `Task` on a snapshot with its source), PTY runner with a handle that interrupts it from another thread, test events, diagnostics, artifacts |
 | `taco-render` | implemented | scene of batched primitives, glyph atlas, text through parley, wgpu renderer (window or offscreen) |
 | `taco-ui` | implemented | entities, keymaps and actions along the focus path, taffy layout, widgets, AccessKit tree, themes |
 | `apps/gallery` | app | every widget in an editor-like layout; runs on the platform crates (Windows, Android) |
@@ -23,13 +23,33 @@ Text editing comes from [Rustaco](https://crates.io/crates/rustaco-core) (`rusta
 | `taco-term` | implemented | terminal model: vte parser into a cell grid with scrollback |
 | `apps/taco` | app | the editor on the platform crates (Windows, Linux, Android), `taco [folder...]` |
 | `taco-agents` | core | ACP version 1 client behind a `Dialect` trait, agent processes in `agent/<name>` worktrees, status model, approvals inbox |
-| `taco-net` | implemented | iroh transport with decorators (compression, reconnection, logging), peer list, pairing, `RemoteWorkspace`, gossip and bidding over iroh (`ContractNet`) |
+| `taco-net` | implemented | iroh transport with decorators (compression, reconnection, logging), peer list, pairing, `RemoteWorkspace`, gossip, bidding, live output chunks and cancel requests over iroh (`ContractNet`) |
 | `taco-identity` | implemented | device and group keys, signed device list, revocation, age encryption to the group's devices, pairing and QR code |
 | `taco-policy` | implemented | project policy, machine settings and exclusions, the bid filter chain, agent approval rules |
-| `apps/taco-node` | app | the node process `taco-node`: hosts the node, answers bids, runs tasks, keeps session pushes going (headless) |
+| `apps/taco-node` | app | the node process `taco-node`: answers bids, runs tasks on snapshots in warm worktrees and streams their output, takes the peer list from `refs/taco/<group>/peers`, keeps session pushes going (headless) |
 | `spikes/text-area` | spike | winit window, wgpu, Rustaco text area (superseded by `taco-ui`, kept as the reference for the Android setup) |
 
 A crate gets a trait only where the spec plans two implementations. Singletons are not used.
+
+## Running a task on another machine
+
+`taco-node` is the process every machine runs. Two machines in one group (`taco-node init` on the first,
+`taco-node device` and `taco-node enroll` for the second, then copy `group.state`) find each other through the signed
+peer list in `refs/taco/<group>/peers` on a git remote both can reach (`--peers-remote`), or through `peers.txt`.
+
+```
+# on the machine that does the work: fetch snapshots of project `demo` from a path valid here
+taco-node run --group-dir ~/taco --name builder --peers-remote URL --project-remote demo=/srv/demo.git
+
+# on the machine that asks: run `cargo test` on a commit that is on the remote, or on the
+# session's snapshot of the working state (`--snapshot wip`, needs --repo and --session-remote)
+taco-node run --group-dir ~/taco --name laptop --peers-remote URL --repo ./demo --project demo 
+  --remote URL --snapshot COMMIT --kind test --announce "cargo test -- --nocapture" --exit-when-done
+```
+
+The output streams back as it is produced, Ctrl+C on the asking machine cancels the task on the node that runs it, and
+the exit code comes back. The node keeps a worktree per project under `<group-dir>/work` and leaves `target/` in it.
+Both machines print the "why here" record: who offered, who dropped out and why, and how the offers scored.
 
 ## Spike: a Rustaco text area on wgpu
 

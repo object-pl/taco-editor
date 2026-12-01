@@ -17,7 +17,7 @@ use taco_session::{Coordinator, GroupCrypto, LifecycleEvent, OpenOutcome, Settin
 const TICK: Duration = Duration::from_millis(250);
 
 enum Command {
-    SnapshotNow,
+    SnapshotNow(Sender<Result<Option<String>, String>>),
     Stop,
 }
 
@@ -26,10 +26,40 @@ pub struct SessionConfig {
     pub workdir: PathBuf,
     /// The git remote that holds `refs/taco/<group>/...`.
     pub remote: String,
-    /// The bare repository the store stages objects in.
+    /// The git directory the store stages objects in. A snapshot commit has the project's `HEAD`
+    /// as its parent, so the objects of the project must be in it: use [`project_git_dir`], not a
+    /// separate bare repository.
     pub git_dir: PathBuf,
     /// A token for the remote, sent as the password of HTTP Basic. Never logged.
     pub token: Option<String>,
+}
+
+/// The git directory of the project checkout at `workdir` (`.git`, or what a linked worktree
+/// points at), or `fallback` if `workdir` is not a git checkout.
+pub fn project_git_dir(workdir: &std::path::Path, fallback: PathBuf) -> PathBuf {
+    std::process::Command::new("git")
+        .arg("-C")
+        .arg(workdir)
+        .args(["rev-parse", "--absolute-git-dir"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| PathBuf::from(String::from_utf8_lossy(&o.stdout).trim()))
+        .unwrap_or(fallback)
+}
+
+/// Asks the session thread to take a snapshot; cheap to clone.
+#[derive(Clone)]
+pub struct SessionHandle {
+    tx: Sender<Command>,
+}
+
+impl SessionHandle {
+    pub fn snapshot_now(&self) -> Result<Option<String>, String> {
+        let (reply, answer) = mpsc::channel();
+        self.tx.send(Command::SnapshotNow(reply)).map_err(|_| "the session has stopped".to_owned())?;
+        answer.recv_timeout(Duration::from_secs(120)).map_err(|_| "the session did not answer".to_owned())?
+    }
 }
 
 pub struct SessionHost {
@@ -74,13 +104,23 @@ impl SessionHost {
             let mut seen = 0;
             loop {
                 match rx.recv_timeout(TICK) {
-                    Ok(Command::SnapshotNow) => match coordinator.snapshot_now() {
-                        Ok(Some(info)) => {
-                            log(format!("session: snapshot {} ({} changed)", info.commit.to_hex(), info.changed))
-                        }
-                        Ok(None) => log("session: nothing changed since the last snapshot".into()),
-                        Err(e) => log(format!("session: snapshot failed: {e}")),
-                    },
+                    Ok(Command::SnapshotNow(reply)) => {
+                        let answer = match coordinator.snapshot_now() {
+                            Ok(Some(info)) => {
+                                log(format!("session: snapshot {} ({} changed)", info.commit.to_hex(), info.changed));
+                                Ok(Some(info.commit.to_hex()))
+                            }
+                            Ok(None) => {
+                                log("session: nothing changed since the last snapshot".into());
+                                Ok(None)
+                            }
+                            Err(e) => {
+                                log(format!("session: snapshot failed: {e}"));
+                                Err(e.to_string())
+                            }
+                        };
+                        let _ = reply.send(answer);
+                    }
                     Ok(Command::Stop) | Err(RecvTimeoutError::Disconnected) => {
                         let _ = coordinator.notify(LifecycleEvent::Close);
                         match coordinator.release() {
@@ -101,8 +141,15 @@ impl SessionHost {
         Ok(Self { tx, thread: Some(thread) })
     }
 
-    pub fn snapshot_now(&self) {
-        let _ = self.tx.send(Command::SnapshotNow);
+    /// Takes a snapshot of the working state now and waits for it to be pushed. `Some` is the
+    /// commit id of the snapshot, `None` means nothing changed since the last one.
+    pub fn snapshot_now(&self) -> Result<Option<String>, String> {
+        self.handle().snapshot_now()
+    }
+
+    /// A handle other threads can take snapshots through.
+    pub fn handle(&self) -> SessionHandle {
+        SessionHandle { tx: self.tx.clone() }
     }
 
     /// Releases the lease and waits for the thread.

@@ -4,13 +4,15 @@
 //! device.key    the secret of this device (hex), never printed
 //! group.key     the group's secret, only on the device that created the group
 //! group.state   the signed device list and revocations (public, safe to copy)
-//! peers.txt     one peer per line: <device id> addr=IP:PORT [addr=...] [relay=URL]
+//! peers.txt     bootstrap and override: one peer per line: <device id> addr=IP:PORT [relay=URL]
 //! self.addr     this device's own line for peers.txt, written by `run`
 //! machine.toml  optional machine settings (labels, exclusions, rules)
+//! work/         warm worktrees, one per project
+//! history.txt   how long earlier tasks took, for the estimate in an announcement
 //! ```
 //!
-//! The peer file is local configuration. The signed peer list in `refs/taco/<group>/peers` is
-//! the planned source of the same addresses.
+//! The signed peer list in `refs/taco/<group>/peers` is the source of the addresses (see
+//! `peerlist`); `peers.txt` is read as well and wins for a device that is in both.
 
 use std::fs;
 use std::io;
@@ -164,7 +166,22 @@ impl GroupDir {
         self.file("machine.toml")
     }
 
-    /// The directory of the bare repository the session store keeps its objects in.
+    /// Where the warm worktrees of the projects live.
+    pub fn work_dir(&self) -> PathBuf {
+        self.file("work")
+    }
+
+    /// What earlier tasks took, one sample per line (`taco_node::history`).
+    pub fn history_path(&self) -> PathBuf {
+        self.file("history.txt")
+    }
+
+    /// The bare repository the peer list is staged in.
+    pub fn peers_git_dir(&self) -> PathBuf {
+        self.file("peers.git")
+    }
+
+    /// A bare repository for the session store when the project is not a git checkout.
     pub fn session_git_dir(&self) -> PathBuf {
         self.file("session.git")
     }

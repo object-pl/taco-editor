@@ -35,6 +35,27 @@ pub enum RunEvent {
     Exit(ExitInfo),
 }
 
+/// A handle that interrupts or kills a run from another thread while the owner waits for its
+/// output.
+pub struct Interrupter {
+    writer: Arc<Mutex<Box<dyn Write + Send>>>,
+    killer: Mutex<Box<dyn ChildKiller + Send + Sync>>,
+}
+
+impl Interrupter {
+    /// Ctrl+C: see [`PtyRun::ctrl_c`].
+    pub fn ctrl_c(&self) -> io::Result<()> {
+        let mut w = self.writer.lock().unwrap_or_else(|e| e.into_inner());
+        w.write_all(&[0x03])?;
+        w.flush()
+    }
+
+    /// Ends the process without giving it a chance to clean up.
+    pub fn kill(&self) -> io::Result<()> {
+        self.killer.lock().unwrap_or_else(|e| e.into_inner()).kill()
+    }
+}
+
 pub struct PtyRun {
     events: Receiver<RunEvent>,
     writer: Arc<Mutex<Box<dyn Write + Send>>>,
@@ -158,6 +179,11 @@ impl PtyRun {
 
     pub fn recv(&self) -> Option<RunEvent> {
         self.events.recv().ok()
+    }
+
+    /// A handle for interrupting this run from another thread.
+    pub fn interrupter(&self) -> Interrupter {
+        Interrupter { writer: Arc::clone(&self.writer), killer: Mutex::new(self.killer.clone_killer()) }
     }
 
     /// Writes to the program's standard input.
