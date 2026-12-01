@@ -159,9 +159,13 @@ impl Agent {
             let version = answer.get("protocolVersion").and_then(Value::as_u64).unwrap_or(0);
             let dialect = dialect::for_version(version)?;
             let cwd = std::path::absolute(&worktree.path)?.to_string_lossy().into_owned();
-            let session =
+            let created =
                 conn.call(dialect.methods().new_session, dialect.new_session_params(&cwd), handshake_timeout)?;
-            let session = dialect.session_id(&session)?;
+            let session = dialect.session_id(&created)?;
+            // Best effort: an agent that refuses keeps its own mode, and whatever it asks still reaches the inbox.
+            if let Some(params) = dialect.ask_mode_params(&created, &session) {
+                let _ = conn.call(dialect.methods().set_mode, params, handshake_timeout);
+            }
             Ok::<_, AgentError>((dialect, session))
         })();
         let (dialect, session) = match handshake {

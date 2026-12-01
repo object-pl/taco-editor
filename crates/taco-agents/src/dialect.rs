@@ -22,6 +22,7 @@ pub struct Methods {
     pub cancel: &'static str,
     pub update: &'static str,
     pub request_permission: &'static str,
+    pub set_mode: &'static str,
 }
 
 pub trait Dialect: Send + Sync {
@@ -30,6 +31,10 @@ pub trait Dialect: Send + Sync {
     fn initialize_params(&self) -> Value;
     fn new_session_params(&self, cwd: &str) -> Value;
     fn session_id(&self, result: &Value) -> Result<String>;
+    /// The parameters of the call that puts a new session into the mode in which the agent asks before it
+    /// acts, when the agent offers one and the session is not in it already. Taco decides what is
+    /// allowed without asking in the project's `[agents]` rules, not in the agent's own settings.
+    fn ask_mode_params(&self, new_session: &Value, session: &str) -> Option<Value>;
     fn prompt_params(&self, session: &str, text: &str) -> Value;
     fn cancel_params(&self, session: &str) -> Value;
     /// `None` for updates Taco has no use for (user message echoes, mode changes, command lists).
@@ -62,6 +67,7 @@ static V1_METHODS: Methods = Methods {
     cancel: "session/cancel",
     update: "session/update",
     request_permission: "session/request_permission",
+    set_mode: "session/set_mode",
 };
 
 fn text<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
@@ -155,6 +161,19 @@ impl Dialect for V1 {
         text(result, "sessionId")
             .map(str::to_owned)
             .ok_or_else(|| AgentError::Protocol("session/new answered without a sessionId".into()))
+    }
+
+    fn ask_mode_params(&self, new_session: &Value, session: &str) -> Option<Value> {
+        let modes = new_session.get("modes")?;
+        if text(modes, "currentModeId") == Some("default") {
+            return None;
+        }
+        let offered = modes
+            .get("availableModes")?
+            .as_array()?
+            .iter()
+            .any(|m| text(m, "id") == Some("default"));
+        offered.then(|| json!({"sessionId": session, "modeId": "default"}))
     }
 
     fn prompt_params(&self, session: &str, prompt: &str) -> Value {
@@ -334,6 +353,17 @@ mod tests {
         assert_eq!(raw.edits[1].old, None);
         assert!(raw.edits[1].truncated);
         assert_eq!(raw.edits[1].new.len(), EditPreview::LIMIT);
+    }
+
+    #[test]
+    fn a_session_in_another_mode_is_put_into_the_asking_mode() {
+        let auto = json!({"sessionId": "s", "modes": {"currentModeId": "auto", "availableModes": [{"id": "auto"}, {"id": "default"}]}});
+        assert_eq!(V1.ask_mode_params(&auto, "s"), Some(json!({"sessionId": "s", "modeId": "default"})));
+        let asking = json!({"modes": {"currentModeId": "default", "availableModes": [{"id": "default"}]}});
+        assert_eq!(V1.ask_mode_params(&asking, "s"), None);
+        let none_offered = json!({"modes": {"currentModeId": "auto", "availableModes": [{"id": "auto"}]}});
+        assert_eq!(V1.ask_mode_params(&none_offered, "s"), None);
+        assert_eq!(V1.ask_mode_params(&json!({"sessionId": "s"}), "s"), None);
     }
 
     #[test]

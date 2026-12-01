@@ -8,6 +8,10 @@
 //! - `wait`: does nothing until the client cancels.
 //! - `crash`: writes to stderr and exits with status 3.
 //! - `unknown`: calls a client method that does not exist, then ends the turn.
+//! - `run <command>`: asks permission to run a command (nothing is run).
+//! - `mode`: says the session mode (`TACO_FAKE_MODES=1` offers the modes of the Claude adapter).
+//!
+//! `edit <file> [text]` writes the text (a fixed line by default).
 //!
 //! `TACO_FAKE_VERSION` changes the protocol version it answers `initialize` with.
 
@@ -21,6 +25,8 @@ struct Fake {
     cwd: PathBuf,
     next_request: u64,
     cancelled: bool,
+    /// The session mode, changed by `session/set_mode`.
+    mode: String,
 }
 
 fn send(value: Value) {
@@ -158,6 +164,10 @@ impl Fake {
                     json!({"sessionUpdate": "usage_update", "used": 1500, "size": 200000, "cost": {"amount": 0.0125, "currency": "USD"}}),
                 );
             }
+            "mode" => {
+                let text = format!("mode:{}", self.mode);
+                self.update(session, json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}}));
+            }
             "wait" => {
                 while !self.cancelled {
                     let Some(message) = self.read() else { return "cancelled" };
@@ -182,7 +192,11 @@ impl Fake {
 fn main() {
     let stdin: &'static io::Stdin = Box::leak(Box::new(io::stdin()));
     let mut fake =
-        Fake { lines: stdin.lock().lines(), cwd: std::env::current_dir().unwrap(), next_request: 0, cancelled: false };
+        Fake { lines: stdin.lock().lines(), cwd: std::env::current_dir().unwrap(),
+        next_request: 0,
+        cancelled: false,
+        mode: "auto".to_owned(),
+    };
     let version: u64 = std::env::var("TACO_FAKE_VERSION").ok().and_then(|v| v.parse().ok()).unwrap_or(1);
     let session = "fake-session-1";
     while let Some(message) = fake.read() {
@@ -192,7 +206,18 @@ fn main() {
                 &id,
                 json!({"protocolVersion": version, "agentCapabilities": {"loadSession": false}, "agentInfo": {"name": "fake", "version": "0"}}),
             ),
-            (Some("session/new"), Some(id)) => result(&id, json!({"sessionId": session})),
+            (Some("session/new"), Some(id)) => {
+                let mut created = json!({"sessionId": session});
+                if std::env::var_os("TACO_FAKE_MODES").is_some() {
+                    created["modes"] = json!({"currentModeId": "auto", "availableModes": [
+                        {"id": "auto", "name": "Auto"}, {"id": "default", "name": "Ask before acting"}]});
+                }
+                result(&id, created);
+            }
+            (Some("session/set_mode"), Some(id)) => {
+                fake.mode = message["params"]["modeId"].as_str().unwrap_or("").to_owned();
+                result(&id, json!({}));
+            }
             (Some("session/prompt"), Some(id)) => {
                 fake.cancelled = false;
                 let text = message["params"]["prompt"][0]["text"].as_str().unwrap_or("").to_owned();
