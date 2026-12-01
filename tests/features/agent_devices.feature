@@ -6,6 +6,9 @@ Feature: Agents on a node, seen from a device
   automation endpoint. The device is a member of the node's group and reaches the node over the
   home network. Nothing here runs in CI: no headless tag.
 
+  Background:
+    Given the demo project is open
+
   Scenario: The device answers the request of an agent that works on a node and accepts its change
     When I press "ctrl-shift-a"
     Then a group containing "Approval request" is shown
