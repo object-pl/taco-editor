@@ -17,6 +17,7 @@ members = [
     "crates/taco-net",
     "crates/taco-identity",
     "crates/taco-policy",
+    "crates/taco-automation",
     "apps/gallery",
     "apps/taco",
     "apps/taco-node",
