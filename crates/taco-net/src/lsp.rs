@@ -138,17 +138,18 @@ impl RemoteLsp {
             .recv_timeout(Duration::from_secs(60))
             .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "the node did not open the language server"))?
             .map_err(io::Error::other)?;
-        let guard = Arc::new(Guard { stop: stop_tx });
         Ok(Opened {
-            reader: RemoteReader { rx: in_rx, pending: Vec::new(), _guard: guard.clone() },
-            writer: RemoteWriter { tx: out_tx, _guard: guard },
+            reader: RemoteReader { rx: in_rx, pending: Vec::new() },
+            writer: RemoteWriter { tx: out_tx, _guard: Guard { stop: stop_tx } },
             resumed,
             node_root,
         })
     }
 }
 
-/// Stops the pumps when both ends are gone; the pumps then say `Close` to the node.
+/// Held by the writer: when the client drops its end the pumps stop and say `Close` to the node.
+/// The reader cannot be the holder, because the client's reader thread sits in `read` until the
+/// pumps end it.
 struct Guard {
     stop: tokio::sync::watch::Sender<bool>,
 }
@@ -164,7 +165,6 @@ impl Drop for Guard {
 pub struct RemoteReader {
     rx: mpsc::Receiver<Vec<u8>>,
     pending: Vec<u8>,
-    _guard: Arc<Guard>,
 }
 
 impl Read for RemoteReader {
@@ -185,7 +185,7 @@ impl Read for RemoteReader {
 /// What the client writes to the server. Writing never blocks on the network.
 pub struct RemoteWriter {
     tx: async_mpsc::UnboundedSender<Vec<u8>>,
-    _guard: Arc<Guard>,
+    _guard: Guard,
 }
 
 impl Write for RemoteWriter {
@@ -281,11 +281,8 @@ impl<T: Transport + 'static> Pump<T> {
         loop {
             tokio::select! {
                 chunk = output.recv() => {
-                    let Some(mut bytes) = chunk else {
-                        // The writer is gone; the reader may still want what the server says.
-                        let _ = stop.changed().await;
-                        break;
-                    };
+                    // The writer is gone: the client has let go of the session.
+                    let Some(mut bytes) = chunk else { break };
                     while bytes.len() < SEND_CHUNK
                         && let Ok(more) = output.try_recv()
                     {
