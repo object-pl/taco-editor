@@ -23,6 +23,7 @@ members = [
     "apps/taco",
     "apps/taco-node",
     "apps/taco-tray",
+    "apps/taco-web",
     "spikes/text-area",
 ]
 

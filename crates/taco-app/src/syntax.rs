@@ -5,16 +5,24 @@
 //! in the next frames. Parsing is incremental, so typing costs little. There is no thread per
 //! file, which keeps the memory of many open files low on a tablet.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use rustaco_syntax::{Syntax, by_id, detect, themes};
+#[cfg(feature = "grammars")]
+use rustaco_syntax::{Syntax, by_id};
+use rustaco_syntax::{detect, themes};
 use rustaco_view::paint::TextStyle;
 use taco_ui::{RustacoEditor, Theme};
 
 /// The id of the language of a file, if a grammar for it is compiled in.
 pub fn language_id(path: &str, first_line: &str) -> Option<&'static str> {
     let info = detect(path, first_line)?;
-    by_id(info.id).map(|_| info.id)
+    #[cfg(feature = "grammars")]
+    return by_id(info.id).map(|_| info.id);
+    #[cfg(not(feature = "grammars"))]
+    {
+        let _ = info;
+        None
+    }
 }
 
 /// The colours for the style ids of the highlighter, matching the UI theme.
@@ -23,6 +31,7 @@ pub fn style_table(theme: &Theme) -> Vec<TextStyle> {
     colours.palette().styles
 }
 
+#[cfg(feature = "grammars")]
 /// Parse state of one file and what was last handed to its editor.
 pub struct FileSyntax {
     syntax: Syntax,
@@ -33,6 +42,7 @@ pub struct FileSyntax {
     shown: Option<(u64, std::ops::Range<usize>)>,
 }
 
+#[cfg(feature = "grammars")]
 impl FileSyntax {
     /// `None` when no grammar for `language` is compiled in.
     pub fn new(language: &'static str) -> Option<FileSyntax> {
@@ -69,7 +79,7 @@ impl FileSyntax {
             self.synced = version;
             self.shown = None;
         }
-        let start = Instant::now();
+        let start = web_time::Instant::now();
         let parsed = !self.syntax.needs_parse() || self.syntax.parse_with_budget(&rope, || start.elapsed() < budget);
         if parsed && self.folds_for != Some(version) {
             editor.view.set_foldable(self.syntax.fold_ranges());
@@ -85,7 +95,29 @@ impl FileSyntax {
     }
 }
 
-#[cfg(test)]
+/// Without the tree-sitter grammars (the browser build, which has no C compiler for them) a file
+/// is shown without colours or folds.
+#[cfg(not(feature = "grammars"))]
+pub struct FileSyntax {
+    pub language: &'static str,
+}
+
+#[cfg(not(feature = "grammars"))]
+impl FileSyntax {
+    pub fn new(_language: &'static str) -> Option<FileSyntax> {
+        None
+    }
+
+    pub fn wants_update(&self, _editor: &RustacoEditor) -> bool {
+        false
+    }
+
+    pub fn update(&mut self, _editor: &mut RustacoEditor, _budget: Duration) -> bool {
+        false
+    }
+}
+
+#[cfg(all(test, feature = "grammars"))]
 mod tests {
     use super::*;
 

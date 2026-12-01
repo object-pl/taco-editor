@@ -1,0 +1,5 @@
+# The browser build (wasm32-unknown-unknown). getrandom 0.3 and later pick the JavaScript
+# backend only when asked for here. A RUSTFLAGS variable replaces this setting, so
+# `scripts/build-web.sh` sets the same flag itself.
+[target.wasm32-unknown-unknown]
+rustflags = ["--cfg", "getrandom_backend=\"wasm_js\""]

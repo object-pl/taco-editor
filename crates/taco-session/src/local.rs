@@ -15,6 +15,75 @@ fn local(e: impl std::fmt::Display) -> SessionError {
     SessionError::Local(e.to_string())
 }
 
+/// Reading the repository. gix does it everywhere except in the browser, which has no
+/// repository on its disk: there every call fails or finds nothing.
+#[cfg(not(target_arch = "wasm32"))]
+mod backend {
+    use super::{Head, Kind, Object, ObjectId, SessionError, local};
+    use std::path::Path;
+
+    pub struct Repo(gix::ThreadSafeRepository);
+
+    impl Repo {
+        /// The repository of `workdir` and its `core.autocrlf`.
+        pub fn open(workdir: &Path) -> Result<(Repo, Option<String>), SessionError> {
+            let safe = gix::ThreadSafeRepository::open(workdir).map_err(local)?;
+            let value = safe.to_thread_local().config_snapshot().string("core.autocrlf").map(|v| v.to_string());
+            Ok((Repo(safe), value))
+        }
+
+        pub fn head(&self) -> Result<Head, SessionError> {
+            let repo = self.0.to_thread_local();
+            let branch = repo.head_name().map_err(local)?.map(|n| n.shorten().to_string());
+            let commit = repo.head_id().ok().and_then(|id| ObjectId::from_bytes(id.as_bytes()));
+            Ok(Head { branch, commit })
+        }
+
+        pub fn read(&self, id: ObjectId) -> Option<Object> {
+            let oid = gix::ObjectId::from_hex(id.to_hex().as_bytes()).ok()?;
+            let repo = self.0.to_thread_local();
+            let obj = repo.try_find_object(oid).ok()??;
+            let kind = match obj.kind {
+                gix::object::Kind::Commit => Kind::Commit,
+                gix::object::Kind::Tree => Kind::Tree,
+                gix::object::Kind::Blob => Kind::Blob,
+                gix::object::Kind::Tag => return None,
+            };
+            Some(Object::new(kind, obj.data.clone()))
+        }
+
+        pub fn user_email(&self) -> Option<String> {
+            self.0.to_thread_local().config_snapshot().string("user.email").map(|v| v.to_string())
+        }
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+mod backend {
+    use super::{Head, Object, ObjectId, SessionError};
+    use std::path::Path;
+
+    pub struct Repo;
+
+    impl Repo {
+        pub fn open(_: &Path) -> Result<(Repo, Option<String>), SessionError> {
+            Err(SessionError::Local("a repository on disk is not available in the browser".into()))
+        }
+
+        pub fn head(&self) -> Result<Head, SessionError> {
+            Err(SessionError::Local("a repository on disk is not available in the browser".into()))
+        }
+
+        pub fn read(&self, _: ObjectId) -> Option<Object> {
+            None
+        }
+
+        pub fn user_email(&self) -> Option<String> {
+            None
+        }
+    }
+}
+
 /// Where `HEAD` points.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Head {
@@ -60,7 +129,7 @@ pub struct Scan {
 
 pub struct LocalRepo {
     // Thread safe, so a coordinator can move between threads; each call makes its own handle.
-    safe: gix::ThreadSafeRepository,
+    safe: backend::Repo,
     workdir: PathBuf,
     eol: Eol,
 }
@@ -69,17 +138,9 @@ impl LocalRepo {
     /// Opens the repository whose working tree is `workdir`.
     pub fn open(workdir: impl AsRef<Path>) -> Result<Self, SessionError> {
         let workdir = workdir.as_ref().to_path_buf();
-        let safe = gix::ThreadSafeRepository::open(&workdir).map_err(local)?;
-        let eol = {
-            let repo = safe.to_thread_local();
-            let value = repo.config_snapshot().string("core.autocrlf").map(|v| v.to_string());
-            Eol::from_autocrlf(value.as_deref())
-        };
+        let (safe, autocrlf) = backend::Repo::open(&workdir)?;
+        let eol = Eol::from_autocrlf(autocrlf.as_deref());
         Ok(Self { safe, workdir, eol })
-    }
-
-    fn repo(&self) -> gix::Repository {
-        self.safe.to_thread_local()
     }
 
     /// Blob bytes as they go to disk in this repository (`core.autocrlf`).
@@ -92,24 +153,12 @@ impl LocalRepo {
     }
 
     pub fn head(&self) -> Result<Head, SessionError> {
-        let repo = self.repo();
-        let branch = repo.head_name().map_err(local)?.map(|n| n.shorten().to_string());
-        let commit = repo.head_id().ok().and_then(|id| ObjectId::from_bytes(id.as_bytes()));
-        Ok(Head { branch, commit })
+        self.safe.head()
     }
 
     /// An object of the local repository.
     pub fn read(&self, id: ObjectId) -> Option<Object> {
-        let oid = gix::ObjectId::from_hex(id.to_hex().as_bytes()).ok()?;
-        let repo = self.repo();
-        let obj = repo.try_find_object(oid).ok()??;
-        let kind = match obj.kind {
-            gix::object::Kind::Commit => Kind::Commit,
-            gix::object::Kind::Tree => Kind::Tree,
-            gix::object::Kind::Blob => Kind::Blob,
-            gix::object::Kind::Tag => return None,
-        };
-        Some(Object::new(kind, obj.data.clone()))
+        self.safe.read(id)
     }
 
     /// The tree of a commit.
@@ -120,7 +169,7 @@ impl LocalRepo {
 
     /// The email address configured for commits, if any.
     pub fn user_email(&self) -> Option<String> {
-        self.repo().config_snapshot().string("user.email").map(|v| v.to_string())
+        self.safe.user_email()
     }
 
     pub fn flatten(&self, tree: ObjectId) -> Result<Flat, SessionError> {

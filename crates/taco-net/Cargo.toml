@@ -8,7 +8,6 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
-iroh.workspace = true
 lz4_flex.workspace = true
 postcard.workspace = true
 serde.workspace = true
@@ -18,8 +17,18 @@ taco-exec = { path = "../taco-exec", version = "0.0.0" }
 taco-node = { path = "../taco-node", version = "0.0.0" }
 taco-policy = { path = "../taco-policy", version = "0.0.0" }
 thiserror.workspace = true
-tokio.workspace = true
 tracing.workspace = true
+
+# The browser build (apps/taco-web) is a client: iroh with no native TLS stack (the page speaks to the
+# relay through the browser), and the part of tokio that exists on wasm32.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+iroh.workspace = true
+tokio.workspace = true
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+iroh = { version = "1.5", default-features = false }
+tokio = { version = "1", default-features = false, features = ["sync", "rt", "macros", "time"] }
+n0-future = "0.3"
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }
