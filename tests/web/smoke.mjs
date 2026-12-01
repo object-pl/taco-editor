@@ -85,12 +85,13 @@ try {
   const row = await until("the problems list", async () => {
     const t = await session.tree();
     const list = t.nodes.filter((n) => /listbox|list/i.test(n.role) && /problem/i.test(n.label ?? ""));
-    return list.length > 0 ? t.nodes.filter((n) => /option|listitem/i.test(n.role) && /main.rs/.test(n.label ?? "")) : null;
+    if (list.length === 0) return null;
+    const rows = t.nodes.filter((n) => /option|listitem/i.test(n.role) && /main.rs/.test(n.label ?? ""));
+    return rows.length > 0 ? rows : null;
   });
-  say(`the problems panel lists: `);
+  say(`the problems panel lists: ${row.map((n) => n.label).join(" | ")}`);
   fs.writeFileSync(path.join(out, `${kind}-4-problems.png`), await session.screenshot());
   fs.writeFileSync(path.join(out, `${kind}-4-tree.json`), JSON.stringify(await session.tree(), null, 1));
-  fs.writeFileSync(path.join(out, `${kind}-3-problem.png`), await session.screenshot());
 } catch (e) {
   failed = true;
   say(`FAILED: ${e.message}`);
