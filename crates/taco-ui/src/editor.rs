@@ -6,9 +6,10 @@
 //! text system, and the conversion of the UI's events into Rustaco's [`InputEvent`]s.
 //! Nothing of Rustaco is copied here.
 
+use std::ops::Range;
 use std::time::Duration;
 
-use rustaco_core::{Document, Platform};
+use rustaco_core::{DecorationId, Document, Platform, Stickiness};
 use rustaco_input::access::{self, AccessOptions, AccessSnapshot};
 use rustaco_input::ime::{DEFAULT_CONTEXT, ImeState, ImeWindow};
 use rustaco_input::{
@@ -16,7 +17,7 @@ use rustaco_input::{
     PointerKind, Response, TouchEvent, TouchPhase, WheelEvent,
 };
 use rustaco_view::paint::{
-    Align, GlyphRun, Painter, Palette, Rgba, Scene as FrameScene, TextStyle as SyntaxStyle, paint_frame,
+    Align, GlyphRun, Layer, Painter, Palette, Rgba, Scene as FrameScene, TextStyle as SyntaxStyle, paint_frame_with,
 };
 use rustaco_view::{Metrics, Plain, Rect as ViewRect, Styler, View};
 use taco_render::{Color, Rect, Scene, TextStyle, TextSystem};
@@ -37,6 +38,23 @@ fn key_keeps_text(key: &Keystroke) -> bool {
     motion || command
 }
 
+/// The owner of the decorations Taco puts on a model (an id the host picks, above 2^20).
+const DECORATION_OWNER: u32 = 0x7AC0_0000;
+
+/// How serious a diagnostic underlined in the text is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DiagnosticSeverity {
+    Error,
+    Warning,
+    Hint,
+}
+
+impl DiagnosticSeverity {
+    fn kind(self) -> u32 {
+        DECORATION_OWNER + 1 + self as u32
+    }
+}
+
 pub struct RustacoEditor {
     pub doc: Document,
     pub view: View,
@@ -53,6 +71,10 @@ pub struct RustacoEditor {
     caret_epoch: f64,
     /// A gesture or inertia is running: the host keeps asking for frames.
     pub animating: bool,
+    /// Underline colours for errors, warnings and hints.
+    diagnostic_colors: [Rgba; 3],
+    /// A long press fired since the host last looked (it is detected while time passes).
+    pub long_pressed: bool,
     /// The text cannot be changed: moving, selecting and copying still work. A device that lost
     /// its session lease is read-only until it forks (spec 6.2).
     pub read_only: bool,
@@ -74,6 +96,8 @@ impl RustacoEditor {
             label: label.to_owned(),
             caret_epoch: 0.0,
             animating: false,
+            diagnostic_colors: [0; 3],
+            long_pressed: false,
             read_only: false,
         };
         editor.set_theme(theme);
@@ -97,6 +121,29 @@ impl RustacoEditor {
         p.indent_guide = rgba(theme.line);
         p.styles = self.syntax_styles.clone();
         self.palette = p;
+        self.diagnostic_colors = [rgba(theme.error), rgba(theme.accent), rgba(theme.text_muted.over(paper))];
+    }
+
+    /// Underlines `ranges` (char offsets) as diagnostics, replacing the ones set before. The
+    /// ranges move with edits. Returns an id per range, in order, for [`Self::diagnostic_range`].
+    pub fn set_diagnostics(&mut self, items: &[(Range<usize>, DiagnosticSeverity)]) -> Vec<DecorationId> {
+        let len = self.doc.len_chars();
+        let each = items.iter().map(|(r, s)| {
+            let end = r.end.min(len);
+            // An empty range still shows: it underlines the char after it, or the one before.
+            let (start, end) = if r.start >= end {
+                if end < len { (end, end + 1) } else { (end.saturating_sub(1), end) }
+            } else {
+                (r.start, end)
+            };
+            (start..end, s.kind())
+        });
+        self.doc.decorations_mut().set_each(DECORATION_OWNER, Stickiness::NeverGrows, each)
+    }
+
+    /// Where a diagnostic is now, after the edits since it was set.
+    pub fn diagnostic_range(&mut self, id: DecorationId) -> Option<Range<usize>> {
+        self.doc.model().decorations.get(id).map(|d| d.range.clone())
     }
 
     /// The colours for the style ids of the styler, index 0 being plain text.
@@ -186,6 +233,7 @@ impl RustacoEditor {
     pub fn tick(&mut self, now: f64) -> bool {
         let r = self.input.tick(&mut self.doc, &mut self.view, Self::duration(now));
         self.animating = r.animating;
+        self.long_pressed |= r.long_press;
         r.redraw || r.animating
     }
 
@@ -221,6 +269,23 @@ impl RustacoEditor {
     pub fn caret_rect(&self) -> Option<Rect> {
         let r = self.view.position_rect(self.doc.rope(), self.doc.selections().primary().head)?;
         Some(Rect::new(r.x, r.y, r.width, r.height))
+    }
+
+    /// The char under a point of the text area (relative to its top left), none beyond the end
+    /// of a line or in the gutter.
+    pub fn char_at(&self, x: f32, y: f32) -> Option<usize> {
+        let rope = self.doc.rope();
+        let at = self.view.hit_test(rope, x, y);
+        let rect = self.view.position_rect(rope, at)?;
+        let cw = self.view.metrics.char_width;
+        if y < rect.y || y >= rect.y + rect.height || x < self.view.gutter_width(rope) {
+            return None;
+        }
+        // The caret position is between two chars: the pointer is on the one it is nearer.
+        let on = if x < rect.x && at > 0 { at - 1 } else { at };
+        let on_rect = self.view.position_rect(rope, on)?;
+        let past_end = on >= rope.len_chars() || matches!(rope.char(on), '\n' | '\r');
+        (!past_end && x >= on_rect.x - cw * 0.01 && x < on_rect.x + cw * 1.01).then_some(on)
     }
 
     // ---- accessibility ----
@@ -264,6 +329,8 @@ impl RustacoEditor {
             let phase = ((now - self.caret_epoch).max(0.0) / 0.53) as u64;
             (phase.is_multiple_of(2), Some(self.caret_epoch + (phase + 1) as f64 * 0.53))
         };
+        let decorations = self.view.decoration_rects(self.doc.model());
+        let diagnostic_colors = self.diagnostic_colors;
         let mut s = FrameScene::new(&frame, &self.palette, self.view.metrics, self.view.width, h);
         s.primary_line = rope.char_to_line(selections.primary().head);
         s.caret_visible = caret_visible;
@@ -275,7 +342,16 @@ impl RustacoEditor {
             style: self.style.clone(),
             char_width: self.view.metrics.char_width,
         };
-        paint_frame(&mut painter, &s);
+        paint_frame_with(&mut painter, &s, &mut |layer, p| {
+            if layer != Layer::OverText {
+                return;
+            }
+            for (r, kind) in &decorations {
+                if let Some(i) = kind.checked_sub(DECORATION_OWNER + 1).filter(|i| *i < 3) {
+                    p.underline(r, 2, diagnostic_colors[i as usize]);
+                }
+            }
+        });
         next
     }
 }
@@ -370,6 +446,24 @@ impl Painter for ScenePainter<'_> {
         }
         if run.underline {
             self.scene.quad(Rect::new(x0, top + ROW_HEIGHT - 4.0, width, 1.0), c);
+        }
+    }
+
+    /// A stepped wave of 2 px quads for style 2 (diagnostics), a line otherwise: a quad per
+    /// pixel, as the default does, is too many for a long underlined range.
+    fn underline(&mut self, r: &ViewRect, style: u8, c: Rgba) {
+        let y = r.y + r.height - 3.0;
+        if style != 2 {
+            self.rect(&ViewRect { x: r.x, y: y + 1.0, width: r.width, height: 1.0 }, c);
+            return;
+        }
+        let mut x = 0.0;
+        let mut up = false;
+        while x < r.width {
+            let width = (r.width - x).min(2.0);
+            self.rect(&ViewRect { x: r.x + x, y: if up { y } else { y + 1.0 }, width, height: 1.0 }, c);
+            x += 2.0;
+            up = !up;
         }
     }
 

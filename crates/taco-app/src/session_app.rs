@@ -467,9 +467,11 @@ impl App {
                 crate::SideView::Explorer => "explorer",
                 crate::SideView::Search => "search",
             },
-            "bottom": self.bottom.map(|b| match b {
-                crate::BottomView::Terminal => "terminal",
-                crate::BottomView::Problems => "problems",
+            // The lists of references and changes are results of a request, not layout to restore.
+            "bottom": self.bottom.and_then(|b| match b {
+                crate::BottomView::Terminal => Some("terminal"),
+                crate::BottomView::Problems => Some("problems"),
+                crate::BottomView::References | crate::BottomView::Changes => None,
             }),
         });
         UiState { tabs, active_tab, layout }

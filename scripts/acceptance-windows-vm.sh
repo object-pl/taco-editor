@@ -51,7 +51,7 @@ vmssh 'while (-not (Get-Process explorer -ErrorAction SilentlyContinue)) { Start
 
 token="$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')"
 seed="$(mktemp -d)/demo"
-TACO_DEMO_SHELL=cmd.exe cargo run -q -p taco-acceptance --example seed -- "$seed" || exit 1
+TACO_DEMO_SHELL=cmd.exe cargo run -q -p taco-acceptance --example seed -- "$seed" --fake-lsp || exit 1
 vmssh 'Stop-Process -Name taco -Force -ErrorAction SilentlyContinue; Remove-Item -Recurse -Force C:\taco\acc -ErrorAction SilentlyContinue; New-Item -ItemType Directory -Force C:\taco\acc | Out-Null' >/dev/null
 vmscp "$exe" "taco@127.0.0.1:C:/taco/taco.exe" || { echo "FAIL: scp exe"; exit 1; }
 vmscp -r "$seed" "taco@127.0.0.1:C:/taco/acc/" || { echo "FAIL: scp project"; exit 1; }

@@ -11,6 +11,10 @@ pub const DEMO: &[(&str, &str)] = &[
     ("target/debug/junk.txt", "build output with hello"),
 ];
 
+/// `src/lib.rs` of the scenarios with the scripted language server: it calls `answer`, which the
+/// server knows (`taco-fake-lsp`).
+pub const FAKE_LSP_LIB: &str = "mod util;\n\npub fn run() -> u32 {\n    util::answer()\n}\n";
+
 /// A folder on this machine. A temporary one is removed when the value is dropped.
 pub struct Project {
     dir: PathBuf,
@@ -21,7 +25,10 @@ impl Project {
     /// A new temporary folder holding the demo project.
     pub fn demo_in_temp() -> Project {
         let n = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-        let dir = std::env::temp_dir().join(format!("taco-acceptance-{}-{n}", std::process::id()));
+        // Two tests can read the same clock value on Windows; the counter keeps the names apart.
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let k = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("taco-acceptance-{}-{n}-{k}", std::process::id()));
         let p = Project { dir, temporary: true };
         p.seed();
         p
@@ -54,6 +61,31 @@ impl Project {
         let shell = std::env::var("TACO_DEMO_SHELL")
             .unwrap_or_else(|_| if cfg!(windows) { "cmd.exe" } else { "sh" }.to_owned());
         self.write(".taco/settings.toml", &format!("[terminal]\nshell = \"{shell}\"\n"));
+    }
+
+    /// Adds `src/lib.rs`, which calls `answer`, and points the project's language server at the
+    /// scripted one that runs inside the application.
+    pub fn use_fake_lsp(&self) {
+        self.write("src/lib.rs", FAKE_LSP_LIB);
+        let settings = self.read(".taco/settings.toml").unwrap_or_default();
+        self.write(".taco/settings.toml", &format!("{settings}\n[lsp]\nrust = \"{}\"\n", taco_app::FAKE_SERVER));
+    }
+
+    /// Makes the folder a git repository with everything in it committed.
+    pub fn commit_everything(&self) {
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&self.dir)
+                .args(["-c", "user.name=Demo", "-c", "user.email=demo@example.invalid"])
+                .args(args)
+                .output()
+                .expect("git is needed for this step");
+            assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        };
+        git(&["init", "-q"]);
+        git(&["add", "."]);
+        git(&["commit", "-q", "-m", "demo"]);
     }
 
     fn clear(&self) {

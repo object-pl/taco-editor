@@ -8,6 +8,7 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
+taco-fake-lsp = { path = "../taco-fake-lsp", optional = true }
 taco-ui = { path = "../taco-ui" }
 taco-render = { path = "../taco-render" }
 taco-node = { path = "../taco-node" }
@@ -28,9 +29,13 @@ web-time = "1"
 
 [features]
 default = ["grammars"]
+# The scripted language server of `taco-fake-lsp` inside this process, for tests and device runs:
+# `[lsp] rust = "taco-fake-lsp:in-process"` in a settings file starts it, also on Android.
+fake-lsp = ["dep:taco-fake-lsp"]
 # The tree-sitter grammars for highlighting and folding. They are C code, so the browser build
 # (apps/taco-web) leaves them out unless a clang for wasm32 is at hand.
 grammars = ["rustaco-syntax/rust", "rustaco-syntax/toml", "rustaco-syntax/json", "rustaco-syntax/markdown", "rustaco-syntax/yaml", "rustaco-syntax/bash", "rustaco-syntax/python", "rustaco-syntax/javascript", "rustaco-syntax/html", "rustaco-syntax/css"]
 
 [dev-dependencies]
 taco-platform-windows = { path = "../taco-platform-windows" }
+taco-fake-lsp = { path = "../taco-fake-lsp" }

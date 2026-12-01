@@ -67,6 +67,9 @@ pub struct Overlay {
     pub anchor: Rect,
     pub side: Side,
     pub on_dismiss: Option<ActionFn>,
+    /// A floating card (completion list, hover): a press outside it does not dismiss it, and
+    /// pressing or touching it leaves the keyboard focus where it is.
+    pub passive: bool,
 }
 
 #[derive(Clone, Default)]
@@ -93,6 +96,10 @@ pub struct Behavior {
     pub on_layout: Option<LayoutFn>,
     /// The pointer came onto this element (or one of its children) from outside it.
     pub on_enter: Option<ActionFn>,
+    /// The pointer left this element (and its children).
+    pub on_leave: Option<ActionFn>,
+    /// The pointer moved over this element without a button held.
+    pub on_hover: Option<PointerFn>,
     /// Pointer events pass through to what is below.
     pub hit_transparent: bool,
 }
@@ -457,6 +464,19 @@ impl Element {
         self
     }
 
+    /// Called when the pointer leaves this element and its children. The element needs an id.
+    pub fn on_hover_leave(mut self, f: impl Fn(&mut Cx) + 'static) -> Self {
+        self.behavior.on_leave = Some(Rc::new(f));
+        self
+    }
+
+    /// Called on every pointer move over this element while no button is held, with the position
+    /// relative to the element. The element needs an id for `on_hover_leave`, not for this.
+    pub fn on_hover(mut self, f: impl Fn(&mut Cx, &Pointer) + 'static) -> Self {
+        self.behavior.on_hover = Some(Rc::new(f));
+        self
+    }
+
     pub fn hit_transparent(mut self) -> Self {
         self.behavior.hit_transparent = true;
         self
@@ -475,7 +495,15 @@ impl Element {
     /// to `anchor` on `side` (flipped when it does not fit, kept inside the window) and painted
     /// above everything else. `on_dismiss` runs on a press outside it and on Escape.
     pub fn overlay(mut self, anchor: Rect, side: Side, on_dismiss: Option<ActionFn>) -> Self {
-        self.overlay = Some(Overlay { anchor, side, on_dismiss });
+        self.overlay = Some(Overlay { anchor, side, on_dismiss, passive: false });
+        self
+    }
+
+    /// Like [`Element::overlay`] for a card that floats next to the text being edited: it is
+    /// laid out and painted as a popup, but it neither takes focus nor dismisses on an outside
+    /// press, so the editor under it keeps its keys and its soft keyboard.
+    pub fn floating(mut self, anchor: Rect, side: Side) -> Self {
+        self.overlay = Some(Overlay { anchor, side, on_dismiss: None, passive: true });
         self
     }
 }

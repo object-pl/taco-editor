@@ -18,6 +18,7 @@ members = [
     "crates/taco-identity",
     "crates/taco-policy",
     "crates/taco-automation",
+    "crates/taco-fake-lsp",
     "tests/acceptance",
     "apps/gallery",
     "apps/taco",

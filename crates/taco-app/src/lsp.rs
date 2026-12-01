@@ -3,8 +3,9 @@
 //! The server is a child process on stdio. Starting it (the handshake of rust-analyzer takes
 //! seconds) runs on a thread; the application polls for the result every frame. Open buffers of
 //! the server's language are opened on it and kept in sync from the editor's edit log, and the
-//! diagnostics it publishes become the problems list. Everything else the protocol offers
-//! (hover, completion, definitions) is in `LspClient` and not wired to widgets yet.
+//! diagnostics it publishes become the problems list. Completion, hover, definitions and
+//! references are requested through `requests` (without waiting on the UI thread) and shown by
+//! `features`; rename, code actions and formatting are in `LspClient` and not in the UI yet.
 //!
 //! The same client can sit on a connection to a server on another node, which is why the
 //! application holds an [`LspHandle`] and not a process.
@@ -21,6 +22,13 @@ use taco_node::lsp::{LspConnector, LspTarget, NodeChoice};
 use taco_ui::Cx;
 
 use crate::app::{App, Problem};
+
+mod requests;
+pub(crate) use requests::Answer;
+
+/// The program name that stands for the scripted server of `taco-fake-lsp` running inside this
+/// process (cargo feature `fake-lsp`). It needs no process, so it also works on Android.
+pub const FAKE_SERVER: &str = "taco-fake-lsp:in-process";
 
 /// A started client, its process if it is local, and a new name for the handle's status line
 /// when the place it ended up at is known only now.
@@ -42,6 +50,8 @@ pub struct LspHandle {
     docs: HashMap<String, Document>,
     /// Diagnostics per file, as the server last published them.
     diagnostics: HashMap<String, Vec<Problem>>,
+    /// Published diagnostics (file, params) the features have not put on the text yet.
+    pub(crate) fresh: Vec<(String, JsonValue)>,
 }
 
 impl LspHandle {
@@ -50,9 +60,9 @@ impl LspHandle {
         let (tx, rx) = channel();
         let (prog, dir) = (program.to_owned(), root.to_owned());
         std::thread::spawn(move || {
-            let result = spawn_server(&prog, &dir).and_then(|(mut client, child)| {
+            let result = connect(&prog, &dir).and_then(|(mut client, child)| {
                 client.initialize(Some(&file_uri(&dir))).map_err(|e| io::Error::other(e.to_string()))?;
-                Ok((client, Some(child), None))
+                Ok((client, child, None))
             });
             let _ = tx.send(result);
         });
@@ -63,6 +73,7 @@ impl LspHandle {
             state: State::Starting(rx),
             docs: HashMap::new(),
             diagnostics: HashMap::new(),
+            fresh: Vec::new(),
         }
     }
 
@@ -75,6 +86,7 @@ impl LspHandle {
             state: State::Ready { client: Box::new(client), child: None },
             docs: HashMap::new(),
             diagnostics: HashMap::new(),
+            fresh: Vec::new(),
         }
     }
 
@@ -116,6 +128,7 @@ impl LspHandle {
             state: State::Starting(rx),
             docs: HashMap::new(),
             diagnostics: HashMap::new(),
+            fresh: Vec::new(),
         }
     }
 
@@ -130,6 +143,15 @@ impl Drop for LspHandle {
             let _ = child.kill();
         }
     }
+}
+
+/// A client on the server `program` names: the scripted one in this process, or a program.
+fn connect(program: &str, dir: &Path) -> io::Result<(LspClient, Option<Child>)> {
+    #[cfg(feature = "fake-lsp")]
+    if program == FAKE_SERVER {
+        return taco_fake_lsp::in_process().map(|client| (client, None));
+    }
+    spawn_server(program, dir).map(|(client, child)| (client, Some(child)))
 }
 
 /// Starts a server and talks to it over its stdin and stdout.
@@ -234,7 +256,8 @@ impl App {
             self.say("Asking the group for a rust-analyzer");
             return;
         }
-        if cfg!(target_os = "android") {
+        // Android starts no program; the scripted in-process server of tests is no program.
+        if cfg!(target_os = "android") && setting.as_deref() != Some(FAKE_SERVER) {
             return;
         }
         let program = match setting.as_deref() {
@@ -334,14 +357,16 @@ impl App {
                         });
                     }
                 }
-                let prefix = format!("{}/", file_uri(&lsp.root));
                 while let Ok(m) = client.connection().messages().try_recv() {
                     match m {
                         ServerMessage::Notification { method, params }
                             if method == "textDocument/publishDiagnostics" =>
                         {
-                            if let Some(rel) = params["uri"].as_str().and_then(|u| u.strip_prefix(&prefix)) {
-                                lsp.diagnostics.insert(rel.to_owned(), problems_of(rel, &params));
+                            if let Some(rel) =
+                                params["uri"].as_str().and_then(|u| requests::relative_path(&lsp.root, u))
+                            {
+                                lsp.diagnostics.insert(rel.clone(), problems_of(&rel, &params));
+                                lsp.fresh.push((rel, params));
                                 changed = true;
                             }
                         }

@@ -17,7 +17,9 @@
 
 mod app;
 pub mod commands;
+mod features;
 pub mod fs;
+mod gitcli;
 mod icons;
 pub mod identity;
 mod logo;
@@ -38,8 +40,9 @@ pub use app::{
     App, BottomView, Buffer, BufferKind, HostPaths, Live, MenuKind, Msg, PROJECT_SETTINGS, PaletteItem, PaletteMode,
     Problem, SideView, Slot, WorkspaceSpec, display_keys, ids,
 };
+pub use features::{ExtMsg, HunkOp, completion_option_id};
 pub use logo::{LOGO_PNG, icon_rgba, logo};
-pub use lsp::LspHandle;
+pub use lsp::{FAKE_SERVER, LspHandle};
 pub use session_app::{Dialog, PairDialog, Phase, RestoreSummary, SessionAction, SessionSlot};
 
 use std::cell::RefCell;

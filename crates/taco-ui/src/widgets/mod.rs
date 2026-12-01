@@ -2,6 +2,7 @@
 //! none keeps state of its own. Every one of them sets an accessibility node.
 
 mod button;
+mod diff;
 mod editor_slot;
 mod input;
 mod list;
@@ -15,7 +16,10 @@ mod toggle;
 mod tree;
 
 pub use button::{ButtonKind, button};
-pub use editor_slot::editor_slot;
+pub use diff::{
+    DiffHandles, DiffMode, DiffModel, DiffState, HunkAction, HunkInfo, HunkKind, Row, RowKind, Spans, diff_view,
+};
+pub use editor_slot::{EditorHooks, editor_slot, editor_slot_with};
 pub use input::{InputHooks, InputState, input};
 pub use list::{ListState, RowContent, list};
 pub use menu::{MenuItem, MenuState, menu, popup};
@@ -32,6 +36,7 @@ use crate::keymap::Keymap;
 /// The bindings the widgets expect. An application adds its own on top.
 pub fn default_keymap() -> Keymap {
     let mut k = Keymap::new();
+    diff::bind_keys(&mut k);
     k.bind("enter", "button::press", Some("Button")).bind("space", "button::press", Some("Button"));
     k.bind("space", "switch::toggle", Some("Switch")).bind("enter", "switch::toggle", Some("Switch"));
 

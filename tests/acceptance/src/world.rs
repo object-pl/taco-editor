@@ -81,6 +81,8 @@ pub struct TacoWorld {
     pub settings: Settings,
     pub project: Option<Project>,
     pub driver: Option<Box<dyn Driver>>,
+    /// The scenario wants the scripted language server in the project it opens.
+    pub fake_lsp: bool,
     /// The devices of a multi-device scenario, once `Given the desktop and the tablet belong to
     /// one group` has made them, and the one the steps act on.
     pub multi: Option<crate::multi::Multi>,
@@ -103,6 +105,7 @@ impl World for TacoWorld {
             settings: Settings::from_env(),
             project: None,
             driver: None,
+            fake_lsp: false,
             multi: None,
             current_device: None,
             web: None,
@@ -118,12 +121,18 @@ impl TacoWorld {
         let driver: Box<dyn Driver> = match s.kind {
             Kind::Headless => {
                 let project = Project::demo_in_temp();
+                if self.fake_lsp {
+                    project.use_fake_lsp();
+                }
                 let d = HeadlessDriver::start(project.dir());
                 self.project = Some(project);
                 Box::new(d)
             }
             Kind::Loopback => {
                 let project = Project::demo_in_temp();
+                if self.fake_lsp {
+                    project.use_fake_lsp();
+                }
                 let d = RemoteDriver::loopback(project.dir()).unwrap_or_else(|e| panic!("loopback: {e}"));
                 self.project = Some(project);
                 Box::new(d)
@@ -131,6 +140,9 @@ impl TacoWorld {
             Kind::Browser => panic!("a browser scenario starts with: Given a node hosts a session of the demo project"),
             Kind::Remote => {
                 self.project = s.project_dir.as_deref().map(Project::demo_in);
+                if let (Some(project), true) = (&self.project, self.fake_lsp) {
+                    project.use_fake_lsp();
+                }
                 let addr = s.addr.as_deref().expect("TACO_REMOTE_ADDR for the remote driver");
                 let token = s.token.as_deref().expect("TACO_REMOTE_TOKEN for the remote driver");
                 let mut d = RemoteDriver::connect(addr, token, s.platform, self.project.is_some())

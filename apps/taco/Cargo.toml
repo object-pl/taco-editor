@@ -18,7 +18,7 @@ path = "src/main.rs"
 [features]
 # The automation endpoint for tests and agents (docs/testing.md). Off unless asked for: a build
 # without it has no endpoint code. Even with it, nothing listens until TACO_AUTOMATION is set.
-automation = ["dep:taco-automation"]
+automation = ["dep:taco-automation", "taco-app/fake-lsp"]
 
 [dependencies]
 taco-automation = { path = "../../crates/taco-automation", optional = true }

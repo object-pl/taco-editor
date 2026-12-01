@@ -5907,7 +5907,7 @@ dependencies = [
 [[package]]
 name = "rustaco-core"
 version = "1.0.0"
-source = "git+https://github.com/object-pl/rustaco?branch=taco-phase1#d0884a528ae936b87b66362e280c0deba23c5c1f"
+source = "git+https://github.com/object-pl/rustaco?branch=taco-phase1#6cd0b44a0e554cb4288e91023896524bcc6a16cb"
 dependencies = [
  "regex-lite",
  "ropey",
@@ -5917,7 +5917,7 @@ dependencies = [
 [[package]]
 name = "rustaco-input"
 version = "0.1.0"
-source = "git+https://github.com/object-pl/rustaco?branch=taco-phase1#d0884a528ae936b87b66362e280c0deba23c5c1f"
+source = "git+https://github.com/object-pl/rustaco?branch=taco-phase1#6cd0b44a0e554cb4288e91023896524bcc6a16cb"
 dependencies = [
  "rustaco-core",
  "rustaco-view",
@@ -5926,7 +5926,7 @@ dependencies = [
 [[package]]
 name = "rustaco-lsp"
 version = "1.0.0"
-source = "git+https://github.com/object-pl/rustaco?branch=taco-phase1#d0884a528ae936b87b66362e280c0deba23c5c1f"
+source = "git+https://github.com/object-pl/rustaco?branch=taco-phase1#6cd0b44a0e554cb4288e91023896524bcc6a16cb"
 dependencies = [
  "rustaco-core",
  "serde_json",
@@ -5935,7 +5935,7 @@ dependencies = [
 [[package]]
 name = "rustaco-syntax"
 version = "1.0.0"
-source = "git+https://github.com/object-pl/rustaco?branch=taco-phase1#d0884a528ae936b87b66362e280c0deba23c5c1f"
+source = "git+https://github.com/object-pl/rustaco?branch=taco-phase1#6cd0b44a0e554cb4288e91023896524bcc6a16cb"
 dependencies = [
  "ropey",
  "rustaco-core",
@@ -5956,7 +5956,7 @@ dependencies = [
 [[package]]
 name = "rustaco-view"
 version = "1.0.0"
-source = "git+https://github.com/object-pl/rustaco?branch=taco-phase1#d0884a528ae936b87b66362e280c0deba23c5c1f"
+source = "git+https://github.com/object-pl/rustaco?branch=taco-phase1#6cd0b44a0e554cb4288e91023896524bcc6a16cb"
 dependencies = [
  "rustaco-core",
  "unicode-width",
@@ -6894,6 +6894,7 @@ dependencies = [
  "rustaco-syntax",
  "rustaco-view",
  "serde_json",
+ "taco-fake-lsp",
  "taco-identity",
  "taco-node",
  "taco-platform",
@@ -6952,6 +6953,15 @@ dependencies = [
  "serde",
  "serde_json",
  "toml 1.2.3+spec-1.1.0",
+]
+
+[[package]]
+name = "taco-fake-lsp"
+version = "0.0.0"
+dependencies = [
+ "rustaco-core",
+ "rustaco-lsp",
+ "serde_json",
 ]
 
 [[package]]

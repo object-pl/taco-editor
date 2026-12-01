@@ -52,6 +52,11 @@ impl RemoteDriver {
     /// A tab with unsaved text is closed by the second Ctrl+W, which drops the text.
     pub fn reset_ui(&mut self) -> Result<()> {
         self.client.key("escape")?;
+        // Chords need a focused element to travel from (a fresh start on the tablet has none,
+        // and a closed tab takes its focus with it). The explorer may be hidden by the search
+        // view of an earlier scenario; its rail button works with any focus.
+        self.client.act(Target::find("button", "Explorer"), ActionKind::Click)?;
+        self.client.act(Target::find("tree", "Project files"), ActionKind::Focus)?;
         for _ in 0..40 {
             let tree = self.client.tree()?;
             if tree.by_role("tab").is_empty() {
@@ -60,10 +65,13 @@ impl RemoteDriver {
             self.client.key("ctrl-w")?;
             self.client.key("ctrl-w")?;
         }
-        let tree = self.client.tree()?;
-        if tree.find("button", "Terminal").and_then(|n| n.toggled.as_deref()) == Some("true") {
-            // A click works with any focus; Ctrl+J would go to the terminal when it has focus.
-            self.client.act(Target::find("button", "Terminal"), ActionKind::Click)?;
+        // The bottom panel: a click works with any focus; Ctrl+J would go to the terminal when
+        // it has focus, and a key that toggles the Problems panel would close one that is open.
+        for panel in ["Terminal", "Problems"] {
+            let tree = self.client.tree()?;
+            if tree.find("button", panel).and_then(|n| n.toggled.as_deref()) == Some("true") {
+                self.client.act(Target::find("button", panel), ActionKind::Click)?;
+            }
         }
         self.client.key("ctrl-shift-e")?;
         // On the tablet a fresh start has no focused element and chords do nothing until

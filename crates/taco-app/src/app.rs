@@ -24,6 +24,7 @@ use taco_ui::{Cx, Entity, Id, RustacoEditor, Theme};
 use toml::Value;
 
 use crate::commands::{self, Command};
+use crate::features::{EditorExt, ExtMsg};
 use crate::fs::{LocalWorkspace, Scan, scan};
 use crate::identity::Identity;
 use crate::lsp::LspHandle;
@@ -91,6 +92,10 @@ pub enum SideView {
 pub enum BottomView {
     Terminal,
     Problems,
+    /// References or definitions found by the language server.
+    References,
+    /// The files git reports as changed.
+    Changes,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -138,6 +143,8 @@ pub enum Msg {
     ShowSide(SideView),
     /// Mark focus to return to when a popup closes.
     RestoreFocus,
+    /// Completion, hover, definitions and the like (see `features`).
+    Ext(ExtMsg),
     /// A button of a session or pairing dialog.
     Session(SessionAction),
 }
@@ -196,6 +203,8 @@ pub struct Live {
     pub problems: Vec<Problem>,
     pub terminal: Option<Rc<RefCell<TerminalSession>>>,
     pub lsp: Option<LspHandle>,
+    /// State of completion, hover, references and diagnostics marks.
+    pub(crate) ext: Entity<EditorExt>,
 }
 
 impl Live {
@@ -212,6 +221,7 @@ impl Live {
             problems: Vec::new(),
             terminal: None,
             lsp: None,
+            ext: cx.new_entity(EditorExt::default()),
         }
     }
 
@@ -225,6 +235,7 @@ impl Live {
         cx.remove(self.search_input);
         cx.remove(self.search_list);
         cx.remove(self.problems_list);
+        crate::features::release(cx, self.ext);
     }
 
     pub fn buffer(&self, id: &str) -> Option<&Buffer> {
@@ -587,14 +598,17 @@ impl App {
 
     pub fn tabs(&self, cx: &Cx) -> Vec<Tab> {
         let Some(live) = self.live() else { return Vec::new() };
-        live.buffers
+        let mut items: Vec<Tab> = live
+            .buffers
             .iter()
             .map(|b| {
                 let label = if b.conflict { format!("{} (changed on disk)", b.label) } else { b.label.clone() };
                 let t = Tab::new(&b.id, &label);
                 if cx.read(&b.editor, |e| e.doc.model().version()) != b.saved { t.modified() } else { t }
             })
-            .collect()
+            .collect();
+        items.extend(self.diff_tab_items(cx));
+        items
     }
 
     pub(crate) fn make_buffer(&self, cx: &mut Cx, id: &str, label: &str, kind: BufferKind, text: &str) -> Buffer {
@@ -683,6 +697,9 @@ impl App {
     }
 
     fn close_buffer(&mut self, cx: &mut Cx, id: &str) {
+        if self.close_diff(cx, id) {
+            return;
+        }
         let Some(live) = self.live() else { return };
         let Some(buffer) = live.buffer(id) else { return };
         let dirty = cx.read(&buffer.editor, |e| e.doc.model().version()) != buffer.saved;
@@ -701,8 +718,10 @@ impl App {
         let was_active = cx.read(&tabs, |t| t.active == id);
         if was_active {
             cx.update(&tabs, |t, _| t.active = next.clone().unwrap_or_default());
-            if let Some(n) = &next {
-                cx.request_focus(ids::editor(n));
+            // The keys need somewhere to go: the next tab, or the explorer when none is left.
+            match &next {
+                Some(n) => cx.request_focus(ids::editor(n)),
+                None => cx.request_focus(ids::tree()),
             }
         }
         self.lsp_did_close(id);
@@ -885,7 +904,7 @@ impl App {
         self.say(message);
     }
 
-    fn open_at(&mut self, cx: &mut Cx, path: &str, line: usize, column: usize) {
+    pub(crate) fn open_at(&mut self, cx: &mut Cx, path: &str, line: usize, column: usize) {
         self.open_file(cx, path);
         let Some(buffer) = self.live().and_then(|l| l.buffer(path)) else { return };
         cx.update(&buffer.editor, |e, _| {
@@ -965,6 +984,9 @@ impl App {
                 }
             }
             "file.close" => {
+                if self.close_active_diff(cx) {
+                    return;
+                }
                 if let Some(b) = self.active_buffer_id(cx) {
                     self.close_buffer(cx, &b);
                 }
@@ -1029,7 +1051,11 @@ impl App {
                 let next = !cx.settings.reduced_motion;
                 self.set_setting(cx, Layer::Machine, "reduced_motion", Value::Boolean(next));
             }
-            other => self.say(format!("Unknown command {other}")),
+            other => {
+                if !self.run_feature_command(cx, other) {
+                    self.say(format!("Unknown command {other}"));
+                }
+            }
         }
     }
 
@@ -1075,6 +1101,7 @@ impl App {
                 self.side_open = true;
             }
             Msg::RestoreFocus => {}
+            Msg::Ext(m) => self.handle_ext(cx, m),
             Msg::Session(action) => self.session_action(cx, action),
         }
     }
@@ -1108,6 +1135,7 @@ impl App {
             cx.request_frame_at(at);
         }
         self.poll_language_server(cx);
+        self.features_upkeep(cx);
     }
 }
 
