@@ -313,7 +313,7 @@ fn the_caret_position_is_not_announced_but_messages_are() {
             .collect()
     };
     let before = live(&h);
-    assert!(before.iter().any(|(l, _)| l == "Announcements"), "{before:?}");
+    assert!(before.iter().any(|(l, _)| l.starts_with("Announcements")), "{before:?}");
     // Moving the caret changes the position in the status bar and nothing that is announced.
     h.key("down");
     h.key("end");
@@ -326,7 +326,7 @@ fn the_caret_position_is_not_announced_but_messages_are() {
     h.type_text("x");
     h.key("ctrl-s");
     let saved = live(&h);
-    assert!(saved.iter().any(|(l, v)| l == "Announcements" && !v.is_empty()), "{saved:?}");
+    assert!(saved.iter().any(|(l, _)| l.starts_with("Announcements: ") && l.contains("Saved")), "{saved:?}");
 }
 
 #[test]
@@ -344,8 +344,14 @@ fn a_diagnostic_is_in_the_description_and_announced_when_the_caret_arrives() {
         std::thread::sleep(Duration::from_millis(15));
     }
     // Typing the lines announced nothing about them.
-    let announced =
-        |h: &Harness| -> String { h.tree().expect(Role::Status, "Announcements").value().unwrap_or("").to_owned() };
+    let announced = |h: &Harness| -> String {
+        let tree = h.tree();
+        let live = tree
+            .all()
+            .into_iter()
+            .find(|n| n.live().is_some() && n.label().is_some_and(|l| l.starts_with("Announcements")));
+        live.and_then(|n| n.label().map(str::to_owned)).unwrap_or_default()
+    };
     assert!(!announced(&h).contains("FIXME"), "{}", announced(&h));
     // Arriving on the line by moving the caret says the error, and the description of the text
     // area names it.

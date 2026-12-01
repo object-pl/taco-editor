@@ -195,8 +195,19 @@ impl TreeSnapshot {
         self.find_nth(role, label, 0)
     }
 
+    /// Whether a node is called `label`: its name is that, or it is a live region, whose name is
+    /// its label and its text (`Task status: running`).
+    pub fn has_label(n: &NodeInfo, label: &str) -> bool {
+        match n.label.as_deref() {
+            Some(l) => {
+                l == label || (n.live.is_some() && l.strip_prefix(label).is_some_and(|rest| rest.starts_with(": ")))
+            }
+            None => false,
+        }
+    }
+
     pub fn find_nth(&self, role: &str, label: &str, nth: usize) -> Option<&NodeInfo> {
-        self.nodes.iter().filter(|n| Self::same_role(&n.role, role) && n.label.as_deref() == Some(label)).nth(nth)
+        self.nodes.iter().filter(|n| Self::same_role(&n.role, role) && Self::has_label(n, label)).nth(nth)
     }
 
     pub fn by_role(&self, role: &str) -> Vec<&NodeInfo> {
@@ -211,7 +222,7 @@ impl TreeSnapshot {
         match (&target.role, &target.label) {
             (Some(r), Some(l)) => self.find_nth(r, l, nth),
             (Some(r), None) => self.by_role(r).into_iter().nth(nth),
-            (None, Some(l)) => self.nodes.iter().filter(|n| n.label.as_deref() == Some(l)).nth(nth),
+            (None, Some(l)) => self.nodes.iter().filter(|n| Self::has_label(n, l)).nth(nth),
             (None, None) => None,
         }
     }

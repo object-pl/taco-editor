@@ -188,8 +188,8 @@ step!(live_contains, |w, a| {
             .iter()
             .find(|n| {
                 n.live.is_some()
-                    && n.label.as_deref() == Some(&a[0])
-                    && n.value.as_deref().is_some_and(|v| v.contains(&a[1]))
+                    && TreeSnapshot::has_label(n, &a[0])
+                    && n.label.as_deref().is_some_and(|l| l.contains(&a[1]))
             })
             .map(|_| ())
     });
