@@ -538,3 +538,50 @@ fn a_popup_is_a_modal_dialog_and_gives_the_focus_back() {
     h.key("escape");
     assert_eq!(h.ui.focused(), Some(editor), "and comes back when it closes");
 }
+
+// ---- the browser's mirror of the same flow ----
+
+impl Harness {
+    /// The mirror page of the current tree; written to `TACO_ARIA_HTML_DIR/<name>.html` when that
+    /// is set, so that a browser test (`tests/web/aria-snapshot.mjs`) can read it.
+    fn mirror(&self, name: &str) -> String {
+        let html = taco_platform_web::aria::html_of(&self.ui.accessibility_update());
+        if let Some(dir) = std::env::var_os("TACO_ARIA_HTML_DIR") {
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(Path::new(&dir).join(format!("{name}.html")), &html).unwrap();
+        }
+        html
+    }
+}
+
+#[test]
+fn the_browser_mirror_has_a_textbox_with_a_line_per_element_and_the_open_list() {
+    let dir = TempDir::new("mirror");
+    let mut h = Harness::with_server(&dir.0);
+    h.open("src/main.rs");
+    h.key("down");
+    let html = h.mirror("file-open");
+    assert!(html.contains("role=\"textbox\""), "{html}");
+    assert!(html.contains("aria-multiline=\"true\""));
+    assert!(html.contains("aria-label=\"src/main.rs\""));
+    assert!(html.contains("aria-description=\"Line 2 of 4, column 1.\""));
+    // One element per line, with the line break in its text.
+    assert!(
+        html.contains("    println!(&quot;hello&quot;);\n</div>") || html.contains("    println!(\"hello\");\n</div>")
+    );
+    assert!(html.contains("role=\"tab\""));
+    assert!(html.contains("role=\"tree\""));
+
+    h.open("src/lib.rs");
+    h.key("ctrl-end");
+    h.type_text("pri");
+    h.wait("the completion list", |t| t.find(Role::ListBox, "Completions").is_some());
+    let html = h.mirror("completion");
+    assert!(html.contains("role=\"listbox\""));
+    assert!(html.contains("role=\"option\""));
+    assert!(html.contains("aria-selected=\"true\""));
+    assert!(html.contains("aria-expanded=\"true\""));
+    assert!(html.contains("data-activedescendant="));
+    // The mirror names its own focus.
+    assert!(html.contains("aria-activedescendant=\"taco-a-"));
+}

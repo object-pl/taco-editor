@@ -43,5 +43,6 @@ grammars = ["rustaco-syntax/rust", "rustaco-syntax/toml", "rustaco-syntax/json",
 taco-platform-windows = { path = "../taco-platform-windows" }
 taco-fake-lsp = { path = "../taco-fake-lsp" }
 taco-automation = { path = "../taco-automation" }
+taco-platform-web = { path = "../taco-platform-web" }
 accesskit = "0.25"
 accesskit_consumer = "0.39"
