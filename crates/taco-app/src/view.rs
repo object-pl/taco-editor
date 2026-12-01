@@ -12,8 +12,8 @@ use std::rc::Rc;
 
 use taco_render::{Color, Rect};
 use taco_ui::widgets::{
-    ButtonKind, Direction, Fixed, InputHooks, MenuItem, RowContent, TreeCallbacks, button, editor_slot, input, list,
-    menu, panel, popup, split, status_bar, tabs, tree,
+    ButtonKind, Direction, Fixed, InputHooks, MenuItem, RowContent, TreeCallbacks, button, editor_slot_with, input,
+    list, menu, panel, popup, split, status_bar, tabs, tree,
 };
 use taco_ui::{Access, Button, Cx, Element, Id, PointerPhase, Role, Side, WindowRequest, canvas, div, text};
 
@@ -84,6 +84,9 @@ impl App {
         for command in commands::COMMANDS {
             let id = command.id;
             root = root.on_action(command.action, move |cx| send(cx, q, Msg::Command(id)));
+        }
+        for card in self.editor_cards(cx) {
+            root = root.child(card);
         }
         if let Some((kind, anchor)) = self.menu {
             root = root.child(self.menu_popup(cx, kind, anchor));
@@ -360,7 +363,8 @@ impl App {
             return panel(cx, Id::new("editor-panel"), "Editor", Vec::new(), body);
         };
         let editor = live.buffer(&active).map(|b| b.editor).expect("the active buffer exists");
-        let slot = editor_slot(cx, ids::editor(&active), &editor);
+        let hooks = self.editor_hooks(cx, &active);
+        let slot = editor_slot_with(cx, ids::editor(&active), &editor, &hooks);
         let close = Rc::new(move |cx: &mut Cx, id: &str| send(cx, q, Msg::Close(id.to_owned())));
         let strip = tabs(cx, ids::tabs(), &live.tabs, &items, Some(close), slot);
         div().col().bg(t.paper).border(t.line).child(strip.grow(1.0)).clip()
@@ -375,11 +379,16 @@ impl App {
         let switch = |cx: &Cx, id: &str, label: &str, to: BottomView| {
             button(cx, Id::new(id), label, ButtonKind::Ghost, move |cx| send(cx, q, Msg::ShowBottom(to)))
         };
-        let actions = vec![
+        let mut actions = vec![
             switch(cx, "bottom-terminal", "Terminal", BottomView::Terminal),
             switch(cx, "bottom-problems", &format!("Problems {problems}"), BottomView::Problems),
-            button(cx, Id::new("bottom-close"), "Close", ButtonKind::Ghost, move |cx| send(cx, q, Msg::HideBottom)),
         ];
+        if let Some(title) = self.references_title(cx) {
+            actions.push(switch(cx, "bottom-references", &title, BottomView::References));
+        }
+        actions.push(button(cx, Id::new("bottom-close"), "Close", ButtonKind::Ghost, move |cx| {
+            send(cx, q, Msg::HideBottom)
+        }));
         let (title, body) = match view {
             BottomView::Terminal => {
                 let body = match self.live().and_then(|l| l.terminal.as_ref()) {
@@ -393,6 +402,7 @@ impl App {
                 ("Terminal", body)
             }
             BottomView::Problems => ("Problems", self.problems_body(cx)),
+            BottomView::References => ("References", self.references_body(cx)),
         };
         panel(cx, Id::new("bottom-panel"), title, actions, body)
     }

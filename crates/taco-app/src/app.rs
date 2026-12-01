@@ -24,6 +24,7 @@ use taco_ui::{Cx, Entity, Id, RustacoEditor, Theme};
 use toml::Value;
 
 use crate::commands::{self, Command};
+use crate::features::{EditorExt, ExtMsg};
 use crate::fs::{LocalWorkspace, Scan, scan};
 use crate::lsp::LspHandle;
 use crate::search::{SearchOptions, SearchResults, find_in_files, rank};
@@ -89,6 +90,8 @@ pub enum SideView {
 pub enum BottomView {
     Terminal,
     Problems,
+    /// References or definitions found by the language server.
+    References,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -136,6 +139,8 @@ pub enum Msg {
     ShowSide(SideView),
     /// Mark focus to return to when a popup closes.
     RestoreFocus,
+    /// Completion, hover, definitions and the like (see `features`).
+    Ext(ExtMsg),
 }
 
 /// The message queue, an entity so closures can carry its handle.
@@ -190,6 +195,8 @@ pub struct Live {
     pub problems: Vec<Problem>,
     pub terminal: Option<Rc<RefCell<TerminalSession>>>,
     pub lsp: Option<LspHandle>,
+    /// State of completion, hover, references and diagnostics marks.
+    pub(crate) ext: Entity<EditorExt>,
 }
 
 impl Live {
@@ -206,6 +213,7 @@ impl Live {
             problems: Vec::new(),
             terminal: None,
             lsp: None,
+            ext: cx.new_entity(EditorExt::default()),
         }
     }
 
@@ -219,6 +227,7 @@ impl Live {
         cx.remove(self.search_input);
         cx.remove(self.search_list);
         cx.remove(self.problems_list);
+        crate::features::release(cx, self.ext);
     }
 
     pub fn buffer(&self, id: &str) -> Option<&Buffer> {
@@ -597,7 +606,7 @@ impl App {
         }
     }
 
-    fn open_file(&mut self, cx: &mut Cx, path: &str) {
+    pub(crate) fn open_file(&mut self, cx: &mut Cx, path: &str) {
         let Some(live) = self.live() else { return };
         if live.buffer(path).is_none() {
             let bytes = match self.slots[self.active].ws.read(Path::new(path)) {
@@ -852,7 +861,7 @@ impl App {
         self.say(message);
     }
 
-    fn open_at(&mut self, cx: &mut Cx, path: &str, line: usize, column: usize) {
+    pub(crate) fn open_at(&mut self, cx: &mut Cx, path: &str, line: usize, column: usize) {
         self.open_file(cx, path);
         let Some(buffer) = self.live().and_then(|l| l.buffer(path)) else { return };
         cx.update(&buffer.editor, |e, _| {
@@ -995,7 +1004,11 @@ impl App {
                 let next = !cx.settings.reduced_motion;
                 self.set_setting(cx, Layer::Machine, "reduced_motion", Value::Boolean(next));
             }
-            other => self.say(format!("Unknown command {other}")),
+            other => {
+                if !self.run_feature_command(cx, other) {
+                    self.say(format!("Unknown command {other}"));
+                }
+            }
         }
     }
 
@@ -1041,6 +1054,7 @@ impl App {
                 self.side_open = true;
             }
             Msg::RestoreFocus => {}
+            Msg::Ext(m) => self.handle_ext(cx, m),
         }
     }
 
@@ -1073,6 +1087,7 @@ impl App {
             cx.request_frame_at(at);
         }
         self.poll_language_server(cx);
+        self.features_upkeep(cx);
     }
 }
 

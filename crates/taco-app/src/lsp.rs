@@ -20,6 +20,9 @@ use taco_ui::Cx;
 
 use crate::app::{App, Problem};
 
+mod requests;
+pub(crate) use requests::Answer;
+
 enum State {
     Starting(Receiver<io::Result<(LspClient, Option<Child>)>>),
     // Boxed: the client is much larger than the other states.
@@ -36,6 +39,8 @@ pub struct LspHandle {
     docs: HashMap<String, Document>,
     /// Diagnostics per file, as the server last published them.
     diagnostics: HashMap<String, Vec<Problem>>,
+    /// Published diagnostics (file, params) the features have not put on the text yet.
+    pub(crate) fresh: Vec<(String, JsonValue)>,
 }
 
 impl LspHandle {
@@ -57,6 +62,7 @@ impl LspHandle {
             state: State::Starting(rx),
             docs: HashMap::new(),
             diagnostics: HashMap::new(),
+            fresh: Vec::new(),
         }
     }
 
@@ -69,6 +75,7 @@ impl LspHandle {
             state: State::Ready { client: Box::new(client), child: None },
             docs: HashMap::new(),
             diagnostics: HashMap::new(),
+            fresh: Vec::new(),
         }
     }
 
@@ -244,14 +251,16 @@ impl App {
                         });
                     }
                 }
-                let prefix = format!("{}/", file_uri(&lsp.root));
                 while let Ok(m) = client.connection().messages().try_recv() {
                     match m {
                         ServerMessage::Notification { method, params }
                             if method == "textDocument/publishDiagnostics" =>
                         {
-                            if let Some(rel) = params["uri"].as_str().and_then(|u| u.strip_prefix(&prefix)) {
-                                lsp.diagnostics.insert(rel.to_owned(), problems_of(rel, &params));
+                            if let Some(rel) =
+                                params["uri"].as_str().and_then(|u| requests::relative_path(&lsp.root, u))
+                            {
+                                lsp.diagnostics.insert(rel.clone(), problems_of(&rel, &params));
+                                lsp.fresh.push((rel, params));
                                 changed = true;
                             }
                         }

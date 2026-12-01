@@ -471,7 +471,8 @@ impl Ui {
                 .filter_map(|i| {
                     let n = &self.laid.nodes[i];
                     let id = n.id?;
-                    (n.behavior.on_enter.is_some() || n.behavior.on_leave.is_some()).then_some((id, n.behavior.on_enter.clone()))
+                    (n.behavior.on_enter.is_some() || n.behavior.on_leave.is_some())
+                        .then_some((id, n.behavior.on_enter.clone()))
                 })
                 .collect(),
             None => Vec::new(),
