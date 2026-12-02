@@ -151,6 +151,18 @@ The browser scenarios are not part of `cargo test --workspace`: they need the th
 skipped where `TACO_DRIVER` is not `browser`. They ran on LAPTOP-MZ1 for this phase (the numbers are in
 `ROADMAP.md`); a nightly job there is the place for them.
 
+### Encrypted traffic
+
+`tests/acceptance/src/encrypted.rs` adds the steps of `encrypted_traffic.feature`. It needs no
+application window and no external binary: a recording TCP proxy sits in front of the pairing
+port, and in front of an iroh relay that runs in the test process on plain http, so the proxy
+sees what a relay sees. The two nodes have no IP transport (`clear_ip_transports`), so every
+byte they exchange goes through the proxy. A marker string is planted in a device name and in
+task output chunks, and the recording must not contain it; a control scenario finds the same
+marker in plain text through the same kind of proxy. The scenarios on who may connect use real
+`taco-net` nodes on loopback, the remote scenarios open both session store adapters. What each
+path uses is in `docs/security.md`.
+
 ### Two devices
 
 `tests/acceptance/src/multi.rs` adds the steps of `session_handover.feature` and

@@ -6862,6 +6862,8 @@ dependencies = [
  "base64 0.22.1",
  "cucumber",
  "futures",
+ "iroh",
+ "iroh-relay",
  "regex",
  "serde_json",
  "taco-agents",
@@ -6875,6 +6877,8 @@ dependencies = [
  "taco-platform",
  "taco-platform-windows",
  "taco-policy",
+ "taco-session",
+ "tokio",
 ]
 
 [[package]]
@@ -7002,11 +7006,13 @@ dependencies = [
  "age",
  "base64 0.22.1",
  "bech32",
+ "chacha20poly1305",
  "ed25519-dalek 2.2.0",
  "postcard",
  "qrcode",
  "rand 0.8.8",
  "serde",
+ "sha2 0.10.9",
  "thiserror 2.0.21",
 ]
 

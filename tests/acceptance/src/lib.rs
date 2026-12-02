@@ -11,6 +11,7 @@ pub mod agents;
 pub mod browser;
 pub mod browser_steps;
 pub mod driver;
+pub mod encrypted;
 pub mod headless;
 pub mod multi;
 pub mod ports;
@@ -54,6 +55,7 @@ fn after_scenario<'a>(
             world.multi = None;
             world.nodes = None;
             world.web = None;
+            world.secure = Default::default();
             world.agents = None;
             return;
         };
@@ -72,6 +74,7 @@ fn after_scenario<'a>(
         world.nodes = None;
         world.driver = None;
         world.multi = None;
+        world.secure = Default::default();
         world.web = None;
         world.agents = None;
     })

@@ -4,7 +4,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
-use super::{Auth, Fetched, GitSessionStore, Kind, Object, ObjectId, commands_for, find_conflict};
+use super::{Auth, Fetched, GitSessionStore, Kind, Object, ObjectId, check_remote_url, commands_for, find_conflict};
 use crate::{RefUpdate, SessionStore, StoreError};
 
 /// Pushes with `git push --atomic --force-with-lease=<ref>:<expected>` from a local git
@@ -32,7 +32,9 @@ impl GitCliStore {
     /// `git_dir` is a git directory (a bare repository, or `.git` of a project) and is created
     /// as a bare repository if it does not exist yet.
     pub fn new(url: impl Into<String>, auth: Auth, git_dir: impl AsRef<Path>) -> Result<Self, StoreError> {
-        let store = Self { url: url.into(), auth, git_dir: git_dir.as_ref().to_path_buf(), git: "git".to_string() };
+        let url: String = url.into();
+        check_remote_url(&url).map_err(StoreError::Invalid)?;
+        let store = Self { url, auth, git_dir: git_dir.as_ref().to_path_buf(), git: "git".to_string() };
         if !store.git_dir.join("HEAD").exists() {
             let out = quiet(Command::new(&store.git).args(["init", "--bare", "-q"]).arg(&store.git_dir))
                 .output()
