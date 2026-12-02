@@ -146,20 +146,25 @@ do_install() {
 # --- tasks --------------------------------------------------------------------------------------
 
 do_tasks() { # auto | relay
-    local mode="${1:-auto}" paths=() label="tasks-$mode"
+    local mode="${1:-auto}" paths=() label
+    label="tasks-$mode"
     [ "$mode" = relay ] && paths=(--paths relay)
     start_vps_node || return 1
     local head file="$ev/$label.txt" t0
     head="$(git -C "$work/proj" rev-parse HEAD)"
     t0="$(now)"
+    # Every line of the output is stamped with the time it arrived here, to show that it streams.
     timeout 240 "$node" run --group-dir "$work/gm" --name mz1 --form-factor laptop --relay "$relay" "${paths[@]}" \
         --peers-remote "$remote" --repo "$work/proj" --project demo --kind test --expect 2 --pin vps \
-        --snapshot "$head" --remote "$remote" --announce "cargo test" --exit-when-done > "$file" 2>&1
-    local code=$? secs
+        --snapshot "$head" --remote "$remote" --announce "cargo test -- --nocapture" --exit-when-done 2>&1 \
+        | while IFS= read -r line; do printf '%s %s\n' "$(date +%s.%N)" "$line"; done > "$file"
+    local code=${PIPESTATUS[0]} secs
     secs="$(since "$t0")"
-    local ran path
+    local ran path first last
     ran="$(grep -oE 'ran on [a-z0-9-]+: exit code -?[0-9]+ in [0-9]+ ms' "$file" | tail -1)"
-    path="$(grep -E '^path (to|from) ' "$file" | tail -1 | sed -E 's/^path (to|from) [0-9a-f]+: (relay|direct).*/\2/')"
+    path="$(grep -E ' path (to|from) ' "$file" | tail -1 | sed -E 's/.* path (to|from) [0-9a-f]+: (relay|direct).*/\2/')"
+    first="$(grep -m1 'tick 1 of 3' "$file" | cut -d' ' -f1)"
+    last="$(grep 'tick 3 of 3' "$file" | tail -1 | cut -d' ' -f1)"
     out mode "$mode"
     out exit "$code"
     out ran_on "$(echo "$ran" | sed -E 's/ran on ([a-z0-9-]+):.*/\1/')"
@@ -167,41 +172,58 @@ do_tasks() { # auto | relay
     out task_ms "$(echo "$ran" | sed -E 's/.* in ([0-9]+) ms/\1/')"
     out seconds "$secs"
     out final_path "${path:-unknown}"
-    out streamed_output "$(grep -c 'tick [123] of 3' "$file" | sed 's/^[1-9].*/yes/;s/^0$/no/')"
-    out ip_addresses_in_log "$(grep -cE '^path (to|from) .*direct' "$file" | sed 's/^[1-9].*/direct/;s/^0$/none/')"
+    out ticks_received "$(grep -c 'tick [123] of 3' "$file")"
+    out tick_spread_seconds "$([ -n "$first" ] && [ -n "$last" ] && echo "$last - $first" | bc || echo unknown)"
+    out streamed_output "$([ -n "$first" ] && [ -n "$last" ] && [ "$(echo "$last - $first > 1.5" | bc)" = 1 ] && echo yes || echo no)"
 }
 
 # --- handover -----------------------------------------------------------------------------------
 
 do_handover() {
-    # Node A here writes a session (a changed file), node B on the VPS opens it. Both go through the git remote.
-    local a="$work/ho-a" log_a="$ev/handover-a.txt" t0 t1
+    # Node A here has a session open on a checkout, a file changes, A is stopped (its close takes the last
+    # snapshot and releases the lease); node B on the VPS opens the session on its own checkout.
+    # Both go through the git remote; the iroh paths are not involved (sessions are git, docs/security.md).
+    local a="$work/ho-a" log_a="$ev/handover-a.txt" t0 restore_s
     rm -rf "$a" "$work/ho-gdir"
     git_remote clone -q "$remote" "$a" 2>/dev/null || { say "FAIL: clone"; return 1; }
     git -C "$a" checkout -q main
-    "$node" init --group-dir "$work/ho-gdir" --name ho >/dev/null
-    # A uses the group of the check, so that B accepts it: copy the creator's identity.
+    mkdir -p "$work/ho-gdir"
+    # Both sessions use the group of the check (the same device on both sides would hold the lease twice, so A
+    # is this machine's device and B is the VPS node's device).
     cp "$work/gm/device.key" "$work/gm/group.key" "$work/gm/group.state" "$work/ho-gdir/"
     "$node" run --group-dir "$work/ho-gdir" --name mz1-session --form-factor laptop --relay "$relay" \
         --repo "$a" --session-remote "$remote" > "$log_a" 2>&1 &
     local pa=$!
-    sleep 8
+    for _ in $(seq 1 30); do grep -q 'session: open' "$log_a" && break; sleep 1; done
+    out session_open_here "$(grep -q 'session: open' "$log_a" && echo yes || echo no)"
     printf 'handover marker %s\n' "$(date +%s)" > "$a/handover.txt"
-    for _ in $(seq 1 30); do grep -q 'session: snapshot' "$log_a" && break; sleep 1; done
-    grep -q 'session: snapshot' "$log_a" && out snapshot_pushed yes || out snapshot_pushed no
+    sleep 3
     t0="$(now)"
     kill -INT "$pa" 2>/dev/null
     wait "$pa" 2>/dev/null
     out lease_released "$(grep -q 'lease released' "$log_a" && echo yes || echo no)"
     # B: a checkout on the VPS opens the session.
     vps_as "rm -rf $vps_dir/ho-b $vps_dir/ho-gdir; mkdir -p $vps_dir/ho-gdir; cp $vps_dir/group/device.key $vps_dir/group/group.state $vps_dir/ho-gdir/; git -c 'http.extraHeader=Authorization: Basic $(auth)' clone -q '$remote' $vps_dir/ho-b && git -C $vps_dir/ho-b checkout -q main" >&2
-    vps_as "cd $vps_dir && export TACO_SESSION_TOKEN=\$(cat token) && timeout 40 bin/taco-node run --group-dir ho-gdir --name vps-session --form-factor server --relay '$relay' --repo $vps_dir/ho-b --session-remote '$remote' > ho-b.log 2>&1 &
-        pid=\$!
-        for i in \$(seq 1 40); do grep -q 'session: open\|session: held\|cannot' ho-b.log 2>/dev/null && break; sleep 1; done; sleep 1; kill -INT \$pid; sleep 2; cat ho-b.log; cat $vps_dir/ho-b/handover.txt 2>/dev/null | sed 's/^/FILE: /'" > "$ev/handover-b.txt" 2>&1
-    t1="$(since "$t0")"
-    out opened_on_vps "$(grep -q 'session: open' "$ev/handover-b.txt" && echo yes || echo no)"
+    cat > "$work/ho-b.sh" <<EOS
+cd $vps_dir || exit 1
+export TACO_SESSION_TOKEN=\$(cat token)
+start=\$(date +%s.%N)
+timeout 60 bin/taco-node run --group-dir ho-gdir --name vps-session --form-factor server --relay '$relay' --repo $vps_dir/ho-b --session-remote '$remote' > ho-b.log 2>&1 &
+pid=\$!
+for i in \$(seq 1 50); do grep -qE 'session: (open|held)|session: cannot|unreachable' ho-b.log 2>/dev/null && break; sleep 0.5; done
+echo "RESTORE_SECONDS \$(echo "\$(date +%s.%N) - \$start" | bc)"
+sleep 1
+kill -INT \$pid; wait \$pid 2>/dev/null
+cat ho-b.log
+sed 's/^/FILE: /' ho-b/handover.txt 2>/dev/null
+EOS
+    ssh -o BatchMode=yes "$vps_ssh" "cat > $vps_dir/ho-b.sh && chown $vps_user: $vps_dir/ho-b.sh" < "$work/ho-b.sh"
+    vps_as "bash $vps_dir/ho-b.sh" > "$ev/handover-b.txt" 2>&1
+    restore_s="$(awk '/^RESTORE_SECONDS/ {print $2}' "$ev/handover-b.txt")"
+    out opened_on_vps "$(grep -q 'session: open, 1 file' "$ev/handover-b.txt" && echo yes || echo no)"
     out file_restored "$(grep -q '^FILE: handover marker' "$ev/handover-b.txt" && echo yes || echo no)"
-    out seconds_from_release_to_restore "$t1"
+    out seconds_from_release_to_restore "$(since "$t0")"
+    out seconds_node_start_to_open "${restore_s:-unknown}"
 }
 
 # --- browser ------------------------------------------------------------------------------------

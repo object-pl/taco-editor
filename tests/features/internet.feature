@@ -22,7 +22,7 @@ Feature: Taco over the real internet
 
   Scenario: A session written here is opened on the VPS through the git remote
     When I run the internet check "handover"
-    Then the result "snapshot_pushed" is "yes"
+    Then the result "session_open_here" is "yes"
     And the result "lease_released" is "yes"
     And the result "opened_on_vps" is "yes"
     And the result "file_restored" is "yes"
