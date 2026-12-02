@@ -1,8 +1,8 @@
-11:26:23 nvda started: True
-11:26:36 STAGE 1 open a file: Ctrl+P, type main, Enter
-11:26:42 STAGE 2 move through the file: Down, Down, Ctrl+Right, Left, Up, End, Home
-11:26:58 STAGE 3 a diagnostic at the caret: open lib.rs, type a FIXME, Ctrl+Shift+M, Escape, move onto it
-11:27:24 STAGE 4 a completion: Ctrl+End, Enter, pri, Down, Up, Enter
-11:27:36 STAGE 5 the palette and back: Ctrl+Shift+P, Escape
-11:27:40 STAGE 6 F6 through the regions
-11:27:47 done
+00:56:04 nvda started: True
+00:56:16 STAGE 1 open a file: Ctrl+P, type main, Enter
+00:56:22 STAGE 2 move through the file: Down, Down, Ctrl+Right, Left, Up, End, Home
+00:56:38 STAGE 3 a diagnostic at the caret: open lib.rs, type a FIXME, Ctrl+Shift+M, Escape, move onto it
+00:57:04 STAGE 4 a completion: Ctrl+End, Enter, pri, Down, Up, Enter
+00:57:16 STAGE 5 the palette and back: Ctrl+Shift+P, Escape
+00:57:20 STAGE 6 F6 through the regions
+00:57:27 done

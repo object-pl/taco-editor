@@ -19,7 +19,6 @@
 //! | `Given a project with Rust tests and a feature file is open` | the local project, tests and a stand-in runner |
 //! | `Then the project file "runs.log" lists "name" N times` | how often a test ran |
 
-use std::net::UdpSocket;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -37,6 +36,7 @@ use taco_policy::MachineSettings;
 
 use crate::headless::HeadlessDriver;
 use crate::multi::{multi, switch, wait_held};
+use crate::ports::free_port;
 use crate::project::Project;
 use crate::world::TacoWorld;
 
@@ -158,8 +158,13 @@ const FEATURE: &str = "Feature: Demo palette
 
 const TASKS_TOML: &str = "[tests]\ngherkin = \"cargo run -q --bin features --\"\n";
 
-fn free_port() -> u16 {
-    UdpSocket::bind("127.0.0.1:0").expect("a free port").local_addr().expect("an address").port()
+/// The tasks file of the project. `TACO_EXPLORER_RUNNER=nextest` runs its Rust tests with
+/// cargo-nextest, which must be installed on the machine (the pull request checks do not have it).
+fn tasks_toml() -> String {
+    match std::env::var("TACO_EXPLORER_RUNNER").as_deref() {
+        Ok("nextest") => format!("{TASKS_TOML}runner = \"nextest\"\n"),
+        _ => TASKS_TOML.to_owned(),
+    }
 }
 
 fn node_config(dir: &Path, name: &str, port: u16, machine: &str) -> RunConfig {
@@ -305,7 +310,7 @@ step!(explorer_project, |w, a| {
     project.write("src/bin/features.rs", FAKE_RUNNER);
     project.write("tests/steps.rs", STEP_FILE);
     project.write("tests/features/palette.feature", FEATURE);
-    project.write(".taco/tasks.toml", TASKS_TOML);
+    project.write(".taco/tasks.toml", &tasks_toml());
     let d = HeadlessDriver::start(project.dir());
     w.project = Some(project);
     w.driver = Some(Box::new(d));

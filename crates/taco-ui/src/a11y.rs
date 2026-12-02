@@ -73,6 +73,10 @@ impl TextLine {
 #[derive(Clone, Debug)]
 pub struct TextLines {
     pub lines: Vec<TextLine>,
+    /// A char put before the line break of a line that has text and a break, so that the char after
+    /// the caret at the end of the line is not the break itself (NVDA says "line feed" for it). The
+    /// columns of a run then differ from the document's by one after the end of the text.
+    pub filler: Option<char>,
     pub anchor: usize,
     pub focus: usize,
     /// Left edge of the text and the width of one cell, in logical pixels.
@@ -92,15 +96,37 @@ impl TextLines {
             let end = l.start + l.chars();
             // The start of the next line is the end of this one: the offset belongs to the next.
             if offset < end || (i == last && offset <= end) {
-                return (i, offset - l.start);
+                return (i, self.run_column(l, offset - l.start));
             }
         }
-        (last, self.lines[last].chars())
+        (last, self.run_column(&self.lines[last], self.lines[last].chars()))
     }
 
-    /// The offset in the document of a column of a line.
+    /// The chars of the run of a line: its text, the filler when there is one, and the line break.
+    pub fn run_chars(&self, line: &TextLine) -> Vec<char> {
+        let mut chars: Vec<char> = line.text.chars().collect();
+        if self.has_filler(line) {
+            chars.extend(self.filler);
+        }
+        chars.extend(line.breaks.chars());
+        chars
+    }
+
+    fn has_filler(&self, line: &TextLine) -> bool {
+        self.filler.is_some() && !line.text.is_empty() && !line.breaks.is_empty()
+    }
+
+    /// The column in the run of a column of the document's line.
+    fn run_column(&self, line: &TextLine, column: usize) -> usize {
+        if self.has_filler(line) && column > line.text.chars().count() { column + 1 } else { column }
+    }
+
+    /// The offset in the document of a column of the run of a line.
     pub fn offset(&self, line: usize, column: usize) -> usize {
-        self.lines.get(line).map_or(0, |l| l.start + column.min(l.chars()))
+        let Some(l) = self.lines.get(line) else { return 0 };
+        let text = l.text.chars().count();
+        let column = if self.has_filler(l) && column > text { (column - 1).max(text) } else { column };
+        l.start + column.min(l.chars())
     }
 }
 
@@ -347,7 +373,7 @@ pub(crate) fn requested_selection(laid: &Laid, index: usize, request: &TextSelec
     let resolve = |p: &TextPosition| -> Option<usize> {
         if let Some(lines) = &access.text_lines {
             for (at, line) in lines.lines.iter().enumerate() {
-                let text: Vec<char> = line.text.chars().chain(line.breaks.chars()).collect();
+                let text: Vec<char> = lines.run_chars(line);
                 for (k, range) in run_ranges(&text).into_iter().enumerate() {
                     if run_node_id(parent, Some((line.number, k))) == p.node {
                         return Some(lines.offset(at, range.start + p.character_index));
@@ -504,7 +530,7 @@ pub(crate) fn build(laid: &Laid, focus: Option<usize>, scale: f64, title: &str) 
         if let Some(lines) = &access.text_lines {
             let (a, f) = (lines.locate(lines.anchor), lines.locate(lines.focus));
             for line in &lines.lines {
-                let text: Vec<char> = line.text.chars().chain(line.breaks.chars()).collect();
+                let text: Vec<char> = lines.run_chars(line);
                 let ranges = run_ranges(&text);
                 let ids_of: Vec<NodeId> =
                     (0..ranges.len()).map(|k| run_node_id(ids[i], Some((line.number, k)))).collect();
@@ -524,6 +550,7 @@ pub(crate) fn build(laid: &Laid, focus: Option<usize>, scale: f64, title: &str) 
                         let cells = match c {
                             '\t' => 4.0,
                             '\n' | '\r' => 0.0,
+                            c if Some(c) == lines.filler => 0.0,
                             c => unicode_width::UnicodeWidthChar::width(c).unwrap_or(1).max(1) as f32,
                         };
                         positions.push(at * lines.cell * scale as f32);
@@ -545,7 +572,7 @@ pub(crate) fn build(laid: &Laid, focus: Option<usize>, scale: f64, title: &str) 
             // The run and the column in it for a line and a column of the line.
             let position = |(line, column): (usize, usize)| {
                 let l = &lines.lines[line];
-                let chars: Vec<char> = l.text.chars().chain(l.breaks.chars()).collect();
+                let chars: Vec<char> = lines.run_chars(l);
                 let ranges = run_ranges(&chars);
                 let k = ranges.iter().position(|r| column < r.end).unwrap_or(ranges.len() - 1);
                 TextPosition {

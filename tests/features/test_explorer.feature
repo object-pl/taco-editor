@@ -1,4 +1,4 @@
-@headless @unix @files
+@headless @files
 Feature: Test explorer
   Roadmap phase 4b: the tests of the user's own project, run from Taco. The project here is a
   small crate with Rust tests and a feature file, and a stand-in for a cucumber runner that prints

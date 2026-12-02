@@ -2,7 +2,9 @@
 //! group bids, another node runs it on a snapshot, and the output, the place and the end come
 //! back as events. Two nodes in one process over real endpoints on loopback.
 
-use std::net::UdpSocket;
+mod common;
+
+use common::free_port;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -26,10 +28,6 @@ fn temp(name: &str) -> PathBuf {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     dir
-}
-
-fn free_port() -> u16 {
-    UdpSocket::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
 }
 
 fn git(dir: &Path, args: &[&str]) -> String {

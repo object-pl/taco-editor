@@ -123,11 +123,44 @@ impl Theme {
     }
 }
 
+/// What the screen readers of a platform need from the tree of a text area. The default is the
+/// plain tree: every line break is a char of its line, and the window is the visible lines.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ReaderProfile {
+    /// An invisible char before the line break of each line that has text. Without it the char
+    /// after the caret at the end of a line is the break, and NVDA names it ("line feed").
+    pub line_end_filler: Option<char>,
+    /// How many lines on each side of the caret the text area exposes, instead of the visible
+    /// lines and a margin. TalkBack reads the whole text of a text area when the focus lands on
+    /// it, so the window is what is read.
+    pub caret_window: Option<usize>,
+}
+
+impl ReaderProfile {
+    /// Windows: NVDA reads the char at the caret, so the filler stands at the end of a line.
+    pub const WINDOWS: ReaderProfile = ReaderProfile { line_end_filler: Some('\u{200B}'), caret_window: None };
+    /// Android: a short window, three lines on each side of the caret.
+    pub const ANDROID: ReaderProfile = ReaderProfile { line_end_filler: None, caret_window: Some(3) };
+
+    /// The profile of the platform this is built for.
+    pub fn native() -> ReaderProfile {
+        if cfg!(windows) {
+            ReaderProfile::WINDOWS
+        } else if cfg!(target_os = "android") {
+            ReaderProfile::ANDROID
+        } else {
+            ReaderProfile::default()
+        }
+    }
+}
+
 /// User settings that change behaviour rather than looks.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Settings {
     /// No blinking caret, no fades and slides: state changes appear at once.
     pub reduced_motion: bool,
+    /// What the screen readers of this platform need from the text area.
+    pub reader: ReaderProfile,
 }
 
 #[cfg(test)]

@@ -1,0 +1,9 @@
+2026-12-02 00:14:06 tray: starting
+2026-12-02 00:14:06 node vm listening as device f13a1e51
+2026-12-02 00:14:06 peer line: f13a1e51fd0b5671db2d2a00f2c1e81f17275643fa2b4e55526d8d62f406943a addr=10.0.2.15:2224 addr=[fec0::432f:672c:c4e9:349f]:52599
+2026-12-02 00:14:06 capabilities: windows x86_64, 4 cores, 6076 MB, form factor desktop
+2026-12-02 00:14:08 running task-1796170449819 (test) on 0ce69428971c: cargo test
+2026-12-02 00:15:10 finished task-1796170449819 with exit code 101 in 62050 ms
+2026-12-02 00:15:10 running task-1796170512590 (test) on 0ce69428971c: cargo test
+2026-12-02 00:15:17 cancel requested for task-1796170512590
+2026-12-02 00:15:17 finished task-1796170512590 with exit code -1073741510 in 6557 ms (cancelled)

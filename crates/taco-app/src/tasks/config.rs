@@ -75,7 +75,13 @@ impl TestConfig {
             }
             Runner::Nextest => {
                 command.args.extend(["--message-format".to_owned(), "libtest-json".to_owned()]);
-                command.args.extend(filters.iter().cloned());
+                if exact && !filters.is_empty() {
+                    // A filterset: nextest's positional filters match substrings.
+                    let names: Vec<String> = filters.iter().map(|f| format!("test(={f})")).collect();
+                    command.args.extend(["-E".to_owned(), names.join(" | ")]);
+                } else {
+                    command.args.extend(filters.iter().cloned());
+                }
                 command.env.push(("NEXTEST_EXPERIMENTAL_LIBTEST_JSON".into(), "1".into()));
             }
         }
@@ -291,6 +297,8 @@ features = "spec/"
         assert_eq!((t.defs[1].kind, t.defs[1].command.cwd.as_str()), (WorkKind::Format, "sub"));
         assert_eq!((t.tests.runner, t.tests.features.as_str()), (Runner::Nextest, "spec"));
         let c = t.tests.rust_command(&["a::b".into()], true);
+        assert_eq!(c.args, ["nextest", "run", "-p", "demo", "--message-format", "libtest-json", "-E", "test(=a::b)"]);
+        let c = t.tests.rust_command(&["a::b".into()], false);
         assert_eq!(c.args, ["nextest", "run", "-p", "demo", "--message-format", "libtest-json", "a::b"]);
         let g = t.tests.gherkin_command(Some("^Open$"), None).expect("a runner");
         assert_eq!(g.args, ["test", "--test", "acceptance", "--", "--color", "never", "--name", "^Open$"]);

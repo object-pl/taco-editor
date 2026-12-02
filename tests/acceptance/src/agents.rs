@@ -21,7 +21,6 @@
 //! | `Then the diff view lists the two files as changes` | the review's file list |
 //! | `Then accepting a change merges it into the working branch` | the two presses, then the repository |
 
-use std::net::UdpSocket;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
@@ -43,6 +42,7 @@ use taco_node_runner::runner::RunConfig;
 use taco_policy::MachineSettings;
 
 use crate::headless::HeadlessDriver;
+use crate::ports::free_port;
 use crate::project::Project;
 use crate::world::TacoWorld;
 
@@ -78,10 +78,6 @@ fn git(dir: &Path, args: &[&str]) -> String {
         .expect("git is needed for the agent scenarios");
     assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
     String::from_utf8_lossy(&out.stdout).trim().to_owned()
-}
-
-fn free_port() -> u16 {
-    UdpSocket::bind("127.0.0.1:0").and_then(|s| s.local_addr()).map(|a| a.port()).expect("a free port")
 }
 
 /// The scripted agent: `TACO_FAKE_ACP_AGENT`, else the binary beside the test binaries, built

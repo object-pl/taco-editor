@@ -1,7 +1,9 @@
 //! The node as a library, without a tray: `Node::start` hosts the runner on its own thread, and
 //! its status is what the tray shows. A second node announces tasks to it.
 
-use std::net::UdpSocket;
+mod common;
+
+use common::free_port;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -20,10 +22,6 @@ fn temp(name: &str) -> PathBuf {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     dir
-}
-
-fn free_port() -> u16 {
-    UdpSocket::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
 }
 
 fn git(dir: &Path, args: &[&str]) -> String {

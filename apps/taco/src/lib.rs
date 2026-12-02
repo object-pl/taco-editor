@@ -95,14 +95,17 @@ fn linked(mut host: taco_app::HostPaths) -> Linked {
 #[cfg(not(feature = "automation"))]
 pub fn new_app(touch: bool, launch: Launch) -> taco_platform::UiShell {
     let (host, lsp, agents, tasks) = linked(launch.host.clone());
-    taco_app::new_shell_with_connectors(touch, launch.specs(), host, lsp, agents, tasks)
+    let mut shell = taco_app::new_shell_with_connectors(touch, launch.specs(), host, lsp, agents, tasks);
+    shell.ui.cx.set_reader_profile(taco_ui::ReaderProfile::native());
+    shell
 }
 
 /// The same, wrapped for the automation endpoint, which starts when the launch asks for it.
 #[cfg(feature = "automation")]
 pub fn new_app(touch: bool, launch: Launch) -> impl taco_platform::App {
     let (host, lsp, agents, tasks) = linked(launch.host.clone());
-    let shell = taco_app::new_shell_with_connectors(touch, launch.specs(), host, lsp, agents, tasks);
+    let mut shell = taco_app::new_shell_with_connectors(touch, launch.specs(), host, lsp, agents, tasks);
+    shell.ui.cx.set_reader_profile(taco_ui::ReaderProfile::native());
     let config = launch.automation.map(|(addr, token)| taco_automation::Config { addr, token });
     taco_automation::host::Hosted::new(shell, config)
 }

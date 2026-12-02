@@ -223,6 +223,12 @@ impl Cx {
         self.changes += 1;
     }
 
+    /// What the screen readers of this platform need from the text area; the host sets it.
+    pub fn set_reader_profile(&mut self, reader: crate::theme::ReaderProfile) {
+        self.settings.reader = reader;
+        self.changes += 1;
+    }
+
     /// Seconds on the UI clock; set by the UI at the start of every frame.
     pub fn now(&self) -> f64 {
         self.now

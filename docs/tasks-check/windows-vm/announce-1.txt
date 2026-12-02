@@ -1,0 +1,211 @@
+node host listening as device 403c97a9
+peer line: 403c97a9a2f5eab5ebec58a589c7a7a4f25892550e8b933aa1eeeee54fd2619b addr=192.168.68.126:2231
+capabilities: linux x86_64, 16 cores, 15702 MB, form factor desktop
+2 node(s) in the gossip list
+snapshot 0ce69428971c
+no earlier runs of this project: default estimate
+--- why here ---
+task-1796170449819: profile standard, scoring weighted
+chosen: vm score 0.31 (about 310 s; warm cache 0.00, free cores 0.03, power 0.10, transfer 0.08, availability 0.10)
+dropped out: host: the machine is excluded from test for all projects (work-kind exclusion)
+task-1796170449819 runs on vm
+
+taco-node: snapshot fetched 0ce69428971c (demo, cold worktree)
+   Compiling demo v0.1.0 (C:\taco\node\work\demo)
+    Building [                             ] 0/3: demo, demo(test)    Building [==================>          ] 2/3: demo(test)warning: linker stderr: rust-lld: Cannot use debug info for 'libcmt.lib(std_type_info_static.obj)' [LNK4099]␍
+>>> failed to load reference 'D:\a\_work\1\s\binaries\amd64ret\lib\amd64\libcmt.amd64.pdb': no such file or directory␍
+␍
+rust-lld: Cannot use debug info for 'libcmt.lib(fltused.obj)' [LNK4099]␍
+>>> failed to load reference 'D:\a\_work\1\s\binaries\amd64ret\lib\amd64\libcmt.amd64.pdb': no such file or directory␍
+␍
+rust-lld: Cannot use debug info for 'libcmt.lib(tlssup.obj)' [LNK4099]␍
+>>> failed to load reference 'D:\a\_work\1\s\binaries\amd64ret\lib\amd64\libcmt.amd64.pdb': no such file or directory␍
+␍
+rust-lld: Cannot use debug info for 'libcmt.lib(utility.obj)' [LNK4099]␍
+>>> failed to load reference 'D:\a\_work\1\s\binaries\amd64ret\lib\amd64\libcmt.amd64.pdb': no such file or directory␍
+␍
+rust-lld: Cannot use debug info for 'libcmt.lib(delete_scalar_size.obj)' [LNK4099]␍
+>>> failed to load reference 'D:\a\_work\1\s\binaries\amd64ret\lib\amd64\libcmt.amd64.pdb': no such file or directory␍
+␍
+rust-lld: Cannot use debug info for 'libcmt.lib(cpu_disp.obj)' [LNK4099]␍
+>>> failed to load reference 'D:\a\_work\1\s\binaries\amd64ret\lib\amd64\libcmt.amd64.pdb': no such file or directory␍
+␍
+rust-lld: Cannot use debug info for 'libcmt.lib(argv_mode.obj)' [LNK4099]␍
+>>> failed to load reference 'D:\a\_work\1\s\binaries\amd64ret\lib\amd64\libcmt.amd64.pdb': no such file or directory␍
+␍
+rust-lld: Cannot use debug info for 'libcmt.lib(ucrt_detection.obj)' [LNK4099]␍
+>>> failed to load reference 'D:\a\_work\1\s\binaries\amd64ret\lib\amd64\libcmt.amd64.pdb': no such file or directory␍
+␍
+rust-lld: Cannot use debug info for 'libcmt.lib(utility_desktop.obj)' [LNK4099]␍
+>>> failed to load reference 'D:\a\_work\1\s\binaries\amd64ret\lib\amd64\libcmt.amd64.pdb': no such file or directory␍
+␍
+rust-lld: Cannot use debug info for 'libcmt.lib(guard_support.obj)' [LNK4099]␍
+>>> failed to load reference 'D:\a\_work\1\s\binaries\amd64ret\lib\amd64\libcmt.amd64.pdb': no such file or directory␍
+␍
+rust-lld: Cannot use debug info for 'libcmt.lib(delete_scalar.obj)' [LNK4099]␍
+>>> failed to load reference 'D:\a\_work\1\s\binaries\amd64ret\lib\amd64\libcmt.amd64.pdb': no such file or directory␍
+␍
+rust-lld: Cannot use debug info for 'libcmt.lib(exe_main.obj)' [LNK4099]␍
+>>> failed to load reference 'D:\a\_work\1\s\binaries\amd64ret\lib\amd64\libcmt.amd64.pdb': no such file or directory␍
+␍
+rust-lld: Cannot use debug info for 'libcmt.lib(loadcfg.obj)' [LNK4099]␍
+>>> failed to load reference 'D:\a\_work\1\s\binaries\amd64ret\lib\amd64\libcmt.amd64.pdb': no such file or directory␍
+␍
+rust-lld: Cannot use debug info for 'libcmt.lib(gs_support.obj)' [LNK4099]␍
+>>> failed to load reference 'D:\a\_work\1\s\binaries\amd64ret\lib\amd64\libcmt.amd64.pdb': no such file or directory␍
+␍
+rust-lld: Cannot use debug info for 'libcmt.lib(matherr.obj)' [LNK4099]␍
+>>> failed to load reference 'D:\a\_work\1\s\binaries\amd64ret\lib\amd64\libcmt.amd64.pdb': no such file or directory␍
+␍
+rust-lld: Cannot use debug info for 'libcmt.lib(commit_mode.obj)' [LNK4099]␍
+>>> failed to load reference 'D:\a\_work\1\s\binaries\amd64ret\lib\amd64\libcmt.amd64.pdb': no such file or directory␍
+␍
+rust-lld: Cannot use debug info for 'libcmt.lib(file_mode.obj)' [LNK4099]␍
+>>> failed to load reference 'D:\a\_work\1\s\binaries\amd64ret\lib\amd64\libcmt.amd64.pdb': no such file or directory␍
+␍
+rust-lld: Cannot use debug info for 'libcmt.lib(new_mode.obj)' [LNK4099]␍
+>>> failed to load reference 'D:\a\_work\1\s\binaries\amd64ret\lib\amd64\libcmt.amd64.pdb': no such file or directory␍
+␍
+rust-lld: Cannot use debug info for 'libcmt.lib(thread_locale.obj)' [LNK4099]␍
+>>> failed to load reference 'D:\a\_work\1\s\binaries\amd64ret\lib\amd64\libcmt.amd64.pdb': no such file or directory␍
+␍
+rust-lld: Cannot use debug info for 'libcmt.lib(tncleanup.obj)' [LNK4099]␍
+>>> failed to load reference 'D:\a\_work\1\s\binaries\amd64ret\lib\amd64\libcmt.amd64.pdb': no such file or directory␍
+␍
+rust-lld: Cannot use debug info for 'libcmt.lib(env_mode.obj)' [LNK4099]␍
+>>> failed to load reference 'D:\a\_work\1\s\binaries\amd64ret\lib\amd64\libcmt.amd64.pdb': no such file or directory␍
+␍
+rust-lld: Cannot use debug info for 'libcmt.lib(invalid_parameter_handler.obj)' [LNK4099]␍
+>>> failed to load reference 'D:\a\_work\1\s\binaries\amd64ret\lib\amd64\libcmt.amd64.pdb': no such file or directory␍
+␍
+rust-lld: Cannot use debug info for 'libcmt.lib(denormal_control.obj)' [LNK4099]␍
+>>> failed to load reference 'D:\a\_work\1\s\binaries\amd64ret\lib\amd64\libcmt.amd64.pdb': no such file or directory␍
+␍
+rust-lld: Cannot use debug info for 'libcmt.lib(default_local_stdio_options.obj)' [LNK4099]␍
+>>> failed to load reference 'D:\a\_work\1\s\binaries\amd64ret\lib\amd64\libcmt.amd64.pdb': no such file or directory␍
+␍
+rust-lld: Cannot use debug info for 'libcmt.lib(matherr_detection.obj)' [LNK4099]␍
+>>> failed to load reference 'D:\a\_work\1\s\binaries\amd64ret\lib\amd64\libcmt.amd64.pdb': no such file or directory␍
+␍
+rust-lld: Cannot use debug info for 'libcmt.lib(dyn_tls_init.obj)' [LNK4099]␍
+>>> failed to load reference 'D:\a\_work\1\s\binaries\amd64ret\lib\amd64\libcmt.amd64.pdb': no such file or directory␍
+␍
+rust-lld: Cannot use debug info for 'libcmt.lib(dyn_tls_dtor.obj)' [LNK4099]␍
+>>> failed to load reference 'D:\a\_work\1\s\binaries\amd64ret\lib\amd64\libcmt.amd64.pdb': no such file or directory␍
+␍
+rust-lld: Cannot use debug info for 'libcmt.lib(initsect.obj)' [LNK4099]␍
+>>> failed to load reference 'D:\a\_work\1\s\binaries\amd64ret\lib\amd64\libcmt.amd64.pdb': no such file or directory␍
+␍
+rust-lld: Cannot use debug info for 'libcmt.lib(initializers.obj)' [LNK4099]␍
+>>> failed to load reference 'D:\a\_work\1\s\binaries\amd64ret\lib\amd64\libcmt.amd64.pdb': no such file or directory␍
+␍
+rust-lld: Cannot use debug info for 'libcmt.lib(gs_cookie.obj)' [LNK4099]␍
+>>> failed to load reference 'D:\a\_work\1\s\binaries\amd64ret\lib\amd64\libcmt.amd64.pdb': no such file or directory␍
+␍
+rust-lld: Cannot use debug info for 'libvcruntime.lib(throw.obj)' [LNK4099]␍
+>>> failed to load reference 'D:\a\_work\1\s\binaries\amd64ret\lib\amd64\libvcruntime.amd64.pdb': no such file or directory␍
+␍
+rust-lld: Cannot use debug info for 'libvcruntime.lib(riscchandler.obj)' [LNK4099]␍
+>>> failed to load reference 'D:\a\_work\1\s\binaries\amd64ret\lib\amd64\libvcruntime.amd64.pdb': no such file or directory␍
+␍
+rust-lld: Cannot use debug info for 'libvcruntime.lib(risctrnsctrl.obj)' [LNK4099]␍
+>>> failed to load reference 'D:\a\_work\1\s\binaries\amd64ret\lib\amd64\libvcruntime.amd64.pdb': no such file or directory␍
+␍
+rust-lld: Cannot use debug info for 'libvcruntime.lib(ehhelpers.obj)' [LNK4099]␍
+>>> failed to load reference 'D:\a\_work\1\s\binaries\amd64ret\lib\amd64\libvcruntime.amd64.pdb': no such file or directory␍
+␍
+rust-lld: Cannot use debug info for 'libvcruntime.lib(softmemtag.obj)' [LNK4099]␍
+>>> failed to load reference 'D:\a\_work\1\s\binaries\amd64ret\lib\amd64\libvcruntime.amd64.pdb': no such file or directory␍
+␍
+rust-lld: Cannot use debug info for 'libvcruntime.lib(std_type_info.obj)' [LNK4099]␍
+>>> failed to load reference 'D:\a\_work\1\s\binaries\amd64ret\lib\amd64\libvcruntime.amd64.pdb': no such file or directory␍
+␍
+rust-lld: Cannot use debug info for 'libvcruntime.lib(initialization.obj)' [LNK4099]␍
+>>> failed to load reference 'D:\a\_work\1\s\binaries\amd64ret\lib\amd64\libvcruntime.amd64.pdb': no such file or directory␍
+␍
+rust-lld: Cannot use debug info for 'libcmt.lib(pesect.obj)' [LNK4099]␍
+>>> failed to load reference 'D:\a\_work\1\s\binaries\amd64ret\lib\amd64\libcmt.amd64.pdb': no such file or directory␍
+␍
+rust-lld: Cannot use debug info for 'libvcruntime.lib(jbcxrval.obj)' [LNK4099]␍
+>>> failed to load reference 'D:\a\_work\1\s\binaries\amd64ret\lib\amd64\libvcruntime.amd64.pdb': no such file or directory␍
+␍
+rust-lld: Cannot use debug info for 'libvcruntime.lib(per_thread_data.obj)' [LNK4099]␍
+>>> failed to load reference 'D:\a\_work\1\s\binaries\amd64ret\lib\amd64\libvcruntime.amd64.pdb': no such file or directory␍
+␍
+rust-lld: Cannot use debug info for 'libvcruntime.lib(ehstate.obj)' [LNK4099]␍
+>>> failed to load reference 'D:\a\_work\1\s\binaries\amd64ret\lib\amd64\libvcruntime.amd64.pdb': no such file or directory␍
+␍
+rust-lld: Cannot use debug info for 'libvcruntime.lib(frame.obj)' [LNK4099]␍
+>>> failed to load reference 'D:\a\_work\1\s\binaries\amd64ret\lib\amd64\libvcruntime.amd64.pdb': no such file or directory␍
+␍
+rust-lld: Cannot use debug info for 'libcmt.lib(gshandler.obj)' [LNK4099]␍
+>>> failed to load reference 'D:\a\_work\1\s\binaries\amd64ret\lib\amd64\libcmt.amd64.pdb': no such file or directory␍
+␍
+rust-lld: Cannot use debug info for 'libvcruntime.lib(undname.obj)' [LNK4099]␍
+>>> failed to load reference 'D:\a\_work\1\s\binaries\amd64ret\lib\amd64\libvcruntime.amd64.pdb': no such file or directory␍
+␍
+rust-lld: Cannot use debug info for 'libvcruntime.lib(locks.obj)' [LNK4099]␍
+>>> failed to load reference 'D:\a\_work\1\s\binaries\amd64ret\lib\amd64\libvcruntime.amd64.pdb': no such file or directory␍
+␍
+rust-lld: Cannot use debug info for 'libcmt.lib(gs_report.obj)' [LNK4099]␍
+>>> failed to load reference 'D:\a\_work\1\s\binaries\amd64ret\lib\amd64\libcmt.amd64.pdb': no such file or directory␍
+␍
+rust-lld: Cannot use debug info for 'libvcruntime.lib(winapi_downlevel.obj)' [LNK4099]␍
+>>> failed to load reference 'D:\a\_work\1\s\binaries\amd64ret\lib\amd64\libvcruntime.amd64.pdb': no such file or directory␍
+␍
+rust-lld: Cannot use debug info for 'libvcruntime.lib(std_exception.obj)' [LNK4099]␍
+>>> failed to load reference 'D:\a\_work\1\s\binaries\amd64ret\lib\amd64\libvcruntime.amd64.pdb': no such file or directory␍
+␍
+rust-lld: Cannot use debug info for 'libcmt.lib(gshandlerseh.obj)' [LNK4099]␍
+>>> failed to load reference 'D:\a\_work\1\s\binaries\amd64ret\lib\amd64\libcmt.amd64.pdb': no such file or directory␍
+␍
+rust-lld: Cannot use debug info for 'libvcruntime.lib(purevirt.obj)' [LNK4099]␍
+>>> failed to load reference 'D:\a\_work\1\s\binaries\amd64ret\lib\amd64\libvcruntime.amd64.pdb': no such file or directory␍
+␍
+rust-lld: Cannot use debug info for 'libvcruntime.lib(wcschr.obj)' [LNK4099]␍
+>>> failed to load reference 'D:\a\_work\1\s\binaries\amd64ret\lib\amd64\libvcruntime.amd64.pdb': no such file or directory␍
+␍
+rust-lld: Cannot use debug info for 'libvcruntime.lib(strchr.obj)' [LNK4099]␍
+>>> failed to load reference 'D:\a\_work\1\s\binaries\amd64ret\lib\amd64\libvcruntime.amd64.pdb': no such file or directory␍
+␍
+rust-lld: Cannot use debug info for 'libvcruntime.lib(purevirt_data.obj)' [LNK4099]␍
+>>> failed to load reference 'D:\a\_work\1\s\binaries\amd64ret\lib\amd64\libvcruntime.amd64.pdb': no such file or directory␍
+␍
+rust-lld: Cannot use debug info for 'libvcruntime.lib(strrchr.obj)' [LNK4099]␍
+>>> failed to load reference 'D:\a\_work\1\s\binaries\amd64ret\lib\amd64\libvcruntime.amd64.pdb': no such file or directory␍
+␍
+rust-lld: Cannot use debug info for 'libvcruntime.lib(jmpuwind.obj)' [LNK4099]␍
+>>> failed to load reference 'D:\a\_work\1\s\binaries\amd64ret\lib\amd64\libvcruntime.amd64.pdb': no such file or directory
+  |
+  = note: `#[warn(linker_messages)]` on by default
+
+    Building [==================>          ] 2/3: demo(test)warning: `demo` (lib test) generated 1 warning
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.52s
+     Running unittests src\lib.rs (target\debug\build\demo/6b94fe20d198cfe8\out\demo-6b94fe20d198cfe8.exe)
+
+running 3 tests
+test tests::adds ... ok
+test tests::fails_on_purpose ... FAILED
+test tests::waits_for_ctrl_c has been running for over 60 seconds
+test tests::waits_for_ctrl_c ... ok
+
+failures:
+
+---- tests::fails_on_purpose stdout ----
+
+thread 'tests::fails_on_purpose' (2976) panicked at src\lib.rs:16:9:
+assertion `left == right` failed: two and two
+  left: 4
+ right: 5
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    tests::fails_on_purpose
+
+test result: FAILED. 2 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 60.00s
+
+error: test failed, to rerun pass `--lib`
+task-1796170449819 ran on vm: exit code 101 in 62050 ms
+announced task has ended
+taco-node: the announced task exited with code 101

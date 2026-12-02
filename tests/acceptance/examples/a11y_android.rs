@@ -203,6 +203,19 @@ fn main() {
         nodes.iter().any(|n| n.desc == "src/lib.rs" && n.text.contains("print!")),
     );
 
+    // 6. A long file: the text area exposes only the lines round the caret, so that TalkBack,
+    // which reads the whole text of an edit box when the focus lands on it, has a few lines to say.
+    d.key("ctrl-end").expect("Ctrl+End");
+    d.text(&(0..40).map(|i| format!("\nline {i}")).collect::<String>()).expect("type a long text");
+    d.key("ctrl-home").expect("Ctrl+Home");
+    let nodes = stage("6-long-file");
+    let editor = nodes.iter().find(|n| n.desc == "src/lib.rs");
+    check(
+        "a long file exposes at most the caret line and three on each side",
+        editor.is_some_and(|n| n.text.lines().count() <= 7 && n.text.starts_with("mod util;")),
+    );
+    check("the text area keeps the focus in a long file", editor.is_some_and(|n| n.focused));
+
     std::fs::write(dir.join("result.txt"), results.join("\n") + "\n").expect("write the results");
     if results.iter().any(|r| r.ends_with("false")) {
         std::process::exit(1);

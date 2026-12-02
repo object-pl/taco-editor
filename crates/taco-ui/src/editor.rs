@@ -24,7 +24,7 @@ use taco_render::{Color, Rect, Scene, TextStyle, TextSystem};
 
 use crate::a11y::{TextLine, TextLines};
 use crate::input::{Button, Keystroke, Modifiers, TextInput};
-use crate::theme::Theme;
+use crate::theme::{ReaderProfile, Theme};
 
 /// Font size of the text area, in logical pixels, and the height of a row.
 const FONT_SIZE: f32 = 13.0;
@@ -325,8 +325,9 @@ impl RustacoEditor {
     }
 
     /// The lines a screen reader can move through: the visible ones and a margin round them and
-    /// the caret, up to a limit, with the selection as offsets of the document.
-    pub fn access_lines(&self) -> TextLines {
+    /// the caret, up to a limit, with the selection as offsets of the document. A profile with a
+    /// caret window exposes only that many lines on each side of the caret.
+    pub fn access_lines(&self, profile: &ReaderProfile) -> TextLines {
         const MARGIN: usize = 8;
         const MOST_LINES: usize = 300;
         // A longer line is cut: a run per minified line would cost more than it helps.
@@ -336,8 +337,13 @@ impl RustacoEditor {
         let selection = self.doc.selections().primary();
         let focus_line = rope.char_to_line(selection.head);
         let visible = self.view.visible_lines(rope);
-        let mut first = visible.start.min(focus_line).saturating_sub(MARGIN);
-        let mut last = (visible.end.max(focus_line + 1) + MARGIN).min(total);
+        let (mut first, mut last) = match profile.caret_window {
+            Some(n) => (focus_line.saturating_sub(n), (focus_line + 1 + n).min(total)),
+            None => (
+                visible.start.min(focus_line).saturating_sub(MARGIN),
+                (visible.end.max(focus_line + 1) + MARGIN).min(total),
+            ),
+        };
         if last - first > MOST_LINES {
             first = focus_line.saturating_sub(MOST_LINES / 2);
             last = (first + MOST_LINES).min(total);
@@ -360,6 +366,7 @@ impl RustacoEditor {
             .collect();
         TextLines {
             lines,
+            filler: profile.line_end_filler,
             anchor: selection.anchor,
             focus: selection.head,
             left: self.view.gutter_width(rope),

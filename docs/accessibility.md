@@ -17,7 +17,7 @@ the shell, a file, the palette, search, every panel, every menu and both themes.
 
 | Surface | What a screen reader gets |
 |---------|---------------------------|
-| Text area | Role multi-line text input, named by the path of the file. Its text is a text run per line of the document (the visible lines, eight lines of margin and the caret's line, at most 300 lines), each run with the line break at its end, the length of every character, the start of every word and its place on the screen. A line longer than 255 characters is several runs, cut at word starts and linked as one visual line. The caret and the selection are a text selection over the runs. The gutter is not text, so line numbers are never read. The description says "Line 2 of 4, column 23." and, when there is one, the diagnostic under the caret and "N characters selected." A device that lost its session is read-only. |
+| Text area | Role multi-line text input, named by the path of the file. Its text is a text run per line of the document (the visible lines, eight lines of margin and the caret's line, at most 300 lines; on Android the caret's line and three on each side), each run with the line break at its end (on Windows with an invisible char before the break of a line that has text), the length of every character, the start of every word and its place on the screen. A line longer than 255 characters is several runs, cut at word starts and linked as one visual line. The caret and the selection are a text selection over the runs. The gutter is not text, so line numbers are never read. The description says "Line 2 of 4, column 23." and, when there is one, the diagnostic under the caret and "N characters selected." A device that lost its session is read-only. |
 | Text area, from the reader | `SetTextSelection` moves the caret or the selection (this is how a reader moves its cursor and how TalkBack reads by character, word and line). `Click` on the text area focuses it. |
 | Single-line field | Role text input with label, placeholder, value and one run; `SetTextSelection` works too. |
 | Completion list | A list box named "Completions" with an option per entry (label, kind or detail, position "2 of 7", selected). The text area names the active option and says it is expanded, so the platform reports the active option as the focus: NVDA says "println!, macro, 1 of 6" and TalkBack reads the option. Up, Down, Enter and Tab work as before; the click action on an option accepts it (a double tap in TalkBack, Invoke in UI Automation). |
@@ -41,6 +41,19 @@ Two rules came out of the checks on Windows and explain choices that look odd in
 - AccessKit's Android adapter reads the text of a node from its runs and puts the label in the content
   description, so a text area has no value of its own; its value would be taken as the whole text and the
   selection would point into the wrong string.
+- The line break is a char of its line (AccessKit marks the end of a paragraph by a run that ends with `
+`),
+  and the char after the caret at the end of a line is the one a reader says. On Windows an invisible
+  char (U+200B, zero width space) therefore stands before the line break of each line that has text
+  (`taco_ui::ReaderProfile::WINDOWS`, set by the host). NVDA passes it to the synthesizer as it is and
+  says nothing for it, where it said "line feed" for the break; an empty line keeps the plain break and
+  NVDA still says "blank". The offsets of the runs differ from the document's by one after the end of
+  the text of a line (`TextLines::locate`, `offset`).
+- TalkBack reads the whole text of an edit box when the focus lands on it, and AccessKit's Android
+  adapter makes that text from the runs. On Android the text area therefore exposes the caret line and
+  three lines on each side (`ReaderProfile::ANDROID`), 7 lines at most, in place of the visible lines
+  and a margin of eight. Reading by line, word and character works inside the window; the caret keys and
+  the reader's moves slide the window.
 
 ## What is checked by machine
 
@@ -54,12 +67,15 @@ Two rules came out of the checks on Windows and explain choices that look odd in
 | Android | `scripts/a11y-android.sh`, `tests/acceptance/examples/a11y_android.rs`, `scripts/acceptance-android.sh` | `uiautomator dump` after each stage: EditText with the whole text, content description, focus, the live region, the completion options; the scenarios on the tablet |
 | Browser | `tests/web/aria-snapshot.mjs`, `taco_platform_web::aria::html_of` | the mirror pages of the flow read with the accessibility tree of Chromium (names, roles, states, text per line) |
 
-Results of the run of 2026-12-01 (LAPTOP-MZ1, Windows VM, Galaxy Tab A9+ with Android 16) are in
-`docs/a11y-check/`:
+Results of the run of 2026-12-02 (LAPTOP-MZ1, Windows VM, Galaxy Tab A9+ with Android 16, after the line break and
+the window of the text area were changed) are in `docs/a11y-check/`; the run of 2026-12-01 is in the history of git:
 
-- `windows-uia.txt`: 51 checks of the UI Automation run, all true.
-- `windows-nvda-speech.txt`: what NVDA 2026.3.1 said for the keys of the four actions (the log of the run).
-- `tablet-uiautomator.txt` and `tablet/`: the 13 checks and the dumps of the five stages on the tablet (with the font scale change).
+- `windows-uia.txt`: 52 checks of the UI Automation run, all true (the new one: the char after the caret at the end
+  of a line is the invisible char, not the break).
+- `windows-nvda-speech.txt` and `-raw.txt`: what NVDA 2026.3.1 said for the keys of the four actions (the log of the run).
+  The End key said "line feed" on 2026-12-01 and says the invisible char (`200b`) now; a CRLF file said "carriage return".
+- `tablet-uiautomator.txt` and `tablet/`: the 15 checks and the dumps of the six stages on the tablet (the sixth: a long
+  file, the text area exposes four lines with the caret on the first).
 - `browser-aria-snapshot-chromium.txt` and `-firefox.txt`: the snapshots of the mirror.
 
 ### Commands
@@ -117,8 +133,9 @@ Open a file.
 Move through it.
 
 6. Down and Up: NVDA reads the line each time, including its indent. It says "blank" for an empty line.
-7. Left and Right: the character. At the end of a line NVDA says "line feed" (see the gaps), at the start of
-   the next line it reads the first character again.
+7. Left and Right: the character. At the end of a line NVDA says nothing (the char it reads there is the
+   invisible one, see "What is exposed"); it said "line feed" before 2026-12-02. If it says "line feed",
+   "carriage return" or "space", report it with the version of NVDA and the synthesizer.
 8. Ctrl+Right and Ctrl+Left: a word, with the indent as one stop and the symbols of `println!("` as another.
 9. Shift+Right and Shift+Down: NVDA says the text and "selected".
 10. NVDA+Up arrow (the desktop layout) reads the current line, NVDA+Down (say all) reads on from the caret.
@@ -169,8 +186,9 @@ Open a file.
 4. Swipe to the explorer, to `src`, double tap. Swipe to `main.rs`, double tap. Expected: TalkBack says the
    name, "main.rs"; after the double tap the file opens and the focus can be moved to the text area, which TalkBack
    announces as "src/main.rs, edit box" followed by the text it holds.
-5. The text area exposes the visible lines and a margin, so TalkBack can read more than one line when it lands
-   on it. If it reads dozens of lines at once, that is the thing to report (see the gaps).
+5. The text area exposes the caret line and three lines on each side, so TalkBack reads up to seven lines when
+   it lands on it. If it reads more, or if seven lines are too many to listen to, that is the thing to
+   report (see the gaps).
 
 Move through it.
 
@@ -201,17 +219,20 @@ it on.
 
 - Windows: AccessKit's adapter does not implement `GetVisibleRanges` (it returns nothing). NVDA reads the caret
   without it; a magnifier that follows the text may not.
-- NVDA says "line feed" for the character after the caret at the end of a line, where it says "blank" in
-  Notepad. The run of a line ends with its line break, which AccessKit needs to tell a paragraph from a line,
-  and Android needs to read the lines apart.
+- A Narrator or JAWS user hears the invisible char at the end of a line as the synthesizer treats U+200B;
+  NVDA with the silent synthesizer and its log is the only reader checked. A character stepped through by
+  the reader's own review cursor (not by the caret keys) takes two steps at the end of a line: the invisible
+  char, then the break.
 - A multi-line text area has no UI Automation Value pattern (its text is in the Text pattern). Narrator and the
   Windows speech access read the Text pattern; a client that reads only the Value pattern gets nothing.
 - The exposed text is a window of the document. A line that is far above or below the caret and not on the
   screen is not in the tree until it is scrolled to. TalkBack's "read from top" reads the window, not the file.
 - On Android, the adapter takes the text of the text area from its runs (the whole exposed window) and puts the name
-  in the content description. TalkBack may read the window when the focus lands on the text area; the window is the
-  visible lines plus eight on each side. If that is too much to listen to, the margin is the lever
-  (`access_lines` in `crates/taco-ui/src/editor.rs`). Whether it is too much is part of the listening check.
+  in the content description, and AccessKit's adapter has no field for a short announcement (file name, line,
+  column) apart from that text. The window is therefore the lever: the caret line and three on each side
+  (`ReaderProfile::ANDROID`, `caret_window`). The position is not spoken on focus; TalkBack reads the lines
+  and the caret keys and moves say where the caret is. Whether seven lines are right is part of the listening
+  check. A touch that explores to a line outside the window finds the text area, not that line.
 - Browser: the mirror has the lines as text inside an element with the role `textbox`, whose children browsers
   treat as presentational; the caret and the selection are not copied into the DOM selection. A screen reader in
   a browser reads the name, the description and the lines when the textbox is read as a whole, and does not follow
