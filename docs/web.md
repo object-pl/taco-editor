@@ -81,6 +81,14 @@ From outside the LAN, two parts need a public name and TLS:
    `--relay https://relay.example.net/`. The pairing code carries that URL, so the page needs no
    configuration.
 
+Checked from outside the LAN on 2026-12-02 (`scripts/internet-check.sh browser`, evidence in `docs/internet-check/`): a node on a
+VPS, reached over the internet, with `--web-workspace` and `--web-pair-secs` and no port opened for it on the VPS, the bundle served from `127.0.0.1` on the laptop, and headless Chromium there as the client. The page
+paired with the code, reached the node through the public relay of the iroh project (`wss`), opened `src/main.rs`, typed into it,
+saved (the file on the VPS had the text) and showed the two problems rust-analyzer on the VPS reported. The node needed
+`group.key` in its group directory to pair a browser, since joining adds a device to the signed list. Headless Firefox needs a
+display for WebGL and the laptop had none, so only Chromium ran. The company relay (`docs/relay.md`) is not exposed yet; the
+page's behaviour with it is the same code path (a relay URL in the code) and was not run.
+
 A device of the group, the browser included, can read and write every file of the served directory; the snapshot leaves out
 only `.git`, `target` and `node_modules`. Serve a project folder, not a home directory. The language servers a page may start
 are the node's allowlist (`rust-analyzer` unless the owner lists more).

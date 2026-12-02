@@ -1,6 +1,6 @@
 @internet
 Feature: Taco over the real internet
-  A headless node on a machine far away, a node on this one and a private git remote as the meeting
+  A headless node on a machine on another network (a VPS), a node on this one and a private git remote as the meeting
   point of the group. These scenarios run only with TACO_DRIVER=internet and the environment of
   scripts/internet-check.sh (VPS_SSH, GIT_REMOTE, TACO_SESSION_TOKEN); no CI job sets them, so the
   tag @internet keeps them out of every other run. Each step runs one check of the script, which

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # The check of Taco over the real internet (docs/internet-check/README.md): a headless node on a
-# machine far away (a VPS), another node on this machine, and the git remote that is the meeting
+# machine on another network (a VPS), another node on this machine, and the git remote that is the meeting
 # point of the group. Meant for LAPTOP-MZ1, which has the tablet on adb, a browser and ssh to the VPS.
 #
 #   scripts/internet-check.sh install       copy taco-node to the VPS, make the group, push the demo crate
