@@ -3,10 +3,18 @@
 //!
 //! Every device writes its own record, signed with its device key. A reader drops records
 //! that are unsigned, badly signed, or signed by a device the group does not admit.
+//!
+//! The blob in the ref is age ciphertext (the format of the session document), encrypted to
+//! the devices the group admits when it is written. The git host holds the ref and sees only
+//! ciphertext: not the relay URLs, the IP addresses or the ports. The signatures are inside the
+//! encryption and are checked after decryption, so a reader still takes only records that a
+//! member signed. A blob that is not encrypted (written by an earlier version) is still read;
+//! the next publish replaces it with an encrypted one.
 
 use std::net::SocketAddr;
 
 use serde::{Deserialize, Serialize};
+use taco_identity::crypt::{decrypt_with_device, encrypt_to_devices};
 use taco_identity::{DeviceId, DeviceKey, Document, GroupId, GroupState, Signed};
 
 use crate::error::{NetError, Result};
@@ -80,6 +88,16 @@ pub struct Loaded {
     pub list: PeerList,
     /// Records dropped because they were unsigned, badly signed or from a non-member.
     pub ignored: usize,
+    /// The blob was not encrypted: written by an earlier version, readable by the git host.
+    pub legacy_plain: bool,
+}
+
+/// First bytes of an age file; a stored list that starts with them is encrypted.
+const AGE_MAGIC: &[u8] = b"age-encryption.org/v1";
+
+/// Whether a stored list is encrypted (and not the plain encoding of earlier versions).
+pub fn is_encrypted(bytes: &[u8]) -> bool {
+    bytes.starts_with(AGE_MAGIC)
 }
 
 impl PeerList {
@@ -135,18 +153,41 @@ impl PeerList {
         }
     }
 
-    /// The bytes stored as the blob the ref points at.
+    /// The plain encoding, signatures included. Not what is stored: see
+    /// [`to_encrypted`](Self::to_encrypted).
     pub fn to_bytes(&self) -> Result<Vec<u8>> {
         postcard::to_stdvec(self).map_err(|_| NetError::Frame("peer list does not encode"))
     }
 
-    /// Reads a stored list and drops what the group does not admit.
+    /// The bytes stored as the blob the ref points at: the list encrypted to every device the
+    /// group admits now.
+    pub fn to_encrypted(&self, group: &GroupState) -> Result<Vec<u8>> {
+        let devices: Vec<DeviceId> = group.members()?.into_iter().map(|m| m.id).collect();
+        Ok(encrypt_to_devices(&devices, &self.to_bytes()?)?)
+    }
+
+    /// Reads a stored blob: decrypts it with this device's key, then drops what the group does
+    /// not admit. A blob that is not age ciphertext is read as the plain encoding of earlier
+    /// versions (`legacy_plain`). An encrypted blob this device is not a recipient of is an
+    /// error, which is what a device sees that joined after the last publish.
+    pub fn from_stored(bytes: &[u8], key: &DeviceKey, group: &GroupState) -> Result<Loaded> {
+        if is_encrypted(bytes) {
+            let plain = decrypt_with_device(key, bytes)?;
+            Self::from_bytes(&plain, group)
+        } else {
+            let mut loaded = Self::from_bytes(bytes, group)?;
+            loaded.legacy_plain = true;
+            Ok(loaded)
+        }
+    }
+
+    /// Reads the plain encoding and drops what the group does not admit.
     pub fn from_bytes(bytes: &[u8], group: &GroupState) -> Result<Loaded> {
         let raw: PeerList = postcard::from_bytes(bytes).map_err(|_| NetError::Frame("peer list"))?;
         let mut list = PeerList::new();
         list.merge(&raw, group);
         let ignored = raw.records.len() - list.records.len();
-        Ok(Loaded { list, ignored })
+        Ok(Loaded { list, ignored, legacy_plain: false })
     }
 }
 
@@ -223,6 +264,71 @@ mod tests {
         let b = DeviceKey::generate();
         let mut list = PeerList::new();
         assert!(list.publish(&a, addr(&b, 1), 1).is_err());
+    }
+
+    #[test]
+    fn stored_list_is_ciphertext_that_members_read_and_others_do_not() {
+        let a = DeviceKey::generate();
+        let b = DeviceKey::generate();
+        let outsider = DeviceKey::generate();
+        let (_, state) = group_with(&[&a, &b]);
+        let mut list = PeerList::new();
+        list.publish(&a, addr(&a, 1111), 10).unwrap();
+        list.publish(&b, addr(&b, 2222), 11).unwrap();
+        let stored = list.to_encrypted(&state).unwrap();
+        assert!(is_encrypted(&stored));
+        let text = String::from_utf8_lossy(&stored);
+        assert!(!text.contains("192.0.2.7") && !text.contains("relay.example"));
+        assert!(!stored.windows(5).any(|w| w == b"relay"));
+        for key in [&a, &b] {
+            let loaded = PeerList::from_stored(&stored, key, &state).unwrap();
+            assert!(!loaded.legacy_plain);
+            assert_eq!(loaded.list.verified(&state).len(), 2);
+        }
+        assert!(PeerList::from_stored(&stored, &outsider, &state).is_err());
+    }
+
+    #[test]
+    fn signatures_are_checked_after_decryption() {
+        // A member can encrypt a list too, so what counts is who signed the records inside.
+        let a = DeviceKey::generate();
+        let b = DeviceKey::generate();
+        let stranger = DeviceKey::generate();
+        let (_, state) = group_with(&[&a, &b]);
+        let mut list = PeerList::new();
+        list.publish(&a, addr(&a, 1), 10).unwrap();
+        list.publish(&stranger, addr(&stranger, 2), 10).unwrap();
+        let stored = list.to_encrypted(&state).unwrap();
+        let loaded = PeerList::from_stored(&stored, &b, &state).unwrap();
+        assert_eq!(loaded.ignored, 1);
+        assert!(loaded.list.get(&state, &a.id()).is_some());
+        assert!(loaded.list.get(&state, &stranger.id()).is_none());
+    }
+
+    #[test]
+    fn a_revoked_device_cannot_read_what_is_written_after_its_revocation() {
+        let a = DeviceKey::generate();
+        let b = DeviceKey::generate();
+        let (_, mut state) = group_with(&[&a, &b]);
+        let mut list = PeerList::new();
+        list.publish(&a, addr(&a, 1), 10).unwrap();
+        state.revoke(&a, b.id(), 20).unwrap();
+        let stored = list.to_encrypted(&state).unwrap();
+        assert!(PeerList::from_stored(&stored, &a, &state).is_ok());
+        assert!(PeerList::from_stored(&stored, &b, &state).is_err());
+    }
+
+    #[test]
+    fn plain_lists_of_earlier_versions_are_still_read() {
+        let a = DeviceKey::generate();
+        let (_, state) = group_with(&[&a]);
+        let mut list = PeerList::new();
+        list.publish(&a, addr(&a, 1), 10).unwrap();
+        let plain = list.to_bytes().unwrap();
+        assert!(!is_encrypted(&plain));
+        let loaded = PeerList::from_stored(&plain, &a, &state).unwrap();
+        assert!(loaded.legacy_plain);
+        assert_eq!(loaded.list.verified(&state).len(), 1);
     }
 
     #[test]

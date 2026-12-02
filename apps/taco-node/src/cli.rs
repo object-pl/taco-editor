@@ -35,6 +35,7 @@ run options:
   --name NAME             name of this node in bids (default: the computer name)
   --bind IP:PORT          local address of the endpoint (default 0.0.0.0, random port)
   --relay none|public|URL relays to use: the public ones (default), none, or the URL of your own relay
+                          (several separated by commas). Without it the file DIR/relay (same text) is read.|public|URL relays to use: the public ones (default), none, or the URL of your own relay
                           (several separated by commas)
   --form-factor KIND      desktop, laptop, server or tablet (default laptop)
   --machine FILE          machine settings (default DIR/machine.toml if present)
@@ -137,14 +138,10 @@ pub fn run_config(args: &Args) -> Result<RunConfig, String> {
         "tablet" => FormFactor::Tablet,
         other => return Err(format!("unknown form factor `{other}`")),
     };
-    let relay = match args.get("relay").unwrap_or("public") {
-        "none" => RelayChoice::None,
-        "public" => RelayChoice::Public,
-        // Anything else is the URL of a relay of your own; several are separated by commas.
-        urls if urls.starts_with("http://") || urls.starts_with("https://") => {
-            RelayChoice::Own(urls.split(',').map(|u| u.trim().to_owned()).collect())
-        }
-        other => return Err(format!("unknown relay choice `{other}`: none, public or a relay URL")),
+    // `--relay` wins; without it the `relay` file of the group directory, then the public relays.
+    let relay = match args.get("relay") {
+        Some(text) => RelayChoice::parse(text).map_err(|e| e.to_string())?,
+        None => group_dir.relay_setting().map_err(|e| e.to_string())?.unwrap_or_default(),
     };
     let bind: Option<SocketAddr> =
         args.get("bind").map(|b| b.parse().map_err(|e| format!("--bind: {e}"))).transpose()?;

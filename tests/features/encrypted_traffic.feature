@@ -70,3 +70,11 @@ Feature: Encrypted traffic between machines
     When the bundle is requested, and so are the group's files by path
     Then the bundle is served
     And no answer contains the marker
+
+  Scenario: The peer list on the git remote holds no address in clear
+    Given a git remote on this machine that holds the peer list of a group of two devices
+    When each device publishes an address that names the marker and an IP address
+    Then the peers ref points at an encrypted file
+    And the stored peer list contains neither the marker nor the IP addresses in clear
+    And the same list without encryption contains both
+    And each device reads the address of the other one back

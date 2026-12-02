@@ -499,7 +499,7 @@ impl App {
     fn launch(&mut self, cx: &mut Cx, root: std::path::PathBuf, snapshot: Snapshot) {
         let Some(run) = self.tasks.run.as_ref() else { return };
         let name = self.slots.get(self.active).map(|s| s.name.clone()).unwrap_or_default();
-        let token = std::env::var(&self.settings.session_token_env).ok().filter(|t| !t.trim().is_empty());
+        let token = self.settings.session_token();
         let spec = LaunchSpec {
             project: name,
             kind: run.planned.kind,

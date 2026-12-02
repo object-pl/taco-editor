@@ -18,6 +18,7 @@
 //! | `When each node sends the other a chunk of task output containing the marker` | `ContractNet::output` |
 //! | `Given two nodes of one group and a third device that is not on the signed list` | direct paths on loopback |
 //! | `Given the session remotes "url", "url" and "url"` / `When a session store is opened for each of them` | both adapters |
+//! | `Given a git remote on this machine that holds the peer list of a group of two devices` / `When each device publishes an address that names the marker and an IP address` | `PeerRemote`, then the blob of the ref read with `git cat-file` |
 //! | `Given a bundle folder next to a group folder that holds the marker` | the static server |
 
 use std::io::{Read, Write};
@@ -173,6 +174,20 @@ pub struct Secure {
     lan: Option<LanScene>,
     remotes: Vec<RemoteCase>,
     bundle: Option<BundleCase>,
+    peers: Option<PeerScene>,
+}
+
+/// The peer list of a group on a git remote on this machine.
+struct PeerScene {
+    _dir: TempDir,
+    bare: PathBuf,
+    gid: taco_identity::GroupId,
+    keys: Vec<DeviceKey>,
+    state: GroupState,
+    remotes: Vec<taco_node_runner::peerlist::PeerRemote>,
+    addrs: Vec<PeerAddr>,
+    blob: Vec<u8>,
+    plain: Vec<u8>,
 }
 
 struct Pair {
@@ -764,6 +779,92 @@ step!(remote_is, |w, a| {
 });
 
 // ---------------------------------------------------------------------------------------------
+// The peer list on the git remote
+
+step!(peer_remote_of_two, |w, a| {
+    let dir = TempDir::new("peers");
+    let bare = dir.path().join("remote.git");
+    let ok =
+        std::process::Command::new("git").args(["init", "-q", "--bare"]).arg(&bare).status().expect("git").success();
+    assert!(ok, "git init --bare");
+    let keys = vec![DeviceKey::generate(), DeviceKey::generate()];
+    let (_, state) = group_of(&[(&keys[0], "desktop"), (&keys[1], "tablet")]);
+    let gid = state.group();
+    let url = bare.to_string_lossy().into_owned();
+    let remotes = (0..2)
+        .map(|i| {
+            let git_dir = dir.path().join(format!("node{i}.git"));
+            taco_node_runner::peerlist::PeerRemote::new(&url, None, &git_dir, &gid).expect("a peer remote")
+        })
+        .collect();
+    w.secure.peers = Some(PeerScene {
+        _dir: dir,
+        bare,
+        gid,
+        keys,
+        state,
+        remotes,
+        addrs: Vec::new(),
+        blob: Vec::new(),
+        plain: Vec::new(),
+    });
+});
+
+step!(each_publishes_marker_address, |w, a| {
+    let marker = w.secure.marker.clone();
+    let s = w.secure.peers.as_mut().expect("a peer remote");
+    let mut list = taco_net::PeerList::new();
+    for (i, key) in s.keys.iter().enumerate() {
+        let addr = PeerAddr {
+            device: key.id(),
+            relay: Some(format!("https://{}.example/", marker.to_lowercase())),
+            direct: vec![format!("192.0.2.{}:4433", 77 + i).parse().unwrap()],
+        };
+        s.remotes[i].publish(key, &s.state, addr.clone(), 10 + i as u64).expect("the address is published");
+        list.publish(key, addr.clone(), 10 + i as u64).unwrap();
+        s.addrs.push(addr);
+    }
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(&s.bare)
+        .args(["cat-file", "blob", &taco_net::peers_ref(&s.gid)])
+        .output()
+        .expect("git");
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    s.blob = out.stdout;
+    // What an earlier version stored: the same records, not encrypted.
+    s.plain = list.to_bytes().unwrap();
+});
+
+step!(peers_ref_is_age, |w, a| {
+    let s = w.secure.peers.as_ref().expect("a peer remote");
+    assert!(taco_net::is_encrypted(&s.blob), "the peers ref does not point at an age file");
+    assert!(s.blob.len() > 200, "{} bytes", s.blob.len());
+});
+
+step!(peers_blob_lacks_marker_and_ip, |w, a| {
+    let s = w.secure.peers.as_ref().expect("a peer remote");
+    for needle in [w.secure.marker.to_lowercase().as_str(), "192.0.2.77", "192.0.2.78", ":4433", "https://"] {
+        assert!(!contains(&s.blob, needle.as_bytes()), "the peers ref holds `{needle}` in clear");
+    }
+});
+
+step!(peers_plain_list_has_marker_and_ip, |w, a| {
+    let s = w.secure.peers.as_ref().expect("a peer remote");
+    assert!(contains(&s.plain, w.secure.marker.to_lowercase().as_bytes()), "the control list has no marker");
+    assert!(contains(&s.plain, b"192.0.2.77"), "the control list has no address");
+});
+
+step!(each_reads_the_other, |w, a| {
+    let s = w.secure.peers.as_ref().expect("a peer remote");
+    for i in 0..2 {
+        let seen = s.remotes[i].peers(&s.keys[i], &s.state).expect("the list is read");
+        assert_eq!(seen.len(), 2, "device {i}");
+        assert!(seen.contains(&s.addrs[1 - i]), "device {i} did not read the other's address");
+    }
+});
+
+// ---------------------------------------------------------------------------------------------
 // The bundle server
 
 step!(bundle_next_to_group, |w, a| {
@@ -870,6 +971,21 @@ pub fn add(c: cucumber::step::Collection<TacoWorld>) -> cucumber::step::Collecti
         (r"^each of them is (refused|accepted)$".into(), remote_is),
         (r"^a bundle folder next to a group folder that holds the marker$".into(), bundle_next_to_group),
         (r"^the bundle is requested, and so are the group's files by path$".into(), request_bundle_and_group),
+        (
+            r"^a git remote on this machine that holds the peer list of a group of two devices$".into(),
+            peer_remote_of_two,
+        ),
+        (
+            r"^each device publishes an address that names the marker and an IP address$".into(),
+            each_publishes_marker_address,
+        ),
+        (r"^the peers ref points at an encrypted file$".into(), peers_ref_is_age),
+        (
+            r"^the stored peer list contains neither the marker nor the IP addresses in clear$".into(),
+            peers_blob_lacks_marker_and_ip,
+        ),
+        (r"^the same list without encryption contains both$".into(), peers_plain_list_has_marker_and_ip),
+        (r"^each device reads the address of the other one back$".into(), each_reads_the_other),
         (r"^the bundle is served$".into(), bundle_served),
         (r"^no answer contains the marker$".into(), no_answer_has_marker),
     ];

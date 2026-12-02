@@ -108,8 +108,25 @@ pub fn connect(host: &HostPaths) -> Option<GroupLink> {
          [[exclude]]\nkind = \"agent\"\n[[exclude]]\nkind = \"lsp\"\n",
     )
     .ok()?;
-    // The home network is enough unless the group directory asks for the public relays.
-    config.relay = if dir.join("relay").is_file() { RelayChoice::Public } else { RelayChoice::None };
+    // The home network is enough unless the group directory has a `relay` file: empty or `public` is
+    // the public relays, a URL is a relay of the company's own.
+    config.relay = match config.group_dir.relay_setting() {
+        Ok(Some(choice)) => choice,
+        Ok(None) => RelayChoice::None,
+        Err(e) => {
+            log::error!("{}: {e}", dir.display());
+            RelayChoice::None
+        }
+    };
+    // The peer list on the session remote, when the machine settings name one: the repository is where
+    // the devices find each other, so a tablet needs no address typed in.
+    if let Some(text) = host.machine.as_ref().and_then(|m| std::fs::read_to_string(m).ok()) {
+        let settings = taco_app::settings::Settings::from_text(&text);
+        if let Some(remote) = settings.session_remote.clone() {
+            config.session_token = settings.session_token();
+            config.peers_remote = Some(remote);
+        }
+    }
     match Logger::file(&dir.join("node.log")) {
         Ok(log) => config.log = log,
         Err(e) => log::error!("{}: {e}", dir.display()),

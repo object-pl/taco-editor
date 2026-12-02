@@ -536,7 +536,11 @@ pub async fn run_with(
                     if last_poll.is_none_or(|t| t.elapsed() >= poll) {
                         last_poll = Some(std::time::Instant::now());
                         let (remote, state) = (remote.clone(), state.clone());
-                        match tokio::task::spawn_blocking(move || remote.peers(&state)).await {
+                        match tokio::task::spawn_blocking(move || {
+                            remote.peers(&taco_identity::DeviceKey::from_secret_bytes(device_secret), &state)
+                        })
+                        .await
+                        {
                             Ok(Ok(list)) => {
                                 let list: Vec<PeerAddr> = list.into_iter().filter(|p| p.device != me).collect();
                                 if list != from_remote {
