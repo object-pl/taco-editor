@@ -22,6 +22,8 @@ pub enum Kind {
     Remote,
     /// The web build in a headless browser, with a node and a relay (phase 9).
     Browser,
+    /// Nodes on other machines over the real internet (`scripts/internet-check.sh`, `internet.feature`).
+    Internet,
 }
 
 #[derive(Clone, Debug)]
@@ -40,7 +42,7 @@ pub struct Settings {
 impl Settings {
     /// `TACO_DRIVER` (`headless`, `loopback`, `remote`), `TACO_REMOTE_ADDR`, `TACO_REMOTE_TOKEN`,
     /// `TACO_PLATFORM` (`windows`, `android`), `TACO_PROJECT_DIR`, `TACO_REPORT_DIR`,
-    /// `TACO_WAIT_SECONDS`.
+    /// `TACO_WAIT_SECONDS`. `internet` runs `scripts/internet-check.sh`, which reads its own variables.
     pub fn from_env() -> Settings {
         let var = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
         let kind = match var("TACO_DRIVER").as_deref() {
@@ -48,7 +50,8 @@ impl Settings {
             Some("loopback") => Kind::Loopback,
             Some("remote") => Kind::Remote,
             Some("browser") => Kind::Browser,
-            Some(other) => panic!("TACO_DRIVER={other}: expected headless, loopback, remote or browser"),
+            Some("internet") => Kind::Internet,
+            Some(other) => panic!("TACO_DRIVER={other}: expected headless, loopback, remote, browser or internet"),
         };
         let platform = match var("TACO_PLATFORM").as_deref() {
             None | Some("windows") => "windows",
@@ -73,6 +76,7 @@ impl Settings {
             Kind::Loopback => crate::driver::Profile { name: "loopback", files: true },
             Kind::Remote => crate::driver::Profile { name: self.platform, files: self.project_dir.is_some() },
             Kind::Browser => crate::driver::Profile { name: "browser", files: true },
+            Kind::Internet => crate::driver::Profile { name: "internet", files: false },
         }
     }
 }
@@ -95,6 +99,8 @@ pub struct TacoWorld {
     pub agents: Option<crate::agents::Rig>,
     /// The recordings, nodes and remotes of the encrypted traffic scenarios.
     pub secure: Box<crate::encrypted::Secure>,
+    /// The `key=value` lines of the last run of `scripts/internet-check.sh`.
+    pub internet: std::collections::BTreeMap<String, String>,
     /// What the screen reader said in the last move, and the live regions noted before a step.
     pub spoken: Option<String>,
     pub live_note: Option<Vec<(String, String)>>,
@@ -121,6 +127,7 @@ impl World for TacoWorld {
             nodes: None,
             agents: None,
             secure: Default::default(),
+            internet: Default::default(),
             spoken: None,
             live_note: None,
         })
@@ -152,6 +159,7 @@ impl TacoWorld {
                 Box::new(d)
             }
             Kind::Browser => panic!("a browser scenario starts with: Given a node hosts a session of the demo project"),
+            Kind::Internet => panic!("an internet scenario runs scripts/internet-check.sh; it opens no editor"),
             Kind::Remote => {
                 self.project = s.project_dir.as_deref().map(Project::demo_in);
                 if let (Some(project), true) = (&self.project, self.fake_lsp) {

@@ -13,6 +13,7 @@ pub mod browser_steps;
 pub mod driver;
 pub mod encrypted;
 pub mod headless;
+pub mod internet;
 pub mod multi;
 pub mod ports;
 pub mod project;

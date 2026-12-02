@@ -5,6 +5,7 @@ use std::net::SocketAddr;
 use iroh::{RelayMode, RelayUrl};
 
 use crate::error::{NetError, Result};
+use crate::strategy::Paths;
 
 /// Which relays a node uses (spec 10). A company installation that handles client code points
 /// this at its own relay.
@@ -19,11 +20,52 @@ pub enum RelayChoice {
     None,
 }
 
+impl RelayChoice {
+    /// Reads the setting that `--relay` and the `relay` file of a group directory use: `public`,
+    /// `none`, or the URLs of relays of your own separated by commas or white space. Empty text is
+    /// `public`. A URL that is not `http://` or `https://` is refused.
+    pub fn parse(text: &str) -> Result<Self> {
+        let text = text.trim();
+        match text {
+            "" | "public" => Ok(Self::Public),
+            "none" => Ok(Self::None),
+            urls => {
+                let list: Vec<String> = urls
+                    .split(|c: char| c == ',' || c.is_whitespace())
+                    .filter(|u| !u.is_empty())
+                    .map(str::to_owned)
+                    .collect();
+                for url in &list {
+                    if !(url.starts_with("http://") || url.starts_with("https://")) {
+                        return Err(NetError::Config(format!(
+                            "unknown relay choice `{url}`: public, none or the URL of a relay (http:// or https://)"
+                        )));
+                    }
+                    url.parse::<RelayUrl>().map_err(|e| NetError::Config(format!("relay url {url}: {e}")))?;
+                }
+                Ok(Self::Own(list))
+            }
+        }
+    }
+
+    /// The text [`parse`](Self::parse) reads back.
+    pub fn to_setting(&self) -> String {
+        match self {
+            Self::Public => "public".into(),
+            Self::None => "none".into(),
+            Self::Own(urls) => urls.join(","),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct NetConfig {
     pub relay: RelayChoice,
     /// Local address to bind. `None` binds all interfaces on a random port.
     pub bind: Option<SocketAddr>,
+    /// `Paths::RelayOnly` removes the IP transports from the endpoint: the node is reached and
+    /// reaches others through the relay only. It needs a relay.
+    pub paths: Paths,
 }
 
 impl NetConfig {
@@ -34,6 +76,11 @@ impl NetConfig {
 
     pub fn with_bind(mut self, bind: SocketAddr) -> Self {
         self.bind = Some(bind);
+        self
+    }
+
+    pub fn with_paths(mut self, paths: Paths) -> Self {
+        self.paths = paths;
         self
     }
 
@@ -73,6 +120,29 @@ mod tests {
         assert!(bad.relay_mode().is_err());
         let empty = NetConfig::default().with_relay(RelayChoice::Own(vec![]));
         assert!(empty.relay_mode().is_err());
+    }
+
+    #[test]
+    fn the_setting_text_is_read_and_written_back() {
+        assert_eq!(RelayChoice::parse("").unwrap(), RelayChoice::Public);
+        assert_eq!(
+            RelayChoice::parse(
+                " public
+"
+            )
+            .unwrap(),
+            RelayChoice::Public
+        );
+        assert_eq!(RelayChoice::parse("none").unwrap(), RelayChoice::None);
+        let own = RelayChoice::parse(
+            "https://relay.example.net/, http://192.0.2.1:3340
+",
+        )
+        .unwrap();
+        assert_eq!(own, RelayChoice::Own(vec!["https://relay.example.net/".into(), "http://192.0.2.1:3340".into()]));
+        assert_eq!(RelayChoice::parse(&own.to_setting()).unwrap(), own);
+        assert!(RelayChoice::parse("relay.example.net").is_err());
+        assert!(RelayChoice::parse("ftp://relay.example.net").is_err());
     }
 
     #[test]

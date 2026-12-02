@@ -7,6 +7,7 @@
 //! peers.txt     bootstrap and override: one peer per line: <device id> addr=IP:PORT [relay=URL]
 //! self.addr     this device's own line for peers.txt, written by `run`
 //! machine.toml  optional machine settings (labels, exclusions, rules)
+//! relay         optional: `public`, `none` or the URL(s) of your own relay; `run --relay` wins
 //! work/         warm worktrees, one per project
 //! history.txt   how long earlier tasks took, for the estimate in an announcement
 //! ```
@@ -19,7 +20,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use taco_identity::{DeviceId, DeviceKey, GroupKey, GroupState};
-use taco_net::PeerAddr;
+use taco_net::{PeerAddr, RelayChoice};
 
 #[derive(Debug)]
 pub struct GroupDir {
@@ -164,6 +165,16 @@ impl GroupDir {
 
     pub fn machine_settings_path(&self) -> PathBuf {
         self.file("machine.toml")
+    }
+
+    /// The relay choice of this device for the group: the file `relay` (see [`RelayChoice::parse`]).
+    /// `None` when there is no such file; an empty file is `public`.
+    pub fn relay_setting(&self) -> io::Result<Option<RelayChoice>> {
+        match fs::read_to_string(self.file("relay")) {
+            Ok(text) => RelayChoice::parse(&text).map(Some).map_err(|e| bad(format!("relay: {e}"))),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e),
+        }
     }
 
     /// Where the warm worktrees of the projects live.

@@ -85,6 +85,10 @@ pub struct Settings {
     /// The environment variable the remote's token is read from. The token itself is never a
     /// setting: the platform keystore comes later (spec 11), the variable until then.
     pub session_token_env: String,
+    /// A file the remote's token is read from when the variable is not set (first line, white space
+    /// trimmed). For a device that cannot set variables, like a tablet: put the file in the
+    /// configuration folder and keep it private.
+    pub session_token_file: Option<String>,
 }
 
 impl Default for Settings {
@@ -99,6 +103,7 @@ impl Default for Settings {
             session_remote: None,
             session_adapter: crate::session::Adapter::Http,
             session_token_env: "TACO_SESSION_TOKEN".into(),
+            session_token_file: None,
         }
     }
 }
@@ -113,6 +118,22 @@ fn get<'a>(table: &'a Table, path: &str) -> Option<&'a Value> {
 }
 
 impl Settings {
+    /// The token of the session remote: the environment variable, else the first line of
+    /// `session.token_file`. Empty values count as unset.
+    pub fn session_token(&self) -> Option<String> {
+        let from_env = std::env::var(&self.session_token_env).ok().filter(|t| !t.trim().is_empty());
+        from_env.or_else(|| {
+            let path = self.session_token_file.as_ref()?;
+            let text = std::fs::read_to_string(path).ok()?;
+            Some(text.lines().next()?.trim().to_owned()).filter(|t| !t.is_empty())
+        })
+    }
+
+    /// Reads the settings of one file's text (the machine layer on its own, for example).
+    pub fn from_text(text: &str) -> Settings {
+        toml::from_str::<Table>(text).map(|t| Settings::from_table(&t).0).unwrap_or_default()
+    }
+
     /// Reads a merged table. A value of the wrong type is ignored and reported in the returned
     /// list, so a typo in a file does not stop the editor from starting.
     pub fn from_table(table: &Table) -> (Settings, Vec<String>) {
@@ -173,6 +194,12 @@ impl Settings {
             match v.as_str() {
                 Some(n) if !n.is_empty() => s.session_token_env = n.to_owned(),
                 _ => bad("session.token_env", "the name of an environment variable"),
+            }
+        }
+        if let Some(v) = get(table, "session.token_file") {
+            match v.as_str() {
+                Some(p) if !p.trim().is_empty() => s.session_token_file = Some(p.trim().to_owned()),
+                _ => bad("session.token_file", "the path of a file"),
             }
         }
         (s, problems)
@@ -287,6 +314,24 @@ mod tests {
         assert_eq!(l.origin("terminal.shell"), Some(Layer::Machine));
         assert_eq!(l.origin("theme"), Some(Layer::Group));
         assert_eq!(l.origin("reduced_motion"), None);
+    }
+
+    #[test]
+    fn the_token_comes_from_the_variable_or_from_a_file() {
+        let dir = std::env::temp_dir().join(format!("taco-token-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("token");
+        std::fs::write(&file, "  from-file  \nsecond line\n").unwrap();
+        let name = "TACO_TEST_TOKEN_UNSET_VARIABLE";
+        let text = format!(
+            "[session]\ntoken_env = \"{name}\"\ntoken_file = \"{}\"\n",
+            file.to_string_lossy().replace('\\', "/")
+        );
+        let settings = Settings::from_text(&text);
+        assert_eq!(settings.session_token().as_deref(), Some("from-file"));
+        std::fs::write(&file, "\n").unwrap();
+        assert_eq!(settings.session_token(), None);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

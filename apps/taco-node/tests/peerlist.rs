@@ -40,27 +40,89 @@ fn devices_publish_and_read_each_others_addresses_and_outsiders_are_ignored() {
 
     let remote_a = PeerRemote::new(&url, None, &temp("a-git"), &gid).unwrap();
     let remote_b = PeerRemote::new(&url, None, &temp("b-git"), &gid).unwrap();
-    assert!(remote_a.peers(&state).unwrap().is_empty(), "nothing published yet");
+    assert!(remote_a.peers(&a, &state).unwrap().is_empty(), "nothing published yet");
 
     remote_a.publish(&a, &state, addr(&a, 1111), 10).unwrap();
     remote_b.publish(&b, &state, addr(&b, 2222), 11).unwrap();
-    let seen = remote_a.peers(&state).unwrap();
+    let seen = remote_a.peers(&a, &state).unwrap();
     assert_eq!(seen.len(), 2);
     assert!(seen.contains(&addr(&a, 1111)) && seen.contains(&addr(&b, 2222)));
 
     // A device moves: its record is replaced, not duplicated.
     remote_a.publish(&a, &state, addr(&a, 3333), 12).unwrap();
-    let seen = remote_b.peers(&state).unwrap();
+    let seen = remote_b.peers(&b, &state).unwrap();
     assert_eq!(seen.len(), 2);
     assert!(seen.contains(&addr(&a, 3333)) && !seen.contains(&addr(&a, 1111)));
 
-    // Someone outside the group puts a record of their own in the ref. It does not verify
-    // against this group's device list, so it is dropped on reading.
+    // What the git host holds is ciphertext: no address, no relay URL.
+    let blob = ref_blob(&bare, &gid);
+    assert!(taco_net::is_encrypted(&blob), "the ref points at an age file");
+    let text = String::from_utf8_lossy(&blob);
+    assert!(!text.contains("192.0.2.1") && !text.contains("relay"), "no address in clear");
+
+    // Someone outside the group replaces the ref with a list of their own, encrypted to their
+    // own group. A member cannot read it and sees an empty list, not an error.
     let foreign = group(&[&outsider]);
     let foreign_remote = PeerRemote::new(&url, None, &temp("o-git"), &gid).unwrap();
     foreign_remote.publish(&outsider, &foreign, addr(&outsider, 4444), 13).unwrap();
-    let (list, ignored) = remote_a.load(&state).unwrap();
-    assert_eq!(ignored, 1, "the outsider's record");
-    assert!(list.verified(&state).is_empty());
+    let read = remote_a.load(&a, &state).unwrap();
+    assert!(read.not_for_this_device);
+    assert!(read.list.verified(&state).is_empty());
+
+    // A member publishes again over it; the list is readable and has only members.
+    remote_a.publish(&a, &state, addr(&a, 5555), 14).unwrap();
+    let seen = remote_b.peers(&b, &state).unwrap();
+    assert_eq!(seen, vec![addr(&a, 5555)]);
     let _ = std::fs::remove_dir_all(bare);
+}
+
+/// A list written unencrypted by an earlier version is read, and the next publish encrypts it.
+#[test]
+fn a_plain_list_of_an_earlier_version_is_read_and_replaced_by_an_encrypted_one() {
+    let bare = temp("legacy");
+    assert!(Command::new("git").args(["init", "-q", "--bare"]).arg(&bare).status().unwrap().success());
+    let url = bare.to_string_lossy().into_owned();
+    let (a, b) = (DeviceKey::generate(), DeviceKey::generate());
+    let state = group(&[&a, &b]);
+    let gid = state.group();
+    let mut plain = taco_net::PeerList::new();
+    plain.publish(&a, addr(&a, 1111), 10).unwrap();
+    let mut child = Command::new("git")
+        .args(["-C"])
+        .arg(&bare)
+        .args(["hash-object", "-w", "--stdin"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    std::io::Write::write_all(child.stdin.as_mut().unwrap(), &plain.to_bytes().unwrap()).unwrap();
+    let out = child.wait_with_output().unwrap();
+    let id = String::from_utf8(out.stdout).unwrap().trim().to_owned();
+    let refname = taco_net::peers_ref(&gid);
+    assert!(
+        Command::new("git").args(["-C"]).arg(&bare).args(["update-ref", &refname, &id]).status().unwrap().success()
+    );
+
+    let remote_b = PeerRemote::new(&url, None, &temp("l-git"), &gid).unwrap();
+    let read = remote_b.load(&b, &state).unwrap();
+    assert!(read.legacy_plain);
+    assert_eq!(read.list.verified(&state).len(), 1);
+    remote_b.publish(&b, &state, addr(&b, 2222), 11).unwrap();
+    assert!(taco_net::is_encrypted(&ref_blob(&bare, &gid)));
+    let read = remote_b.load(&b, &state).unwrap();
+    assert!(!read.legacy_plain);
+    assert_eq!(read.list.verified(&state).len(), 2, "the old record survived the rewrite");
+    let _ = std::fs::remove_dir_all(bare);
+}
+
+/// The bytes of the blob the peers ref of a bare repository points at.
+fn ref_blob(bare: &std::path::Path, gid: &taco_identity::GroupId) -> Vec<u8> {
+    let out = Command::new("git")
+        .args(["-C"])
+        .arg(bare)
+        .args(["cat-file", "blob", &taco_net::peers_ref(gid)])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    out.stdout
 }

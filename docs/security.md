@@ -16,7 +16,8 @@ so an empty result is not an artefact of the proxy.
 | Path | Protection | Peer check |
 |------|------------|------------|
 | Node to node and device to device (`taco-net`): tasks, task output, gossip, bids, language servers, agents, the working tree for the browser | iroh: QUIC with TLS 1.3, the device key is the endpoint key | The TLS handshake proves the remote device key. A server answers only keys that are in the signed device list, checked on the connection and again on every request, so a revocation ends open connections. A caller dials a device id; another key at that address fails the handshake. |
-| Relay (iroh relay, public or your own) | The relay forwards QUIC packets of end-to-end encrypted connections. It sees device ids, packet sizes and timing, not content. Relay URLs may be `http://`; nothing but QUIC packets crosses them. | As above, end to end. |
+| Relay (iroh relay: the public ones, or one of your own, see Relay below) | The relay forwards QUIC packets of end-to-end encrypted connections. It sees device ids, packet sizes and timing, not content. Relay URLs may be `http://`; nothing but QUIC packets crosses them. | As above, end to end. |
+| Peer list (`refs/taco/<group>/peers` on the session or peers remote) | The blob is age ciphertext for the devices the group admits when it is written (the format of the session document). The git host holds ciphertext: it does not see relay URLs, IP addresses or ports, only the size of the blob and the time of each push. | Every record is signed with the device key inside the encryption; a reader decrypts with its own key and keeps the records that verify against the signed device list. A blob in the plain encoding of earlier versions is still read, and the next publish replaces it. |
 | Pairing over the network (`taco-net` `join`, the browser) | The same QUIC connection. The joining device dials the introducer's device id from the code. | The introducer is authenticated by its key. The joiner proves it saw the code with the one-time token inside the encrypted connection. |
 | Pairing on the local network (`taco-app` `pair`, TCP) | Every frame is sealed with XChaCha20-Poly1305 under keys derived from the token in the code (`taco_identity::pairchannel`). The group key inside the grant is also encrypted to the new device's key (age). | A frame not sealed with the code's key gets no answer and does not use up the code. The joiner accepts only an answer sealed with the same key. |
 | Session remote (`session.remote`, smart HTTP and `git` CLI) | `https://`, `ssh://` and `user@host:path` are the transport. `http://` is accepted for a loopback address only. | The server's certificate or SSH host key, as for any git remote. |
@@ -74,8 +75,53 @@ another machine, for instance a git server on a LAN address, now needs an SSH tu
 loopback port or an https front end. For an `https://` remote the smart HTTP client accepts no
 redirect to `http://`. The `git` binary follows redirects by its own rules.
 
-The peer list in `refs/taco/<group>/peers` holds signed addresses of the devices (relay URLs,
-IP addresses, ports). It is signed, not encrypted: the git host can read where the devices are.
+### Peer list
+
+`refs/taco/<group>/peers` holds one blob: the signed records of the devices (relay URL, IP
+addresses and ports of each), encrypted with age to every device the group admits at the time of
+writing. Each node publishes its own record every two minutes and reads the list every five
+seconds. A publish decrypts the current blob, replaces the node's own record, encrypts the list
+again to the devices of the signed list as it is now, and updates the ref conditionally; a node
+revoked later cannot read what was written after its revocation.
+
+What the git host sees: that the ref exists, the size of the blob (862 bytes in the internet check: three devices, two records) and when it
+changes. Whoever can write to the remote can still delete the ref or replace
+it with a blob of their own. Such a blob is encrypted to some other set of devices, a member
+cannot read it and sees an empty list, and the next publish of any member puts the list back;
+a blob a member can read but that holds records signed by non-members loses those records.
+
+The signature is inside the encryption and is checked after decryption
+(`PeerList::from_stored`), so reading the list proves that each address was published by an
+admitted device. A device that joined after the last publish is not a recipient of the blob on
+the remote yet; it reads an empty list until another node publishes again (within two minutes)
+and the `peers.txt` bootstrap works in the meantime.
+
+Migration: a blob that is not age ciphertext (written by a version before 2026-12-02) is read as
+before and the first publish of a new version replaces it. This reading of plain blobs stays for
+one version; after it the node will refuse a plain blob. The scenario "The peer list on the git
+remote holds no address in clear" of `tests/features/encrypted_traffic.feature` reads the blob of
+the ref with `git cat-file` and looks for the marker, the relay URL and the IP addresses (as text
+and as bytes), with the same list unencrypted as the control.
+
+### Relay
+
+The relay (the public ones of the iroh project, or one of your own) carries QUIC packets of connections that
+are encrypted end to end between two device keys. The relay can see which device ids connect to it and
+which pairs talk, how many bytes and when. It cannot read or change content: a device that does not hold
+the key of the dialed device fails the TLS handshake. The recording in `encrypted_traffic.feature` shows
+the relay's side: the proxy in front of a relay that runs on plain `http://` carries the HTTP request of the
+relay protocol and encrypted packets, and no marker.
+
+A relay of your own changes who sees the metadata. How to run one (`iroh-relay` 1.5.0, TLS, QUIC address
+discovery, a list of allowed devices, limits per client) and how Taco is pointed at it (`--relay`, the file
+`relay` in the group directory) is in [`relay.md`](relay.md). The default stays the public relays.
+A relay that allows everyone costs the operator bandwidth, so the recipe sets limits per client and
+describes the allowlist.
+
+Over the real internet (2026-12-02, `docs/internet-check/`): with the public relays, both ends of a call
+reach each other through a relay first and move to a direct path when the network allows it
+(the log line `path to <device>: relay ...` is followed by `path to <device>: direct ...`); with
+`--paths relay` on one side, the node has no IP transport and the whole run stays on the relay.
 
 ### Web bundle server
 
@@ -92,9 +138,9 @@ proxy or a tunnel in front of a loopback port).
 
 ## Not covered
 
-- Traffic metadata: device ids at the relay, packet sizes and timing, and the addresses in the
-  peer list.
+- Traffic metadata: device ids at the relay, packet sizes and timing, and the size and the times of
+  the peer list blob on the git host (its content is encrypted).
 - The content of snapshots on the session remote (see above).
 - A device that holds the group key or a device key: whoever holds a member's key is a member.
 - Public relays are run by a third party. A company that processes client code uses its own
-  relay (spec section 10); it changes who sees metadata, not whether content is encrypted.
+  relay (spec section 10, `relay.md`); it changes who sees metadata, not whether content is encrypted.

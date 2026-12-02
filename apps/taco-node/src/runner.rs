@@ -17,7 +17,7 @@ use taco_net::contract::{
     Awarded, ContractNet, ContractService, GossipCache, NODE_ALPN, PeerBook, TaskOutput, TaskReport,
 };
 use taco_net::lsp::LSP_ALPN;
-use taco_net::{Auto, Compressed, Logged, Membership, NetConfig, Node, PeerAddr, Reconnecting, RelayChoice};
+use taco_net::{Compressed, Logged, Membership, NetConfig, Node, Paths, PeerAddr, Reconnecting, RelayChoice};
 use taco_node::bid::NodeAgent;
 use taco_node::caps::{Capabilities, FormFactor, NodeState, SystemPower};
 use taco_node::history::History;
@@ -110,6 +110,8 @@ pub struct RunConfig {
     pub name: String,
     pub bind: Option<SocketAddr>,
     pub relay: RelayChoice,
+    /// `Paths::RelayOnly`: no IP transport, every call goes through the relay (`--paths relay`).
+    pub paths: Paths,
     pub form_factor: FormFactor,
     pub machine: MachineSettings,
     pub gossip_interval: Duration,
@@ -144,6 +146,7 @@ impl RunConfig {
             name: name.to_owned(),
             bind: None,
             relay: RelayChoice::Public,
+            paths: Paths::Auto,
             form_factor: FormFactor::Laptop,
             machine: MachineSettings::default(),
             gossip_interval: Duration::from_secs(1),
@@ -174,7 +177,7 @@ pub struct Finished {
 }
 
 /// The calling transport of the node's services: compressed, logged and reconnecting.
-pub type Wire = Reconnecting<Compressed<Logged<taco_net::IrohTransport<Auto>>>>;
+pub type Wire = Reconnecting<Compressed<Logged<taco_net::IrohTransport<Paths>>>>;
 
 /// A sentence for the tray: what this node had going for it when the task came.
 fn why_here_of(agent: &NodeAgent, task: &Task) -> String {
@@ -367,6 +370,11 @@ pub async fn run_with(
     ready: Option<tokio::sync::oneshot::Sender<Arc<NodeHandles>>>,
 ) -> std::io::Result<Option<Finished>> {
     let log = config.log.clone();
+    {
+        // The log says which path (relay or direct) a connection settles on.
+        let path_log = log.clone();
+        taco_net::set_path_hook(move |line| path_log.say(line));
+    }
     let loaded = config.group_dir.load()?;
     let me = loaded.device.id();
     let group_id = loaded.state.group();
@@ -375,7 +383,7 @@ pub async fn run_with(
     let group_state = loaded.state.clone();
     let device_secret = loaded.device.secret_bytes();
 
-    let mut net_config = NetConfig::default().with_relay(config.relay.clone());
+    let mut net_config = NetConfig::default().with_relay(config.relay.clone()).with_paths(config.paths);
     if let Some(bind) = config.bind {
         net_config = net_config.with_bind(bind);
     }
@@ -446,17 +454,17 @@ pub async fn run_with(
     }
     let _server = server.spawn();
     let wire: Wire = Reconnecting::new(
-        Compressed(Logged::new("node", node.transport(NODE_ALPN, Auto))),
+        Compressed(Logged::new("node", node.transport(NODE_ALPN, config.paths))),
         2,
         Duration::from_millis(100),
     );
     let lsp_wire: Arc<Wire> = Arc::new(Reconnecting::new(
-        Compressed(Logged::new("lsp", node.transport(LSP_ALPN, Auto))),
+        Compressed(Logged::new("lsp", node.transport(LSP_ALPN, config.paths))),
         2,
         Duration::from_millis(100),
     ));
     let agents_wire: Arc<Wire> = Arc::new(Reconnecting::new(
-        Compressed(Logged::new("agents", node.transport(AGENTS_ALPN, Auto))),
+        Compressed(Logged::new("agents", node.transport(AGENTS_ALPN, config.paths))),
         2,
         Duration::from_millis(100),
     ));
@@ -536,7 +544,11 @@ pub async fn run_with(
                     if last_poll.is_none_or(|t| t.elapsed() >= poll) {
                         last_poll = Some(std::time::Instant::now());
                         let (remote, state) = (remote.clone(), state.clone());
-                        match tokio::task::spawn_blocking(move || remote.peers(&state)).await {
+                        match tokio::task::spawn_blocking(move || {
+                            remote.peers(&taco_identity::DeviceKey::from_secret_bytes(device_secret), &state)
+                        })
+                        .await
+                        {
                             Ok(Ok(list)) => {
                                 let list: Vec<PeerAddr> = list.into_iter().filter(|p| p.device != me).collect();
                                 if list != from_remote {

@@ -14,7 +14,7 @@ use crate::access::Membership;
 use crate::config::{NetConfig, RelayChoice};
 use crate::error::{CLOSE_REFUSED, NetError, Result};
 use crate::peers::PeerAddr;
-use crate::strategy::PathStrategy;
+use crate::strategy::{PathStrategy, Paths};
 use crate::transport::{DynHandler, Handler, MAX_MESSAGE, Transport, decode_answer, encode_answer};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
@@ -51,6 +51,12 @@ impl Node {
             Some(addr) => builder.bind_addr(addr).map_err(|e| NetError::Config(e.to_string()))?,
             None => builder,
         };
+        if config.paths == Paths::RelayOnly && config.relay == RelayChoice::None {
+            return Err(NetError::Config("relay-only paths need a relay".into()));
+        }
+        // Relay only: no UDP socket, so no direct path can exist, whatever the other side offers.
+        #[cfg(not(target_arch = "wasm32"))]
+        let builder = if config.paths == Paths::RelayOnly { builder.clear_ip_transports() } else { builder };
         let endpoint = customize(builder).bind().await.map_err(|e| NetError::Bind(e.to_string()))?;
         Ok(Self { endpoint, id: key.id(), relay_enabled: config.relay != RelayChoice::None })
     }
@@ -113,6 +119,7 @@ impl<S: PathStrategy> IrohTransport<S> {
             .await
             .map_err(|_| NetError::Connect { peer: peer.device.short(), reason: "timed out".into() })?
             .map_err(|e| NetError::Connect { peer: peer.device.short(), reason: e.to_string() })?;
+        watch_paths(conn.clone(), peer.device, "to");
         cache.insert(peer.device, conn.clone());
         Ok(conn)
     }
@@ -226,6 +233,7 @@ async fn serve_connection(conn: Connection, routes: Arc<Vec<Route>>, membership:
         conn.close(CLOSE_NO_SERVICE.into(), b"no such service");
         return;
     };
+    watch_paths(conn.clone(), remote, "from");
     let refuse = |conn: &Connection| {
         tracing::debug!(peer = %remote.short(), "refused: not a member of the group");
         conn.close(CLOSE_REFUSED.into(), b"not a member of the group");
@@ -255,3 +263,46 @@ async fn serve_connection(conn: Connection, routes: Arc<Vec<Route>>, membership:
         });
     }
 }
+
+// ---------------------------------------------------------------------------------------------
+// Which path a connection uses
+
+static PATH_HOOK: std::sync::OnceLock<Box<dyn Fn(String) + Send + Sync>> = std::sync::OnceLock::new();
+
+/// Registers a function that is told when the path a connection sends on changes: `path to
+/// 1a2b3c4d: relay https://...` or `path to 1a2b3c4d: direct 192.0.2.7:4433`. The node process
+/// writes it to its log; the internet check reads it to tell a relay path from a direct one.
+/// Only the first call has an effect.
+pub fn set_path_hook(hook: impl Fn(String) + Send + Sync + 'static) {
+    let _ = PATH_HOOK.set(Box::new(hook));
+}
+
+/// Follows the selected path of a connection until it closes and reports each change.
+#[cfg(not(target_arch = "wasm32"))]
+fn watch_paths(conn: Connection, peer: DeviceId, direction: &'static str) {
+    if PATH_HOOK.get().is_none() {
+        return;
+    }
+    tokio::spawn(async move {
+        use n0_future::StreamExt;
+        let mut last = String::new();
+        let mut stream = conn.paths_stream();
+        while let Some(list) = stream.next().await {
+            let Some(selected) = list.iter().find(|p| p.is_selected()) else { continue };
+            let text = if selected.is_relay() {
+                format!("relay {}", selected.remote_addr())
+            } else {
+                format!("direct {}", selected.remote_addr())
+            };
+            if text != last {
+                if let Some(hook) = PATH_HOOK.get() {
+                    hook(format!("path {direction} {}: {text}", peer.short()));
+                }
+                last = text;
+            }
+        }
+    });
+}
+
+#[cfg(target_arch = "wasm32")]
+fn watch_paths(_: Connection, _: DeviceId, _: &'static str) {}

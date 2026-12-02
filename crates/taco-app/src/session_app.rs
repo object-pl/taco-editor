@@ -203,7 +203,7 @@ impl App {
             }
         }
         let identity = self.identity.as_ref().expect("loaded above");
-        let token = std::env::var(&self.settings.session_token_env).ok().filter(|t| !t.trim().is_empty());
+        let token = self.settings.session_token();
         let config = SessionConfig {
             workdir: root,
             remote,

@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use taco_exec::WorkKind;
-use taco_net::RelayChoice;
+use taco_net::{Paths, RelayChoice};
 use taco_node::caps::FormFactor;
 use taco_node::score::BiddingProfile;
 use taco_policy::MachineSettings;
@@ -35,7 +35,11 @@ run options:
   --name NAME             name of this node in bids (default: the computer name)
   --bind IP:PORT          local address of the endpoint (default 0.0.0.0, random port)
   --relay none|public|URL relays to use: the public ones (default), none, or the URL of your own relay
+                          (several separated by commas). Without it the file DIR/relay (same text) is read.|public|URL relays to use: the public ones (default), none, or the URL of your own relay
                           (several separated by commas)
+  --paths auto|relay     auto (default): direct paths and the relay; relay: no IP transport at all, every
+                          connection goes through the relay (needs a relay; for tests and for a network that
+                          blocks UDP)
   --form-factor KIND      desktop, laptop, server or tablet (default laptop)
   --machine FILE          machine settings (default DIR/machine.toml if present)
   --gossip-ms N           gossip interval in milliseconds (default 1000)
@@ -137,15 +141,12 @@ pub fn run_config(args: &Args) -> Result<RunConfig, String> {
         "tablet" => FormFactor::Tablet,
         other => return Err(format!("unknown form factor `{other}`")),
     };
-    let relay = match args.get("relay").unwrap_or("public") {
-        "none" => RelayChoice::None,
-        "public" => RelayChoice::Public,
-        // Anything else is the URL of a relay of your own; several are separated by commas.
-        urls if urls.starts_with("http://") || urls.starts_with("https://") => {
-            RelayChoice::Own(urls.split(',').map(|u| u.trim().to_owned()).collect())
-        }
-        other => return Err(format!("unknown relay choice `{other}`: none, public or a relay URL")),
+    // `--relay` wins; without it the `relay` file of the group directory, then the public relays.
+    let relay = match args.get("relay") {
+        Some(text) => RelayChoice::parse(text).map_err(|e| e.to_string())?,
+        None => group_dir.relay_setting().map_err(|e| e.to_string())?.unwrap_or_default(),
     };
+    let paths = Paths::parse(args.get("paths").unwrap_or("auto")).map_err(|e| e.to_string())?;
     let bind: Option<SocketAddr> =
         args.get("bind").map(|b| b.parse().map_err(|e| format!("--bind: {e}"))).transpose()?;
     let gossip_ms: u64 = args.get("gossip-ms").unwrap_or("1000").parse().map_err(|e| format!("--gossip-ms: {e}"))?;
@@ -213,6 +214,7 @@ pub fn run_config(args: &Args) -> Result<RunConfig, String> {
         name: args.get("name").map(str::to_owned).unwrap_or_else(computer_name),
         bind,
         relay,
+        paths,
         form_factor,
         machine,
         gossip_interval: Duration::from_millis(gossip_ms),

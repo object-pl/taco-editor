@@ -55,6 +55,36 @@ impl PathStrategy for RelayOnly {
     }
 }
 
+/// The choice a node makes in its settings (`--paths`): everything known, or the relay only.
+/// With `RelayOnly` the endpoint also has no IP transport (see `NetConfig::paths`), so nothing
+/// can take a direct path, whatever the other side offers.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Paths {
+    #[default]
+    Auto,
+    RelayOnly,
+}
+
+impl Paths {
+    /// `auto` or `relay`.
+    pub fn parse(text: &str) -> Result<Self> {
+        match text.trim() {
+            "auto" => Ok(Self::Auto),
+            "relay" => Ok(Self::RelayOnly),
+            other => Err(NetError::Config(format!("unknown paths `{other}`: auto or relay"))),
+        }
+    }
+}
+
+impl PathStrategy for Paths {
+    fn plan(&self, peer: &PeerAddr) -> Result<EndpointAddr> {
+        match self {
+            Paths::Auto => Auto.plan(peer),
+            Paths::RelayOnly => RelayOnly.plan(peer),
+        }
+    }
+}
+
 /// Everything known; iroh picks and upgrades the path. This is the default.
 pub struct Auto;
 
@@ -107,6 +137,16 @@ mod tests {
         assert_eq!(Auto.plan(&peer(true, true)).unwrap().addrs.len(), 2);
         assert_eq!(Auto.plan(&peer(false, true)).unwrap().addrs.len(), 1);
         assert!(Auto.plan(&peer(false, false)).is_err());
+    }
+
+    #[test]
+    fn the_paths_setting_picks_the_strategy() {
+        assert_eq!(Paths::parse("auto").unwrap(), Paths::Auto);
+        assert_eq!(Paths::parse("relay\n").unwrap(), Paths::RelayOnly);
+        assert!(Paths::parse("direct").is_err());
+        assert_eq!(Paths::default().plan(&peer(true, true)).unwrap().addrs.len(), 2);
+        let relay_only = Paths::RelayOnly.plan(&peer(true, true)).unwrap();
+        assert!(relay_only.addrs.iter().all(|a| a.is_relay()));
     }
 
     #[test]
