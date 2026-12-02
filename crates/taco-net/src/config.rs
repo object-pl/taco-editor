@@ -5,6 +5,7 @@ use std::net::SocketAddr;
 use iroh::{RelayMode, RelayUrl};
 
 use crate::error::{NetError, Result};
+use crate::strategy::Paths;
 
 /// Which relays a node uses (spec 10). A company installation that handles client code points
 /// this at its own relay.
@@ -62,6 +63,9 @@ pub struct NetConfig {
     pub relay: RelayChoice,
     /// Local address to bind. `None` binds all interfaces on a random port.
     pub bind: Option<SocketAddr>,
+    /// `Paths::RelayOnly` removes the IP transports from the endpoint: the node is reached and
+    /// reaches others through the relay only. It needs a relay.
+    pub paths: Paths,
 }
 
 impl NetConfig {
@@ -72,6 +76,11 @@ impl NetConfig {
 
     pub fn with_bind(mut self, bind: SocketAddr) -> Self {
         self.bind = Some(bind);
+        self
+    }
+
+    pub fn with_paths(mut self, paths: Paths) -> Self {
+        self.paths = paths;
         self
     }
 

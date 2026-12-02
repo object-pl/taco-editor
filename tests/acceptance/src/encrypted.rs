@@ -844,15 +844,23 @@ step!(peers_ref_is_age, |w, a| {
 
 step!(peers_blob_lacks_marker_and_ip, |w, a| {
     let s = w.secure.peers.as_ref().expect("a peer remote");
-    for needle in [w.secure.marker.to_lowercase().as_str(), "192.0.2.77", "192.0.2.78", ":4433", "https://"] {
-        assert!(!contains(&s.blob, needle.as_bytes()), "the peers ref holds `{needle}` in clear");
+    // The addresses are stored as bytes (postcard), not as text, so both forms are looked for.
+    let needles: Vec<(&str, Vec<u8>)> = vec![
+        ("the marker", w.secure.marker.to_lowercase().into_bytes()),
+        ("the relay URL scheme", b"https://".to_vec()),
+        ("the first IP address as text", b"192.0.2.77".to_vec()),
+        ("the first IP address as bytes", vec![192, 0, 2, 77]),
+        ("the second IP address as bytes", vec![192, 0, 2, 78]),
+    ];
+    for (what, needle) in needles {
+        assert!(!contains(&s.blob, &needle), "the peers ref holds {what} in clear");
     }
 });
 
 step!(peers_plain_list_has_marker_and_ip, |w, a| {
     let s = w.secure.peers.as_ref().expect("a peer remote");
     assert!(contains(&s.plain, w.secure.marker.to_lowercase().as_bytes()), "the control list has no marker");
-    assert!(contains(&s.plain, b"192.0.2.77"), "the control list has no address");
+    assert!(contains(&s.plain, &[192, 0, 2, 77]), "the control list has no address");
 });
 
 step!(each_reads_the_other, |w, a| {
