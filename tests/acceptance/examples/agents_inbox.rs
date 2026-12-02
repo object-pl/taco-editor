@@ -48,7 +48,7 @@ fn main() {
     let platform = if std::env::var("TACO_PLATFORM").is_ok_and(|p| p == "android") { "android" } else { "windows" };
     let dir = PathBuf::from(std::env::var("TACO_SHOTS").unwrap_or_else(|_| "device-shots".into()));
     std::fs::create_dir_all(&dir).expect("the shots folder");
-    let mut d = RemoteDriver::connect(&addr, &token, &platform, false).expect("connect");
+    let mut d = RemoteDriver::connect(&addr, &token, platform, false).expect("connect");
 
     // A click puts the focus in the window, where the keys of the application are bound.
     wait_for(&mut d, "the Explorer button", 60, |t| t.find("button", "Explorer").is_some());

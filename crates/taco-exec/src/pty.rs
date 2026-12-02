@@ -97,7 +97,7 @@ impl Collected {
 /// shows the stream wraps it at its own width. Other systems pass long lines through whole.
 #[cfg(windows)]
 const TASK_COLS: u16 = 32_000;
-#[cfg(not(windows))]
+#[cfg(all(not(windows), not(target_arch = "wasm32")))]
 const TASK_COLS: u16 = 200;
 
 #[cfg(not(target_arch = "wasm32"))]
