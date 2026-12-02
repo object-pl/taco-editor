@@ -375,6 +375,19 @@ to run them and where the evidence of the run of 2026-12-01 is (`docs/a11y-check
 - The Windows VM runs `cargo test` for a node of the group: `scripts/windows-vm-cargo-test.sh`, evidence in
   `docs/tasks-check/windows-vm/`. Rust in the VM comes from rustup (the VM has internet), the linker is the
   toolchain's `rust-lld` against the Windows SDK and C runtime libraries that cargo-xwin cached on the host.
+- The same run started from the tablet: `scripts/windows-vm-cargo-test.sh --tablet`, evidence in
+  `docs/tasks-check/windows-vm-tablet/` (four screenshots of the app on the Galaxy Tab, the output of the driver, the
+  node log of the VM). The tablet's node cannot reach the NATed VM by itself: the script forwards UDP 2224 of the host
+  on all interfaces to the VM (`hostfwd_add hn0 udp::2224-:2224`, QEMU user networking), the tablet's `peers.txt` names
+  the VM as `<host LAN address>:2224`, the VM answers the tablet by NAT to the address in its `self.addr`, and the
+  snapshot is fetched from a git server on the host by its LAN address (the same URL for the tablet and the VM). No
+  relay was needed. The run needed a fix in `taco-exec`: ConPTY ended every row at 200 columns with a line break and
+  split the JSON line of a failed test, so the explorer showed `fails_on_purpose` as "not run"; a Windows task now runs
+  in a 32000-column terminal.
+- The inbox of the agents panel with five requests: `INBOX=1 scripts/agents-devices.sh requests 5` and
+  `INBOX=1 scripts/agents-devices.sh windows|android` (example `agents_inbox` of `taco-acceptance`), screenshots
+  `docs/screenshots/{vm,tablet}-agents-6-*` and `-7-*`. The headless test `six_requests_in_the_inbox_scroll_and_follow_the_tab_key`
+  (`crates/taco-app/tests/ui.rs`) covers the rows, the wheel and Tab.
 - nextest: `TACO_EXPLORER_RUNNER=nextest` makes the project of the explorer scenarios use `runner = "nextest"`
   (cargo-nextest 0.9.152 on the PATH, installed with `cargo install cargo-nextest --locked`); the six explorer
   scenarios pass with it, and fail when nextest is missing. nextest names tests `package::binary$test`, which the
