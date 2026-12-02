@@ -158,6 +158,15 @@ const FEATURE: &str = "Feature: Demo palette
 
 const TASKS_TOML: &str = "[tests]\ngherkin = \"cargo run -q --bin features --\"\n";
 
+/// The tasks file of the project. `TACO_EXPLORER_RUNNER=nextest` runs its Rust tests with
+/// cargo-nextest, which must be installed on the machine (the pull request checks do not have it).
+fn tasks_toml() -> String {
+    match std::env::var("TACO_EXPLORER_RUNNER").as_deref() {
+        Ok("nextest") => format!("{TASKS_TOML}runner = \"nextest\"\n"),
+        _ => TASKS_TOML.to_owned(),
+    }
+}
+
 fn node_config(dir: &Path, name: &str, port: u16, machine: &str) -> RunConfig {
     let mut c = RunConfig::new(GroupDir::new(dir), name);
     c.bind = Some(format!("127.0.0.1:{port}").parse().expect("an address"));
@@ -301,7 +310,7 @@ step!(explorer_project, |w, a| {
     project.write("src/bin/features.rs", FAKE_RUNNER);
     project.write("tests/steps.rs", STEP_FILE);
     project.write("tests/features/palette.feature", FEATURE);
-    project.write(".taco/tasks.toml", TASKS_TOML);
+    project.write(".taco/tasks.toml", &tasks_toml());
     let d = HeadlessDriver::start(project.dir());
     w.project = Some(project);
     w.driver = Some(Box::new(d));

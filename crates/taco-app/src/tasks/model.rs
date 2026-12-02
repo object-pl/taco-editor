@@ -113,6 +113,20 @@ fn rust_path(suite: &str, id: &str) -> (Vec<String>, String) {
     (path, leaf)
 }
 
+/// nextest names a test `package::binary$test`. The group and the name of the test as the text of
+/// cargo's runner gives them: `unit tests` for the library and the binaries of the package,
+/// `tests/name.rs` for an integration test. A name without a binary is not nextest's.
+fn nextest_name(name: &str) -> Option<(String, &str)> {
+    let (binary, test) = name.split_once('$')?;
+    let (package, target) = binary.split_once("::").unwrap_or((binary, binary));
+    let suite = if target == package || target.starts_with("bin/") {
+        "unit tests".to_owned()
+    } else {
+        format!("tests/{target}.rs")
+    };
+    Some((suite, test))
+}
+
 /// The panic location in the output of a failed test: `panicked at src/lib.rs:12:5:`.
 pub fn panic_location(output: &str) -> Option<Location> {
     let rest = &output[output.find("panicked at ")? + "panicked at ".len()..];
@@ -231,13 +245,15 @@ impl Model {
         }
         match event {
             TestEvent::Started { name } => {
-                let (path, leaf) = rust_path(&self.suite, name);
+                let (suite, name) = nextest_name(name).unwrap_or_else(|| (self.suite.clone(), name));
+                let (path, leaf) = rust_path(&suite, name);
                 let i = self.ensure_rust(name, path, leaf);
                 self.cases[i].status = Status::Running;
                 self.cases[i].place = place.map(str::to_owned);
             }
             TestEvent::Finished { name, status, seconds, detail } => {
-                let (path, leaf) = rust_path(&self.suite, name);
+                let (suite, name) = nextest_name(name).unwrap_or_else(|| (self.suite.clone(), name));
+                let (path, leaf) = rust_path(&suite, name);
                 let i = self.ensure_rust(name, path, leaf);
                 let c = &mut self.cases[i];
                 c.status = match status {
@@ -485,6 +501,29 @@ mod tests {
         assert!(math.children.iter().any(|c| c.label.starts_with("FAILED  bad")), "{:?}", math.children);
         assert_eq!(m.failed_ids(Kind::Rust), ["math::bad"]);
         assert!(m.summary().contains("1 failed") && m.summary().contains("node-a"));
+    }
+
+    #[test]
+    fn nextest_names_land_on_the_tests_found_in_the_sources() {
+        // Names as `cargo nextest run --message-format libtest-json` prints them (nextest 0.9.152).
+        let mut m = Model::default();
+        m.add_defined("tests::adds", "unit tests", Location { path: "src/lib.rs".into(), line: 6, column: 1 });
+        m.add_defined("integration_ok", "tests/it.rs", Location { path: "tests/it.rs".into(), line: 1, column: 1 });
+        m.apply(&TestEvent::Started { name: "demo::demo$tests::adds".into() }, None);
+        m.apply(&finished("demo::demo$tests::adds", TestStatus::Passed, None), None);
+        m.apply(
+            &finished("demo::demo$tests::fails_on_purpose", TestStatus::Failed, Some("panicked at src/lib.rs:8:29:\n")),
+            None,
+        );
+        m.apply(&finished("demo::it$integration_ok", TestStatus::Passed, None), None);
+        assert_eq!(m.cases().len(), 3, "{:?}", m.cases().iter().map(|c| &c.id).collect::<Vec<_>>());
+        assert_eq!(m.find("tests::adds").unwrap().status, Status::Passed);
+        assert_eq!(m.find("integration_ok").unwrap().status, Status::Passed);
+        let failed = m.find("tests::fails_on_purpose").unwrap();
+        assert_eq!(failed.path[0], "unit tests");
+        assert_eq!(failed.target().unwrap().line, 8);
+        assert_eq!(nextest_name("demo::bin/tool$main_works"), Some(("unit tests".to_owned(), "main_works")));
+        assert_eq!(nextest_name("tests::adds"), None, "cargo's names have no binary");
     }
 
     #[test]

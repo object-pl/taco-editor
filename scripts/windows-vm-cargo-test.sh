@@ -102,8 +102,8 @@ EOF
     vmscp "$work/rust.ps1" "taco@127.0.0.1:C:/taco/rust.ps1" || { echo "FAIL: scp rust.ps1"; exit 1; }
     vmssh 'powershell -NoProfile -ExecutionPolicy Bypass -File C:\taco\rust.ps1' || { echo "FAIL: rustup"; exit 1; }
 fi
-if ! vmssh 'if (Test-Path C:\taco\xwin\crt\lib\x86_64) { exit 0 } else { exit 1 }' 2>/dev/null; then
-    (cd "$xwin" && tar czf "$work/xwin-libs.tgz" crt/lib/x86_64 sdk/lib/ucrt/x86_64 sdk/lib/um/x86_64) \
+if ! vmssh 'if (Test-Path C:\taco\xwin\sdk\lib\um\x86_64\kernel32.lib) { exit 0 } else { exit 1 }' 2>/dev/null; then
+    (cd "$xwin" && find crt/lib/x86_64 sdk/lib/ucrt/x86_64 sdk/lib/um/x86_64 -type f -print0 | tar czf "$work/xwin-libs.tgz" --null -T -) \
         || { echo "FAIL: no xwin libraries in $xwin"; exit 1; }
     vmscp "$work/xwin-libs.tgz" "taco@127.0.0.1:C:/taco/xwin-libs.tgz" || { echo "FAIL: scp libs"; exit 1; }
     vmssh 'New-Item -ItemType Directory -Force C:\taco\xwin | Out-Null; tar xzf C:\taco\xwin-libs.tgz -C C:\taco\xwin; Remove-Item C:\taco\xwin-libs.tgz' >/dev/null
@@ -215,12 +215,22 @@ wait_for() { # what, file, pattern, seconds
 }
 
 echo "== run 1: the tests end"
-vmssh 'Remove-Item C:\taco\node\node.log -ErrorAction SilentlyContinue' >/dev/null 2>&1
-announce 1
-if wait_for "output while it runs" "$out/announce-1.txt" "Compiling" 300; then
-    echo "output arrived: $(grep -c "" "$out/announce-1.txt") lines so far, the task is still running: $(kill -0 "$announce_pid" 2>/dev/null && echo yes || echo no)"
-fi
-wait "$announce_pid"; code1=$?
+# The node in the VM may need a moment to be reachable: the announcement is repeated while nobody answers.
+for attempt in 1 2 3; do
+    announce 1
+    for _ in $(seq 1 300); do
+        grep -q "Compiling" "$out/announce-1.txt" 2>/dev/null && break
+        kill -0 "$announce_pid" 2>/dev/null || break
+        sleep 1
+    done
+    if kill -0 "$announce_pid" 2>/dev/null; then
+        echo "output arrived: $(grep -c "" "$out/announce-1.txt") lines so far, the task is still running"
+    fi
+    wait "$announce_pid"; code1=$?
+    grep -q "no answer" "$out/announce-1.txt" || break
+    echo "attempt $attempt: no answer from the VM, again in 10 s"
+    sleep 10
+done
 echo "announce exit: $code1"
 grep -E "chosen|dropped out|ran on|exit code|FAILED|fails_on_purpose|test result" "$out/announce-1.txt" | head -12
 grep -q "fails_on_purpose" "$out/announce-1.txt" || { echo "FAIL: the failed test is not in the output"; fail=1; }
@@ -228,7 +238,7 @@ grep -q "fails_on_purpose" "$out/announce-1.txt" || { echo "FAIL: the failed tes
 
 echo "== run 2: Ctrl+C while the long test runs"
 announce 2
-wait_for "the long test" "$out/announce-2.txt" "waits_for_ctrl_c" 300
+wait_for "the long test" "$out/announce-2.txt" "running 3 tests" 300
 sleep 5
 start=$(date +%s)
 kill -INT "$announce_pid" 2>/dev/null
