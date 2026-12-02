@@ -6,7 +6,6 @@ name: Release
 on:
   push:
     tags: ["v*"]
-    branches: [night/release-feed] # TEMPORARY, for the first test run
   schedule:
     - cron: "23 1 * * *"
   workflow_dispatch:
