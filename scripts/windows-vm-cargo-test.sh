@@ -4,7 +4,17 @@
 # by a headless taco-node. Run 1 lets the tests end: the output streams while it runs and the
 # failed test is listed. Run 2 sends Ctrl+C (SIGINT) to the announcer while the long test runs.
 #
-#   scripts/windows-vm-cargo-test.sh [--no-build] [--keep-running]
+#   scripts/windows-vm-cargo-test.sh [--no-build] [--keep-running] [--tablet]
+#
+# With --tablet the announcer is the Taco app on the Galaxy Tab (package pl.taco.editor) instead of a
+# headless node: the same VM node runs `cargo test` of the same crate, and the example `device_tasks`
+# of taco-acceptance drives the app (output while it streams, the failed test with its line, Ctrl+C)
+# and takes the screenshots. The tablet reaches the VM through a UDP forward of this host on all
+# interfaces (QEMU user networking has no address of its own on the LAN): the tablet's peers.txt says
+# `<vm id> addr=<LAN address of this host>:2224`. The VM answers to the tablet's address by NAT, and
+# fetches the snapshot from the git server of this host by its LAN address, the same URL for both.
+# Needs the APK (cargo ndk + gradle, as scripts/device-tasks-check.sh) unless --no-build. Every adb
+# call takes `flock ~/tablet.lock`; only pl.taco.editor is touched. Results: $CARGO_TARGET_DIR/windows-vm/cargo-test-tablet/.
 #
 # Same host and VM as scripts/windows-vm-tray.sh (see scripts/windows-vm/README.md). The first run
 # installs Rust in the VM (rustup, internet in the VM, about 5 minutes) and the Windows SDK and C
@@ -19,11 +29,12 @@ vm="${WINVM_NAME:-taco-win11}"
 port="${WINVM_SSH_PORT:-2223}"
 key="${WINVM_KEY:-$HOME/.ssh/taco-win-vm}"
 xwin="${XWIN_DIR:-$HOME/.cache/cargo-xwin/xwin}"
-build=1; keep="${WINVM_KEEP:-0}"
+build=1; tablet=0; keep="${WINVM_KEEP:-0}"
 for a in "$@"; do
     case "$a" in
         --no-build) build=0 ;;
         --keep-running) keep=1 ;;
+        --tablet) tablet=1 ;;
     esac
 done
 export LIBVIRT_DEFAULT_URI=qemu:///session
@@ -31,6 +42,7 @@ export PATH="$HOME/app2-bin:$HOME/.cargo/bin:$PATH"
 
 target="${CARGO_TARGET_DIR:-$repo/target}"
 out="$target/windows-vm/cargo-test"
+[ "$tablet" = 1 ] && out="$target/windows-vm/cargo-test-tablet"
 mkdir -p "$out"
 win="$target/x86_64-pc-windows-msvc/release"
 host_node="${HOST_NODE:-$target/debug/taco-node}"
@@ -49,6 +61,10 @@ vmscp() { scp -q -i "$key" -P "$port" -o StrictHostKeyChecking=no -o UserKnownHo
 work="$(mktemp -d)"
 finish() {
     for p in "${pids[@]}"; do kill "$p" 2>/dev/null; done
+    if [ "$tablet" = 1 ]; then
+        adb forward --remove "tcp:$aport" >/dev/null 2>&1
+        adb shell am force-stop "$pkg" >/dev/null 2>&1
+    fi
     rm -rf "$work"
     vmssh 'Stop-Process -Name taco-tray -Force -ErrorAction SilentlyContinue; schtasks /Delete /TN taco-tray /F | Out-Null' >/dev/null 2>&1
     if [ "$started" = 1 ] && [ "$keep" != 1 ]; then
@@ -63,6 +79,25 @@ finish() {
 }
 trap finish EXIT
 
+# Tablet mode: the app with the `automation` feature, installed on the tablet (cargo ndk, gradle, adb).
+pkg=pl.taco.editor
+cfg=/sdcard/Android/data/$pkg/files/cfg
+aport=7878
+host_ip="${HOST_IP:-$(hostname -I | awk '{print $1}')}"
+adb() { flock "$HOME/tablet.lock" adb "$@"; }
+build_tablet_app() {
+    echo "== build the app"
+    if [ -d /home/linuxbrew/.linuxbrew/opt/openjdk@21 ]; then
+        export JAVA_HOME=/home/linuxbrew/.linuxbrew/opt/openjdk@21
+        export PATH="$JAVA_HOME/bin:/home/linuxbrew/.linuxbrew/bin:$PATH"
+    fi
+    export ANDROID_HOME="${ANDROID_HOME:-$HOME/Android/Sdk}" ANDROID_SDK_ROOT="${ANDROID_SDK_ROOT:-$HOME/Android/Sdk}"
+    export PKG_CONFIG_PATH="${PKG_CONFIG_PATH:-$HOME/fc-prefix/pkgconfig}"
+    (cd "$repo" && cargo ndk -t arm64-v8a -o apps/taco/android/app/src/main/jniLibs build -j4 -p taco-editor --release \
+        --features automation && (cd apps/taco/android && gradle assembleDebug -q)) || { echo "FAIL: apk"; return 1; }
+    (cd "$repo" && cargo build -j4 -p taco-acceptance --example device_tasks) || { echo "FAIL: device_tasks"; return 1; }
+}
+
 if [ "$build" = 1 ]; then
     echo "== build"
     (cd "$repo" && RUSTFLAGS="${RUSTFLAGS:-} -C target-feature=+crt-static -C link-arg=/IGNORE:4099" \
@@ -70,6 +105,9 @@ if [ "$build" = 1 ]; then
         --bin taco-tray --bin taco-node) || { echo "FAIL: windows build"; exit 1; }
     if [ -z "${HOST_NODE:-}" ]; then
         (cd "$repo" && cargo build -j4 -p taco-node-runner --bin taco-node) || { echo "FAIL: host build"; exit 1; }
+    fi
+    if [ "$tablet" = 1 ]; then
+        build_tablet_app || exit 1
     fi
 fi
 
@@ -144,9 +182,22 @@ vmscp "$group/group.state" "taco@127.0.0.1:C:/taco/node/group.state" || { echo "
 hostid="$("$host_node" id --group-dir "$group")"
 printf '%s addr=127.0.0.1:%s\n' "$vmid" "$vm_port" > "$group/peers.txt"
 printf '%s addr=10.0.2.2:%s\n' "$hostid" "$host_port" > "$work/peers.txt"
+fwd=127.0.0.1
+if [ "$tablet" = 1 ]; then
+    # The tablet is the second device of the group; the VM learns its address once the app is up.
+    : > "$work/peers.txt"
+    fwd=""
+    tablet_id="$("$host_node" device --group-dir "$work/tablet" | awk '{print $NF}')"
+    "$host_node" enroll --group-dir "$group" --device "$tablet_id" --name tablet >/dev/null || { echo "FAIL: enroll tablet"; exit 1; }
+    cp "$group/group.state" "$work/tablet/group.state"
+    vmscp "$group/group.state" "taco@127.0.0.1:C:/taco/node/group.state" || { echo "FAIL: scp group.state"; exit 1; }
+fi
 vmscp "$work/peers.txt" "taco@127.0.0.1:C:/taco/node/peers.txt" || { echo "FAIL: scp peers"; exit 1; }
-virsh qemu-monitor-command "$vm" --hmp "hostfwd_remove hn0 udp:127.0.0.1:$vm_port" >/dev/null 2>&1
-virsh qemu-monitor-command "$vm" --hmp "hostfwd_add hn0 udp:127.0.0.1:$vm_port-:$vm_port" || { echo "FAIL: hostfwd"; exit 1; }
+# A forward left by the other mode (loopback or all interfaces) would stop the new one from binding.
+for old in 127.0.0.1 ""; do
+    virsh qemu-monitor-command "$vm" --hmp "hostfwd_remove hn0 udp:$old:$vm_port" >/dev/null 2>&1
+done
+virsh qemu-monitor-command "$vm" --hmp "hostfwd_add hn0 udp:$fwd:$vm_port-:$vm_port" || { echo "FAIL: hostfwd"; exit 1; }
 
 echo "== tray"
 tray_cmd="C:\taco\taco-tray.exe run --group-dir C:\taco\node --name vm --relay none --bind 0.0.0.0:$vm_port --form-factor desktop"
@@ -158,16 +209,16 @@ done
 vmssh 'if (Get-Process taco-tray -ErrorAction SilentlyContinue) { exit 0 } else { exit 1 }' 2>/dev/null \
     && echo "taco-tray is running in the VM" || { echo "FAIL: taco-tray is not running"; fail=1; }
 
-echo "== the project"
 # A crate with a passing test, a failing one and one that sleeps a minute (Ctrl+C is for that one).
-proj="$work/demo"; mkdir -p "$proj/src"
-cat > "$proj/Cargo.toml" <<'EOF'
+write_crate() { # dir
+    mkdir -p "$1/src"
+cat > "$1/Cargo.toml" <<'EOF'
 [package]
 name = "demo"
 version = "0.1.0"
 edition = "2021"
 EOF
-cat > "$proj/src/lib.rs" <<'EOF'
+cat > "$1/src/lib.rs" <<'EOF'
 pub fn add(a: u32, b: u32) -> u32 {
     a + b
 }
@@ -192,6 +243,70 @@ mod tests {
     }
 }
 EOF
+}
+
+# The announcer is the app on the tablet; the node that runs the task is the tray node in the VM.
+tablet_run() {
+    apk="$repo/apps/taco/android/app/build/outputs/apk/debug/app-debug.apk"
+    [ -f "$apk" ] || { echo "FAIL: no APK at $apk (run without --no-build once)"; fail=1; return; }
+    adb install -r "$apk" >/dev/null || { echo "FAIL: adb install"; fail=1; return; }
+    echo "== the project and its remote"
+    proj="$work/demo"; write_crate "$proj"
+    g() { git -C "$proj" -c user.name=Demo -c user.email=demo@example.invalid -c commit.gpgsign=false "$@"; }
+    g init -q -b main && g add . && g commit -q -m seed
+    mkdir -p "$work/remote"
+    git init -q --bare --initial-branch=main "$work/remote/repo.git"
+    git -C "$work/remote/repo.git" config http.receivepack true
+    # Bound on all interfaces: the tablet pushes the snapshot to it and the VM fetches it, both by the LAN address.
+    TACO_BIND=0.0.0.0 python3 "$repo/crates/taco-session/tests/support/http_backend.py" "$work/remote" \
+        > "$work/http.port" 2>"$work/http.err" &
+    pids+=($!)
+    sleep 2
+    hport="$(head -1 "$work/http.port")"
+    g push -q "http://127.0.0.1:$hport/repo.git" main || { echo "FAIL: push to the remote"; fail=1; return; }
+    remote_url="http://$host_ip:$hport/repo.git"
+
+    echo "== tablet folders"
+    adb shell am force-stop "$pkg"
+    adb shell "rm -rf /sdcard/Android/data/$pkg/files/workspace /sdcard/Android/data/$pkg/files/cfg"
+    adb shell am start -n "$pkg/.MainActivity" >/dev/null; sleep 5; adb shell am force-stop "$pkg"
+    bash "$repo/scripts/android-push.sh" "$proj" workspace
+    mkdir -p "$work/cfg/identity" "$work/cfg/node"
+    cp "$work/tablet/device.key" "$work/tablet/group.state" "$work/cfg/identity/"
+    cp "$work/tablet/device.key" "$work/tablet/group.state" "$work/cfg/node/"
+    echo "$vmid addr=$host_ip:$vm_port" > "$work/cfg/node/peers.txt"
+    printf '[lsp]\nrust = "off"\n[session]\nremote = "%s"\n' "$remote_url" > "$work/cfg/machine.toml"
+    adb shell "mkdir -p $cfg"
+    adb push "$work/cfg/." "$cfg/" >/dev/null
+    adb shell "chmod -R a+rwX $cfg" || true
+
+    echo "== app"
+    token="$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+    adb shell am start -S -n "$pkg/.MainActivity" --es config "$cfg" --es automation "127.0.0.1:$aport" \
+        --es automation_token "$token" >/dev/null
+    sleep 8
+    adb forward "tcp:$aport" "tcp:$aport"
+    # The node of the tablet wrote its address; the VM needs it to send the output back.
+    tablet_addr="$(adb shell "cat $cfg/node/self.addr" 2>/dev/null | tr -d '\r' | head -1)"
+    echo "tablet node: ${tablet_addr:-unknown}"
+    [ -n "$tablet_addr" ] || { echo "FAIL: the tablet's node has no address"; fail=1; return; }
+    printf '%s %s\n' "$tablet_id" "$(echo "$tablet_addr" | sed 's/^[^ ]* //')" > "$work/vm-peers.txt"
+    vmscp "$work/vm-peers.txt" "taco@127.0.0.1:C:/taco/node/peers.txt" || { echo "FAIL: scp peers"; fail=1; return; }
+    sleep 5
+
+    echo "== drive"
+    shots="$out/shots"; rm -rf "$shots"; mkdir -p "$shots"
+    (cd "$repo" && TACO_REMOTE_ADDR="127.0.0.1:$aport" TACO_REMOTE_TOKEN="$token" TACO_SHOTS="$shots" \
+        cargo run -q -p taco-acceptance --example device_tasks) 2>&1 | tee "$out/device-tasks.txt"
+    [ "${PIPESTATUS[0]}" = 0 ] || { echo "FAIL: device_tasks"; fail=1; }
+    cp "$shots"/*.png "$shots"/*.txt "$out/" 2>/dev/null
+}
+
+if [ "$tablet" = 1 ]; then
+    tablet_run
+else
+echo "== the project"
+proj="$work/demo"; write_crate "$proj"
 g() { git -C "$proj" -c user.name=Demo -c user.email=demo@example.invalid -c commit.gpgsign=false "$@"; }
 g init -q -b main && g add . && g commit -q -m seed
 mkdir -p "$work/srv"
@@ -247,6 +362,7 @@ echo "announce exit after SIGINT: $code2, $(( $(date +%s) - start )) s after the
 grep -E "cancel|interrupt|stopped|exit code" "$out/announce-2.txt" | head -6
 [ $(( $(date +%s) - start )) -lt 40 ] || { echo "FAIL: the run took too long to stop"; fail=1; }
 grep -q "test waits_for_ctrl_c ... ok" "$out/announce-2.txt" && { echo "FAIL: the 60 s test ran to its end"; fail=1; }
+fi
 
 vmscp "taco@127.0.0.1:C:/taco/node/node.log" "$out/node.log" 2>/dev/null
 grep -E "running task|finished|cancel" "$out/node.log" | tail -6

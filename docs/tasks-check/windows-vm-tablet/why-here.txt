@@ -1,0 +1,4 @@
+task-1796175045397: profile standard, scoring weighted
+chosen: vm score 0.31 (about 310 s; warm cache 0.00, free cores 0.03, power 0.10, transfer 0.08, availability 0.10)
+dropped out: tablet: the machine is excluded from test for all projects (work-kind exclusion)
+task-1796175045397 runs on vm

@@ -157,3 +157,15 @@ fn declared_artifacts_come_back_with_the_result() {
     assert!(String::from_utf8_lossy(&result.artifacts.found[0].bytes).contains("built"));
     assert_eq!(result.artifacts.missing, ["absent.txt"]);
 }
+
+#[test]
+fn a_long_line_arrives_whole() {
+    // ConPTY used to end a row at 200 columns with a line break, which split the JSON line of a
+    // failed test and made the test explorer lose it.
+    let dir = scratch("longline");
+    let line = "x".repeat(3000);
+    let done = PtyRun::spawn(&shell(&format!("echo {line}"), &format!("echo {line}")), &dir).unwrap().collect();
+    let _ = fs::remove_dir_all(&dir);
+    assert!(done.exit.success(), "{:?}", done.exit);
+    assert!(done.text().contains(&line), "the line was broken: {}", done.text().replace('\n', "<LF>"));
+}

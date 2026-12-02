@@ -1,0 +1,80 @@
+         ␍
+         rust-lld: Cannot use debug info for 'libvcruntime.lib(risctrnsctrl.obj)' [LNK4099]␍
+         >>> failed to load reference 'D:\a\_work\1\s\binaries\amd64ret\lib\amd64\libvcruntime.amd64.pdb': no such file or directory␍
+         ␍
+         rust-lld: Cannot use debug info for 'libvcruntime.lib(ehhelpers.obj)' [LNK4099]␍
+         >>> failed to load reference 'D:\a\_work\1\s\binaries\amd64ret\lib\amd64\libvcruntime.amd64.pdb': no such file or directory␍
+         ␍
+         rust-lld: Cannot use debug info for 'libvcruntime.lib(softmemtag.obj)' [LNK4099]␍
+         >>> failed to load reference 'D:\a\_work\1\s\binaries\amd64ret\lib\amd64\libvcruntime.amd64.pdb': no such file or directory␍
+         ␍
+         rust-lld: Cannot use debug info for 'libvcruntime.lib(std_type_info.obj)' [LNK4099]␍
+         >>> failed to load reference 'D:\a\_work\1\s\binaries\amd64ret\lib\amd64\libvcruntime.amd64.pdb': no such file or directory␍
+         ␍
+         rust-lld: Cannot use debug info for 'libvcruntime.lib(initialization.obj)' [LNK4099]␍
+         >>> failed to load reference 'D:\a\_work\1\s\binaries\amd64ret\lib\amd64\libvcruntime.amd64.pdb': no such file or directory␍
+         ␍
+         rust-lld: Cannot use debug info for 'libcmt.lib(pesect.obj)' [LNK4099]␍
+         >>> failed to load reference 'D:\a\_work\1\s\binaries\amd64ret\lib\amd64\libcmt.amd64.pdb': no such file or directory␍
+         ␍
+         rust-lld: Cannot use debug info for 'libvcruntime.lib(jbcxrval.obj)' [LNK4099]␍
+         >>> failed to load reference 'D:\a\_work\1\s\binaries\amd64ret\lib\amd64\libvcruntime.amd64.pdb': no such file or directory␍
+         ␍
+         rust-lld: Cannot use debug info for 'libvcruntime.lib(per_thread_data.obj)' [LNK4099]␍
+         >>> failed to load reference 'D:\a\_work\1\s\binaries\amd64ret\lib\amd64\libvcruntime.amd64.pdb': no such file or directory␍
+         ␍
+         rust-lld: Cannot use debug info for 'libvcruntime.lib(ehstate.obj)' [LNK4099]␍
+         >>> failed to load reference 'D:\a\_work\1\s\binaries\amd64ret\lib\amd64\libvcruntime.amd64.pdb': no such file or directory␍
+         ␍
+         rust-lld: Cannot use debug info for 'libvcruntime.lib(frame.obj)' [LNK4099]␍
+         >>> failed to load reference 'D:\a\_work\1\s\binaries\amd64ret\lib\amd64\libvcruntime.amd64.pdb': no such file or directory␍
+         ␍
+         rust-lld: Cannot use debug info for 'libcmt.lib(gshandler.obj)' [LNK4099]␍
+         >>> failed to load reference 'D:\a\_work\1\s\binaries\amd64ret\lib\amd64\libcmt.amd64.pdb': no such file or directory␍
+         ␍
+         rust-lld: Cannot use debug info for 'libvcruntime.lib(undname.obj)' [LNK4099]␍
+         >>> failed to load reference 'D:\a\_work\1\s\binaries\amd64ret\lib\amd64\libvcruntime.amd64.pdb': no such file or directory␍
+         ␍
+         rust-lld: Cannot use debug info for 'libvcruntime.lib(locks.obj)' [LNK4099]␍
+         >>> failed to load reference 'D:\a\_work\1\s\binaries\amd64ret\lib\amd64\libvcruntime.amd64.pdb': no such file or directory␍
+         ␍
+         rust-lld: Cannot use debug info for 'libcmt.lib(gs_report.obj)' [LNK4099]␍
+         >>> failed to load reference 'D:\a\_work\1\s\binaries\amd64ret\lib\amd64\libcmt.amd64.pdb': no such file or directory␍
+         ␍
+         rust-lld: Cannot use debug info for 'libvcruntime.lib(winapi_downlevel.obj)' [LNK4099]␍
+         >>> failed to load reference 'D:\a\_work\1\s\binaries\amd64ret\lib\amd64\libvcruntime.amd64.pdb': no such file or directory␍
+         ␍
+         rust-lld: Cannot use debug info for 'libvcruntime.lib(std_exception.obj)' [LNK4099]␍
+         >>> failed to load reference 'D:\a\_work\1\s\binaries\amd64ret\lib\amd64\libvcruntime.amd64.pdb': no such file or directory␍
+         ␍
+         rust-lld: Cannot use debug info for 'libcmt.lib(gshandlerseh.obj)' [LNK4099]␍
+         >>> failed to load reference 'D:\a\_work\1\s\binaries\amd64ret\lib\amd64\libcmt.amd64.pdb': no such file or directory␍
+         ␍
+         rust-lld: Cannot use debug info for 'libvcruntime.lib(purevirt.obj)' [LNK4099]␍
+         >>> failed to load reference 'D:\a\_work\1\s\binaries\amd64ret\lib\amd64\libvcruntime.amd64.pdb': no such file or directory␍
+         ␍
+         rust-lld: Cannot use debug info for 'libvcruntime.lib(wcschr.obj)' [LNK4099]␍
+         >>> failed to load reference 'D:\a\_work\1\s\binaries\amd64ret\lib\amd64\libvcruntime.amd64.pdb': no such file or directory␍
+         ␍
+         rust-lld: Cannot use debug info for 'libvcruntime.lib(strchr.obj)' [LNK4099]␍
+         >>> failed to load reference 'D:\a\_work\1\s\binaries\amd64ret\lib\amd64\libvcruntime.amd64.pdb': no such file or directory␍
+         ␍
+         rust-lld: Cannot use debug info for 'libvcruntime.lib(purevirt_data.obj)' [LNK4099]␍
+         >>> failed to load reference 'D:\a\_work\1\s\binaries\amd64ret\lib\amd64\libvcruntime.amd64.pdb': no such file or directory␍
+         ␍
+         rust-lld: Cannot use debug info for 'libvcruntime.lib(strrchr.obj)' [LNK4099]␍
+         >>> failed to load reference 'D:\a\_work\1\s\binaries\amd64ret\lib\amd64\libvcruntime.amd64.pdb': no such file or directory␍
+         ␍
+         rust-lld: Cannot use debug info for 'libvcruntime.lib(jmpuwind.obj)' [LNK4099]␍
+         >>> failed to load reference 'D:\a\_work\1\s\binaries\amd64ret\lib\amd64\libvcruntime.amd64.pdb': no such file or directory
+  |
+  = note: `#[warn(linker_messages)]` on by default
+
+warning: `demo` (lib test) generated 1 warning
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.56s
+     Running unittests src\lib.rs (target\debug\build\demo/6b94fe20d198cfe8\out\demo-6b94fe20d198cfe8.exe)
+error: test failed, to rerun pass `--lib`
+error: 1 target failed:
+    `--lib`
+
+[cargo test: exit code 101 after 61.8 s on vm]
