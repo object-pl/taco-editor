@@ -4,6 +4,14 @@ Taco is a code editor written in Rust for Windows, Android and the browser, whos
 
 Text editing comes from [Rustaco](https://crates.io/crates/rustaco-core) (`rustaco-core`, `rustaco-view` 1.x, MIT). Taco uses it as a library.
 
+## Install
+
+Windows: download [TacoSetup.exe](https://github.com/object-pl/taco-installer/releases/latest/download/TacoSetup.exe) and run it. Windows SmartScreen warns once ("More info", "Run anyway") because the program is not code-signed yet. It installs the Taco Installer, which opens a window where the editor workload (the editor and its node) is ticked and installed per user, without administrator rights.
+
+Linux: download [taco-setup](https://github.com/object-pl/taco-installer/releases/latest/download/taco-setup), run `chmod +x taco-setup` and start it.
+
+Both read the signed feed of this repository. Until the first `v*` tag exists there is no stable feed; the nightly preview is `https://github.com/object-pl/taco-installer/releases/download/preview/TacoSetup.exe` and `https://github.com/object-pl/taco-installer/releases/download/preview/taco-setup`. The installer, its command line and the feed are described in `docs/release.md` and in `https://github.com/object-pl/taco-installer`.
+
 ## Layout
 
 | Crate | State | Responsibility |

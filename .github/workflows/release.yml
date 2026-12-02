@@ -204,6 +204,10 @@ jobs:
           pattern: dist-*
           path: dist
           merge-multiple: true
+      - name: Installer block
+        # The manifest that object-pl/taco-installer publishes (docs/release.md). Missing: the feed has no installer
+        # block. Present and wrong: this step fails and nothing is published.
+        run: scripts/installer-block.sh "$CHANNEL" installer.json
       - name: Write, sign and check the feed
         env:
           TACO_RELEASE_KEY: ${{ secrets.TACO_RELEASE_KEY }}
@@ -211,8 +215,9 @@ jobs:
           cargo build --release --locked -p taco-feed
           feed=target/release/taco-feed
           mkdir feed-out
+          installer=(); [ -e installer.json ] && installer=(--installer installer.json)
           "$feed" build --channel "$CHANNEL" --version "$VERSION" --repo "$GITHUB_REPOSITORY" \
-            --manifest release/packages.json --dir dist --out "feed-out/$CHANNEL.json"
+            --manifest release/packages.json --dir dist --out "feed-out/$CHANNEL.json" "${installer[@]}"
           "$feed" sign --key-env TACO_RELEASE_KEY "feed-out/$CHANNEL.json"
           "$feed" verify --pub keys/release.pub "feed-out/$CHANNEL.json"
           ls -l dist feed-out
