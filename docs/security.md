@@ -84,8 +84,8 @@ seconds. A publish decrypts the current blob, replaces the node's own record, en
 again to the devices of the signed list as it is now, and updates the ref conditionally; a node
 revoked later cannot read what was written after its revocation.
 
-What the git host sees: that the ref exists, the size of the blob (about 300 bytes plus 150 per
-device) and when it changes. Whoever can write to the remote can still delete the ref or replace
+What the git host sees: that the ref exists, the size of the blob (862 bytes in the internet check: three devices, two records) and when it
+changes. Whoever can write to the remote can still delete the ref or replace
 it with a blob of their own. Such a blob is encrypted to some other set of devices, a member
 cannot read it and sees an empty list, and the next publish of any member puts the list back;
 a blob a member can read but that holds records signed by non-members loses those records.
@@ -103,6 +103,26 @@ remote holds no address in clear" of `tests/features/encrypted_traffic.feature` 
 the ref with `git cat-file` and looks for the marker, the relay URL and the IP addresses (as text
 and as bytes), with the same list unencrypted as the control.
 
+### Relay
+
+The relay (the public ones of the iroh project, or one of your own) carries QUIC packets of connections that
+are encrypted end to end between two device keys. The relay can see which device ids connect to it and
+which pairs talk, how many bytes and when. It cannot read or change content: a device that does not hold
+the key of the dialed device fails the TLS handshake. The recording in `encrypted_traffic.feature` shows
+the relay's side: the proxy in front of a relay that runs on plain `http://` carries the HTTP request of the
+relay protocol and encrypted packets, and no marker.
+
+A relay of your own changes who sees the metadata. How to run one (`iroh-relay` 1.5.0, TLS, QUIC address
+discovery, a list of allowed devices, limits per client) and how Taco is pointed at it (`--relay`, the file
+`relay` in the group directory) is in [`relay.md`](relay.md). The default stays the public relays.
+A relay that allows everyone costs the operator bandwidth, so the recipe sets limits per client and
+describes the allowlist.
+
+Over the real internet (2026-12-02, `docs/internet-check/`): with the public relays, both ends of a call
+reach each other through a relay first and move to a direct path when the network allows it
+(the log line `path to <device>: relay ...` is followed by `path to <device>: direct ...`); with
+`--paths relay` on one side, the node has no IP transport and the whole run stays on the relay.
+
 ### Web bundle server
 
 `--web-listen` serves the files of `web/dist` (the wasm, the script and the fonts) and nothing
@@ -118,9 +138,9 @@ proxy or a tunnel in front of a loopback port).
 
 ## Not covered
 
-- Traffic metadata: device ids at the relay, packet sizes and timing, and the addresses in the
-  peer list.
+- Traffic metadata: device ids at the relay, packet sizes and timing, and the size and the times of
+  the peer list blob on the git host (its content is encrypted).
 - The content of snapshots on the session remote (see above).
 - A device that holds the group key or a device key: whoever holds a member's key is a member.
 - Public relays are run by a third party. A company that processes client code uses its own
-  relay (spec section 10); it changes who sees metadata, not whether content is encrypted.
+  relay (spec section 10, `relay.md`); it changes who sees metadata, not whether content is encrypted.

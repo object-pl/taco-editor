@@ -35,7 +35,7 @@ Both read the signed feed of this repository. Until the first `v*` tag exists th
 | `taco-net` | implemented | iroh transport with decorators (compression, reconnection, logging), peer list, pairing, `RemoteWorkspace`, gossip, bidding, live output chunks and cancel requests over iroh (`ContractNet`), language servers on a node (`taco/lsp/1`: the `RemoteLsp` client, path rewriting, framing), `MirrorWorkspace` and `WorkspaceClient` for a client that cannot block, builds for wasm32 |
 | `taco-identity` | implemented | device and group keys, signed device list, revocation, age encryption to the group's devices, pairing and QR code |
 | `taco-policy` | implemented | project policy, machine settings and exclusions, the bid filter chain, agent approval rules |
-| `apps/taco-node` | app | the node process `taco-node` and the library `taco_node_runner` behind it: answers bids, runs tasks on snapshots in warm worktrees and streams their output, takes the peer list from `refs/taco/<group>/peers`, keeps session pushes going, runs language servers for other devices; `Node` hosts all of it on a thread with a status (headless binary and tray share it) |
+| `apps/taco-node` | app | the node process `taco-node` and the library `taco_node_runner` behind it: answers bids, runs tasks on snapshots in warm worktrees and streams their output, takes the encrypted, signed peer list from `refs/taco/<group>/peers`, keeps session pushes going, runs language servers for other devices; `Node` hosts all of it on a thread with a status (headless binary and tray share it) |
 | `apps/taco-tray` | app | `taco-tray`: the node as a tray process on Windows (icon, tooltip, menu, start at login), the same node headless elsewhere |
 | `apps/taco-web` | app | the web build (`wasm32-unknown-unknown`): `taco-app` as a client of a session on a node, pairing by code, the tree mirrored in memory, rust-analyzer from the node; `scripts/build-web.sh` makes the bundle, `docs/web.md` says how it works |
 | `spikes/text-area` | spike | winit window, wgpu, Rustaco text area (superseded by `taco-ui`, kept as the reference for the Android setup) |
@@ -60,6 +60,15 @@ taco-node run --group-dir ~/taco --name laptop --peers-remote URL --repo ./demo 
 
 The output streams back as it is produced, Ctrl+C on the asking machine cancels the task on the node that runs it, and
 the exit code comes back. The node keeps a worktree per project under `<group-dir>/work` and leaves `target/` in it.
+
+The peer list is age ciphertext for the group's devices (the git host does not see addresses), and every node
+publishes its own signed record there. Which relay the node uses is `--relay public|none|URL`, or the file `relay` in the
+group directory (`docs/relay.md`: how to run a relay of your own); `--paths relay` forbids direct paths. The log says
+which path a connection uses (`path to 1a2b3c4d: relay https://...`, later `direct 203.0.113.5:4433`). The token for an
+https remote is read from `TACO_SESSION_TOKEN`; the Taco app also reads it from the file named by `session.token_file`
+in `machine.toml` (a tablet cannot set variables). The run over the real internet, with a node on a VPS, is in
+`docs/internet-check/` (`scripts/internet-check.sh`, `tests/features/internet.feature`, tagged `@internet`).
+
 Both machines print the "why here" record: who offered, who dropped out and why, and how the offers scored.
 
 ## The node in the tray (Windows)

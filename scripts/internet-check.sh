@@ -185,6 +185,9 @@ do_handover() {
     # Both go through the git remote; the iroh paths are not involved (sessions are git, docs/security.md).
     local a="$work/ho-a" log_a="$ev/handover-a.txt" t0 restore_s
     rm -rf "$a" "$work/ho-gdir"
+    # A clean start: the session refs of an earlier run (a lease that was never released) go; the peer list stays.
+    git_remote ls-remote "$remote" 2>/dev/null | awk '/refs\/taco\// && !/\/peers$/ {print $2}' \
+        | while read -r ref; do git_remote push -q "$remote" ":$ref" >&2 || true; done
     git_remote clone -q "$remote" "$a" 2>/dev/null || { say "FAIL: clone"; return 1; }
     git -C "$a" checkout -q main
     mkdir -p "$work/ho-gdir"
@@ -196,7 +199,8 @@ do_handover() {
     local pa=$!
     for _ in $(seq 1 30); do grep -q 'session: open' "$log_a" && break; sleep 1; done
     out session_open_here "$(grep -q 'session: open' "$log_a" && echo yes || echo no)"
-    printf 'handover marker %s\n' "$(date +%s)" > "$a/handover.txt"
+    local marker="handover marker $(date +%s)"
+    printf '%s\n' "$marker" > "$a/handover.txt"
     sleep 3
     t0="$(now)"
     kill -INT "$pa" 2>/dev/null
@@ -221,7 +225,7 @@ EOS
     vps_as "bash $vps_dir/ho-b.sh" > "$ev/handover-b.txt" 2>&1
     restore_s="$(awk '/^RESTORE_SECONDS/ {print $2}' "$ev/handover-b.txt")"
     out opened_on_vps "$(grep -q 'session: open, 1 file' "$ev/handover-b.txt" && echo yes || echo no)"
-    out file_restored "$(grep -q '^FILE: handover marker' "$ev/handover-b.txt" && echo yes || echo no)"
+    out file_restored "$(grep -qxF "FILE: $marker" "$ev/handover-b.txt" && echo yes || echo no)"
     out seconds_from_release_to_restore "$(since "$t0")"
     out seconds_node_start_to_open "${restore_s:-unknown}"
 }
