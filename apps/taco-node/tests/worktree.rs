@@ -147,3 +147,20 @@ fn the_executor_streams_output_reports_the_exit_code_and_cancels() {
         let _ = std::fs::remove_dir_all(d);
     }
 }
+
+#[test]
+fn a_remote_named_by_another_device_must_be_encrypted_and_cannot_run_a_program() {
+    let root = temp("policy-root");
+    let trees = WarmWorktrees::new(&root, BTreeMap::new(), None);
+    let oid = "0123456789abcdef0123456789abcdef01234567";
+    for remote in ["http://192.0.2.10/demo.git", "git://192.0.2.10/demo.git", "ext::sh -c touch% /tmp/pwned"] {
+        let mut t = Task::new(9, "demo", oid, WorkKind::Test, taco_exec::Command::new("git", &[]));
+        t = t.with_source(SnapshotSource { remote: remote.to_owned(), refname: None });
+        let err = match trees.prepare(&t) {
+            Err(e) => e,
+            Ok(_) => panic!("{remote} was fetched from"),
+        };
+        assert!(err.contains("snapshot remote") && err.contains("refused"), "{remote}: {err}");
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}

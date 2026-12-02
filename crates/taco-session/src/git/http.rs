@@ -4,7 +4,10 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use super::protocol::{self, Advertisement};
-use super::{Auth, Fetched, GitSessionStore, Object, ObjectId, build_pack, commands_for, find_conflict, parse_pack};
+use super::{
+    Auth, Fetched, GitSessionStore, Object, ObjectId, build_pack, check_remote_url, commands_for, find_conflict,
+    parse_pack,
+};
 use crate::{RefUpdate, SessionStore, StoreError};
 
 const CAPABILITIES: &[&str] = &["report-status", "atomic", "agent=taco-session"];
@@ -29,14 +32,17 @@ fn unavailable(what: &str, e: impl std::fmt::Display) -> StoreError {
 impl HttpStore {
     /// `url` is the repository URL, for example `https://github.com/org/repo.git`.
     pub fn new(url: impl Into<String>, auth: Auth) -> Self {
+        let url: String = url.into();
         let agent: ureq::Agent = ureq::Agent::config_builder()
             .http_status_as_error(false)
             .timeout_global(Some(Duration::from_secs(120)))
+            // A redirect from an https remote must not lead to plain http.
+            .https_only(url.to_ascii_lowercase().starts_with("https://"))
             .user_agent("taco-session/0")
             .build()
             .into();
         Self {
-            url: url.into().trim_end_matches('/').to_string(),
+            url: url.trim_end_matches('/').to_string(),
             auth,
             agent,
             staged: Mutex::new(Vec::new()),
@@ -55,6 +61,8 @@ impl HttpStore {
     }
 
     fn advertise_service(&self, service: &str) -> Result<Advertisement, StoreError> {
+        // Every request starts with an advertisement, so this is the one place that refuses.
+        check_remote_url(&self.url).map_err(StoreError::Invalid)?;
         let url = format!("{}/info/refs?service={}", self.url, service);
         let mut req = self.agent.get(&url);
         if let Some(h) = self.auth.header() {

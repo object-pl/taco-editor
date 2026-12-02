@@ -11,6 +11,7 @@ pub mod agents;
 pub mod browser;
 pub mod browser_steps;
 pub mod driver;
+pub mod encrypted;
 pub mod headless;
 pub mod multi;
 pub mod ports;
@@ -54,6 +55,7 @@ fn after_scenario<'a>(
             world.multi = None;
             world.nodes = None;
             world.web = None;
+            *world.secure = Default::default();
             world.agents = None;
             return;
         };
@@ -72,6 +74,7 @@ fn after_scenario<'a>(
         world.nodes = None;
         world.driver = None;
         world.multi = None;
+        *world.secure = Default::default();
         world.web = None;
         world.agents = None;
     })
@@ -106,7 +109,17 @@ fn list_pending() {
 }
 
 /// Runs the features that belong on the configured driver; panics when a step fails.
+///
+/// The run happens on a thread with a big stack: the main thread of a Windows executable has
+/// 1 MiB, and the futures of cucumber and of the steps are large in a debug build.
 pub fn run() {
+    let runner = std::thread::Builder::new().name("acceptance".into()).stack_size(32 * 1024 * 1024).spawn(run_here);
+    if runner.expect("start the acceptance thread").join().is_err() {
+        std::process::exit(1);
+    }
+}
+
+fn run_here() {
     let profile = Settings::from_env().profile();
     eprintln!("acceptance: driver {}", profile.name);
     let cucumber =

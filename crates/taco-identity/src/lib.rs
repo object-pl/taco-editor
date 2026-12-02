@@ -15,6 +15,7 @@ pub mod crypt;
 pub mod error;
 pub mod group;
 pub mod keys;
+pub mod pairchannel;
 pub mod pairing;
 pub mod qr;
 pub mod signed;

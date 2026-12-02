@@ -15,6 +15,7 @@ mod http;
 mod object;
 mod pack;
 pub mod protocol;
+mod remote_url;
 mod unpack;
 
 use std::fmt;
@@ -31,6 +32,7 @@ pub use object::{
     build_snapshot, build_tree, parse_commit, parse_tree,
 };
 pub use pack::build_pack;
+pub use remote_url::check_remote_url;
 pub use unpack::{apply_delta, parse_pack};
 
 /// A session store backed by a git remote. Objects are staged first, then a `write` of refs

@@ -239,6 +239,10 @@ A2A (komunikacja między agentami) jest poza etapem 1.
 
 Plik `.taco/policy.toml` na chronionej gałęzi określa twarde reguły, np. „wykonywanie tylko na maszynach z etykietą `firmowa`”. Maszyny mają etykiety nadawane przez właściciela (firmowa, prywatna, na baterii). Zmiana polityki przechodzi przez review jak zmiana kodu.
 
+### 11.4 Szyfrowanie między maszynami
+
+Każda droga, którą bajty opuszczają maszynę, jest szyfrowana i uwierzytelniona: połączenia iroh (QUIC/TLS, klucz urządzenia sprawdzany względem podpisanej listy), parowanie w sieci lokalnej (ramki zapieczętowane kluczem z tokenu w kodzie QR), zdalne repozytorium sesji (tylko `https`, `ssh` albo adres pętli zwrotnej). Co dokładnie chroni którą drogę, czego nie chroni i jakim testem to sprawdzono: `docs/security.md`.
+
 ## 12. Zespół (etap 2)
 
 Członkowie zespołu to osoby zaufane. Udostępnianie mocy obliczeniowej osobom spoza zespołu nie jest planowane.

@@ -59,6 +59,11 @@ impl PairingOffer {
         postcard::from_bytes(&bytes).map_err(|_| IdentityError::Malformed("pairing code"))
     }
 
+    /// The pre-shared key of the pairing channel (`pairchannel`). Not for display.
+    pub(crate) fn token_bytes(&self) -> &[u8; 32] {
+        &self.token
+    }
+
     pub fn to_qr(&self) -> Result<QrMatrix> {
         QrMatrix::encode(self.encode().as_bytes())
     }

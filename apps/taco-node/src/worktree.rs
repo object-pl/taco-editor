@@ -15,7 +15,7 @@ use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use taco_exec::Task;
-use taco_session::git::Auth;
+use taco_session::git::{Auth, check_remote_url};
 
 /// A prepared worktree. Holding it keeps other tasks of the project out.
 pub struct Prepared {
@@ -118,6 +118,8 @@ impl WarmWorktrees {
                 .ok_or_else(|| {
                     format!("no remote to fetch the snapshot of `{}` from (the task names none)", task.project)
                 })?;
+            // The URL may come from the announcing device: only an encrypted one, never a helper that runs a program.
+            check_remote_url(&remote).map_err(|e| format!("snapshot remote: {e}"))?;
             let wanted = task.source.as_ref().and_then(|s| s.refname.clone()).unwrap_or_else(|| oid.to_owned());
             self.run(&dir, &["fetch", "--no-tags", "--quiet", &remote, &wanted], "git fetch").or_else(|first| {
                 // A server that serves no bare object ids: fetch every branch and session ref.
@@ -163,6 +165,7 @@ pub fn authenticated_git(token: Option<&str>) -> Command {
 
 /// The commit id a ref of `remote` points at now, or `None` if the ref does not exist.
 pub fn remote_ref(remote: &str, name: &str, token: Option<&str>) -> Result<Option<String>, String> {
+    check_remote_url(remote).map_err(|e| format!("snapshot remote: {e}"))?;
     let out = authenticated_git(token)
         .args(["ls-remote", "--refs", remote, name])
         .output()

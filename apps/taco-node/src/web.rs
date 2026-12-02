@@ -369,6 +369,14 @@ pub fn attach(server: ServerBuilder, web: &WebConfig, cx: AttachContext<'_>) -> 
     }
     if let (Some(listen), Some(assets)) = (web.listen, web.assets.clone()) {
         let listener = TcpListener::bind(listen)?;
+        if !listener.local_addr()?.ip().is_loopback() {
+            // Nothing private goes through this port, but the bundle is code the browser runs with its
+            // device key in storage: a page altered on the way would read the key.
+            cx.log.say(format!(
+                "web: WARNING {listen} is reachable over plain http, so the bundle can be altered on the way; \
+                 serve it on 127.0.0.1 behind an https proxy or tunnel, or only on a network you trust"
+            ));
+        }
         cx.log.say(format!("web: serving {} on http://{}/", assets.display(), listener.local_addr()?));
         serve_static(listener, assets)?;
     }

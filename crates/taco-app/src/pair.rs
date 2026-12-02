@@ -7,10 +7,15 @@
 //! state and the group key sealed to its device key. The checks are `taco_identity::Pairing`'s:
 //! the token works once, the code expires, a wrong token leaves the code usable.
 //!
-//! The frame is a 4-byte big-endian length and the bytes. The answer starts with 1 and the grant,
-//! or with 0 and a message. The request is signed and carries only the token the code carried; the
-//! grant is encrypted to the new device, so the connection itself needs no secrecy. Scanning the
-//! QR code with a camera is not wired on the tablet; typing the code is the way in for now.
+//! The frame is a 4-byte big-endian length and the bytes. Every frame is sealed with a key made
+//! from the code's token (`taco_identity::pairchannel`, XChaCha20-Poly1305), so the stream is
+//! encrypted and the peer is authenticated by knowing the code: a bystander on the network reads
+//! random bytes, and a connection whose first frame was not sealed with the token is closed
+//! without an answer. Inside, the request is signed by the new device and carries the token; the
+//! answer starts with 1 and the grant, or with 0 and a message. The grant holds the group key
+//! encrypted to the new device's own key as well, a second layer that stays when the code leaks
+//! after the fact. Scanning the QR code with a camera is not wired on the tablet; typing the code
+//! is the way in for now.
 //!
 //! The network pairing of `taco-net` (iroh, relays) is the second implementation of the same
 //! exchange for devices that are not on one network.
@@ -92,12 +97,15 @@ impl PairHost {
     pub fn start(identity: &Identity, advertise: IpAddr, port: u16, ttl_secs: u64) -> io::Result<PairHost> {
         let group_key =
             identity.group_key().ok_or_else(|| bad("this device has no group key to enroll others with"))?;
-        let listener = TcpListener::bind(("0.0.0.0", port))?;
+        // A code that names a loopback address (tests, one machine) opens no port to the network.
+        let bind_ip = if advertise.is_loopback() { advertise } else { IpAddr::V4(Ipv4Addr::UNSPECIFIED) };
+        let listener = TcpListener::bind((bind_ip, port))?;
         listener.set_nonblocking(true)?;
         let addr = SocketAddr::new(advertise, listener.local_addr()?.port());
         let now = unix_now();
         let group = identity.state().read().unwrap_or_else(|e| e.into_inner()).group();
         let pairing = Pairing::start(group, identity.device_id(), vec![format!("lan={addr}")], now, ttl_secs);
+        let offer = pairing.offer().clone();
         let code = pairing.offer().encode();
         let expires_at = pairing.offer().expires_at;
         let qr = pairing.offer().to_qr().ok().and_then(|m| qr_image(&m));
@@ -115,12 +123,18 @@ impl PairHost {
                             let _ = stream.set_nonblocking(false);
                             let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
                             let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
-                            let answer = serve(&mut stream, &group_key, &state, &dir, &mut pairing);
+                            let Ok(request_frame) = read_frame(&mut stream) else { continue };
+                            // Not sealed with this code's key: not someone who was given the code.
+                            // Nothing is answered, and the code stays usable.
+                            let Ok(request) = offer.open_request(&request_frame) else { continue };
+                            let answer = serve(&request, &group_key, &state, &dir, &mut pairing);
                             let reply = match &answer {
                                 Ok((grant, _)) => [&[1u8][..], grant].concat(),
                                 Err(e) => [&[0u8][..], e.to_string().as_bytes()].concat(),
                             };
-                            let _ = write_frame(&mut stream, &reply);
+                            if let Ok(sealed) = offer.seal_answer(&request_frame, &reply) {
+                                let _ = write_frame(&mut stream, &sealed);
+                            }
                             if let Ok((_, joined)) = answer {
                                 let _ = tx.send(joined);
                                 break;
@@ -168,14 +182,13 @@ impl Drop for PairHost {
 }
 
 fn serve(
-    stream: &mut TcpStream,
+    bytes: &[u8],
     group_key: &GroupKey,
     state: &Arc<RwLock<GroupState>>,
     dir: &GroupDir,
     pairing: &mut Pairing,
 ) -> io::Result<(Vec<u8>, Joined)> {
-    let bytes = read_frame(stream)?;
-    let request = Signed::<JoinRequest>::from_bytes(&bytes).map_err(|e| bad(e.to_string()))?;
+    let request = Signed::<JoinRequest>::from_bytes(bytes).map_err(|e| bad(e.to_string()))?;
     let mut guard = state.write().unwrap_or_else(|e| e.into_inner());
     // Work on a copy: the shared state changes only once the new list is on disk.
     let mut next = guard.clone();
@@ -189,28 +202,46 @@ fn serve(
 /// The joining device's side: sends the request named by `code` and saves what the grant brings
 /// (`group.key`, `group.state`) in `dir`. Returns the number of devices now in the group.
 pub fn join(dir: &GroupDir, code: &str, name: &str) -> io::Result<usize> {
+    join_at(dir, code, name, None)
+}
+
+/// [`join`] with the address to connect to given instead of the one in the code (`Some`), for
+/// a test that puts a recording proxy between the two devices.
+pub fn join_at(dir: &GroupDir, code: &str, name: &str, connect_to: Option<SocketAddr>) -> io::Result<usize> {
     let offer = PairingOffer::decode(code).map_err(|e| bad(e.to_string()))?;
     if unix_now() > offer.expires_at {
         return Err(bad("the pairing code has expired; show a new one"));
     }
-    let hint = offer
-        .hints
-        .iter()
-        .find_map(|h| h.strip_prefix("lan="))
-        .ok_or_else(|| bad("the code has no address of the other device (lan=)"))?;
-    let addr = hint
-        .to_socket_addrs()
-        .map_err(|e| bad(format!("{hint}: {e}")))?
-        .next()
-        .ok_or_else(|| bad(format!("{hint}: no address")))?;
+    let addr = match connect_to {
+        Some(addr) => addr,
+        None => {
+            let hint = offer
+                .hints
+                .iter()
+                .find_map(|h| h.strip_prefix("lan="))
+                .ok_or_else(|| bad("the code has no address of the other device (lan=)"))?;
+            hint.to_socket_addrs()
+                .map_err(|e| bad(format!("{hint}: {e}")))?
+                .next()
+                .ok_or_else(|| bad(format!("{hint}: no address")))?
+        }
+    };
     let device: DeviceKey = dir.ensure_device()?;
     let request = offer.join_request(&device, name).map_err(|e| bad(e.to_string()))?;
     let mut stream = TcpStream::connect_timeout(&addr, IO_TIMEOUT)
         .map_err(|e| io::Error::new(e.kind(), format!("cannot reach {addr}: {e}")))?;
     stream.set_read_timeout(Some(IO_TIMEOUT))?;
     stream.set_write_timeout(Some(IO_TIMEOUT))?;
-    write_frame(&mut stream, &request.to_bytes().map_err(|e| bad(e.to_string()))?)?;
-    let answer = read_frame(&mut stream)?;
+    let request_frame =
+        offer.seal_request(&request.to_bytes().map_err(|e| bad(e.to_string()))?).map_err(|e| bad(e.to_string()))?;
+    write_frame(&mut stream, &request_frame)?;
+    // No answer at all, or one that does not open with the code's key, is not the device that
+    // showed the code (or the code is wrong).
+    let sealed = read_frame(&mut stream)
+        .map_err(|e| io::Error::new(e.kind(), format!("no answer from {addr}; is the code the one it shows? ({e})")))?;
+    let answer = offer.open_answer(&request_frame, &sealed).map_err(|_| {
+        bad(format!("the answer from {addr} does not belong to this code; it is not the device that showed it"))
+    })?;
     match answer.split_first() {
         Some((1, grant)) => {
             let grant = JoinGrant::from_bytes(grant).map_err(|e| bad(e.to_string()))?;
@@ -294,6 +325,41 @@ mod tests {
         let again = join(&GroupDir::new(temp("c")), host.code(), "third");
         assert!(again.is_err());
         for d in ["a", "b", "c"] {
+            let _ = fs::remove_dir_all(temp(d));
+        }
+    }
+
+    #[test]
+    fn someone_without_the_code_gets_no_answer_and_the_code_stays_usable() {
+        let a = GroupDir::new(temp("host-sealed"));
+        a.create_group("desktop").unwrap();
+        let ident_a = a.load().unwrap();
+        let host = PairHost::start(&ident_a, IpAddr::V4(Ipv4Addr::LOCALHOST), 0, 60).unwrap();
+        let offer = PairingOffer::decode(host.code()).unwrap();
+        let addr: SocketAddr = offer.hints[0].strip_prefix("lan=").unwrap().parse().unwrap();
+
+        // A well-formed request signed by a device, but sent in the clear, as an older client
+        // or an attacker who only saw the address would send it.
+        let intruder = GroupDir::new(temp("intruder"));
+        let key = intruder.ensure_device().unwrap();
+        let plain = offer.join_request(&key, "intruder").unwrap().to_bytes().unwrap();
+        let mut s = TcpStream::connect(addr).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        write_frame(&mut s, &plain).unwrap();
+        assert!(read_frame(&mut s).is_err(), "nothing is answered to a frame not sealed with the code");
+
+        // A client with another code (right address, wrong key) gets nothing either.
+        let other = GroupDir::new(temp("other-host"));
+        other.create_group("laptop").unwrap();
+        let other_host = PairHost::start(&other.load().unwrap(), IpAddr::V4(Ipv4Addr::LOCALHOST), 0, 60).unwrap();
+        let wrong = join_at(&intruder, other_host.code(), "intruder", Some(addr));
+        assert!(wrong.is_err(), "{wrong:?}");
+        assert!(host.joined().is_none());
+
+        // The real code still works afterwards.
+        let b = GroupDir::new(temp("honest"));
+        assert_eq!(join(&b, host.code(), "tablet").unwrap(), 2);
+        for d in ["host-sealed", "intruder", "other-host", "honest"] {
             let _ = fs::remove_dir_all(temp(d));
         }
     }

@@ -13,6 +13,10 @@
 # interfaces (QEMU user networking has no address of its own on the LAN): the tablet's peers.txt says
 # `<vm id> addr=<LAN address of this host>:2224`. The VM answers to the tablet's address by NAT, and
 # fetches the snapshot from the git server of this host by its LAN address, the same URL for both.
+# NOT RUNNABLE AS IT IS since the encrypted-traffic change: the snapshot is fetched by a plain
+# `http://` URL on a LAN address (and 10.0.2.2 in the VM), and the session code now refuses plain http
+# to anything but loopback (docs/security.md). It needs an https or ssh remote, or a tunnel that gives
+# each machine a loopback port of the git server, before it runs again.
 # Needs the APK (cargo ndk + gradle, as scripts/device-tasks-check.sh) unless --no-build. Every adb
 # call takes `flock ~/tablet.lock`; only pl.taco.editor is touched. Results: $CARGO_TARGET_DIR/windows-vm/cargo-test-tablet/.
 #
