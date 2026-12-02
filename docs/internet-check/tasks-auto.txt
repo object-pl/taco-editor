@@ -1,0 +1,39 @@
+1796253984.162824753 node mz1 listening as device 48970d2d
+1796253984.164212637 peer line: 48970d2db0ff91f0ee5b56078d192708ee13fbf964b5f86f479ad6cd11730b09 relay=https://euc1-1.relay.n0.iroh.link./ addr=192.0.2.1:24601 addr=192.0.2.1:44760 addr=192.0.2.1:59642
+1796253984.231858622 capabilities: linux x86_64, 16 cores, 15702 MB, form factor laptop
+1796253985.959695503 peer list: published this node's address
+1796253986.637162846 path from 136259cf: relay relay:https://euc1-1.relay.n0.iroh.link./
+1796253986.821775088 path from 136259cf: direct ip:203.0.113.10:56655
+1796253986.918939492 peer list: 1 other node(s) on the remote
+1796253986.935951858 2 node(s) in the gossip list
+1796253986.937024026 snapshot 81da01ba9496
+1796253986.938189677 estimate from 10 earlier run(s): 1 s warm on the reference machine, cold 1.1x
+1796253987.005791849 path to 136259cf: direct ip:203.0.113.10:56655
+1796253987.175149318 --- why here ---
+1796253987.176311110 task-1796253986935: profile standard, scoring weighted
+1796253987.177320002 pinned to vps
+1796253987.178477609 chosen: vps score 0.29 (about 13 s; warm cache 0.00, free cores 0.01, power 0.10, transfer 0.08, availability 0.10)
+1796253987.179544326 dropped out: mz1: the task is pinned to vps (pin)
+1796253987.180518471 task-1796253986935 runs on vps
+1796253987.181402345 
+1796253987.187895979 taco-node: snapshot already here 81da01ba9496 (demo, warm worktree)
+1796253987.236790000     Finished `test` profile [unoptimized + debuginfo] target(s) in 0.01s
+1796253987.237888678      Running unittests src/lib.rs (target/x86_64-unknown-linux-musl/debug/build/demo/909daa5ed76b9040/out/demo-909daa5ed76b9040)
+1796253987.238787585 
+1796253987.240027183 running 2 tests
+1796253987.241207971 tick 1 of 3
+1796253987.242212468 test tests::adds ... ok
+1796253988.224024912 tick 2 of 3
+1796253989.222448775 tick 3 of 3
+1796253990.217772062 test tests::prints_for_three_seconds ... ok
+1796253990.218752172 
+1796253990.219828753 test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.00s
+1796253990.220798173 
+1796253990.271766817    Doc-tests demo
+1796253990.348567646 
+1796253990.349670957 running 0 tests
+1796253990.350655536 
+1796253990.351697000 test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+1796253990.352745742 
+1796253990.407090907 task-1796253986935 ran on vps: exit code 0 in 3104 ms
+1796253990.408362578 announced task has ended
