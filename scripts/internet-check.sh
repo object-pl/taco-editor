@@ -187,7 +187,7 @@ do_handover() {
     rm -rf "$a" "$work/ho-gdir"
     # A clean start: the session refs of an earlier run (a lease that was never released) go; the peer list stays.
     git_remote ls-remote "$remote" 2>/dev/null | awk '/refs\/taco\// && !/\/peers$/ {print $2}' \
-        | while read -r ref; do git_remote push -q "$remote" ":$ref" >&2 || true; done
+        | while read -r ref; do git_remote -C "$work/proj" push -q "$remote" ":$ref" >&2 || true; done
     git_remote clone -q "$remote" "$a" 2>/dev/null || { say "FAIL: clone"; return 1; }
     git -C "$a" checkout -q main
     mkdir -p "$work/ho-gdir"
