@@ -47,6 +47,7 @@ history in the session, builds on Android, A2A, remote debugging.
 | D3 | The node on Windows: a service or a tray process | A tray process started at login in alpha; a Windows service after alpha. Built 2026-12-01 (`apps/taco-tray`): see phase 7. | 7 |
 | D4 | Agents: which ones in alpha | Taco is a generic ACP client that bundles no agent. The agent is chosen per machine in `[agents]` of `machine.toml`, and its licence is the user's matter (`docs/agents.md` has the entries). The alpha checks two agents: Claude Code through `claude-agent-acp`, and Kilo CLI (MIT) on a local OpenAI-compatible model. Codex and Gemini CLI are configured the same way and are not checked. | 8 |
 | D5 | The browser in alpha | Yes, as a client of a node session only (spec 6.4), so it needs no git and no local execution. | 9 |
+| D6 | Extensions: a plugin API or modules | Modules: an extension is a module with the same contract as the built-in ones, and the editor and its UI are modules too. Outside modules are `.taco` files (a zip with `module.toml`, a signature, and `grammar.wasm` with queries for a language or a WebAssembly component for code). Decided with the owner on 2026-12-02. | 11 |
 
 ## Phase 0: engineering base (S)
 
@@ -540,6 +541,65 @@ What the machine checks, with the evidence in `docs/a11y-check/`, is in `docs/ac
 
 Check: all seven alpha criteria.
 
+## Phase 11: modules (L, after alpha)
+
+A plan agreed with the owner on 2026-12-02; nothing of it is implemented. Taco gets no plugin API in the
+VS Code sense. An extension is a module like the ones Taco is already built from, and the editor and
+its UI are modules too. The phase turns the crates that `taco-app` wires by hand today into modules
+behind one contract, then lets modules come from outside the repository as `.taco` files.
+
+What exists: the node, sessions, agents, tasks, the test explorer, LSP and the languages are separate
+crates (`taco-node`, `taco-session`, `taco-agents`, `taco-exec`, `taco-app::tasks`, `taco-app::lsp`,
+Rustaco's syntax packs), each wired into `taco-app` or `apps/taco-node` by code. Rustaco's browser build
+already loads each language as its own WASM pack on first use.
+
+- **The module contract.** A module declares what it provides (commands, panels, a language, a service
+  on the node such as `taco/agents/1`), what it needs from other modules, where it runs (the editor,
+  a node, the browser), and its permissions (project files read or written, programs it may start,
+  network: none, the LAN, or named hosts). Built-in modules use the same contract as outside ones;
+  the editor, the panels and the node's services are registered through it instead of being wired in
+  `taco-app` by hand.
+- **The editor and its UI as modules.** The text area, the panels (files, tasks, tests, agents, diff,
+  terminal) and the status bar register into fixed places of the shell. A module has no free-form UI
+  of its own: it contributes to the command palette, a panel built from `taco-ui` widgets, diagnostics,
+  hover, completion and the status bar's live region, so the design system and accessibility hold for
+  every module.
+- **The `.taco` file.** One format for every module that comes from outside: a zip with
+  `module.toml` (name, version, licence, kind, where it runs, permissions), its payload and a
+  signature. A language pack carries `grammar.wasm` (a tree-sitter grammar built with
+  `tree-sitter build --wasm`), `queries/*.scm` (highlights, folds, locals, injections) and the
+  editing rules (extensions, comments, brackets, auto-closing, indentation); it is data and runs no
+  code of its own. A module with code carries `module.wasm`, a WebAssembly component that sees only
+  the host functions its permissions allow. A bare `.wasm` file is not accepted: without
+  `module.toml` there is no name and no permission list.
+- **One engine for the outside modules.** wasmtime (Apache-2.0 with the LLVM exception) runs
+  `module.wasm` on Windows and Android, and loads `grammar.wasm` through tree-sitter's WASM support,
+  as Zed does. The browser runs both natively. Languages built into Taco (Rust, TOML, Markdown and the
+  rest of Rustaco's catalog) stay compiled in.
+- **Where code runs.** A module with code runs on a node by default, next to the project, as
+  rust-analyzer does for the tablet today, and the editor gets its results through the node's services.
+  The same module then works on the tablet and in the browser without running there.
+- **Distribution.** A module installed on one device is added to the device group's settings and
+  signed like the device list, so the group's other devices fetch it from a node. A module may also
+  come from a git repository pinned to a commit. There is no central marketplace.
+- **The modules panel.** One list of every module, built-in and added: name, version, source
+  (built-in, a file, a repository and commit), where it runs, its permissions, licence and state
+  (running, off, failed with the reason). Add a `.taco` file: the panel shows the declared
+  permissions before anything is installed. Turn a module off or remove it without a restart where
+  the module allows it. Keyboard and screen readers as for the other panels.
+
+First modules to port as the check of the contract: WGSL and PHL as `.taco` language packs (both are
+compiled into Rustaco 1.1.0 today), and one module with code that runs on a node.
+
+Check: a Gherkin feature `modules.feature`. Scenarios:
+- the panel lists the built-in modules;
+- a `.taco` language pack added on the desktop highlights its files on the desktop, on the tablet and
+  in the browser without a rebuild;
+- a module with code asks for exactly the permissions in its `module.toml`, and is refused a file
+  outside them;
+- turning a module off removes its commands and panel contributions;
+- a `.taco` file with a broken signature or without `module.toml` is refused with the reason.
+
 ## Testing (cross-cutting)
 
 The strategy is in `docs/testing.md`. Levels: unit, integration (real git, real iroh on loopback),
@@ -582,6 +642,8 @@ tablet and the Windows VM and keeps the report, and a checklist file for agent r
               └→ 5 → 6 → 7 → 8 ──┘
                            └→ 9 ─┘
 ```
+
+Phase 11 (modules) comes after the alpha.
 
 Phase 5 needs nothing from the UI and can start after phase 1 with a second person; phases
 6 and 7 then run alongside 3 and 4. With two people the alpha is about six to eight months
