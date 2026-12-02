@@ -355,3 +355,25 @@ tree (about 40 small crates) and the three new crates to the cached build.
 `scripts/windows-vm-a11y.sh` (UI Automation, optionally NVDA), `scripts/a11y-android.sh` (`uiautomator` after each stage) and
 `tests/web/aria-snapshot.mjs` (the browser mirror in Chromium) check the platform layer for alpha criterion 6; what they prove, how
 to run them and where the evidence of the run of 2026-12-01 is (`docs/a11y-check/`) is in `docs/accessibility.md`.
+
+## Findings of the hardening run (2026-12-02, branch `night/hardening`)
+
+- The tasks and test explorer features (`remote_cargo_test`, `test_explorer`) were tagged `@unix` and skipped on
+  Windows. Nothing in them needed it: the run on the Windows CI job (60 scenarios, 548 steps, headless and
+  loopback, 592 tests of the workspace) passes with the tag gone, `cargo` runs through ConPTY like on Linux, the
+  panic location `src\lib.rs:16` is normalised to `src/lib.rs` by `panic_location`, and Ctrl+C ends with the kill
+  after the grace period. The tag and its filter in `Profile::runs` are removed. CI also runs on pushes to
+  `night/**` branches now.
+- Node tests got their UDP ports from `bind(0)`: the port was free only until the test released it, and the
+  endpoints of other tests ask the system for ports in the same range ("Failed to bind sockets", seen once on a
+  loaded machine and not reproduced since; 24 runs of the `runner` binary, 8 at a time, passed before and after).
+  `free_port` (`apps/taco-node/tests/common`, `tests/acceptance/src/ports.rs`) now takes ports from 20000 to 32000,
+  below every range a system hands out on its own, and keeps a TCP listener on the same number for the life of the
+  process so that a test binary running at the same time cannot take it either.
+- The Windows VM runs `cargo test` for a node of the group: `scripts/windows-vm-cargo-test.sh`, evidence in
+  `docs/tasks-check/windows-vm/`. Rust in the VM comes from rustup (the VM has internet), the linker is the
+  toolchain's `rust-lld` against the Windows SDK and C runtime libraries that cargo-xwin cached on the host.
+- nextest: `TACO_EXPLORER_RUNNER=nextest` makes the project of the explorer scenarios use `runner = "nextest"`
+  (cargo-nextest 0.9.152 on the PATH, installed with `cargo install cargo-nextest --locked`); the six explorer
+  scenarios pass with it, and fail when nextest is missing. nextest names tests `package::binary$test`, which the
+  model now turns into the name and group of cargo's runner, and an exact selection becomes `-E 'test(=name)'`.

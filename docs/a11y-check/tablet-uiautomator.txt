@@ -11,3 +11,5 @@ check: the options are focusable or actionable nodes that TalkBack can reach: tr
 check: the active option is selected: true
 check: the list is named Completions: true
 check: after the activation the text has print! in it: true
+check: a long file exposes at most the caret line and three on each side: true
+check: the text area keeps the focus in a long file: true

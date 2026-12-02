@@ -17,7 +17,7 @@ the shell, a file, the palette, search, every panel, every menu and both themes.
 
 | Surface | What a screen reader gets |
 |---------|---------------------------|
-| Text area | Role multi-line text input, named by the path of the file. Its text is a text run per line of the document (the visible lines, eight lines of margin and the caret's line, at most 300 lines), each run with the line break at its end, the length of every character, the start of every word and its place on the screen. A line longer than 255 characters is several runs, cut at word starts and linked as one visual line. The caret and the selection are a text selection over the runs. The gutter is not text, so line numbers are never read. The description says "Line 2 of 4, column 23." and, when there is one, the diagnostic under the caret and "N characters selected." A device that lost its session is read-only. |
+| Text area | Role multi-line text input, named by the path of the file. Its text is a text run per line of the document (the visible lines, eight lines of margin and the caret's line, at most 300 lines; on Android the caret's line and three on each side), each run with the line break at its end (on Windows with an invisible char before the break of a line that has text), the length of every character, the start of every word and its place on the screen. A line longer than 255 characters is several runs, cut at word starts and linked as one visual line. The caret and the selection are a text selection over the runs. The gutter is not text, so line numbers are never read. The description says "Line 2 of 4, column 23." and, when there is one, the diagnostic under the caret and "N characters selected." A device that lost its session is read-only. |
 | Text area, from the reader | `SetTextSelection` moves the caret or the selection (this is how a reader moves its cursor and how TalkBack reads by character, word and line). `Click` on the text area focuses it. |
 | Single-line field | Role text input with label, placeholder, value and one run; `SetTextSelection` works too. |
 | Completion list | A list box named "Completions" with an option per entry (label, kind or detail, position "2 of 7", selected). The text area names the active option and says it is expanded, so the platform reports the active option as the focus: NVDA says "println!, macro, 1 of 6" and TalkBack reads the option. Up, Down, Enter and Tab work as before; the click action on an option accepts it (a double tap in TalkBack, Invoke in UI Automation). |
@@ -67,12 +67,15 @@ Two rules came out of the checks on Windows and explain choices that look odd in
 | Android | `scripts/a11y-android.sh`, `tests/acceptance/examples/a11y_android.rs`, `scripts/acceptance-android.sh` | `uiautomator dump` after each stage: EditText with the whole text, content description, focus, the live region, the completion options; the scenarios on the tablet |
 | Browser | `tests/web/aria-snapshot.mjs`, `taco_platform_web::aria::html_of` | the mirror pages of the flow read with the accessibility tree of Chromium (names, roles, states, text per line) |
 
-Results of the run of 2026-12-01 (LAPTOP-MZ1, Windows VM, Galaxy Tab A9+ with Android 16) are in
-`docs/a11y-check/`:
+Results of the run of 2026-12-02 (LAPTOP-MZ1, Windows VM, Galaxy Tab A9+ with Android 16, after the line break and
+the window of the text area were changed) are in `docs/a11y-check/`; the run of 2026-12-01 is in the history of git:
 
-- `windows-uia.txt`: 51 checks of the UI Automation run, all true.
-- `windows-nvda-speech.txt`: what NVDA 2026.3.1 said for the keys of the four actions (the log of the run).
-- `tablet-uiautomator.txt` and `tablet/`: the 13 checks and the dumps of the five stages on the tablet (with the font scale change).
+- `windows-uia.txt`: 52 checks of the UI Automation run, all true (the new one: the char after the caret at the end
+  of a line is the invisible char, not the break).
+- `windows-nvda-speech.txt` and `-raw.txt`: what NVDA 2026.3.1 said for the keys of the four actions (the log of the run).
+  The End key said "line feed" on 2026-12-01 and says the invisible char (`200b`) now; a CRLF file said "carriage return".
+- `tablet-uiautomator.txt` and `tablet/`: the 15 checks and the dumps of the six stages on the tablet (the sixth: a long
+  file, the text area exposes four lines with the caret on the first).
 - `browser-aria-snapshot-chromium.txt` and `-firefox.txt`: the snapshots of the mirror.
 
 ### Commands
