@@ -372,8 +372,21 @@ grep -q "fails_on_purpose" "$out/announce-1.txt" || { echo "FAIL: the failed tes
 [ "$code1" != 0 ] || { echo "FAIL: cargo test of a failing crate reported success"; fail=1; }
 
 echo "== run 2: Ctrl+C while the long test runs"
-announce 2
-wait_for "the long test" "$out/announce-2.txt" "running 3 tests" 300
+# The VM may not answer the first announcement (a one-way UDP path through QEMU's user networking, see
+# ROADMAP phase 7): the announcement is repeated until the long test runs, as in run 1.
+for attempt in 1 2 3 4; do
+    announce 2
+    for _ in $(seq 1 120); do
+        grep -qE "running 3 tests|no answer|no machine made an offer" "$out/announce-2.txt" 2>/dev/null && break
+        kill -0 "$announce_pid" 2>/dev/null || break
+        sleep 1
+    done
+    grep -q "running 3 tests" "$out/announce-2.txt" && break
+    kill -INT "$announce_pid" 2>/dev/null; wait "$announce_pid" 2>/dev/null
+    echo "attempt $attempt: the long test did not start, again in 10 s"
+    sleep 10
+done
+wait_for "the long test" "$out/announce-2.txt" "running 3 tests" 5
 sleep 5
 start=$(date +%s)
 kill -INT "$announce_pid" 2>/dev/null
