@@ -12,6 +12,10 @@
 #   scripts/agents-devices.sh android          installs the APK built by scripts/acceptance-android.sh-style
 #                                              `cargo ndk` (see below), copies the group into the app, runs the feature
 #   scripts/agents-devices.sh windows          cross-builds taco.exe, runs it in the VM with the group, runs the feature
+#   scripts/agents-devices.sh requests [N]     starts N scripted agents (5 by default) and waits until N requests wait
+#   INBOX=1 scripts/agents-devices.sh android|windows
+#                                              runs the example agents_inbox instead of the feature: five requests in the
+#                                              approval inbox, Tab to the clipped ones, two screenshots
 #
 # The feature is tests/features/agent_devices.feature (tag @agents-device); for Kilo it is
 # tests/features/agent_devices_kilo.feature (tag @agents-device-kilo, screenshots `kilo-agents-*`). The report (a screenshot
@@ -157,8 +161,29 @@ agent_cmd() {
     echo "no request arrived in two minutes"; exit 1
 }
 
+requests_cmd() {
+    n="${1:-5}"
+    for i in $(seq 1 "$n"); do
+        probe start "scout$i" fake demo "edit src/lib.rs pub fn add(a: i32, b: i32) -> i32 { a + b }" || exit 1
+    done
+    for _ in $(seq 1 60); do
+        [ "$(probe approvals | grep -c "^#")" -ge "$n" ] && { echo "$n requests wait"; return 0; }
+        sleep 2
+    done
+    echo "fewer than $n requests arrived in two minutes"; exit 1
+}
+
+# What runs against the device: the feature, or with INBOX=1 the example of the approval inbox.
+drive() {
+    if [ "${INBOX:-0}" = 1 ]; then
+        TACO_SHOTS="$TACO_REPORT_DIR" cargo run -q -j4 -p taco-acceptance --example agents_inbox
+    else
+        cargo test -j4 -p taco-acceptance --test acceptance -- --tags "$tag"
+    fi
+}
+
 android() {
-    adb() { flock "$HOME/tablet.lock" adb "$@"; }
+    adb(){ flock "$HOME/tablet.lock" adb "$@"; }
     pkg=pl.taco.editor
     apk="$repo/apps/taco/android/app/build/outputs/apk/debug/app-debug.apk"
     [ -f "$apk" ] || { echo "build the APK first: cargo ndk -t arm64-v8a -o apps/taco/android/app/src/main/jniLibs build -p taco-editor --release --features automation && (cd apps/taco/android && gradle assembleDebug)"; exit 1; }
@@ -187,7 +212,7 @@ android() {
     trap 'adb forward --remove tcp:$aport; adb shell am force-stop "$pkg"' EXIT
     (cd "$repo" && TACO_DRIVER=remote TACO_PLATFORM=android TACO_REMOTE_ADDR="127.0.0.1:$aport" TACO_REMOTE_TOKEN="$token" \
         TACO_WAIT_SECONDS="${TACO_WAIT_SECONDS:-120}" TACO_REPORT_DIR="$out" \
-        cargo test -j4 -p taco-acceptance --test acceptance -- --tags "$tag") 2>&1 | tail -40
+        drive) 2>&1 | tail -40
     echo "report: $out"
 }
 
@@ -244,7 +269,7 @@ windows() {
     sleep 2
     (cd "$repo" && TACO_DRIVER=remote TACO_PLATFORM=windows TACO_REMOTE_ADDR="127.0.0.1:$wport" TACO_REMOTE_TOKEN="$token" \
         TACO_WAIT_SECONDS="${TACO_WAIT_SECONDS:-120}" TACO_REPORT_DIR="$out" \
-        cargo test -j4 -p taco-acceptance --test acceptance -- --tags "$tag") 2>&1 | tail -40
+        drive) 2>&1 | tail -40
     virsh screenshot "$vm" --file "$out/vm-final.ppm" > /dev/null 2>&1 && command -v magick > /dev/null && magick "$out/vm-final.ppm" "$out/vm-final.png" && rm -f "$out/vm-final.ppm"
     echo "report: $out"
 }
@@ -253,6 +278,7 @@ case "${1:-}" in
 setup) setup ;;
 node) shift; node_cmd "$@" ;;
 agent) shift; agent_cmd "$@" ;;
+requests) shift; requests_cmd "$@" ;;
 android) android ;;
 windows) windows ;;
 *) sed -n 2,26p "$0"; exit 2 ;;

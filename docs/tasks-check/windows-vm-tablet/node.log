@@ -1,0 +1,9 @@
+2026-12-02 01:30:12 tray: starting
+2026-12-02 01:30:12 node vm listening as device 1b338ee8
+2026-12-02 01:30:12 peer line: 1b338ee81ed4876136164d8d7e9669e17ec7997f698b421ed5bc3d7155ea560e addr=10.0.2.15:2224 addr=[fec0::432f:672c:c4e9:349f]:60398
+2026-12-02 01:30:12 capabilities: windows x86_64, 4 cores, 6076 MB, form factor desktop
+2026-12-02 01:30:44 running task-1796175045397 (test) on aee154208427: cargo test --workspace --tests --no-fail-fast -- -Z unstable-options --format json --report-time
+2026-12-02 01:31:47 finished task-1796175045397 with exit code 101 in 61753 ms
+2026-12-02 01:31:48 running task-1796175109124 (test) on aee154208427: cargo test --workspace --tests --no-fail-fast -- -Z unstable-options --format json --report-time
+2026-12-02 01:31:48 cancel requested for task-1796175109124
+2026-12-02 01:31:49 finished task-1796175109124 with exit code -1073741510 in 439 ms (cancelled)

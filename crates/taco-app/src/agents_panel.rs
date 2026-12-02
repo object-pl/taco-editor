@@ -96,6 +96,9 @@ struct Widgets {
     prompt: Entity<InputState>,
     list: Entity<ListState>,
     requests: Entity<f32>,
+    /// The element that had focus when the inbox last looked, so that only a focus that moved
+    /// scrolls a row into view and the wheel is not pulled back to the focused button.
+    focus_seen: Entity<Option<Id>>,
 }
 
 struct ReviewItem {
@@ -293,6 +296,7 @@ impl App {
                 prompt: cx.new_entity(InputState::new("")),
                 list: cx.new_entity(ListState { selected: Some(0), ..ListState::default() }),
                 requests: cx.new_entity(0.0f32),
+                focus_seen: cx.new_entity(None),
             });
         }
     }
@@ -801,6 +805,28 @@ impl App {
         if !pending.is_empty() {
             const SHOWN: usize = 3;
             let row_h = control + 12.0;
+            let (content, view) = (row_h * pending.len() as f32, row_h * pending.len().min(SHOWN) as f32);
+            let max_offset = (content - view).max(0.0);
+            let mut offset = cx.read(&w.requests, |o| *o).clamp(0.0, max_offset);
+            // Tab reaches the buttons of a clipped row: scroll that row into view, once per
+            // move of the focus.
+            let focused = cx.focused_id();
+            if cx.read(&w.focus_seen, |s| *s) != focused {
+                cx.update(&w.focus_seen, |s, _| *s = focused);
+                let owner = pending.iter().position(|(_, p)| {
+                    ["req-diff", "req-allow", "req-reject"].iter().any(|b| Some(Id::new(b).with(p.id)) == focused)
+                });
+                if let Some(i) = owner {
+                    let top = i as f32 * row_h;
+                    if top < offset {
+                        offset = top;
+                    } else if top + row_h > offset + view {
+                        offset = top + row_h - view;
+                    }
+                    offset = offset.clamp(0.0, max_offset);
+                    cx.update(&w.requests, |o, _| *o = offset);
+                }
+            }
             let requests = pending.clone();
             let rows = (0..pending.len()).map(|i| {
                 let (node, p) = &requests[i];
@@ -839,8 +865,6 @@ impl App {
                     }));
                 div().h(row_h).no_shrink().child(line.access(Access::new(Role::Group).label(label)))
             });
-            let (content, view) = (row_h * pending.len() as f32, row_h * pending.len().min(SHOWN) as f32);
-            let offset = cx.read(&w.requests, |o| *o).clamp(0.0, (content - view).max(0.0));
             let scrolled = w.requests;
             let inbox = div()
                 .col()

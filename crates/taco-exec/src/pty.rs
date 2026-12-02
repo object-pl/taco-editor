@@ -90,11 +90,21 @@ impl Collected {
     }
 }
 
+/// Columns of the terminal a task runs in. ConPTY redraws a screen buffer and ends every row at
+/// its width with a line break, so a JSON line of `cargo test -- --format json` (a failed test
+/// with its message and backtrace) longer than the width arrives split, and the test explorer
+/// loses the failure. A Windows task gets the widest buffer ConPTY allows; the terminal that
+/// shows the stream wraps it at its own width. Other systems pass long lines through whole.
+#[cfg(windows)]
+const TASK_COLS: u16 = 32_000;
+#[cfg(all(not(windows), not(target_arch = "wasm32")))]
+const TASK_COLS: u16 = 200;
+
 #[cfg(not(target_arch = "wasm32"))]
 impl PtyRun {
     /// Starts `command` with `cwd` resolved against `worktree`.
     pub fn spawn(command: &Command, worktree: &Path) -> io::Result<PtyRun> {
-        PtyRun::spawn_sized(command, worktree, 40, 200)
+        PtyRun::spawn_sized(command, worktree, 40, TASK_COLS)
     }
 
     /// Starts `command` in a terminal of `rows` by `cols` cells (an interactive terminal panel
