@@ -45,7 +45,7 @@ history in the session, builds on Android, A2A, remote debugging.
 | D1 | Text shaping and layout: cosmic-text or parley | parley: it is what the Linebender UI stack builds on, and Rustaco's text grid needs only shaping and fallback from it. Decide with a one-week comparison on the tablet (memory, CJK and emoji fallback, IME preedit). | 2 |
 | D2 | Git for sessions: gix or the git command line | Settled by the spike in `docs/push-spike.md`: two adapters behind the `SessionStore` port. `HttpStore` builds the pack and speaks receive-pack over smart HTTP itself (gix 0.91 has no push); it needs no git binary and ran on the tablet. `GitCliStore` runs `git push --atomic --force-with-lease` on desktop machines. gix stays for reading and fetching. Revisit when gix implements push. | 6 |
 | D3 | The node on Windows: a service or a tray process | A tray process started at login in alpha; a Windows service after alpha. Built 2026-12-01 (`apps/taco-tray`): see phase 7. | 7 |
-| D4 | Agents: which ones in alpha | Claude Code through its ACP adapter, as the one agent the alpha checks; Codex and Gemini CLI as the second and third once the adapter layer holds. | 8 |
+| D4 | Agents: which ones in alpha | Taco is a generic ACP client that bundles no agent. The agent is chosen per machine in `[agents]` of `machine.toml`, and its licence is the user's matter (`docs/agents.md` has the entries). The alpha checks two agents: Claude Code through `claude-agent-acp`, and Kilo CLI (MIT) on a local OpenAI-compatible model. Codex and Gemini CLI are configured the same way and are not checked. | 8 |
 | D5 | The browser in alpha | Yes, as a client of a node session only (spec 6.4), so it needs no git and no local execution. | 9 |
 
 ## Phase 0: engineering base (S)
@@ -439,6 +439,21 @@ check of alpha criterion 4 passes, headless in CI and by hand with a real Claude
   shown, Allow once on the tablet let the edit land in the worktree on `agent/claude4`, the review listed `src/lib.rs` in the diff
   view and Accept changes merged it into `main` of the fake crate. The same feature passed in the Windows 11 VM (taco-win11) against the same node
   (`scripts/agents-devices.sh`, `agent_devices.feature`; screenshots in `docs/screenshots/`, `tablet-*` and `vm-*`).
+- Second agent, Kilo CLI (decision D4): `@kilocode/cli` 7.4.22 (MIT; a fork of OpenCode, also MIT) runs as the agent kind `kilo` with
+  `kilo acp`, on one local OpenAI-compatible model (a vLLM endpoint on a machine of the home network, model id `qwen`, Qwen3.8-Flash-Next,
+  409600 tokens of context), with no API key, no Kilo account and no cloud provider. Its configuration, data and cache are in the run
+  directory (`HOME` and `XDG_*` in the kind's `env`), and telemetry, session upload, the model list fetch and the update check are off.
+  The ACP dialect needed no change: Kilo has no `modes` in `session/new` (the mode is a config option, and it asks according to
+  `permission` in its config, which the script sets to `ask` for edits and commands), it sends the edit as `diff` content in
+  the permission request, uses the option ids `once`, `always` and `reject`, and asks the client for `fs/write_text_file` after an approved edit, which Taco
+  answers with "method not found" and Kilo writes the file itself. A unit test (`kilo_sessions_permissions_and_updates_decode`) keeps the
+  messages as Kilo sent them. The same flow as for Claude Code passed on the Galaxy Tab A9+ and in the Windows 11 VM against a headless
+  `taco-node` on a fake crate: the request of the edit arrived, the proposed edit was shown, Allow once let it land in the worktree on `agent/kilo-...`,
+  the review showed `src/lib.rs` and Accept changes merged it (`tests/features/agent_devices_kilo.feature`, tag `@agents-device-kilo`, no
+  headless tag so CI skips it; `AGENT=kilo scripts/agents-devices.sh android|windows`; screenshots `docs/screenshots/kilo-tablet-*` and
+  `kilo-vm-*`, the log in `docs/screenshots/kilo-run.log`). The model called the tools reliably in the runs of this check (read, edit, and a
+  `cargo test` that the task text now forbids so that the flow has one request); a run is a handful of runs, not a measure of the model.
+  `docs/agents.md` has ready `[agents]` entries for both agents with their licences.
 - Tests: `taco-agents` (31 unit, 20 + 4 integration: the wire, the host with the scripted agent and real worktrees, an outsider,
   replay, a forged nonce, a dirty repository, a conflicting merge, the asking mode), `taco-node-runner` `tests/agents.rs` (two nodes
   over iroh on loopback: found by label, placed by bidding, a request on the other device, a signed decision, review and accept on
@@ -447,7 +462,7 @@ check of alpha criterion 4 passes, headless in CI and by hand with a real Claude
   its approval lets the agent continue, an edit waits and lands in the worktree only, a device outside the group cannot approve,
   the review lists two files and accepting merges them, an agent started from the panel is placed by bidding.
 - Left: routing an agent's own builds and tests through the bidding (ACP terminal methods), the file system methods of ACP, the
-  ACP version 2 dialect, Codex and Gemini CLI adapters, agents surviving a node restart (the worktrees and branches do), per-hunk
+  ACP version 2 dialect, Codex and Gemini CLI (configured the same way as the two agents above, not run), agents surviving a node restart (the worktrees and branches do), per-hunk
   accept, system notifications, `Cargo.lock` and other files an agent makes are part of the review unless the project ignores
   them, a request of several tool calls shows only its first two rows, the diff of a proposed edit shows the snippet Claude Code
   sends, the wasm32 build of the browser client was not run for this branch (no clang on LAPTOP-MZ1; the new code is plain std and is only
@@ -549,7 +564,7 @@ criterion is executable, with its `@pending` tag removed, on the drivers named i
 | 1. Daily editing | `editing_basics`, `command_palette`, `find_in_files`, `terminal`, `external_change`, `completion`, `hover_and_definitions`, `problems`, `diff_view` | phase 4 (running) |
 | 2. Session handover | `session_handover` (`@multi-device`: two app instances) | phase 6 UI for "wait or take" |
 | 3. `cargo test` on a node | `remote_cargo_test` | phases 4b and 7 |
-| 4. Agent approvals and review | `agent_approvals` (`@agents`, nodes of the test process), `agent_devices` (by hand on the tablet and the VM) | phase 8 (running) |
+| 4. Agent approvals and review | `agent_approvals` (`@agents`, nodes of the test process), `agent_devices` and `agent_devices_kilo` (by hand on the tablet and the VM) | phase 8 (running) |
 | 5. Browser | `browser` (`@browser`, `TACO_DRIVER=browser`) | phase 9 (running on LAPTOP-MZ1 in Firefox and Chrome) |
 | 6. Screen readers | `screen_readers` (11 scenarios on the tree and the reader's moves, headless, loopback, Windows VM, tablet; one `@manual` scenario for the listening) | phase 10 (machine part running; the listening is the user's, `docs/accessibility.md`) |
 | 7. No data loss | `external_change` now, `no_data_loss` | phase 6 |

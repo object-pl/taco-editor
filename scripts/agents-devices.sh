@@ -5,20 +5,28 @@
 # devices). Everything lives in $AGENTS_RUN (default ~/agents-ui-run): a fake crate, a group of
 # three devices (the node `mz1`, `tablet`, `vm`), the worktrees of the agents and the logs.
 #
-#   scripts/agents-devices.sh setup            the crate, the group, machine.toml, the Claude Code adapter
+#   scripts/agents-devices.sh setup            the crate, the group, machine.toml, the Claude Code adapter, Kilo CLI
 #   scripts/agents-devices.sh node start|stop  the headless node that hosts the agents (--agent fake for the scripted one)
-#   scripts/agents-devices.sh agent [kind]     starts an agent on a small task and waits for its request (kind: claude, fake)
+#   scripts/agents-devices.sh agent [kind]     starts an agent on a small task and waits for its request (kind: claude, kilo, fake)
+#   AGENT=kilo scripts/agents-devices.sh android|windows   runs the feature of Kilo instead of the one of Claude
 #   scripts/agents-devices.sh android          installs the APK built by scripts/acceptance-android.sh-style
 #                                              `cargo ndk` (see below), copies the group into the app, runs the feature
 #   scripts/agents-devices.sh windows          cross-builds taco.exe, runs it in the VM with the group, runs the feature
 #
-# The feature is tests/features/agent_devices.feature (tag @agents-device). The report (a screenshot
+# The feature is tests/features/agent_devices.feature (tag @agents-device); for Kilo it is
+# tests/features/agent_devices_kilo.feature (tag @agents-device-kilo, screenshots `kilo-agents-*`). The report (a screenshot
 # per step that asks for one, the tree of a failure) goes to $AGENTS_RUN/report-<device>-<time>/.
 #
 # Claude Code: the agent kind `claude` starts the ACP adapter `@agentclientprotocol/claude-agent-acp`
 # (Apache-2.0) from $AGENTS_RUN/acp, installed by `setup` with npm. It runs Claude Code, which has to be
 # signed in on this machine already (`claude auth status`); this script never signs in. Run `claude` once
 # in a terminal and use /login if it is not.
+#
+# Kilo: the agent kind `kilo` starts `kilo acp` of Kilo CLI (MIT), version $KILO_VERSION, installed from
+# `@kilocode/cli` into $AGENTS_RUN/kilo by `setup`. It talks to one local OpenAI-compatible model (no account, no
+# cloud provider): $KILO_BASE_URL (default http://192.168.68.128:18301/v1), model id $KILO_MODEL (default qwen).
+# Its settings, data and cache live in $AGENTS_RUN/kilo, not in the user's home; telemetry, session upload and
+# updates are off. Kilo asks before it edits or runs a command (`permission` in its config).
 set -uo pipefail
 
 repo="$(cd "$(dirname "$0")/.." && pwd)"
@@ -26,6 +34,11 @@ run="${AGENTS_RUN:-$HOME/agents-ui-run}"
 tgt="${CARGO_TARGET_DIR:-$repo/target}"
 node="$tgt/debug/taco-node"
 port="${AGENTS_NODE_PORT:-7391}"
+KILO_VERSION="${KILO_VERSION:-7.4.22}"
+KILO_BASE_URL="${KILO_BASE_URL:-http://192.168.68.128:18301/v1}"
+KILO_MODEL="${KILO_MODEL:-qwen}"
+aport="${AGENTS_ADB_PORT:-7879}"; wport="${AGENTS_VM_PORT:-17879}"
+if [ "${AGENT:-claude}" = kilo ]; then tag=@agents-device-kilo; else tag=@agents-device; fi
 lan_ip="${AGENTS_LAN_IP:-$(hostname -I | awk '{print $1}')}"
 export PATH="$HOME/.cargo/bin:$HOME/.local/bin:$PATH"
 export PKG_CONFIG_PATH="$HOME/fc-prefix/pkgconfig:${PKG_CONFIG_PATH:-}"
@@ -41,7 +54,28 @@ setup() {
     mkdir -p "$run/acp"
     [ -d "$run/acp/node_modules/@agentclientprotocol/claude-agent-acp" ] \
         || npm install --prefix "$run/acp" @agentclientprotocol/claude-agent-acp
-    rm -rf "$run/demo-crate" "$run/group-mz1" "$run/group-tablet" "$run/group-vm" "$run/worktrees"
+    mkdir -p "$run/kilo/home"
+    [ -x "$run/kilo/npm/bin/kilo" ] \
+        || npm install -g --prefix "$run/kilo/npm" "@kilocode/cli@$KILO_VERSION"
+    cat > "$run/kilo/kilo.json" <<EOF
+{
+  "enabled_providers": ["local"],
+  "model": "local/$KILO_MODEL",
+  "small_model": "local/$KILO_MODEL",
+  "autoupdate": false,
+  "share": "disabled",
+  "provider": {
+    "local": {
+      "npm": "@ai-sdk/openai-compatible",
+      "name": "Local model",
+      "options": {"baseURL": "$KILO_BASE_URL", "apiKey": "none"},
+      "models": {"$KILO_MODEL": {"name": "$KILO_MODEL", "tool_call": true}}
+    }
+  },
+  "permission": {"edit": "ask", "bash": "ask"}
+}
+EOF
+    rm -rf "$run/demo-crate""$run/group-mz1" "$run/group-tablet" "$run/group-vm" "$run/worktrees"
     mkdir -p "$run/demo-crate/src"
     (
         cd "$run/demo-crate" || exit 1
@@ -66,6 +100,26 @@ demo = "$run/demo-crate"
 [agents.kinds.claude]
 program = "node"
 args = ["$run/acp/node_modules/@agentclientprotocol/claude-agent-acp/dist/index.js"]
+[agents.kinds.kilo]
+program = "$run/kilo/npm/bin/kilo"
+args = ["acp"]
+[agents.kinds.kilo.env]
+HOME = "$run/kilo/home"
+XDG_CONFIG_HOME = "$run/kilo/xdg/config"
+XDG_DATA_HOME = "$run/kilo/xdg/data"
+XDG_CACHE_HOME = "$run/kilo/xdg/cache"
+XDG_STATE_HOME = "$run/kilo/xdg/state"
+KILO_CONFIG = "$run/kilo/kilo.json"
+KILO_DISABLE_PROJECT_CONFIG = "1"
+KILO_DISABLE_CLAUDE_CODE = "1"
+KILO_DISABLE_EXTERNAL_SKILLS = "1"
+KILO_TELEMETRY_LEVEL = "off"
+KILO_DISABLE_SESSION_INGEST = "1"
+KILO_DISABLE_MODELS_FETCH = "1"
+KILO_DISABLE_AUTOUPDATE = "1"
+KILO_DISABLE_SHARE = "1"
+KILO_DISABLE_PRESENCE = "1"
+KILO_DISABLE_CODEBASE_INDEXING = "1"
 [agents.kinds.fake]
 program = "$tgt/debug/taco-fake-agent"
 EOF
@@ -93,6 +147,7 @@ agent_cmd() {
     kind="${1:-claude}"
     name="$kind-$(date +%H%M%S)"
     task="Add a unit test for the function add in src/lib.rs. Only edit src/lib.rs."
+    [ "$kind" = kilo ] && task="$task Do not run any commands."
     [ "$kind" = fake ] && task="edit src/lib.rs pub fn add(a: i32, b: i32) -> i32 { a + b }"
     probe start "$name" "$kind" demo "$task" || exit 1
     for _ in $(seq 1 60); do
@@ -126,13 +181,13 @@ android() {
     adb shell am start -n "$pkg/.MainActivity" > /dev/null; sleep 5; adb shell am force-stop "$pkg"
     adb shell "rm -rf /sdcard/Android/data/$pkg/files/workspace"
     bash "$repo/scripts/android-push.sh" "$seed" workspace
-    adb shell am start -S -n "$pkg/.MainActivity" --es automation "127.0.0.1:7879" --es automation_token "$token" > /dev/null
+    adb shell am start -S -n "$pkg/.MainActivity" --es automation "127.0.0.1:$aport" --es automation_token "$token" > /dev/null
     sleep 8
-    adb forward tcp:7879 tcp:7879
-    trap 'adb forward --remove tcp:7879; adb shell am force-stop "$pkg"' EXIT
-    (cd "$repo" && TACO_DRIVER=remote TACO_PLATFORM=android TACO_REMOTE_ADDR="127.0.0.1:7879" TACO_REMOTE_TOKEN="$token" \
+    adb forward tcp:$aport tcp:$aport
+    trap 'adb forward --remove tcp:$aport; adb shell am force-stop "$pkg"' EXIT
+    (cd "$repo" && TACO_DRIVER=remote TACO_PLATFORM=android TACO_REMOTE_ADDR="127.0.0.1:$aport" TACO_REMOTE_TOKEN="$token" \
         TACO_WAIT_SECONDS="${TACO_WAIT_SECONDS:-120}" TACO_REPORT_DIR="$out" \
-        cargo test -j4 -p taco-acceptance --test acceptance -- --tags @agents-device) 2>&1 | tail -40
+        cargo test -j4 -p taco-acceptance --test acceptance -- --tags "$tag") 2>&1 | tail -40
     echo "report: $out"
 }
 
@@ -147,10 +202,10 @@ windows() {
     vmssh() { ssh "${sshopts[@]}" taco@127.0.0.1 "$@"; }
     vmscp() { scp -q -i "$key" -P "$vmport" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR "$@"; }
     out="$run/report-vm-$(date +%H%M%S)"; mkdir -p "$out"
-    started=0; tunnel=""
+    started=0; tunnel=""; owned=0
     finish() {
         [ -n "$tunnel" ] && kill "$tunnel" 2>/dev/null
-        vmssh 'Stop-Process -Name taco -Force -ErrorAction SilentlyContinue; schtasks /Delete /TN taco-agents /F | Out-Null' > /dev/null 2>&1
+        [ "$owned" = 1 ] && vmssh 'Stop-Process -Name taco -Force -ErrorAction SilentlyContinue; schtasks /Delete /TN taco-agents /F | Out-Null' > /dev/null 2>&1
         if [ "$started" = 1 ]; then
             vmssh 'shutdown /s /t 0' > /dev/null 2>&1 || virsh shutdown "$vm" > /dev/null 2>&1
         fi
@@ -165,6 +220,13 @@ windows() {
     fi
     for _ in $(seq 1 90); do vmssh 'exit 0' 2> /dev/null && break; sleep 5; done
     vmssh 'while (-not (Get-Process explorer -ErrorAction SilentlyContinue)) { Start-Sleep -Seconds 2 }' || true
+    # The run below stops every process named taco in the VM. Another run that uses the VM is waited for, not stopped.
+    for _ in $(seq 1 "${WINVM_WAIT_POLLS:-60}"); do
+        vmssh 'if (Get-Process taco -ErrorAction SilentlyContinue) { exit 1 }' 2> /dev/null && break
+        echo "the VM runs taco.exe for someone else, waiting"; sleep 20
+    done
+    vmssh 'if (Get-Process taco -ErrorAction SilentlyContinue) { exit 1 }' 2> /dev/null || { echo "FAIL: the VM is in use"; exit 1; }
+    owned=1
     token="$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')"
     seed="$(mktemp -d)/demo"
     (cd "$repo" && TACO_DEMO_SHELL=cmd.exe cargo run -q -p taco-acceptance --example seed -- "$seed" --fake-lsp) || exit 1
@@ -177,12 +239,12 @@ windows() {
     vmscp "$cmd" "taco@127.0.0.1:C:/taco/agents.cmd" || exit 1
     vmssh "schtasks /Create /TN taco-agents /TR 'C:\taco\agents.cmd' /SC ONCE /ST 00:00 /RU taco /IT /F | Out-Null; schtasks /Run /TN taco-agents | Out-Null" > /dev/null 2>&1
     sleep 12
-    ssh "${sshopts[@]}" -N -L "127.0.0.1:17879:127.0.0.1:7878" taco@127.0.0.1 &
+    ssh "${sshopts[@]}" -N -L "127.0.0.1:$wport:127.0.0.1:7878" taco@127.0.0.1 &
     tunnel=$!
     sleep 2
-    (cd "$repo" && TACO_DRIVER=remote TACO_PLATFORM=windows TACO_REMOTE_ADDR="127.0.0.1:17879" TACO_REMOTE_TOKEN="$token" \
+    (cd "$repo" && TACO_DRIVER=remote TACO_PLATFORM=windows TACO_REMOTE_ADDR="127.0.0.1:$wport" TACO_REMOTE_TOKEN="$token" \
         TACO_WAIT_SECONDS="${TACO_WAIT_SECONDS:-120}" TACO_REPORT_DIR="$out" \
-        cargo test -j4 -p taco-acceptance --test acceptance -- --tags @agents-device) 2>&1 | tail -40
+        cargo test -j4 -p taco-acceptance --test acceptance -- --tags "$tag") 2>&1 | tail -40
     virsh screenshot "$vm" --file "$out/vm-final.ppm" > /dev/null 2>&1 && command -v magick > /dev/null && magick "$out/vm-final.ppm" "$out/vm-final.png" && rm -f "$out/vm-final.ppm"
     echo "report: $out"
 }

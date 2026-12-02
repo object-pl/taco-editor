@@ -75,7 +75,7 @@ The adapter is chosen by environment variables:
 | `@headless`, `@windows`, `@android`, `@browser` | the drivers or platforms the scenario runs on; loopback runs `@headless` scenarios |
 | `@files` | the scenario writes or reads the project folder; skipped where the driver cannot reach it (the tablet) |
 | `@multi-device` | needs two app instances, for example session handover; see "Two devices" below |
-| `@agents`, `@agents-device` | nodes that host the scripted agent in the test process; a real agent on a real device (by hand); see "Agents on a node" |
+| `@agents`, `@agents-device`, `@agents-device-kilo` | nodes that host the scripted agent in the test process; a real agent on a real device (by hand); see "Agents on a node" |
 | `@pending` | the steps are not defined yet; the scenario is listed and skipped |
 
 A scenario without a tag for the current driver is not run. Feature-level tags apply to all
@@ -181,7 +181,9 @@ signed decision. The scenarios need `git` and no network beyond loopback.
 
 `agent_devices.feature` (`@android @windows @agents-device`) runs a real agent on a real device and is not
 part of CI: `scripts/agents-devices.sh` hosts the agent on a headless node and runs it against the tablet
-or the Windows VM through the automation endpoint (`-- --tags @agents-device`).
+or the Windows VM through the automation endpoint (`-- --tags @agents-device`). `agent_devices_kilo.feature` (`@agents-device-kilo`) is the
+same flow with Kilo CLI on a local model, started with `AGENT=kilo scripts/agents-devices.sh android|windows`; it needs the model on the
+home network.
 
 ### Adding a scenario
 
