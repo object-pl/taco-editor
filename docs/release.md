@@ -69,6 +69,45 @@ before the feed, and on the preview channel the archives of earlier nights are d
 a feed always points at files that exist. `--clobber` deletes an asset before it uploads the new one,
 so a download in that second can fail; the installer retries.
 
+## The installer in the feed
+
+The `installer` block of the feed names the installer package (`taco-installer` and `taco-installer-window`) per target.
+`object-pl/taco-installer` builds it and publishes a manifest, which is that block as JSON:
+
+```
+https://github.com/object-pl/taco-installer/releases/download/preview/installer-preview.json
+https://github.com/object-pl/taco-installer/releases/latest/download/installer-stable.json
+```
+
+Next to each manifest lies `installer-<channel>.json.sha256`. The `publish` job runs
+`scripts/installer-block.sh <channel> installer.json` before it writes the feed. The script:
+
+1. downloads the manifest of the channel being published; on a 404 it writes nothing and the feed has no `installer`
+   block, as before (the first stable feed, before the installer has a stable release);
+2. checks the manifest against its `.sha256` file and its shape (a semver `version`; per target an https URL below
+   `https://github.com/object-pl/taco-installer/releases/`, a 64-digit sha256, a size);
+3. downloads every archive and compares its sha256 and size with the manifest.
+
+A failed check stops the job before anything is published. `taco-feed build --installer installer.json` then copies the
+block into the feed, which is signed here with `TACO_RELEASE_KEY`; the installer repository has no key.
+
+The installer's own workflow publishes at 00:23 UTC and this one at 01:23 UTC, so the preview feed of a night carries the
+installer built that night. Nothing triggers a feed refresh across the two repositories (that would need a token with
+write access to this repository in the other one). A change of the installer that has to reach the feed sooner:
+`gh workflow run release.yml --ref develop`. The installer's side is described in
+`https://github.com/object-pl/taco-installer/blob/develop/docs/release.md`.
+
+## What a user downloads
+
+| System | Stable | Preview |
+|---|---|---|
+| Windows | `https://github.com/object-pl/taco-installer/releases/latest/download/TacoSetup.exe` | `https://github.com/object-pl/taco-installer/releases/download/preview/TacoSetup.exe` |
+| Linux | `https://github.com/object-pl/taco-installer/releases/latest/download/taco-setup` | `https://github.com/object-pl/taco-installer/releases/download/preview/taco-setup` |
+
+The bootstrapper reads this repository's feed (stable or preview, the channel it was built for), installs the installer
+and opens the window, where the workloads and packages are chosen. `TacoSetup.exe` is not code-signed yet, so SmartScreen warns
+once. Stable downloads work from the first `v*` tag of both repositories on.
+
 ## Keys
 
 - Release key: the Ed25519 private key is the Actions secret `TACO_RELEASE_KEY` (base64 seed) and has an
