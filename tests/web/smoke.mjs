@@ -4,9 +4,13 @@
 //   node tests/web/smoke.mjs --browser firefox --url http://127.0.0.1:8099/ \
 //        --code-file ~/browser-taco/run/group/pair.code --project ~/browser-taco/run/project --out shots/
 //
+// With `--project-ssh HOST` the project folder (--project) is on that machine, read over ssh: the node runs on a
+// remote machine and the browser reaches it through a relay (scripts/internet-check.sh).
+//
 // Prints one line per step and writes screenshots to --out. Exit code 1 when a step fails.
 import fs from "node:fs";
 import path from "node:path";
+import { execFileSync } from "node:child_process";
 import { Session } from "./browser.mjs";
 
 const args = Object.fromEntries(
@@ -68,8 +72,12 @@ try {
     return status && (status.label ?? status.value ?? "").length > 0;
   });
   await session.key("ctrl-s");
-  const file = path.join(args.project, "src", "main.rs");
-  await until("the saved file on the node", async () => fs.readFileSync(file, "utf8").includes(marker));
+  const file = path.posix.join(args.project, "src", "main.rs");
+  const onNode = () =>
+    args["project-ssh"]
+      ? execFileSync("ssh", [args["project-ssh"], "cat", file]).toString()
+      : fs.readFileSync(file, "utf8");
+  await until("the saved file on the node", async () => onNode().includes(marker));
   say("saved: the file on the node has the typed text");
   const problem = await until(
     "a diagnostic from rust-analyzer",

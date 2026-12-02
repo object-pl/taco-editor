@@ -11,12 +11,12 @@
 # of taco-acceptance drives the app (output while it streams, the failed test with its line, Ctrl+C)
 # and takes the screenshots. The tablet reaches the VM through a UDP forward of this host on all
 # interfaces (QEMU user networking has no address of its own on the LAN): the tablet's peers.txt says
-# `<vm id> addr=<LAN address of this host>:2224`. The VM answers to the tablet's address by NAT, and
-# fetches the snapshot from the git server of this host by its LAN address, the same URL for both.
-# NOT RUNNABLE AS IT IS since the encrypted-traffic change: the snapshot is fetched by a plain
-# `http://` URL on a LAN address (and 10.0.2.2 in the VM), and the session code now refuses plain http
-# to anything but loopback (docs/security.md). It needs an https or ssh remote, or a tunnel that gives
-# each machine a loopback port of the git server, before it runs again.
+# `<vm id> addr=<LAN address of this host>:2224`. The VM answers to the tablet's address by NAT.
+#
+# The snapshot is fetched from a git server on this host through loopback ports: the session code refuses
+# plain `http://` to anything but loopback (docs/security.md), so every machine reaches the server as
+# `http://127.0.0.1:$http_port/...`: this host directly, the VM through an ssh reverse forward
+# (`ssh -R`, opened by the script), the tablet through `adb reverse`.
 # Needs the APK (cargo ndk + gradle, as scripts/device-tasks-check.sh) unless --no-build. Every adb
 # call takes `flock ~/tablet.lock`; only pl.taco.editor is touched. Results: $CARGO_TARGET_DIR/windows-vm/cargo-test-tablet/.
 #
@@ -61,12 +61,24 @@ sshopts=(-i "$key" -p "$port" -o BatchMode=yes -o ConnectTimeout=5 -o StrictHost
     -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR)
 vmssh() { ssh "${sshopts[@]}" taco@127.0.0.1 "$@"; }
 vmscp() { scp -q -i "$key" -P "$port" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR "$@"; }
+# Makes `127.0.0.1:PORT` in the VM reach `127.0.0.1:PORT` on this host (an ssh reverse forward), so that
+# the VM fetches a snapshot from the git server here by a loopback URL, which the session code accepts.
+open_tunnel() {
+    ssh "${sshopts[@]}" -N -o ExitOnForwardFailure=yes -R "$1:127.0.0.1:$1" taco@127.0.0.1 &
+    pids+=($!)
+    for _ in $(seq 1 20); do
+        vmssh "(Test-NetConnection 127.0.0.1 -Port $1 -WarningAction SilentlyContinue).TcpTestSucceeded" 2>/dev/null | grep -q True && return 0
+        sleep 1
+    done
+    return 1
+}
 
 work="$(mktemp -d)"
 finish() {
     for p in "${pids[@]}"; do kill "$p" 2>/dev/null; done
     if [ "$tablet" = 1 ]; then
         adb forward --remove "tcp:$aport" >/dev/null 2>&1
+        adb reverse --remove "tcp:$http_port" >/dev/null 2>&1
         adb shell am force-stop "$pkg" >/dev/null 2>&1
     fi
     rm -rf "$work"
@@ -261,14 +273,17 @@ tablet_run() {
     mkdir -p "$work/remote"
     git init -q --bare --initial-branch=main "$work/remote/repo.git"
     git -C "$work/remote/repo.git" config http.receivepack true
-    # Bound on all interfaces: the tablet pushes the snapshot to it and the VM fetches it, both by the LAN address.
-    TACO_BIND=0.0.0.0 python3 "$repo/crates/taco-session/tests/support/http_backend.py" "$work/remote" \
+    # On loopback with a fixed port: the tablet pushes the snapshot to it through `adb reverse`, the VM fetches
+    # it through the ssh forward, both as 127.0.0.1:$http_port (the session code refuses plain http elsewhere).
+    TACO_PORT="$http_port" python3 "$repo/crates/taco-session/tests/support/http_backend.py" "$work/remote" \
         > "$work/http.port" 2>"$work/http.err" &
     pids+=($!)
     sleep 2
     hport="$(head -1 "$work/http.port")"
     g push -q "http://127.0.0.1:$hport/repo.git" main || { echo "FAIL: push to the remote"; fail=1; return; }
-    remote_url="http://$host_ip:$hport/repo.git"
+    adb reverse "tcp:$http_port" "tcp:$http_port" >/dev/null || { echo "FAIL: adb reverse"; fail=1; return; }
+    open_tunnel "$http_port" || { echo "FAIL: ssh tunnel to the VM"; fail=1; return; }
+    remote_url="http://127.0.0.1:$http_port/repo.git"
 
     echo "== tablet folders"
     adb shell am force-stop "$pkg"
@@ -317,13 +332,14 @@ mkdir -p "$work/srv"
 git clone -q --bare "$proj" "$work/srv/demo.git" && git -C "$work/srv/demo.git" update-server-info
 python3 -m http.server "$http_port" --bind 127.0.0.1 --directory "$work/srv" > "$work/http.log" 2>&1 &
 pids+=($!)
+open_tunnel "$http_port" || { echo "FAIL: ssh tunnel to the VM"; exit 1; }
 head="$(git -C "$proj" rev-parse HEAD)"
 printf '[[exclude]]\nkind = "test"\n' > "$group/machine.toml"
 
 announce() { # n: runs `cargo test` on the VM, output in announce-n.txt, pid in $announce_pid
     "$host_node" run --group-dir "$group" --name host --relay none --bind "0.0.0.0:$host_port" \
         --form-factor desktop --repo "$proj" --project demo --kind test --expect 2 --snapshot "$head" \
-        --remote "http://10.0.2.2:$http_port/demo.git" --announce "cargo test" --exit-when-done \
+        --remote "http://127.0.0.1:$http_port/demo.git" --announce "cargo test" --exit-when-done \
         > "$out/announce-$1.txt" 2>&1 &
     announce_pid=$!
     pids+=($announce_pid)
