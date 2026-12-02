@@ -6,7 +6,6 @@ name: Release
 on:
   push:
     tags: ["v*"]
-    branches: [night/feed-installer] # TEMPORARY: remove before merging
   schedule:
     - cron: "23 1 * * *"
   workflow_dispatch:
