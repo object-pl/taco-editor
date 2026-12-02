@@ -516,6 +516,8 @@ screen reader test of phase 10. A browser job on LAPTOP-MZ1 nightly, with Xvfb f
 - Two weeks of daily use (alpha criterion 1), with every lost-work or wrong-state incident
   fixed before the release.
 
+Update 2026-12-02 (branch `night/release-feed`): the package side of phase 10 is a release workflow and a signed feed (`docs/release.md`). `.github/workflows/release.yml` publishes the stable channel on a `v*` tag and the preview channel every night from `develop` (and on `workflow_dispatch`): `taco-editor` and `taco-node` as `.zip` (Windows) and `.tar.zst` (Linux) with the licence files, `taco-android` as an APK signed with a release keystore, and `stable.json` or `preview.json` with an Ed25519 signature in the fixed release `feed`. `tools/taco-feed` writes, signs and verifies the feed; the public key is `keys/release.pub`, the private key and the keystore are Actions secrets with offline copies. Not done: the web build on a static host, a Windows installer (the taco-installer repository does that), packages that are not built here (rust-analyzer, Node.js, agents), the version in the binaries (`0.0.0` still), the nightly schedule until `develop` reaches `main`.
+
 Update 2026-12-01 (branch `night/a11y`): criterion 6 is ready for the listening, and criterion 1 has its checklist.
 What the machine checks, with the evidence in `docs/a11y-check/`, is in `docs/accessibility.md`; the two weeks are
 `docs/alpha-checklist.md`.

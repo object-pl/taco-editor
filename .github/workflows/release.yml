@@ -1,0 +1,240 @@
+name: Release
+
+# stable: a `v*` tag publishes that version.
+# preview: every night, from develop, and on request (workflow_dispatch, from the branch picked).
+# What each publishes and how the feed is signed: docs/release.md.
+on:
+  push:
+    tags: ["v*"]
+  schedule:
+    - cron: "23 1 * * *"
+  workflow_dispatch:
+
+# One publish at a time: the rolling `preview` release and the `feed` release are replaced in place.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  meta:
+    name: channel and version
+    runs-on: ubuntu-latest
+    outputs:
+      channel: ${{ steps.meta.outputs.channel }}
+      version: ${{ steps.meta.outputs.version }}
+      tag: ${{ steps.meta.outputs.tag }}
+      ref: ${{ steps.meta.outputs.ref }}
+    steps:
+      - id: meta
+        run: |
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            channel=stable
+            version="${GITHUB_REF_NAME#v}"
+            tag="$GITHUB_REF_NAME"
+            ref="$GITHUB_REF"
+          else
+            channel=preview
+            version="0.0.0-preview.$(date -u +%Y%m%d).$GITHUB_RUN_NUMBER"
+            tag=preview
+            # The schedule runs on the default branch's workflow file, and builds develop.
+            if [ "$GITHUB_EVENT_NAME" = schedule ]; then ref=develop; else ref="$GITHUB_REF"; fi
+          fi
+          echo "channel=$channel" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+
+  # The licence texts of the crates in the binaries, one file for all archives.
+  notices:
+    name: THIRD-PARTY-NOTICES.txt
+    needs: meta
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.meta.outputs.ref }}
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-about
+      - run: cargo about generate --locked --fail about.hbs --output-file THIRD-PARTY-NOTICES.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: notices
+          path: THIRD-PARTY-NOTICES.txt
+
+  windows:
+    name: taco-editor and taco-node for Windows
+    needs: [meta, notices]
+    runs-on: windows-latest
+    env:
+      # The C runtime is linked in, so the programs start on a Windows without the VC++ redistributable.
+      RUSTFLAGS: -C target-feature=+crt-static
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.meta.outputs.ref }}
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release
+      - uses: actions/download-artifact@v4
+        with:
+          name: notices
+          path: notices
+      - run: cargo build --release --locked --bin taco --bin taco-tray --bin taco-node
+      - name: Archives
+        shell: bash
+        run: |
+          for package in taco-editor taco-node; do
+            scripts/package-release.sh "$package" x86_64-pc-windows-msvc "${{ needs.meta.outputs.version }}" target/release dist notices/THIRD-PARTY-NOTICES.txt
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-windows
+          path: dist/*
+
+  linux:
+    name: taco-editor and taco-node for Linux
+    needs: [meta, notices]
+    # The oldest image still offered: the binaries need its glibc (2.35) or newer.
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.meta.outputs.ref }}
+      - name: System libraries for winit and wgpu
+        run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev libxi-dev libxrandr-dev libudev-dev libfontconfig1-dev zstd
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release
+      - uses: actions/download-artifact@v4
+        with:
+          name: notices
+          path: notices
+      - run: cargo build --release --locked --bin taco --bin taco-node
+      - name: Archives
+        run: |
+          for package in taco-editor taco-node; do
+            scripts/package-release.sh "$package" x86_64-unknown-linux-gnu "${{ needs.meta.outputs.version }}" target/release dist notices/THIRD-PARTY-NOTICES.txt
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-linux
+          path: dist/*
+
+  android:
+    name: taco-android
+    needs: meta
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.meta.outputs.ref }}
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release
+      - run: cargo install cargo-ndk --locked
+      - name: Native library
+        run: |
+          export ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME"
+          cargo ndk -t arm64-v8a -o apps/taco/android/app/src/main/jniLibs build --locked -p taco-editor --release
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.11.1"
+      - name: APK, signed with the release keystore
+        working-directory: apps/taco/android
+        env:
+          TACO_KEYSTORE_B64: ${{ secrets.TACO_ANDROID_KEYSTORE }}
+          TACO_KEYSTORE_PASSWORD: ${{ secrets.TACO_ANDROID_KEYSTORE_PASSWORD }}
+          TACO_VERSION_NAME: ${{ needs.meta.outputs.version }}
+        run: |
+          printf '%s' "$TACO_KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/taco-release.p12"
+          export TACO_KEYSTORE_FILE="$RUNNER_TEMP/taco-release.p12"
+          # The version code only has to rise from one release to the next: the run number does.
+          export TACO_VERSION_CODE="$GITHUB_RUN_NUMBER"
+          gradle assembleRelease
+          rm -f "$RUNNER_TEMP/taco-release.p12"
+      - name: Check the signature
+        run: |
+          apk=apps/taco/android/app/build/outputs/apk/release/app-release.apk
+          "$ANDROID_HOME"/build-tools/*/apksigner verify --print-certs "$apk" | grep -i "certificate DN"
+          mkdir dist
+          cp "$apk" "dist/taco-android-${{ needs.meta.outputs.version }}-aarch64-linux-android.apk"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-android
+          path: dist/*
+
+  publish:
+    name: feed and release assets
+    needs: [meta, windows, linux, android]
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      CHANNEL: ${{ needs.meta.outputs.channel }}
+      VERSION: ${{ needs.meta.outputs.version }}
+      TAG: ${{ needs.meta.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.meta.outputs.ref }}
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: feed
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: dist-*
+          path: dist
+          merge-multiple: true
+      - name: Write, sign and check the feed
+        env:
+          TACO_RELEASE_KEY: ${{ secrets.TACO_RELEASE_KEY }}
+        run: |
+          cargo build --release --locked -p taco-feed
+          feed=target/release/taco-feed
+          mkdir feed-out
+          "$feed" build --channel "$CHANNEL" --version "$VERSION" --repo "$GITHUB_REPOSITORY" \
+            --manifest release/packages.json --dir dist --out "feed-out/$CHANNEL.json"
+          "$feed" sign --key-env TACO_RELEASE_KEY "feed-out/$CHANNEL.json"
+          "$feed" verify --pub keys/release.pub "feed-out/$CHANNEL.json"
+          ls -l dist feed-out
+      - name: Package archives
+        run: |
+          sha="$(git rev-parse HEAD)"
+          if [ "$CHANNEL" = preview ]; then
+            # The rolling release: its tag moves to the commit that was built.
+            git push --force origin "$sha:refs/tags/$TAG"
+            gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --prerelease --latest=false \
+              --title "Taco preview" --notes "placeholder"
+            gh release edit "$TAG" --notes "Nightly preview of develop. Version $VERSION, commit $sha. Packages and their checksums are in the signed feed: https://github.com/$GITHUB_REPOSITORY/releases/download/feed/preview.json"
+          else
+            gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --verify-tag --title "Taco $VERSION" --generate-notes
+          fi
+          gh release upload "$TAG" dist/* --clobber
+          if [ "$CHANNEL" = preview ]; then
+            # The archives of the earlier nights go after the new ones are in place.
+            gh release view "$TAG" --json assets --jq '.assets[].name' | while read -r asset; do
+              [ -e "dist/$asset" ] || gh release delete-asset "$TAG" "$asset" --yes
+            done
+          fi
+      - name: Feed
+        run: |
+          gh release view feed >/dev/null 2>&1 || gh release create feed --target "$(git rev-parse HEAD)" --latest=false \
+            --title "Taco feed" --notes "The signed feeds of the channels, replaced on each publish: stable.json and preview.json with their .sig files. Format and key: docs/release.md."
+          gh release upload feed "feed-out/$CHANNEL.json" "feed-out/$CHANNEL.json.sig" --clobber

@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+# Packs the built binaries of one package into its release archive (docs/release.md).
+#
+#   scripts/package-release.sh <package> <target> <version> <release-dir> <out-dir> [<notices-file>]
+#
+# <package> is taco-editor or taco-node, <target> x86_64-pc-windows-msvc or x86_64-unknown-linux-gnu,
+# <release-dir> the cargo `release` folder of that target. The archive is
+# <out-dir>/<package>-<version>-<target>.zip (Windows) or .tar.zst (Linux), with the files at its
+# top level: the binaries, LICENSE, THIRD-PARTY-NOTICES.txt and licenses/ (fonts and icons).
+set -euo pipefail
+
+package="$1" target="$2" version="$3" release="$4" out="$5" notices="${6:-}"
+repo="$(cd "$(dirname "$0")/.." && pwd)"
+
+case "$target" in
+    *windows*) ext=exe; archive=zip ;;
+    *) ext=""; archive=tar.zst ;;
+esac
+bin() { echo "$1${ext:+.$ext}"; }
+case "$package" in
+    taco-editor) files=("$(bin taco)") ;;
+    taco-node)
+        if [ -n "$ext" ]; then files=("$(bin taco-tray)" "$(bin taco-node)"); else files=(taco-node); fi ;;
+    *) echo "unknown package $package" >&2; exit 2 ;;
+esac
+
+stage="$(mktemp -d)"
+trap 'rm -rf "$stage"' EXIT
+for f in "${files[@]}"; do cp "$release/$f" "$stage/$f"; done
+cp "$repo/LICENSE" "$stage/LICENSE"
+[ -n "$notices" ] && cp "$notices" "$stage/THIRD-PARTY-NOTICES.txt"
+mkdir "$stage/licenses"
+cp "$repo"/assets/fonts/LICENSE-*.txt "$stage/licenses/"
+
+mkdir -p "$out"
+out="$(cd "$out" && pwd)"
+name="$package-$version-$target.$archive"
+rm -f "$out/$name"
+if [ "$archive" = zip ]; then
+    (cd "$stage" && 7z a -tzip -bso0 "$out/$name" .)
+else
+    tar -C "$stage" -I 'zstd -19 -T0' -cf "$out/$name" .
+fi
+echo "$out/$name"
