@@ -1,0 +1,78 @@
+# node log (VM run)
+node mz1 listening as device b04fcf83
+peer line: b04fcf8382eacada4956001a41b4a65d3d0e20e7830ef8570d3d012e838e5787 addr=LAN-IP:7491
+capabilities: linux x86_64, 16 cores, 15702 MB, form factor laptop
+hosting agents for the group (taco/agents/1)
+
+# tablet run: acceptance output
+acceptance: driver android
+acceptance: 0 pending scenarios listed, not run
+connected to taco on android (1920x1200)
+Feature: Kilo CLI on a node, seen from a device
+  Scenario: The device answers the request of an agent that works on a node and accepts its change
+   ✔> Given the demo project is open
+   ✔  When I press "ctrl-shift-a"
+   ✔  Then a group containing "Approval request" is shown
+   ✔  And the status line contains "Agents: 1 request to answer"
+   ✔  When I take a screenshot "kilo-agents-1-request-arrives"
+   ✔  And I click the button "Show diff"
+   ✔  Then a region containing "Proposed edit of" is shown
+   ✔  When I take a screenshot "kilo-agents-2-proposed-edit"
+   ✔  And I click the button "Close proposal"
+   ✔  And I click the button "Allow once"
+   ✔  Then a list box option containing ", idle, 1 changed files" is shown
+   ✔  When I take a screenshot "kilo-agents-3-agent-idle"
+   ✔  And I click the button "Review changes"
+   ✔  Then a list box option containing "modified: src/lib.rs" is shown
+   ✔  And a group containing "Diff: src/lib.rs" is shown
+   ✔  When I take a screenshot "kilo-agents-4-review-in-the-diff-view"
+   ✔  And I click the button "Accept changes"
+   ✔  And I click the button "Confirm merge into main"
+   ✔  Then the status line contains "accepted: merged agent/"
+   ✔  When I take a screenshot "kilo-agents-5-accepted"
+[Summary]
+1 feature
+1 scenario (1 passed)
+20 steps (20 passed)
+report: ~/kilo-taco/run/report-tablet-024709
+
+# Windows VM run: acceptance output
+acceptance: driver windows
+acceptance: 0 pending scenarios listed, not run
+connected to taco on windows (1280x800)
+Feature: Kilo CLI on a node, seen from a device
+  Scenario: The device answers the request of an agent that works on a node and accepts its change
+   ✔> Given the demo project is open
+   ✔  When I press "ctrl-shift-a"
+   ✔  Then a group containing "Approval request" is shown
+   ✔  And the status line contains "Agents: 1 request to answer"
+   ✔  When I take a screenshot "kilo-agents-1-request-arrives"
+   ✔  And I click the button "Show diff"
+   ✔  Then a region containing "Proposed edit of" is shown
+   ✔  When I take a screenshot "kilo-agents-2-proposed-edit"
+   ✔  And I click the button "Close proposal"
+   ✔  And I click the button "Allow once"
+   ✔  Then a list box option containing ", idle, 1 changed files" is shown
+   ✔  When I take a screenshot "kilo-agents-3-agent-idle"
+   ✔  And I click the button "Review changes"
+   ✔  Then a list box option containing "modified: src/lib.rs" is shown
+   ✔  And a group containing "Diff: src/lib.rs" is shown
+   ✔  When I take a screenshot "kilo-agents-4-review-in-the-diff-view"
+   ✔  And I click the button "Accept changes"
+   ✔  And I click the button "Confirm merge into main"
+   ✔  Then the status line contains "accepted: merged agent/"
+   ✔  When I take a screenshot "kilo-agents-5-accepted"
+[Summary]
+1 feature
+1 scenario (1 passed)
+20 steps (20 passed)
+report: ~/kilo-taco/run/report-vm-024817
+
+# demo crate of the VM run, git log of main
+50052fa Merge agent/kilo-024803 into main
+1d4f456 Work of agent kilo-024803
+d48ace7 demo crate
+4b915d9 Merge agent/kilo-024651 into main
+
+ src/lib.rs | 12 ------------
+ 1 file changed, 12 deletions(-)

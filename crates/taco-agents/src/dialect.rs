@@ -297,6 +297,63 @@ mod tests {
         assert_eq!(V1.decode_update(&json!({})), None);
     }
 
+    /// What `kilo acp` (Kilo CLI 7.4.22) sent on a local model, shortened. The session has no `modes` (its
+    /// mode is a config option and it asks according to `permission` in its config), the options carry
+    /// the ids `once`, `always` and `reject`, and the edit comes as `diff` content next to a raw
+    /// unified diff and tool titles that are paths.
+    #[test]
+    fn kilo_sessions_permissions_and_updates_decode() {
+        let session = json!({"sessionId": "ses_1", "configOptions": [
+            {"id": "mode", "category": "mode", "type": "select", "currentValue": "code", "options": [{"value": "code"}, {"value": "ask"}]}
+        ]});
+        assert_eq!(V1.session_id(&session).unwrap(), "ses_1");
+        assert_eq!(V1.ask_mode_params(&session, "ses_1"), None);
+
+        let raw = V1
+            .decode_permission(&json!({
+                "sessionId": "ses_1",
+                "toolCall": {
+                    "toolCallId": "chatcmpl-tool-1", "title": "/w/src/lib.rs", "kind": "edit", "status": "pending",
+                    "locations": [{"path": "/w/src/lib.rs"}],
+                    "rawInput": {"filepath": "/w/src/lib.rs", "diff": "Index: /w/src/lib.rs\n", "filediff": {"additions": 12}},
+                    "content": [{"type": "diff", "path": "/w/src/lib.rs", "oldText": "a\n", "newText": "a\nb\n"}]
+                },
+                "options": [
+                    {"optionId": "once", "kind": "allow_once", "name": "Allow once"},
+                    {"optionId": "always", "kind": "allow_always", "name": "Always allow"},
+                    {"optionId": "reject", "kind": "reject_once", "name": "Reject"}
+                ]
+            }))
+            .unwrap();
+        assert_eq!(raw.tool.kind, ToolKind::Edit);
+        assert_eq!(raw.tool.paths, vec!["/w/src/lib.rs"]);
+        assert_eq!(raw.options.iter().map(|o| o.id.as_str()).collect::<Vec<_>>(), ["once", "always", "reject"]);
+        assert_eq!(raw.edits, vec![EditPreview::new("/w/src/lib.rs", Some("a\n"), "a\nb\n")]);
+
+        // A tool call starts with empty raw input and no path, the path comes with the next update.
+        let Some(Update::ToolCall(call)) = update(json!({
+            "sessionUpdate": "tool_call", "toolCallId": "t", "title": "edit", "kind": "edit",
+            "status": "pending", "locations": [], "rawInput": {}
+        })) else {
+            panic!("not a tool call")
+        };
+        assert!(call.paths.is_empty());
+        // The update that closes a read has a text content and no diff.
+        let Some(Update::ToolUpdate(done)) = update(json!({
+            "sessionUpdate": "tool_call_update", "toolCallId": "t", "status": "completed", "title": "src/lib.rs",
+            "content": [{"type": "content", "content": {"type": "text", "text": "x"}}]
+        })) else {
+            panic!("not an update")
+        };
+        assert_eq!(done.status, Some(ToolStatus::Completed));
+        assert!(done.paths.is_empty());
+        // The command list Kilo sends right after the session starts is of no use to Taco.
+        assert_eq!(update(json!({"sessionUpdate": "available_commands_update", "availableCommands": []})), None);
+        // Its usage counts cache reads next to the input and output tokens.
+        let r = V1.decode_prompt_result(&json!({"stopReason": "end_turn", "usage": {"inputTokens": 387, "outputTokens": 54, "totalTokens": 11055, "cachedReadTokens": 10560}}));
+        assert_eq!(r.usage.turn_tokens, Some(11055));
+    }
+
     #[test]
     fn usage_comes_from_updates_and_from_prompt_results() {
         let Some(Update::Usage(u)) = update(
