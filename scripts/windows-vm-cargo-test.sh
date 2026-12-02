@@ -351,7 +351,7 @@ wait_for() { # what, file, pattern, seconds
 
 echo "== run 1: the tests end"
 # The node in the VM may need a moment to be reachable: the announcement is repeated while nobody answers.
-for attempt in 1 2 3; do
+for attempt in 1 2 3 4 5 6; do
     announce 1
     for _ in $(seq 1 300); do
         grep -q "Compiling" "$out/announce-1.txt" 2>/dev/null && break
@@ -374,7 +374,7 @@ grep -q "fails_on_purpose" "$out/announce-1.txt" || { echo "FAIL: the failed tes
 echo "== run 2: Ctrl+C while the long test runs"
 # The VM may not answer the first announcement (a one-way UDP path through QEMU's user networking, see
 # ROADMAP phase 7): the announcement is repeated until the long test runs, as in run 1.
-for attempt in 1 2 3 4; do
+for attempt in 1 2 3 4 5 6; do
     announce 2
     for _ in $(seq 1 120); do
         grep -qE "running 3 tests|no answer|no machine made an offer" "$out/announce-2.txt" 2>/dev/null && break
