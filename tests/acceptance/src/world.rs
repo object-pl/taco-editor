@@ -94,7 +94,7 @@ pub struct TacoWorld {
     /// The nodes, the repository and the agent of an agent scenario (phase 8).
     pub agents: Option<crate::agents::Rig>,
     /// The recordings, nodes and remotes of the encrypted traffic scenarios.
-    pub secure: crate::encrypted::Secure,
+    pub secure: Box<crate::encrypted::Secure>,
     /// What the screen reader said in the last move, and the live regions noted before a step.
     pub spoken: Option<String>,
     pub live_note: Option<Vec<(String, String)>>,
