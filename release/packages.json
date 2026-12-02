@@ -1,0 +1,12 @@
+{
+  "packages": [
+    { "id": "taco-editor", "title": "Taco editor", "license": "MIT", "depends": [] },
+    { "id": "taco-node", "title": "Taco node", "license": "MIT", "depends": [] },
+    { "id": "taco-android", "title": "Taco for Android", "license": "MIT", "depends": [] }
+  ],
+  "workloads": [
+    { "id": "editor", "title": "Editor on this computer", "packages": ["taco-editor", "taco-node"] },
+    { "id": "node", "title": "Build and agent machine", "packages": ["taco-node"] },
+    { "id": "tablet", "title": "Tablet or phone", "packages": ["taco-android"] }
+  ]
+}

@@ -1,0 +1,19 @@
+Third-party code in Taco
+
+Taco is MIT-licensed (see LICENSE). The binaries contain the crates below, each under the licence
+named with it. The fonts and icons Taco ships are under the licences in the licenses folder.
+
+Licences used: {{#each overview}}{{{name}}} ({{count}}){{#unless @last}}, {{/unless}}{{/each}}
+
+{{#each licenses}}
+================================================================================
+{{{name}}}
+
+Used by:
+{{#each used_by}}
+  {{{crate.name}}} {{crate.version}}{{#if crate.repository}} ({{crate.repository}}){{/if}}
+{{/each}}
+
+{{{text}}}
+
+{{/each}}

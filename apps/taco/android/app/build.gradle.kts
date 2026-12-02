@@ -9,12 +9,27 @@ android {
         applicationId = "pl.taco.editor"
         minSdk = 29
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.0.0"
+        // The release workflow sets both (docs/release.md); a local build keeps 1 and 0.0.0.
+        versionCode = (System.getenv("TACO_VERSION_CODE") ?: "1").toInt()
+        versionName = System.getenv("TACO_VERSION_NAME") ?: "0.0.0"
+    }
+    signingConfigs {
+        // The release key of the project: TACO_KEYSTORE_FILE and TACO_KEYSTORE_PASSWORD, set by the
+        // release workflow from its secrets. Without them `assembleRelease` signs with the debug key.
+        val keystore = System.getenv("TACO_KEYSTORE_FILE")
+        if (keystore != null) {
+            create("release") {
+                storeFile = file(keystore)
+                storePassword = System.getenv("TACO_KEYSTORE_PASSWORD")
+                keyAlias = "taco"
+                keyPassword = System.getenv("TACO_KEYSTORE_PASSWORD")
+            }
+        }
     }
     buildTypes {
-        // Debug-signed on purpose: this is a spike, not a release.
-        release { signingConfig = signingConfigs.getByName("debug") }
+        release {
+            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
+        }
     }
     // The Rust library is built by cargo-ndk into src/main/jniLibs, see the README.
     sourceSets["main"].jniLibs.srcDir("src/main/jniLibs")
