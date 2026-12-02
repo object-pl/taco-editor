@@ -130,10 +130,14 @@ do_install() {
     printf '%s' "$TACO_SESSION_TOKEN" | vps "cat > $vps_dir/token && chown $vps_user: $vps_dir/token && chmod 600 $vps_dir/token"
     install_helpers
     say "== the group"
-    rm -rf "$work/gm" "$work/proj"
+    rm -rf "$work/gm" "$work/gtablet" "$work/proj"
     "$node" init --group-dir "$work/gm" --name mz1 > /dev/null || return 1
     vpsid="$(vps_as "rm -rf $vps_dir/group; $vps_dir/bin/taco-node device --group-dir $vps_dir/group" | awk '{print $NF}')"
     "$node" enroll --group-dir "$work/gm" --device "$vpsid" --name vps > /dev/null || return 1
+    # The tablet is the third device: its identity is made here and pushed by `tablet` (the app has no CLI).
+    tabid="$("$node" device --group-dir "$work/gtablet" | awk '{print $NF}')"
+    "$node" enroll --group-dir "$work/gm" --device "$tabid" --name tablet > /dev/null || return 1
+    cp "$work/gm/group.state" "$work/gtablet/group.state"
     scp -q "$work/gm/group.state" "$vps_ssh:$vps_dir/group/group.state" && vps "chown $vps_user: $vps_dir/group/group.state"
     say "== the demo crate"
     make_demo_project "$work/proj"
