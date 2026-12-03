@@ -477,6 +477,7 @@ check of alpha criterion 4 passes, headless in CI and by hand with a real Claude
   sends, the wasm32 build of the browser client was not run for this branch (no clang on LAPTOP-MZ1; the new code is plain std and is only
   reached when a connector is set). Whole workspace on LAPTOP-MZ1: 551 tests passed, the acceptance suite 41 scenarios and 364 steps, clippy and
   `cargo deny check` clean.
+- Claude Code without Node.js, a spike (`night/claude-rust-spike`, `docs/claude-adapter-spike.md`): `crates/taco-agent-claude` is an ACP agent in Rust that starts the user's own `claude` in headless mode (`-p`, stream-json in and out, a `PermissionRequest` hook for approvals, `--resume`). Prompt, streaming, read, edit and shell approvals, cancel and resume ran against Claude Code 2.1.311 on LAPTOP-MZ1, once through `AgentHost` to review and accept. Nothing installs or builds it for a release. Verdict: keep the npm adapter as the default and offer the Rust agent as an optional kind for machines without Node.js; `--mcp-config` is refused where managed settings set `disableSideloadFlags`, which is why approvals use a hook.
 
 ## Phase 9: the browser client (M)
 
