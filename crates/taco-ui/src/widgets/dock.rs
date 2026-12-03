@@ -449,10 +449,10 @@ fn splitter(
     let (weights, px_now) = ((prev.weight(), next.weight()), cx.rect_of(prev_el).zip(cx.rect_of(next_el)));
 
     let (pointer_state, pointer_split, pa, pb) = (*state, split.clone(), prev_id.clone(), next_id.clone());
-    let pointer_size = size_of.clone();
+    let pointer_size = size_of;
     let key_state = *state;
     let nudge = {
-        let (split, pa, pb, size_of) = (split.clone(), prev_id.clone(), next_id.clone(), size_of.clone());
+        let (split, pa, pb, size_of) = (split.clone(), prev_id.clone(), next_id.clone(), size_of);
         move |cx: &mut Cx, mv: SplitterMove| {
             let Some(px) = size_of(cx) else { return };
             let total = px.0 + px.1;
