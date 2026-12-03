@@ -75,7 +75,7 @@ The adapter is chosen by environment variables:
 | `@headless`, `@windows`, `@android`, `@browser` | the drivers or platforms the scenario runs on; loopback runs `@headless` scenarios |
 | `@files` | the scenario writes or reads the project folder; skipped where the driver cannot reach it (the tablet) |
 | `@multi-device` | needs two app instances, for example session handover; see "Two devices" below |
-| `@agents`, `@agents-device`, `@agents-device-kilo` | nodes that host the scripted agent in the test process; a real agent on a real device (by hand); see "Agents on a node" |
+| `@agents`, `@agents-taco`, `@agents-device`, `@agents-device-kilo`, `@agents-device-taco` | nodes that host the scripted agent, or Taco's own agent behind a scripted model server, in the test process; a real agent on a real device (by hand); see "Agents on a node" |
 | `@pending` | the steps are not defined yet; the scenario is listed and skipped |
 
 A scenario without a tag for the current driver is not run. Feature-level tags apply to all
@@ -195,7 +195,7 @@ signed decision. The scenarios need `git` and no network beyond loopback.
 part of CI: `scripts/agents-devices.sh` hosts the agent on a headless node and runs it against the tablet
 or the Windows VM through the automation endpoint (`-- --tags @agents-device`). `agent_devices_kilo.feature` (`@agents-device-kilo`) is the
 same flow with Kilo CLI on a local model, started with `AGENT=kilo scripts/agents-devices.sh android|windows`; it needs the model on the
-home network.
+home network. `agent_taco.feature` (`@agents-taco`, in CI) is the scenarios of `agent_approvals.feature` with Taco's own agent: `Rig::start_taco` hosts the kind `taco` (`taco-agent`, found like the scripted agent, `TACO_AGENT_BIN` overrides) behind `taco_agent::fake_server`, a model server on a loopback port that answers from a script the steps add to (`the model will answer`, `will run the command`, `will create`, `will go on writing until it is stopped`) and keeps the requests it got, so a step can check what the model was told and whether it saw the connection close after a cancel. `agent_devices_taco.feature` (`@agents-device-taco`) is the same flow with the real model: `AGENT=taco scripts/agents-devices.sh android|windows`.
 
 ### Adding a scenario
 

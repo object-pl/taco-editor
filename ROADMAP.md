@@ -48,6 +48,7 @@ history in the session, builds on Android, A2A, remote debugging.
 | D4 | Agents: which ones in alpha | Taco is a generic ACP client that bundles no agent. The agent is chosen per machine in `[agents]` of `machine.toml`, and its licence is the user's matter (`docs/agents.md` has the entries). The alpha checks two agents: Claude Code through `claude-agent-acp`, and Kilo CLI (MIT) on a local OpenAI-compatible model. Codex and Gemini CLI are configured the same way and are not checked. | 8 |
 | D5 | The browser in alpha | Yes, as a client of a node session only (spec 6.4), so it needs no git and no local execution. | 9 |
 | D6 | Extensions: a plugin API or modules | Modules: an extension is a module with the same contract as the built-in ones, and the editor and its UI are modules too. Outside modules are `.taco` files (a zip with `module.toml`, a signature, and `grammar.wasm` with queries for a language or a WebAssembly component for code). Decided with the owner on 2026-12-02. | 11 |
+| D7 | Taco's own coding agent | A separate binary, `taco-agent`, written in Rust (`crates/taco-agent`), decided with the owner on 2026-12-03. It speaks ACP version 1 on stdio, so it is one more `[agents.kinds.NAME]` in `machine.toml` and runs on a node next to the project, in the worktree the node makes. It talks to a model directly: any OpenAI-compatible server with tool calling (`POST /v1/chat/completions`: the company's vLLM, Ollama, LM Studio) or the Anthropic Messages API (`provider = anthropic`, default model `claude-sonnet-5-5`). It has no Node.js and no third-party agent code; its only dependencies besides Taco's own crates are an HTTP client (`ureq`) and ripgrep's search libraries (`grep-regex`, `grep-searcher`, `ignore`). Edits and commands go through ACP permission requests, so the project's `[agents]` policy, the approvals inbox and the diff review apply to it as to any agent. It replaces Kilo CLI as the local-model agent once it passes the same scenarios on the tablet and in the Windows VM; until then Kilo stays (D4). | 12 |
 
 ## Phase 0: engineering base (S)
 
@@ -606,6 +607,104 @@ Check: a Gherkin feature `modules.feature`. Scenarios:
 - turning a module off removes its commands and panel contributions;
 - a `.taco` file with a broken signature or without `module.toml` is refused with the reason.
 
+## Phase 12: Taco's own agent (M to L, after alpha)
+
+Decision D7, 2026-12-03. The agent that Taco hosts for local models is written in Rust and lives in this
+repository, so a node needs one binary and no Node.js. `docs/agents.md` has the configuration.
+
+**Process.** `taco-agent` (`crates/taco-agent`, a library and a binary) speaks ACP version 1 on stdin and
+stdout, the agent side of what `taco-agents` does as a client. It is listed in `[agents.kinds.taco]` of
+`machine.toml` and started by the node in the agent's worktree on `agent/<name>`, like Claude Code or Kilo. It
+reuses the JSON-RPC line decoder of `taco-agents`. It uses neither the client's file system nor its terminal
+methods (Taco offers none), so it reads and writes the worktree itself, and writes only what the client allowed.
+
+**Model.** The endpoint, the model name and the optional key come from the kind in `machine.toml`: `args`
+(`--endpoint`, `--model`, `--provider`, `--context-tokens`) and `env` (the key, in `TACO_AGENT_KEY` or
+`ANTHROPIC_API_KEY`). The key is read from the environment, sent only to the endpoint, never written to a log,
+a message to the client or the environment of a command it runs. Two providers sit behind one trait
+(`Provider`): `openai`, for `POST <endpoint>/chat/completions` with `stream: true` and `tools`, and
+`anthropic`, for `POST <endpoint>/messages` with `tool_use` and `tool_result` blocks. The HTTP client has no
+proxy and contacts nothing but the endpoint.
+
+**Loop.** One prompt is a turn. The turn sends the history to the model and streams the answer to the client as
+message chunks (thinking text as thought chunks). When the answer asks for tools, each call is announced
+(`tool_call`), run and answered (`tool_call_update`), the results go back to the model, and the loop repeats until
+an answer has no calls (`end_turn`), 40 requests have been made (`max_turn_requests`, `--max-steps`) or the
+client sent `session/cancel` (`cancelled`). A cancel ends the wait for the model within 50 ms, closes the
+connection so that the server stops generating, answers a question that waits with "cancelled" and kills a
+running command with its process tree. Token counts come from the server (`usage`) and are reported as ACP usage.
+
+**Context budget.** The window is set with `--context-tokens` (32768 unless told). Before each request the
+history is cut to three quarters of it: first the output of the oldest tool calls is replaced by one line with
+its length and its first 100 characters, then, if that is not enough, the oldest steps are left out and the
+first user message says so. The newest six entries and the task are never touched. No summary is requested from
+the model; that would cost a request and a model that is not good at it would lose facts.
+
+**Tools.** `read_file` (numbered lines, 2000 lines or 60,000 characters at most, then `offset`), `list_dir`,
+`search_text` (ripgrep's `grep-regex` and `grep-searcher` over `ignore`'s walker, so `.gitignore` applies; 100
+matches at most), `edit_file` (replace an exact string, once or everywhere; a file with Windows line ends is
+matched with the model's `\n` turned into `\r\n`), `create_file`, `run_command` (`sh -c`, `cmd /C` on Windows,
+in the worktree, 120 s at most, output cut to its first 4 KB and last 8 KB). No tool fetches a URL or opens a
+socket; the only network traffic is the request to the model endpoint. A command the user allows can of course
+use the network, as in any agent.
+
+**Approvals.** The agent asks with `session/request_permission` and always offers "Allow once" and "Reject".
+`edit_file` and `create_file` send kind `edit` with the whole old and new file as ACP `diff` content (the replaced
+and the new snippet above 200,000 characters), so the approvals panel shows the proposal and the review shows the
+result. `run_command` sends kind `execute`. A read outside the worktree, or of a file that is secret by name
+(`.env*`, `*.pem`, `*.key`, `id_rsa*`), sends kind `read`, and the project's automatic policy never allows
+a path outside the worktree. Reading, listing and searching inside the worktree ask nothing, as for Claude Code
+and Kilo; they are announced as tool calls. Writing outside the worktree or into `.git` is refused without asking.
+What may happen without a question is the project's `[agents]` policy in `.taco/policy.toml`, evaluated by the
+node before a request reaches a person; the agent has no setting of its own that allows more. A client that
+cannot be asked is treated as a refusal. The review before the merge applies as for every agent.
+
+**Model features.** The agent needs tool calling. A server that answers a request with tools with HTTP 400 or
+422 that mentions tools (vLLM without `--enable-auto-tool-choice`, an Ollama model without tool support) gets one
+more request without tools; the session then continues as a chat, the system prompt says that the agent
+cannot read or change anything, and the client sees a message that says so once. A model that writes its call as
+`<tool_call>{...}</tool_call>` text (the Hermes format of Qwen models) has the call read from the text. Streaming
+is expected; a server that ignores `stream: true` and answers with one JSON object is read as well. `--no-thinking`
+passes `chat_template_kwargs.enable_thinking = false` for models that think first.
+
+**Left out on purpose in the first slice:** the terminal methods of ACP (`terminal/create` and the rest: Taco
+offers none yet; when it does, `run_command` uses them so that the output reaches the tasks view and the
+bidding), the file system methods, session loading (`session/load`), images, MCP servers, a summary of old
+context by the model, extended thinking and prompt caching of the Anthropic provider, a second tool-call format
+besides the structured one and the Hermes text format.
+
+State on 2026-12-03 (branch `night/taco-agent`):
+
+- `crates/taco-agent`: configuration, the two providers, the six tools, the context budget, the loop, ACP on a
+  pair of streams, and `fake_server`, a scripted model server for both wire formats that the tests use.
+- Tests: unit tests (configuration, the stream decoders of both providers, the request bodies, tools on a
+  temporary folder, the context budget, the text-call parser) and `tests/acp.rs`, which runs the binary on pipes
+  against the scripted server: text answer, read without a question, edit with its diff, rejection, command,
+  cancel during the stream (the server sees the hang-up), cancel while a question waits, cancel of a running
+  command, the key reaches the endpoint and nothing else, a server without tools, the step limit, the context
+  budget, `AGENTS.md`, both providers.
+- `tests/features/agent_taco.feature` (tags `@headless @multi-device @agents @agents-taco`, in CI): a session started
+  from the panel, a command that waits for approval on the tablet, an edit that lands in the worktree only after
+  approval, the review in the diff view and its acceptance, a cancelled run.
+- Real model (vLLM on a machine of the home network, model id `qwen`, Qwen3.8-Flash-Next, through an ssh port forward
+  because LAPTOP-MZ1 did not reach the port). On LAPTOP-MZ1, with a headless node and the probe as the second device:
+  the model read the file, proposed one edit, the request arrived with its diff, Allow once wrote it, the review and
+  the accept merged it (5.9 s from the start to the request, 10.6 s to idle); a command waited for approval, ran after
+  Allow once and was not run after Reject; a cancel in the middle of a long answer ended the turn in under a second.
+  `tests/features/agent_devices_taco.feature` (`@agents-device-taco`, `AGENT=taco scripts/agents-devices.sh windows`)
+  passed in the Windows 11 VM: 20 steps, from the request to the merge. Logs and screenshots are in
+  `docs/agents-check/taco/`. The model called the tools correctly in these runs; they are a handful of runs, not a
+  measure of the model.
+- Not done: the same feature on the tablet (the APK needs gradle, which LAPTOP-MZ1 did not have on its PATH), the
+  Anthropic provider against the real service (no key is set up; the tests use the scripted server; `docs/agents.md`
+  says how to turn it on), the installer package and its `machine.toml` entry (the installer repository; the release
+  pipeline of this repository does not build a `taco-agent` archive yet), and the removal of Kilo and Node.js from the
+  installer, which waits for the tablet run and a longer trial of the agent.
+
+Check: `agent_taco.feature` in CI, and `agent_devices_taco.feature` on the tablet and in the Windows VM with the real
+model (the VM has passed). When the tablet has passed too, Kilo CLI and `node-runtime` leave the installer's agent
+workload.
+
 ## Testing (cross-cutting)
 
 The strategy is in `docs/testing.md`. Levels: unit, integration (real git, real iroh on loopback),
@@ -649,7 +748,7 @@ tablet and the Windows VM and keeps the report, and a checklist file for agent r
                            └→ 9 ─┘
 ```
 
-Phase 11 (modules) comes after the alpha.
+Phases 11 (modules) and 12 (Taco's own agent) come after the alpha.
 
 Phase 5 needs nothing from the UI and can start after phase 1 with a second person; phases
 6 and 7 then run alongside 3 and 4. With two people the alpha is about six to eight months

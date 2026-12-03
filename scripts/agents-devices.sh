@@ -7,8 +7,9 @@
 #
 #   scripts/agents-devices.sh setup            the crate, the group, machine.toml, the Claude Code adapter, Kilo CLI
 #   scripts/agents-devices.sh node start|stop  the headless node that hosts the agents (--agent fake for the scripted one)
-#   scripts/agents-devices.sh agent [kind]     starts an agent on a small task and waits for its request (kind: claude, kilo, fake)
+#   scripts/agents-devices.sh agent [kind]     starts an agent on a small task and waits for its request (kind: claude, kilo, taco, fake)
 #   AGENT=kilo scripts/agents-devices.sh android|windows   runs the feature of Kilo instead of the one of Claude
+#   AGENT=taco scripts/agents-devices.sh android|windows   runs the feature of Taco's own agent|windows   runs the feature of Kilo instead of the one of Claude
 #   scripts/agents-devices.sh android          installs the APK built by scripts/acceptance-android.sh-style
 #                                              `cargo ndk` (see below), copies the group into the app, runs the feature
 #   scripts/agents-devices.sh windows          cross-builds taco.exe, runs it in the VM with the group, runs the feature
@@ -16,6 +17,11 @@
 #   INBOX=1 scripts/agents-devices.sh android|windows
 #                                              runs the example agents_inbox instead of the feature: five requests in the
 #                                              approval inbox, Tab to the clipped ones, two screenshots
+#
+# Taco agent: the agent kind `taco` is `taco-agent` of this repository, built by `setup` and started by the node. It talks to
+# $TACO_ENDPOINT (default http://192.168.68.128:18301/v1; from LAPTOP-MZ1 use an ssh forward through the model's host and
+# set TACO_ENDPOINT=http://127.0.0.1:<port>/v1), model id $TACO_MODEL (default qwen). `AGENT=taco` runs
+# tests/features/agent_devices_taco.feature (tag @agents-device-taco, screenshots `taco-agents-*`).
 #
 # The feature is tests/features/agent_devices.feature (tag @agents-device); for Kilo it is
 # tests/features/agent_devices_kilo.feature (tag @agents-device-kilo, screenshots `kilo-agents-*`). The report (a screenshot
@@ -42,19 +48,27 @@ KILO_VERSION="${KILO_VERSION:-7.4.22}"
 KILO_BASE_URL="${KILO_BASE_URL:-http://192.168.68.128:18301/v1}"
 KILO_MODEL="${KILO_MODEL:-qwen}"
 aport="${AGENTS_ADB_PORT:-7879}"; wport="${AGENTS_VM_PORT:-17879}"
-if [ "${AGENT:-claude}" = kilo ]; then tag=@agents-device-kilo; else tag=@agents-device; fi
+TACO_ENDPOINT="${TACO_ENDPOINT:-http://192.168.68.128:18301/v1}"
+TACO_MODEL="${TACO_MODEL:-qwen}"
+case "${AGENT:-claude}" in
+    kilo) tag=@agents-device-kilo ;;
+    taco) tag=@agents-device-taco ;;
+    *) tag=@agents-device ;;
+esac
 lan_ip="${AGENTS_LAN_IP:-$(hostname -I | awk '{print $1}')}"
 export PATH="$HOME/.cargo/bin:$HOME/.local/bin:$PATH"
 export PKG_CONFIG_PATH="$HOME/fc-prefix/pkgconfig:${PKG_CONFIG_PATH:-}"
 
 build_node() {
-    (cd "$repo" && cargo build -q -j4 -p taco-node-runner --bin taco-node --bin taco-fake-agent --example agents_probe) || exit 1
+    (cd "$repo" && cargo build -q -j4 -p taco-node-runner --bin taco-node --bin taco-fake-agent --example agents_probe -p taco-agent --bin taco-agent) || exit 1
 }
 
 probe() { "$tgt/debug/examples/agents_probe" --group-dir "$run/group-vm" "$@" 2>&1 | grep -v '^peer line\|^capab\|^shutting\|^node \|^hosting\|^chosen\|^dropped'; }
 
 setup() {
     build_node
+    # AGENT=taco needs neither the Claude Code adapter nor Kilo, so npm is not used for it.
+    if [ "${AGENT:-claude}" != taco ]; then
     mkdir -p "$run/acp"
     [ -d "$run/acp/node_modules/@agentclientprotocol/claude-agent-acp" ] \
         || npm install --prefix "$run/acp" @agentclientprotocol/claude-agent-acp
@@ -79,7 +93,8 @@ setup() {
   "permission": {"edit": "ask", "bash": "ask"}
 }
 EOF
-    rm -rf "$run/demo-crate""$run/group-mz1" "$run/group-tablet" "$run/group-vm" "$run/worktrees"
+    fi
+    rm -rf "$run/demo-crate" "$run/group-mz1" "$run/group-tablet" "$run/group-vm" "$run/worktrees"
     mkdir -p "$run/demo-crate/src"
     (
         cd "$run/demo-crate" || exit 1
@@ -124,6 +139,9 @@ KILO_DISABLE_AUTOUPDATE = "1"
 KILO_DISABLE_SHARE = "1"
 KILO_DISABLE_PRESENCE = "1"
 KILO_DISABLE_CODEBASE_INDEXING = "1"
+[agents.kinds.taco]
+program = "$tgt/debug/taco-agent"
+args = ["--endpoint", "$TACO_ENDPOINT", "--model", "$TACO_MODEL", "--context-tokens", "${TACO_CONTEXT:-65536}", "--command-timeout", "120"]
 [agents.kinds.fake]
 program = "$tgt/debug/taco-fake-agent"
 EOF
@@ -151,7 +169,7 @@ agent_cmd() {
     kind="${1:-claude}"
     name="$kind-$(date +%H%M%S)"
     task="Add a unit test for the function add in src/lib.rs. Only edit src/lib.rs."
-    [ "$kind" = kilo ] && task="$task Do not run any commands."
+    case "$kind" in kilo|taco) task="$task Do not run any commands." ;; esac
     [ "$kind" = fake ] && task="edit src/lib.rs pub fn add(a: i32, b: i32) -> i32 { a + b }"
     probe start "$name" "$kind" demo "$task" || exit 1
     for _ in $(seq 1 60); do

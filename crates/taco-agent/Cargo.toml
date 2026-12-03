@@ -1,0 +1,27 @@
+[package]
+name = "taco-agent"
+description = "Taco's own coding agent: ACP on stdio, a model behind an OpenAI-compatible chat completions endpoint"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "taco-agent"
+path = "src/main.rs"
+
+[dependencies]
+# The JSON-RPC line decoder of the ACP client side; the agent speaks the same lines from the other end.
+taco-agents = { version = "0.0.0", path = "../taco-agents" }
+serde_json = "1.0.154"
+# Blocking HTTP, the same crate and features as taco-session. Plain http for a model on the LAN, https
+# through rustls for one behind a proxy.
+ureq = { version = "3", default-features = false, features = ["rustls"] }
+# ripgrep's libraries (Unlicense OR MIT): the search tool.
+grep-regex = "0.1"
+grep-searcher = "0.1"
+ignore = "0.4"

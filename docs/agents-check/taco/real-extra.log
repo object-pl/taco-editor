@@ -1,0 +1,45 @@
+##### command: asked, allowed
+agents: `demo` placed on mz1 (task-1796264354299: profile standard, scoring weighted
+placed on mz1
+started
+#2 c1 asks Run cargo --version (execute) paths=[] outside=false
+TIMING start_to_request: 1.965577029
+allowed #2
+TIMING start_to_idle: 4.601965417
+The command printed:
+
+```
+cargo 1.100.0 (3acc79c0c 2026-11-05)
+```
+
+It exited with code 0, and I did not edit any files.
+turn ended: EndTurn
+##### command: rejected
+agents: `demo` placed on mz1 (task-1796264359231: profile standard, scoring weighted
+placed on mz1
+started
+#3 c2 asks Run echo hello > marker.txt (execute) paths=[] outside=false
+rejected #3
+agent: 
+
+The command wasn't run — you didn't allow it, so `marker.txt` was not created and nothing changed in the project.
+
+If you'd like the file created, you can approve the command, or I can create `marker.txt` with the content `hello` using the file-creation tool instead (which you also get to review before it's written). Just let me know which you prefer.
+turn ended: EndTurn
+marker.txt in the worktree: ls: cannot access '/home/me/work/night-taco-agent-run/agents/worktrees/demo/c2/marker.txt': No such file or directory
+##### cancel during a long answer
+agents: `demo` placed on mz1 (task-1796264372228: profile standard, scoring weighted
+placed on mz1
+started
+Software development is, at its heart, an act of collective writing. Thousands upon thousands of people, across decades and continents, have contributed lines of code to projects that outlive their or
+
+This essay traces that story from its earliest beginnings in the 1970s, through the command-line tools of the 19
+TIMING cancel_to_idle (includes two probe connections): .700127745
+
+This essay traces that story from its earliest beginnings in the 1970s, through the command-line tools of the 1980s and 1990s, the open-source revolution of centralized systems, and the
+turn ended: Cancelled
+c1 on mz1 [agent/c1] Idle files=[] tokens=Some(2757) cost=None waiting=0
+c2 on mz1 [agent/c2] Idle files=[] tokens=Some(3138) cost=None waiting=0
+r1 on mz1 [agent/r1] Idle files=[] tokens=Some(6597) cost=None waiting=0
+t1 on mz1 [agent/t1] Idle files=["src/lib.rs"] tokens=Some(4788) cost=None waiting=0
+x1 on mz1 [agent/x1] Idle files=[] tokens=Some(0) cost=None waiting=0

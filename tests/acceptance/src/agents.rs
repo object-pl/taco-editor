@@ -28,6 +28,7 @@ use std::time::{Duration, Instant};
 
 use cucumber::step::Context;
 use futures::future::LocalBoxFuture;
+use taco_agent::fake_server::{FakeServer, Reply, Wire};
 use taco_agents::model::OptionKind;
 use taco_agents::{AgentRequest, AgentResponse, AgentStatus, AgentsConnector, Outcome, PendingView, StartSpec};
 use taco_app::HostPaths;
@@ -80,10 +81,10 @@ fn git(dir: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&out.stdout).trim().to_owned()
 }
 
-/// The scripted agent: `TACO_FAKE_ACP_AGENT`, else the binary beside the test binaries, built
-/// on demand with the cargo that runs the tests.
-fn fake_agent() -> PathBuf {
-    if let Some(p) = std::env::var_os("TACO_FAKE_ACP_AGENT") {
+/// A binary of the workspace: the one `var` names, else the one beside the test binaries, built on
+/// demand with the cargo that runs the tests.
+fn built_binary(var: &str, package: &str, bin: &str) -> PathBuf {
+    if let Some(p) = std::env::var_os(var) {
         return PathBuf::from(p);
     }
     let exe = std::env::current_exe().expect("the path of the test binary");
@@ -94,18 +95,28 @@ fn fake_agent() -> PathBuf {
         .find(|p| p.join(".fingerprint").is_dir() || p.file_name().is_some_and(|n| n == "debug" || n == "release"))
         .expect("the target directory of the test binary")
         .to_owned();
-    let name = if cfg!(windows) { "taco-fake-acp-agent.exe" } else { "taco-fake-acp-agent" };
+    let name = if cfg!(windows) { format!("{bin}.exe") } else { bin.to_owned() };
     let path = profile_dir.join(name);
     if !path.exists() {
         let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_owned());
         let status = Command::new(cargo)
-            .args(["build", "-q", "-p", "taco-agents", "--bin", "taco-fake-acp-agent"])
+            .args(["build", "-q", "-p", package, "--bin", bin])
             .env("CARGO_TARGET_DIR", profile_dir.parent().expect("the target directory"))
             .status()
-            .expect("cargo builds the scripted agent");
-        assert!(status.success(), "building taco-fake-acp-agent failed");
+            .expect("cargo builds the binary");
+        assert!(status.success(), "building {bin} failed");
     }
     path
+}
+
+/// The scripted agent: `TACO_FAKE_ACP_AGENT`, else the binary beside the test binaries.
+fn fake_agent() -> PathBuf {
+    built_binary("TACO_FAKE_ACP_AGENT", "taco-agents", "taco-fake-acp-agent")
+}
+
+/// Taco's own agent: `TACO_AGENT_BIN`, else the binary beside the test binaries.
+fn taco_agent() -> PathBuf {
+    built_binary("TACO_AGENT_BIN", "taco-agent", "taco-agent")
 }
 
 /// Everything of an agent scenario: the two nodes, the repository and the tablet's key.
@@ -117,6 +128,8 @@ pub struct Rig {
     agent: String,
     /// What the node answered to the last decision of an outsider.
     refused: Option<String>,
+    /// The scripted model server of the Taco agent scenarios.
+    model: Option<FakeServer>,
     // The nodes go before the folders they use.
     _tablet_node: Node,
     _desktop_node: Node,
@@ -137,6 +150,16 @@ fn config(dir: &Path, name: &str, port: u16, machine: &str, form: FormFactor) ->
 
 impl Rig {
     fn start() -> Rig {
+        Rig::start_with(None)
+    }
+
+    /// Hosts Taco's own agent (kind `taco`) in place of the scripted one, behind a model server that answers
+    /// from a script the steps add to.
+    fn start_taco() -> Rig {
+        Rig::start_with(Some(FakeServer::start(Wire::OpenAi, Vec::new())))
+    }
+
+    fn start_with(model: Option<FakeServer>) -> Rig {
         let root = Temp::new("rig");
         let (d_dir, t_dir) = (root.0.join("desktop"), root.0.join("tablet"));
         let (desktop, tablet) = (GroupDir::new(&d_dir), GroupDir::new(&t_dir));
@@ -162,12 +185,15 @@ impl Rig {
         git(&repo, &["add", "."]);
         git(&repo, &["commit", "-q", "-m", "demo"]);
 
-        let fake = fake_agent();
-        let machine = format!(
-            "[agents.repos]\ndemo = {repo:?}\n[agents.kinds.fake]\nprogram = {fake:?}\n",
-            repo = repo.to_string_lossy(),
-            fake = fake.to_string_lossy()
-        );
+        let kinds = match &model {
+            None => format!("[agents.kinds.fake]\nprogram = {:?}\n", fake_agent().to_string_lossy()),
+            Some(server) => format!(
+                "[agents.kinds.taco]\nprogram = {:?}\nargs = [\"--endpoint\", {:?}, \"--model\", \"scripted\", \"--command-timeout\", \"60\"]\n",
+                taco_agent().to_string_lossy(),
+                server.url()
+            ),
+        };
+        let machine = format!("[agents.repos]\ndemo = {repo:?}\n{kinds}", repo = repo.to_string_lossy());
         let desktop_node = Node::start(config(&d_dir, NODE, d_port, &machine, FormFactor::Desktop)).expect("the node");
         let tablet_node =
             Node::start(config(&t_dir, "tablet", t_port, "[[exclude]]\nkind = \"agent\"\n", FormFactor::Tablet))
@@ -186,6 +212,7 @@ impl Rig {
             repo,
             agent: String::new(),
             refused: None,
+            model,
             _tablet_node: tablet_node,
             _desktop_node: desktop_node,
             _root: root,
@@ -480,12 +507,150 @@ step!(accept_merges, |w, a| {
     w.eventually("the review to close", |t| t.find("button", "Accept changes").is_none().then_some(()));
 });
 
+// Taco's own agent (`agent_taco.feature`): the node hosts `taco-agent` behind a scripted model server.
+
+impl Rig {
+    fn model(&self) -> &FakeServer {
+        self.model.as_ref().expect("a scripted model: use a step that starts a Taco agent")
+    }
+
+    /// The lines of the agent's activity so far.
+    fn activity(&self) -> Vec<String> {
+        match self.call(AgentRequest::Activity { agent: self.agent.clone(), since: 0 }) {
+            AgentResponse::Activity { lines, .. } => lines,
+            other => panic!("not activity: {other:?}"),
+        }
+    }
+
+    /// Whether any request to the model carried `text` in the output of a tool.
+    fn model_was_told(&self, text: &str) -> bool {
+        self.model().requests().iter().any(|r| {
+            r.body["messages"].as_array().is_some_and(|m| {
+                m.iter().any(|m| m["role"] == "tool" && m["content"].as_str().is_some_and(|c| c.contains(text)))
+            })
+        })
+    }
+}
+
+fn start_taco_agent(rig: &mut Rig, branch: &str) {
+    let name = branch.strip_prefix("agent/").unwrap_or(branch).to_owned();
+    let started = rig.call(AgentRequest::Start(StartSpec {
+        name: name.clone(),
+        kind: "taco".into(),
+        repo: "demo".into(),
+        base: String::new(),
+        task: String::new(),
+    }));
+    assert_eq!(started, AgentResponse::Done, "starting the Taco agent");
+    rig.agent = name;
+    let snap = rig.wait("the agent", |r| r.snapshot());
+    assert_eq!(snap.branch, branch);
+}
+
+step!(taco_agent_runs, |w, a| {
+    let mut rig = Rig::start_taco();
+    start_taco_agent(&mut rig, &a[0]);
+    w.agents = Some(rig);
+});
+
+step!(taco_nodes_up, |w, a| {
+    w.agents = Some(Rig::start_taco());
+    tablet_panel(w);
+});
+
+step!(model_answers, |w, a| {
+    rig(w).model().push(Reply::Text(a[0].clone()));
+});
+
+step!(model_runs, |w, a| {
+    rig(w).model().push(Reply::call("run_command", serde_json::json!({"command": a[0]})));
+});
+
+step!(model_creates, |w, a| {
+    rig(w).model().push(Reply::call("create_file", serde_json::json!({"path": a[0], "content": a[1]})));
+});
+
+step!(model_goes_on, |w, a| {
+    rig(w).model().push(Reply::Slow { words: 4000, delay_ms: 25 });
+});
+
+step!(agent_given_task, |w, a| {
+    rig(w).prompt(&a[0]);
+});
+
+step!(agent_waits_for_answer, |w, a| {
+    rig(w).wait("a request to wait", |r| r.pending().first().map(|_| ()));
+});
+
+step!(model_told, |w, a| {
+    let r = rig(w);
+    r.wait(&format!("the model to be told {:?}", a[0]), |r| r.model_was_told(&a[0]).then_some(()));
+});
+
+step!(model_got_task, |w, a| {
+    let r = rig(w);
+    let first = r.wait("the first request to the model", |r| r.model().requests().into_iter().next());
+    let task = first.body["messages"][1]["content"].as_str().unwrap_or("").to_owned();
+    assert_eq!(task, a[0], "the task the model was given");
+    assert_eq!(first.body["model"], "scripted");
+});
+
+step!(agent_said, |w, a| {
+    let r = rig(w);
+    let name = a[0].clone();
+    r.agent = name;
+    r.wait(&format!("the agent to say {:?}", a[1]), |r| r.activity().iter().any(|l| l.contains(&a[1])).then_some(()));
+});
+
+step!(agent_is_writing, |w, a| {
+    let r = rig(w);
+    r.wait("text from the model", |r| r.activity().iter().any(|l| l.contains("word1")).then_some(()));
+});
+
+step!(tablet_cancels, |w, a| {
+    tablet_panel(w);
+    w.eventually("the agent in the panel", |t| {
+        t.by_role("list box option")
+            .iter()
+            .any(|n| n.label.as_deref().is_some_and(|l| l.starts_with("example on desktop")))
+            .then_some(())
+    });
+    w.driver().act(&Target::find("button", "Cancel turn"), ActionKind::Click).expect("click Cancel turn");
+});
+
+step!(agent_idle_again, |w, a| {
+    let r = rig(w);
+    r.wait("the agent to be idle", |r| r.snapshot().filter(|s| s.status == AgentStatus::Idle).map(|_| ()));
+    let lines = r.activity();
+    assert!(lines.iter().any(|l| l.contains("turn ended: Cancelled")), "{lines:?}");
+});
+
+step!(model_saw_hang_up, |w, a| {
+    let r = rig(w);
+    r.wait("the model server to see the connection close", |r| (r.model().hung_up() >= 1).then_some(()));
+});
+
+step!(model_added_two_files, |w, a| {
+    let r = rig(w);
+    for (path, text, done) in [
+        ("src/first.rs", "pub fn first() {}\n", "First added."),
+        ("src/second.rs", "pub fn second() {}\n", "Second added."),
+    ] {
+        r.model().push(Reply::call("create_file", serde_json::json!({"path": path, "content": text})));
+        r.model().push(Reply::Text(done.into()));
+        r.prompt(&format!("Add {path}"));
+        r.allow_everything();
+    }
+    let snap = r.snapshot().expect("the agent");
+    assert_eq!(snap.changed_files, ["src/first.rs", "src/second.rs"]);
+});
+
 /// The step definitions of the agent scenarios, added to the library's collection.
 pub fn add(c: cucumber::step::Collection<TacoWorld>) -> cucumber::step::Collection<TacoWorld> {
     use regex::Regex;
     type Run = for<'a> fn(&'a mut TacoWorld, Context) -> LocalBoxFuture<'a, ()>;
     let re = |p: &str| Regex::new(p).unwrap_or_else(|e| panic!("{p}: {e}"));
-    let steps: [(&str, Run); 17] = [
+    let steps: [(&str, Run); 33] = [
         (r"^the nodes of the group are up and the tablet shows the agents panel$", nodes_up),
         (r#"^an agent runs on a node on the branch "([^"]*)"$"#, agent_runs),
         (r"^no editor window is open on the desktop$", no_editor_window),
@@ -503,6 +668,22 @@ pub fn add(c: cucumber::step::Collection<TacoWorld>) -> cucumber::step::Collecti
         (r"^the agent has changed two files on its branch$", two_files_changed),
         (r"^the user opens the review on the tablet$", open_review),
         (r"^the diff view lists the two files as changes$", diff_lists_files),
+        (r#"^a Taco agent runs on a node on the branch "([^"]*)" with a scripted model$"#, taco_agent_runs),
+        (r"^the nodes of the group are up with a scripted model and the tablet shows the agents panel$", taco_nodes_up),
+        (r#"^the model will answer "([^"]*)"$"#, model_answers),
+        (r#"^the model will run the command "([^"]*)"$"#, model_runs),
+        (r#"^the model will create "([^"]*)" with "([^"]*)"$"#, model_creates),
+        (r"^the model will go on writing until it is stopped$", model_goes_on),
+        (r#"^the agent is given the task "([^"]*)"$"#, agent_given_task),
+        (r"^the agent waits for an answer$", agent_waits_for_answer),
+        (r#"^the model was told the output "([^"]*)"$"#, model_told),
+        (r#"^the model got the task "([^"]*)"$"#, model_got_task),
+        (r#"^the agent "([^"]*)" has said "([^"]*)"$"#, agent_said),
+        (r"^the agent is writing$", agent_is_writing),
+        (r"^the tablet cancels the agent's turn$", tablet_cancels),
+        (r"^the agent is idle again after the cancel$", agent_idle_again),
+        (r"^the model server saw the connection close$", model_saw_hang_up),
+        (r"^the model has added two files on the agent's branch$", model_added_two_files),
     ];
     let mut c = c;
     for (pattern, run) in steps {
