@@ -6,7 +6,7 @@ Taco publishes two channels on GitHub Releases of this repository. The installer
 | Channel | Trigger | Built from | Assets live in | Version |
 |---|---|---|---|---|
 | stable | a tag `v*` | the tagged commit | the release of the tag | the tag without `v`, e.g. `0.1.0` |
-| preview | every night at 01:23 UTC, and `workflow_dispatch` | `develop` (a dispatch: the branch it is started from) | the rolling pre-release `preview`, whose tag moves to the built commit | `0.0.0-preview.<YYYYMMDD>.<run number>` |
+| preview | every night at 01:23 UTC, and `workflow_dispatch` | `develop` (a dispatch: the branch it is started from) | the rolling pre-release `preview`, whose tag moves to the built commit | `<next patch after the latest stable>-preview.<YYYYMMDD>.<run number>`, e.g. `0.1.1-preview.20261203.19` after v0.1.0 (`0.0.0-…` before the first stable release) |
 
 The workflow is `.github/workflows/release.yml`. GitHub runs a schedule only from the workflow file on the
 default branch (`main`), so the nightly build starts once `develop` has been merged into `main`; a
