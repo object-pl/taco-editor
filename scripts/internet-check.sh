@@ -249,10 +249,10 @@ do_browser() {
     python3 -m http.server "$port" --bind 127.0.0.1 --directory "$dist" > "$ev/http.log" 2>&1 &
     http_pid=$!
     sleep 1
+    (cd "$repo" && cargo build -q -p taco-web-driver --bin taco-web-smoke >&2)
     t0="$(now)"
-    (cd "$repo/tests/web" && [ -d node_modules ] || npm install --no-audit --no-fund >&2)
     mkdir -p "$ev/shots"
-    (cd "$repo/tests/web" && timeout 280 node smoke.mjs --browser chromium --url "http://127.0.0.1:$port/" \
+    (cd "$repo" && timeout 280 cargo run -q -p taco-web-driver --bin taco-web-smoke -- --browser chromium --url "http://127.0.0.1:$port/" \
         --code-file "$ev/pair.code" --project "$vps_dir/webproject" --project-ssh "$vps_ssh" --out "$ev/shots") > "$ev/browser.txt" 2>&1
     local code=$?
     kill "$http_pid" 2>/dev/null

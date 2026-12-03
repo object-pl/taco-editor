@@ -199,7 +199,7 @@ pub fn spec_of(node: &Node) -> AriaSpec {
 
 /// The mirror of a tree as a page of plain elements, the same ones `dom` builds in the browser, as
 /// text. It is what a browser test loads to read the tree with the accessibility tree of the
-/// browser (Playwright's `ariaSnapshot`) without running the WebAssembly module: the roles, names,
+/// browser (`taco-aria-snapshot`) without running the WebAssembly module: the roles, names,
 /// states and text runs a browser screen reader would be given. Elements are `div`s with
 /// `role`, `aria-*`, `data-*` and `tabindex`, like in `dom`.
 pub fn html_of(update: &TreeUpdate) -> String {

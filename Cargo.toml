@@ -22,6 +22,7 @@ members = [
     "crates/taco-automation",
     "crates/taco-fake-lsp",
     "tests/acceptance",
+    "tests/web-driver",
     "apps/gallery",
     "apps/taco",
     "apps/taco-node",

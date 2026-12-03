@@ -3,24 +3,23 @@
 //!
 //! [`WebNode`] starts what the page needs: an `iroh-relay` in development mode (plain HTTP on
 //! loopback), a `taco-node` with the demo project as its session and the web bundle, and reads
-//! the pairing code it writes. [`BrowserDriver`] starts `tests/web/driver.mjs` (Playwright), which
-//! opens the page, pairs it and then answers the Driver port's questions: the tree is the ARIA
-//! mirror of the page, a click lands where the node's bounds are, keys and text are typed into the
-//! page, the screenshot is the browser's own.
+//! the pairing code it writes. [`BrowserDriver`] drives the page in a headless browser through
+//! `taco-web-driver` (Chrome DevTools Protocol for Chromium, WebDriver BiDi for Firefox), in this
+//! process: it opens the page, pairs it and then answers the Driver port's questions: the tree is
+//! the ARIA mirror of the page, a click lands where the node's bounds are, keys and text are typed
+//! into the page, the screenshot is the browser's own.
 //!
-//! The browser automation stays in `tests/web`; nothing of it is part of the shipped code. The
+//! The browser automation is `tests/web-driver`; nothing of it is part of the shipped code. The
 //! adapter needs the binaries and the bundle, named by environment variables (see
 //! [`WebSettings`]); `scripts/web-smoke.sh` and `docs/testing.md` say how they are made.
 
-use std::io::{BufRead, BufReader, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::process::{Child, Command};
 use std::time::{Duration, Instant};
 
-use base64::Engine;
-use serde_json::{Value, json};
 use taco_automation::{ActionKind, Target, TreeSnapshot};
+use taco_web_driver::{Kind, Session, SessionOptions};
 
 use crate::driver::{Driver, DriverError, Profile, Result};
 
@@ -35,8 +34,6 @@ pub struct WebSettings {
     pub relay: PathBuf,
     /// The built bundle, `web/dist` (`TACO_WEB_DIST`).
     pub dist: PathBuf,
-    /// `tests/web` with its `node_modules` (`TACO_WEB_TOOLS`).
-    pub tools: PathBuf,
 }
 
 impl WebSettings {
@@ -49,7 +46,6 @@ impl WebSettings {
             node: PathBuf::from(need("TACO_WEB_NODE")),
             relay: PathBuf::from(var("TACO_WEB_RELAY").unwrap_or_else(|| "iroh-relay".to_owned())),
             dist: var("TACO_WEB_DIST").map_or_else(|| repo.join("web").join("dist"), PathBuf::from),
-            tools: var("TACO_WEB_TOOLS").map_or_else(|| repo.join("tests").join("web"), PathBuf::from),
         }
     }
 }
@@ -196,81 +192,31 @@ impl Drop for WebNode {
     }
 }
 
-/// A page in a headless browser, driven through `tests/web/driver.mjs`.
+/// A page in a headless browser, driven in this process by `taco-web-driver`.
 pub struct BrowserDriver {
     profile: Profile,
-    child: Child,
-    stdin: ChildStdin,
-    stdout: BufReader<ChildStdout>,
-    next: u64,
+    session: Session,
 }
 
 impl BrowserDriver {
     /// Opens the node's page in the browser and pairs it with the node's code.
     pub fn open(settings: &WebSettings, node: &WebNode) -> Result<BrowserDriver> {
-        let mut child = Command::new("node")
-            .arg(settings.tools.join("driver.mjs"))
-            .current_dir(&settings.tools)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::inherit())
-            .spawn()
-            .map_err(|e| DriverError(format!("cannot start node for tests/web/driver.mjs: {e}")))?;
-        let stdin = child.stdin.take().expect("piped stdin");
-        let stdout = BufReader::new(child.stdout.take().expect("piped stdout"));
-        let mut driver =
-            BrowserDriver { profile: Profile { name: "browser", files: true }, child, stdin, stdout, next: 1 };
-        let facts = driver.call(json!({
-            "op": "open",
-            "browser": settings.browser,
-            "url": node.url,
-            "code": node.code(),
-            "viewport": [1280, 800],
-        }));
-        match facts {
-            Ok(f) => {
-                eprintln!("browser: {} opened, backend {}", settings.browser, f["backend"].as_str().unwrap_or("?"));
-                Ok(driver)
-            }
-            Err(e) => Err(DriverError(format!("{e}\nnode log:\n{}", node.log()))),
-        }
-    }
-
-    fn call(&mut self, mut request: Value) -> Result<Value> {
-        let id = self.next;
-        self.next += 1;
-        request["id"] = json!(id);
-        writeln!(self.stdin, "{request}").map_err(|e| DriverError(format!("the browser driver is gone: {e}")))?;
-        self.stdin.flush().map_err(|e| DriverError(e.to_string()))?;
-        let mut line = String::new();
-        self.stdout.read_line(&mut line).map_err(|e| DriverError(e.to_string()))?;
-        if line.is_empty() {
-            return Err(DriverError("the browser driver ended".into()));
-        }
-        let answer: Value = serde_json::from_str(&line).map_err(|e| DriverError(format!("{e}: {line}")))?;
-        if answer["ok"].as_bool() == Some(true) {
-            Ok(answer["result"].clone())
-        } else {
-            Err(DriverError(answer["error"].as_str().unwrap_or("the browser driver failed").to_owned()))
-        }
+        let kind = Kind::parse(&settings.browser).map_err(DriverError)?;
+        let mut session = Session::open(SessionOptions {
+            kind,
+            url: node.url.clone(),
+            code: Some(node.code()),
+            viewport: (1280, 800),
+        })
+        .map_err(|e| DriverError(format!("{e}\nnode log:\n{}", node.log())))?;
+        let facts = session.facts().map_err(DriverError)?;
+        eprintln!("browser: {} opened, backend {}", settings.browser, facts["backend"].as_str().unwrap_or("?"));
+        Ok(BrowserDriver { profile: Profile { name: "browser", files: true }, session })
     }
 
     /// The lines the page wrote to its console, for a failure message.
     pub fn console(&mut self) -> Vec<String> {
-        self.call(json!({"op": "console"}))
-            .ok()
-            .and_then(|v| {
-                v["lines"].as_array().map(|a| a.iter().filter_map(|l| l.as_str().map(str::to_owned)).collect())
-            })
-            .unwrap_or_default()
-    }
-}
-
-impl Drop for BrowserDriver {
-    fn drop(&mut self) {
-        let _ = self.call(json!({"op": "close"}));
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        self.session.console()
     }
 }
 
@@ -280,7 +226,7 @@ impl Driver for BrowserDriver {
     }
 
     fn tree(&mut self) -> Result<TreeSnapshot> {
-        let v = self.call(json!({"op": "tree"}))?;
+        let v = self.session.tree().map_err(DriverError)?;
         serde_json::from_value(v).map_err(|e| DriverError(format!("the tree of the page: {e}")))
     }
 
@@ -293,24 +239,22 @@ impl Driver for BrowserDriver {
         let _ = kind;
         let scale = if tree.scale > 0.0 { tree.scale } else { 1.0 };
         let (x, y) = ((b[0] + b[2]) / 2.0 / scale, (b[1] + b[3]) / 2.0 / scale);
-        self.call(json!({"op": "click", "x": x, "y": y})).map(|_| ())
+        self.session.click(x, y).map_err(DriverError)
     }
 
     fn key(&mut self, keys: &str) -> Result<()> {
-        self.call(json!({"op": "key", "keys": keys})).map(|_| ())
+        self.session.key(keys).map_err(DriverError)
     }
 
     fn text(&mut self, text: &str) -> Result<()> {
-        self.call(json!({"op": "text", "text": text})).map(|_| ())
+        self.session.text(text).map_err(DriverError)
     }
 
     fn screenshot(&mut self) -> Result<Vec<u8>> {
-        let v = self.call(json!({"op": "screenshot"}))?;
-        let png = v["png"].as_str().ok_or_else(|| DriverError("no picture".into()))?;
-        base64::engine::general_purpose::STANDARD.decode(png).map_err(|e| DriverError(e.to_string()))
+        self.session.screenshot().map_err(DriverError)
     }
 
     fn wait(&mut self, duration: Duration) {
-        let _ = self.call(json!({"op": "wait", "ms": duration.as_millis() as u64}));
+        std::thread::sleep(duration);
     }
 }
