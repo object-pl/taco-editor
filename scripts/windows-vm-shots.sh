@@ -96,7 +96,7 @@ done
 fail=0
 echo "== steps at $scale%"
 stepsname="$(basename "$steps")"
-if interactive "-File C:\taco\ui\steps-shot.ps1 -Steps C:\taco\ui\$stepsname -OutDir C:\taco\ui\out -Scale $scale" 'C:\taco\ui\out\done' 300; then
+if interactive '-File C:\taco\ui\steps-shot.ps1 -Steps C:\taco\ui\'"$stepsname"' -OutDir C:\taco\ui\out -Scale '"$scale" 'C:\taco\ui\out\done' 300; then
     for name in $(vmssh 'Get-ChildItem C:\taco\ui\out | Where-Object { $_.Extension -in ".png", ".txt" } | ForEach-Object Name' | tr -d '\r'); do
         vmscp "taco@127.0.0.1:C:/taco/ui/out/$name" "$out/$name" && echo "$out/$name"
     done
