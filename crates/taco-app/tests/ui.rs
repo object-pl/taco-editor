@@ -1006,6 +1006,10 @@ fn hovering_an_item_opens_its_submenu_after_a_delay_and_a_click_runs_an_item_of_
     assert_eq!(h.tree().expect(Role::MenuItem, "Search").is_expanded(), Some(false));
     h.frames(6);
     assert_eq!(h.tree().expect(Role::MenuItem, "Search").is_expanded(), Some(true), "{}", h.tree().dump());
+    let t = h.tree();
+    t.validate().unwrap_or_else(|e| panic!("{e}
+{}", t.dump()));
+    assert!(t.audit().is_empty(), "{:?}", t.audit());
     let sub = h.tree().expect(Role::MenuItem, "Find in files").bounds().expect("bounds");
     // The submenu is to the right of the item.
     let parent = h.ui.rect_of(search).unwrap();

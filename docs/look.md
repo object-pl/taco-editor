@@ -104,6 +104,27 @@ of the tree in the card, with a line "N results in M files" above them, and the 
 field, Escape in the results, an emptied field and "View: Show explorer" end the search and bring the tree back. Escape with no
 search on moves the focus to the open file, as in every panel. Down in the field moves into the results.
 
+### Menus
+
+The menu bar has File, View and Go. An item shows the name of the action without the category: the command "View: Toggle
+side bar" is "Toggle side bar" in the View menu. A command of another category goes into a submenu named after the category,
+made at the first command of that category: View > Theme > Toggle high contrast, View > Search > Find in files, File >
+Settings > Open project settings. A submenu with one command is still a submenu. A command without a category ("Go to file...")
+is a plain item. The command palette keeps the whole title, "Search: Find in files", as VS Code does.
+
+An item with a submenu has a 12 px caret at the right in place of a shortcut; the submenu is a second card (1 px frame in
+`line_strong`, same row height) to the right of the item, to the left when it does not fit, aligned with the item's row.
+Keys: Right or Enter on the item opens it and moves the highlight into it; Up and Down move in it; Left closes it and
+keeps the menu; Escape closes the submenu first and the menu second; Enter on an item of the submenu runs it. Right on an item
+without a submenu goes to the next menu of the bar, Left (with no submenu open) to the previous one. Pointer: the pointer
+staying 200 ms on an item opens its submenu, or closes the open one when the item has none. The submenu is a child of its
+item, so a pointer that crosses other items on its way to the submenu is back on the item before the 200 ms are over and
+finds the submenu still open. A click opens a submenu at once, a tap does the same on a touch screen. Choosing an item closes the menu, then runs the
+command, so a command that moves the focus (Find in files) keeps it.
+
+Screen readers: an item with a submenu is a menu item with "has popup menu" and an expanded state; the open submenu is a menu
+inside it; shortcuts are the keyboard shortcut property of the items.
+
 ### Tabs
 
 The strip has the `tabs` colour; the open tab has the `tab_active` colour, the colour of the editor under it, so the tab
