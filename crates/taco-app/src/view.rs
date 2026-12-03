@@ -274,9 +274,7 @@ impl App {
         let t = cx.theme.clone();
         let q = self.queue;
         let live = self.live().expect("the explorer has a workspace");
-        let hover = cx.read(&self.search_hover, |h| *h);
-        let typed = cx.read(&live.search_input, |i| !i.text.is_empty());
-        let full = t.touch || hover || typed || cx.focus_within(ids::search_input());
+        let full = self.search_field_is_full(cx);
         let strength = if full { 1.0 } else { SEARCH_REST_STRENGTH };
         let keys = commands::find("search.open").and_then(|c| c.keys).map(display_keys).unwrap_or_default();
         let hooks = InputHooks {

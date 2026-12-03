@@ -943,3 +943,24 @@ fn there_is_no_status_bar_and_the_caret_position_is_in_the_header_of_the_editor(
     assert_eq!(800.0 - editor.bottom(), 4.0, "the editor reaches the bottom padding: no bar under it");
     assert!(t.expect(Role::Status, "Status").value().unwrap().contains("Ln 1, Col 1"), "{}", t.dump());
 }
+
+#[test]
+fn the_find_field_rests_dimmed_and_is_full_under_the_pointer_the_focus_and_text() {
+    let dir = project("find-strength");
+    let mut h = Harness::new(&dir);
+    assert!(!h.app.search_field_is_full(&h.ui.cx), "dimmed at rest");
+    h.hover(ids::search_input());
+    assert!(h.app.search_field_is_full(&h.ui.cx), "full under the pointer");
+    // The pointer leaves for the tree: dimmed again.
+    h.hover(ids::tree());
+    assert!(!h.app.search_field_is_full(&h.ui.cx), "dimmed after the pointer left");
+    // The focus keeps it full.
+    h.key("ctrl-shift-f");
+    h.hover(ids::tree());
+    assert!(h.app.search_field_is_full(&h.ui.cx), "full while it has the focus");
+    // So does text in it, once the focus has gone.
+    h.type_text("hello");
+    h.key("enter");
+    h.open_from_tree("README.md");
+    assert!(!h.ui.cx.focus_within(ids::search_input()));
+}
