@@ -2,7 +2,7 @@
 //!
 //! The layout is the shell of Phenome Volumetric (`@object/kit-editor`), in Rust: a grid of
 //! 4 px, 4 px of padding around the window and 4 px between all cards. A 40 px top bar with the
-//! wordmark, the menus, the open document and the status line; a 44 px rail of 32 px icon
+//! Taco mark, the menus, the open document and the status line; a 44 px rail of 32 px icon
 //! buttons in its own card; cards for the side bar, the editor and the bottom panel with 32 px
 //! headers (icon, title in mono capitals, options, actions). Every card has a 1 px frame in the
 //! line colour, square corners and no shadow, and sits on the page colour. There is no status
@@ -13,13 +13,13 @@
 
 use std::rc::Rc;
 
-use taco_render::{Color, Family, Rect, TextStyle};
+use taco_render::{Color, Rect};
 use taco_ui::widgets::{
     ButtonKind, DockPanel, GAP, InputHooks, InputLook, MenuEdges, MenuItem, PanelHeader, RowContent, TreeCallbacks,
     button, dock, editor_slot_with, icon_button, input, input_with, list, menu_with, popup, status_region, tabs_with,
     tree,
 };
-use taco_ui::{Access, Button, Cx, Element, Id, PointerPhase, Role, Side, WindowRequest, div, text};
+use taco_ui::{Access, Button, Cx, Element, Id, PointerPhase, Role, Side, WindowRequest, canvas, div, text};
 
 use crate::app::{App, MenuKind, Msg, PaletteMode, display_keys, ids, send};
 use crate::caption::caption_glyph;
@@ -144,14 +144,15 @@ impl App {
             }
             menus = menus.child(entry);
         }
-        // The wordmark: Major Mono Display, 14 px on 16 px lines, in the ink.
-        let mark = text(
-            "taco",
-            TextStyle { family: Family::Named(taco_ui::fonts::MARK_FAMILY.into()), ..TextStyle::sans(14.0) }
-                .line_height(16.0),
-            t.text,
-        )
-        .access(Access::new(Role::Label).label("Taco"));
+        // The Taco mark in the corner, centred over the rail below it.
+        let mark = match crate::logo::corner_mark() {
+            Some(image) => canvas(move |rect: Rect, scene, _| scene.image(rect, &image)),
+            None => div(),
+        }
+        .w(crate::logo::MARK_W)
+        .h(crate::logo::MARK_H)
+        .no_shrink()
+        .access(Access::new(Role::Image).label("Taco"));
         let start = div()
             .row()
             .items_center()
@@ -169,7 +170,7 @@ impl App {
             .gap(12.0)
             .h(40.0)
             .p(1.0)
-            .pl(12.0)
+            .pl(10.0)
             .pr(if chrome.client_decorations { 1.0 } else { 8.0 })
             .no_shrink()
             .bg(t.paper)

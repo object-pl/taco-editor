@@ -45,9 +45,6 @@ impl Paint<'_> {
             if let Some(bg) = bg {
                 self.scene.quad(rect, bg);
             }
-            if let Some((color, width)) = node.look.border {
-                self.scene.border(rect, color, width);
-            }
             if let Some((color, always)) = node.look.center_line
                 && (always || hovered || self.focus == Some(index))
             {
@@ -80,6 +77,17 @@ impl Paint<'_> {
         for c in children {
             if self.laid.nodes[c].overlay.is_none() {
                 self.node(c);
+            }
+        }
+        // The frame goes on top of the children: a body that fills its card (the tab strip, the text
+        // area) would otherwise paint over it, and the card would look frameless.
+        if let Some((color, width)) = self.laid.nodes[index].look.border {
+            if let Some(c) = clip {
+                self.scene.push_clip(c);
+            }
+            self.scene.border(rect, color, width);
+            if clip.is_some() {
+                self.scene.pop_clip();
             }
         }
         // Every focused element shows where the focus is; the text area and the terminal opt out
