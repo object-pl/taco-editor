@@ -142,7 +142,7 @@ the Explorer is a column at the left, the Editor sits above a row that holds the
 and the Editor are shown. There are no tabs between panels and no floating windows.
 
 **Showing and hiding.** The rail has one 32 px button for every panel; it is on (selected fill, cue frame and icon) while the
-panel is shown, and a press shows or hides it. The View menu lists the same panels with a check mark in front of the shown
+panel is shown, and a press shows or hides it. The buttons of the Test explorer and the Agents say what they hold in their labels ("Test explorer, 1 failed", "Agents, 2 to answer"), shown or not. The View menu lists the same panels with a check mark in front of the shown
 ones, and the keys of the commands (Ctrl+B Explorer, Ctrl+J Terminal, Ctrl+Shift+M Problems, Ctrl+Shift+B Tasks,
 Ctrl+Alt+T Test explorer, Ctrl+Shift+A Agents) toggle them. A hidden panel keeps its place in the tree and its weight, and
 what it holds (the terminal, the lists, the open files) lives on in the application, so showing it again gives it back as it
