@@ -17,6 +17,9 @@ use taco_agents::{StopReason, ToolKind};
 /// What the adapter knows about a tool call it announced.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ToolInfo {
+    /// The tool name and input as Claude Code sent them, to match a permission hook (which carries no call id).
+    pub name: String,
+    pub raw_input: Value,
     pub title: String,
     pub kind: ToolKind,
     /// Absolute paths the call touches.
@@ -64,7 +67,14 @@ fn first_line(text: &str, max: usize) -> String {
 pub fn tool_info(name: &str, input: &Value, cwd: &Path, read_file: &dyn Fn(&str) -> Option<String>) -> ToolInfo {
     let shown = |key: &str| str_of(input, key).map(|p| display_path(p, cwd));
     let file = str_of(input, "file_path").or_else(|| str_of(input, "path"));
-    let mut info = ToolInfo { title: name.to_owned(), kind: ToolKind::Other, locations: vec![], content: vec![] };
+    let mut info = ToolInfo {
+        name: name.to_owned(),
+        raw_input: input.clone(),
+        title: name.to_owned(),
+        kind: ToolKind::Other,
+        locations: vec![],
+        content: vec![],
+    };
     match name {
         "Read" => {
             info.kind = ToolKind::Read;
@@ -184,6 +194,9 @@ pub struct Step {
 #[derive(Default)]
 pub struct Translator {
     tools: HashMap<String, ToolInfo>,
+    /// Calls announced and not yet finished, oldest first, and those a permission request was already attached to.
+    open: Vec<String>,
+    asked: HashSet<String>,
     /// Ids of API messages whose text arrived as deltas; the complete `assistant` line repeats it.
     streamed: HashSet<String>,
     current_message: Option<String>,
@@ -195,6 +208,21 @@ pub struct Translator {
 impl Translator {
     pub fn tool(&self, id: &str) -> Option<&ToolInfo> {
         self.tools.get(id)
+    }
+
+    /// The id of the announced call a permission hook is about. The hook's input has the tool name and input but no
+    /// call id, so the oldest open call with the same name and input that has no request yet is taken.
+    pub fn match_call(&mut self, name: &str, input: &Value) -> Option<String> {
+        let id = self
+            .open
+            .iter()
+            .find(|id| {
+                !self.asked.contains(*id)
+                    && self.tools.get(*id).is_some_and(|t| t.name == name && &t.raw_input == input)
+            })?
+            .clone();
+        self.asked.insert(id.clone());
+        Some(id)
     }
 
     /// Translates one decoded line. `cwd` and `read_file` are for tool titles and write diffs.
@@ -280,6 +308,7 @@ impl Translator {
                         step.updates.extend(plan_update(&input));
                     }
                     self.tools.insert(id.to_owned(), info);
+                    self.open.push(id.to_owned());
                 }
                 _ => {}
             }
@@ -293,6 +322,7 @@ impl Translator {
                 continue;
             }
             let Some(id) = str_of(block, "tool_use_id") else { continue };
+            self.open.retain(|o| o != id);
             let failed = block.get("is_error").and_then(Value::as_bool).unwrap_or(false);
             let mut update = json!({
                 "sessionUpdate": "tool_call_update",
@@ -559,5 +589,20 @@ mod tests {
         ]);
         assert_eq!(steps[0].updates.len(), 1);
         assert_eq!(steps[0].updates[0]["kind"], "read");
+    }
+
+    #[test]
+    fn a_hook_without_a_call_id_is_matched_by_name_and_input() {
+        let mut t = Translator::default();
+        let call = |id: &str, cmd: &str| json!({"type": "assistant", "message": {"id": "m", "content": [{"type": "tool_use", "id": id, "name": "Bash", "input": {"command": cmd}}]}});
+        t.line(&call("a", "ls"), Path::new(CWD), &|_| None);
+        t.line(&call("b", "ls"), Path::new(CWD), &|_| None);
+        t.line(&call("c", "pwd"), Path::new(CWD), &|_| None);
+        assert_eq!(t.match_call("Bash", &json!({"command": "pwd"})).as_deref(), Some("c"));
+        // Two identical calls are asked about in the order they were announced.
+        assert_eq!(t.match_call("Bash", &json!({"command": "ls"})).as_deref(), Some("a"));
+        assert_eq!(t.match_call("Bash", &json!({"command": "ls"})).as_deref(), Some("b"));
+        assert_eq!(t.match_call("Bash", &json!({"command": "ls"})), None);
+        assert_eq!(t.match_call("Edit", &json!({})), None);
     }
 }

@@ -140,6 +140,14 @@ fn respond(stream: &mut TcpStream, status: &str, body: &str) -> std::io::Result<
 
 fn serve(mut stream: TcpStream, handler: &Handler) -> std::io::Result<()> {
     let Some(request) = read_request(&stream)? else { return Ok(()) };
+    // The permission hook of the CLI: the body is the hook input, the answer is the hook output.
+    if let Some(token) = request.path.strip_prefix("/hook/") {
+        if request.method != "POST" {
+            return respond(&mut stream, "405 Method Not Allowed", "{}");
+        }
+        let input: Value = serde_json::from_slice(&request.body).unwrap_or(Value::Null);
+        return respond(&mut stream, "200 OK", &hook_answer(&input, token, handler).to_string());
+    }
     let Some(token) = request.path.strip_prefix("/mcp/").map(|t| t.split('?').next().unwrap_or("")) else {
         return respond(&mut stream, "404 Not Found", "{}");
     };
@@ -161,6 +169,46 @@ fn serve(mut stream: TcpStream, handler: &Handler) -> std::io::Result<()> {
         // A notification has no answer.
         None => write!(stream, "HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"),
     }
+}
+
+/// The output of a `PermissionRequest` hook for a hook input. The handler gets the same arguments as an `approve`
+/// call (`tool_name`, `input`) and answers with the same decision text; the hook wraps it.
+pub fn hook_answer(input: &Value, token: &str, handler: &Handler) -> Value {
+    let arguments = json!({"tool_name": input.get("tool_name"), "input": input.get("tool_input")});
+    let decision: Value = serde_json::from_str(&handler(token, &arguments))
+        .unwrap_or_else(|_| json!({"behavior": "deny", "message": "the editor sent an unreadable decision"}));
+    json!({"hookSpecificOutput": {"hookEventName": "PermissionRequest", "decision": decision}})
+}
+
+/// What `taco-agent-claude hook URL` does: gives the hook input on stdin to the adapter's server and prints its
+/// answer. Without an answer the request is denied.
+pub fn run_hook(url: &str, mut input: impl Read, mut output: impl Write) -> std::io::Result<()> {
+    let mut body = Vec::new();
+    input.read_to_end(&mut body)?;
+    let answer = post_local(url, &body).unwrap_or_else(|why| {
+        json!({"hookSpecificOutput": {"hookEventName": "PermissionRequest", "decision": {
+            "behavior": "deny", "message": format!("the editor cannot be reached: {why}")}}})
+        .to_string()
+    });
+    writeln!(output, "{answer}")
+}
+
+/// POST to `http://127.0.0.1:PORT/path`, the body of the response.
+fn post_local(url: &str, body: &[u8]) -> std::io::Result<String> {
+    let bad = |m: &str| std::io::Error::new(std::io::ErrorKind::InvalidInput, m.to_owned());
+    let rest = url.strip_prefix("http://127.0.0.1:").ok_or_else(|| bad("only http://127.0.0.1 is served"))?;
+    let (port, path) = rest.split_once('/').ok_or_else(|| bad("no path"))?;
+    let mut stream = TcpStream::connect(("127.0.0.1", port.parse::<u16>().map_err(|_| bad("bad port"))?))?;
+    write!(
+        stream,
+        "POST /{path} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    )?;
+    stream.write_all(body)?;
+    stream.flush()?;
+    let mut response = String::new();
+    stream.read_to_string(&mut response)?;
+    response.split_once("\r\n\r\n").map(|(_, b)| b.trim().to_owned()).ok_or_else(|| bad("no response body"))
 }
 
 /// The JSON-RPC answer to one MCP message, `None` for a notification.
@@ -255,6 +303,34 @@ mod tests {
 
         let (status, _) = post(server.port, "/other", &call);
         assert!(status.contains("404"));
+    }
+
+    #[test]
+    fn a_hook_input_is_answered_through_the_hook_subcommand() {
+        let server = start(Arc::new(|token: &str, args: &Value| {
+            assert_eq!((token, args["tool_name"].as_str()), ("tok", Some("Bash")));
+            json!({"behavior": "allow", "updatedInput": args["input"]}).to_string()
+        }))
+        .unwrap();
+        let input =
+            json!({"hook_event_name": "PermissionRequest", "tool_name": "Bash", "tool_input": {"command": "ls"}});
+        let mut out = Vec::new();
+        run_hook(&server.url("x").replace("/mcp/x", "/hook/tok"), input.to_string().as_bytes(), &mut out).unwrap();
+        let v: Value = serde_json::from_slice(&out).unwrap();
+        let d = &v["hookSpecificOutput"];
+        assert_eq!(d["hookEventName"], "PermissionRequest");
+        assert_eq!(
+            (d["decision"]["behavior"].as_str(), d["decision"]["updatedInput"]["command"].as_str()),
+            (Some("allow"), Some("ls"))
+        );
+    }
+
+    #[test]
+    fn an_unreachable_adapter_denies() {
+        let mut out = Vec::new();
+        run_hook("http://127.0.0.1:1/hook/x", &b"{}"[..], &mut out).unwrap();
+        let v: Value = serde_json::from_slice(&out).unwrap();
+        assert_eq!(v["hookSpecificOutput"]["decision"]["behavior"], "deny");
     }
 
     #[test]

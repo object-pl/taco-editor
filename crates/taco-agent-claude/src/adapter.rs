@@ -36,11 +36,24 @@ const MODES: [(&str, &str, &str); 2] = [
     ("acceptEdits", "Accept edits", "Edits files without asking; commands still ask."),
 ];
 
+/// How the CLI's permission prompts reach the adapter.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Approval {
+    /// A `PermissionRequest` hook given with `--settings`: a command hook that is this binary (`hook URL`). It works
+    /// where an organization's managed settings (`disableSideloadFlags`) reject `--mcp-config`. The default.
+    Hook,
+    /// `--permission-prompt-tool` with an MCP server given with `--mcp-config`.
+    Mcp,
+}
+
 pub struct Config {
     /// The `claude` program (`TACO_CLAUDE_PATH`, else `claude` on the PATH).
     pub claude: PathBuf,
     /// Options passed to every CLI process as they are.
     pub extra_args: Vec<String>,
+    pub approval: Approval,
+    /// This binary, which the hook command runs.
+    pub hook_exe: PathBuf,
 }
 
 enum Event {
@@ -378,14 +391,31 @@ impl Adapter {
         for (name, config) in &session.client_mcp {
             servers.insert(name.clone(), config.clone());
         }
-        servers.insert(mcp::SERVER_NAME.into(), json!({"type": "http", "url": url}));
         let mut command = Command::new(&self.config.claude);
         command
             .current_dir(&session.cwd)
             .args(["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"])
-            .arg("--include-partial-messages")
-            .args(["--permission-prompt-tool", &mcp::tool_ref()])
-            .args(["--mcp-config", &json!({"mcpServers": servers}).to_string()]);
+            .arg("--include-partial-messages");
+        match self.config.approval {
+            Approval::Mcp => {
+                servers.insert(mcp::SERVER_NAME.into(), json!({"type": "http", "url": url}));
+                command.args(["--permission-prompt-tool", &mcp::tool_ref()]);
+            }
+            Approval::Hook => {
+                let hook_url = url.replace("/mcp/", "/hook/");
+                let hook = json!({"hooks": {"PermissionRequest": [{"matcher": "*", "hooks": [{
+                    "type": "command",
+                    "command": self.config.hook_exe.to_string_lossy(),
+                    "args": ["hook", hook_url],
+                    // A person decides; the default timeout of a command hook is ten minutes.
+                    "timeout": 3600,
+                }]}]}});
+                command.args(["--settings", &hook.to_string()]);
+            }
+        }
+        if !servers.is_empty() {
+            command.args(["--mcp-config", &json!({"mcpServers": servers}).to_string()]);
+        }
         command.args([if session.resume { "--resume" } else { "--session-id" }, &session.id]);
         if let Some(model) = &session.model {
             command.args(["--model", model]);
@@ -532,7 +562,7 @@ impl Adapter {
             let _ = reply.send(deny("unknown session"));
             return;
         };
-        let session = &self.sessions[&sid];
+        let session = self.sessions.get_mut(&sid).unwrap();
         let name = arguments.get("tool_name").and_then(Value::as_str).unwrap_or("").to_owned();
         let input = arguments.get("input").cloned().unwrap_or(Value::Null);
         if session.turn.as_ref().is_some_and(|t| t.cancelled) {
@@ -547,11 +577,14 @@ impl Adapter {
             let _ = reply.send(allow(&input));
             return;
         }
-        // The CLI sends the id of the tool call it asks about; without one the call has no announcement to attach to.
+        // The permission tool is given the id of the call; a hook is not, and is matched to the announced call by
+        // name and input. A request that matches nothing gets an id of its own and is shown on its own.
         let call_id = arguments
             .get("tool_use_id")
             .and_then(Value::as_str)
-            .map_or_else(|| format!("approval-{}", self.next_request), str::to_owned);
+            .map(str::to_owned)
+            .or_else(|| session.translator.match_call(&name, &input))
+            .unwrap_or_else(|| format!("approval-{}", self.next_request));
         self.next_request += 1;
         let request_id = self.next_request;
         let options = json!([
