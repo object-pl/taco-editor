@@ -1,0 +1,41 @@
+1796265065.358252164 node mz1 listening as device 56805a6f
+1796265065.359355935 peer line: 56805a6fdee6c7597bad24f46c4e5158981e6335fb93d1ea9aa95112a8231649 relay=https://taco-relay.object.pl/ addr=192.0.2.1:57985 addr=192.0.2.1:38057 addr=192.0.2.1:33242
+1796265065.418089244 capabilities: linux x86_64, 16 cores, 15702 MB, form factor laptop
+1796265068.211704922 peer list: published this node's address
+1796265069.275999220 peer list: 1 other node(s) on the remote
+1796265069.445590053 path from 8c2787f7: relay relay:https://taco-relay.object.pl/
+1796265069.517292113 path to 8c2787f7: relay relay:https://taco-relay.object.pl/
+1796265069.529767381 2 node(s) in the gossip list
+1796265069.530898433 snapshot 970dceb05140
+1796265069.532081349 no earlier runs of this project: default estimate
+1796265069.647065193 path from 8c2787f7: direct ip:203.0.113.10:33589
+1796265069.659998311 --- why here ---
+1796265069.661309406 task-1796265069528: profile standard, scoring weighted
+1796265069.662495902 pinned to vps
+1796265069.663632016 chosen: vps score 0.29 (about 610 s; warm cache 0.00, free cores 0.01, power 0.10, transfer 0.08, availability 0.10)
+1796265069.664676622 dropped out: mz1: the task is pinned to vps (pin)
+1796265069.665672148 task-1796265069528 runs on vps
+1796265069.666746517 
+1796265069.706737878 path to 8c2787f7: direct ip:203.0.113.10:33589
+1796265069.802958301 taco-node: snapshot fetched 970dceb05140 (demo, cold worktree)
+1796265070.044773508 [1m[92m   Compiling[0m demo v0.1.0 (/home/taco-test/internet-test/group/work/demo)
+1796265071.028069984 [1m[96m    Building[0m [                             ] 0/3: demo, demo(test)                                                                                                                                    [1m[96m    Building[0m [==================>          ] 2/3: demo(test)                                                                                                                                          [K[1m[92m    Finished[0m `test` profile [unoptimized + debuginfo] target(s) in 1.07s
+1796265071.029325951 [1m[92m     Running[0m unittests src/lib.rs (target/x86_64-unknown-linux-musl/debug/build/demo/909daa5ed76b9040/out/demo-909daa5ed76b9040)
+1796265071.030524418 
+1796265071.031584348 running 2 tests
+1796265071.032671382 tick 1 of 3
+1796265071.033784232 test tests::adds ... ok
+1796265071.926896136 tick 2 of 3
+1796265073.025369114 tick 3 of 3
+1796265073.927655212 test tests::prints_for_three_seconds ... ok
+1796265073.928785429 
+1796265073.987096637 test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.00s
+1796265073.988280731 
+1796265073.989345708 [1m[92m   Doc-tests[0m demo
+1796265074.042834622 
+1796265074.043945056 running 0 tests
+1796265074.045137338 
+1796265074.046268856 test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+1796265074.047363415 
+1796265074.123000423 task-1796265069528 ran on vps: exit code 0 in 4219 ms
+1796265074.124209973 announced task has ended

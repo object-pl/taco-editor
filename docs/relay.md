@@ -87,47 +87,20 @@ Notes from running it:
   can use the relay as a free pipe.
 - The relay keeps no state worth backing up: no keys, no content.
 
-## The company relay (state of 2026-12-03)
+## The company relay
 
-Planned name: `https://taco-relay.object.pl/`. Every name under `object.pl` resolves to the VPS (a wildcard
-record), so no DNS change is needed. On the VPS (checked 2026-12-02): the firewall (`ufw`) is on and lets
-through 22, 80, 443 (TCP and UDP), 2222, 3478 and a range of UDP ports for the TURN server; 80 and 443 belong to
-Caddy, which holds the certificates of all sites.
+`https://taco-relay.object.pl/` has run since 2026-12-03 on the company VPS (`iroh-relay` 1.5.0, built in
+`rust:1-bookworm`). Every name under `object.pl` resolves to the VPS through a wildcard record, so no DNS entry was added.
 
-Done on the VPS: a system user `taco-relay` (no login shell, home `/srv/taco-relay`) and the binary
-`/srv/taco-relay/bin/iroh-relay` (1.5.0, built in `rust:1-bookworm`). Nothing listens yet and no existing service,
-firewall rule or proxy entry was changed.
+| Part | Where on the VPS |
+|---|---|
+| binary and configuration | `/srv/taco-relay/bin/iroh-relay`, `/srv/taco-relay/relay.toml` (the file shown above, `access` left out), owner: the system user `taco-relay` (no login shell) |
+| service | `taco-relay.service` (the unit below), `Restart=always`, listens on `127.0.0.1:7843` (HTTPS) and `0.0.0.0:7842/udp` (QUIC address discovery) |
+| HTTPS on 443 | a block `# >>> app taco-relay` in `/etc/caddy/Caddyfile` that forwards to `https://127.0.0.1:7843` with `tls_server_name taco-relay.object.pl`; Caddy obtains and renews the certificate |
+| certificate of the relay's own listeners | `/usr/local/sbin/taco-relay-certs` copies the certificate and key that Caddy keeps for the name to `/srv/taco-relay/certs/relay.crt` and `relay.key`; `taco-relay-certs.timer` runs it daily (`taco-relay-certs.service`, `Persistent=true`); `cert_mode = "Reloading"` picks the new files up without a restart |
+| firewall | `ufw allow 7842/udp comment taco-relay` (IPv4 and IPv6); nothing else was opened |
 
-Not done: the relay is not started and not reachable. Exposing it needs three additions to a production host,
-which were not made without the owner (an attempt to append a block to `/etc/caddy/Caddyfile` was refused by the
-session's permission check):
-
-1. A Caddy block for the name, put between `# >>> app taco-relay` and `# <<< app taco-relay` like the other apps, that serves
-   `/.well-known/acme-challenge/` from `/srv/taco-relay/acme` and forwards everything else to the relay's HTTPS port:
-
-   ```
-   taco-relay.object.pl {
-       handle /.well-known/acme-challenge/* {
-           root * /srv/taco-relay/acme
-           file_server
-       }
-       handle {
-           reverse_proxy https://127.0.0.1:7843 {
-               transport http {
-                   tls_server_name taco-relay.object.pl
-               }
-           }
-       }
-   }
-   ```
-
-   Undo: delete the block and `systemctl reload caddy`.
-2. One firewall rule for QUIC address discovery: `ufw allow 7842/udp comment taco-relay`. Undo: `ufw delete allow 7842/udp`.
-3. A certificate for the relay's own listeners, obtained as `taco-relay` with an ACME client through the webroot of
-   block 1 (for example `lego --http.webroot /srv/taco-relay/acme --domains taco-relay.object.pl run`, or `certbot`),
-   copied to `/srv/taco-relay/certs/relay.crt` and `relay.key`; `cert_mode = "Reloading"` picks up renewals.
-
-The unit that keeps the relay running:
+The unit:
 
 ```ini
 # /etc/systemd/system/taco-relay.service
@@ -151,4 +124,33 @@ ReadWritePaths=/srv/taco-relay
 WantedBy=multi-user.target
 ```
 
-A node then uses it with `--relay https://taco-relay.object.pl/` or the file `relay`.
+Undo, in this order: `systemctl disable --now taco-relay taco-relay-certs.timer`; delete the Caddy block between
+`# >>> app taco-relay` and `# <<< app taco-relay` and `systemctl reload caddy`; `ufw delete allow 7842/udp`; remove
+`/etc/systemd/system/taco-relay*`, `/usr/local/sbin/taco-relay-certs` and `/srv/taco-relay`; `userdel taco-relay`.
+Devices that name the relay then fall back to nothing (a node with `relay=https://taco-relay.object.pl/` has no other relay),
+so groups that use it need `network.relay` or `relay` changed first.
+
+Access: the relay is open to anyone who knows the URL (no `access.allowlist`; the owner decided on 2026-12-03). Protection is the per-client
+limit (`limits.client.rx`, 2 MB/s, bursts of 8 MB) and the connection rate limit; the VPS has a large transfer allowance and the
+owner watches the usage. Content stays end-to-end encrypted, the relay sees device ids, packet sizes and timing. A device id list
+(`access.allowlist`) can be added later at the price of a restart for every new device.
+
+Checked on 2026-12-03 (`docs/internet-check/company-relay/`): `cargo test` from LAPTOP-MZ1 on a VPS node and from the Taco app on
+the tablet, both ways of a session handover, and the web build in headless Chromium, all with this relay on both sides. Every
+node logged `path to <device>: relay relay:https://taco-relay.object.pl/`; in auto mode the call moved to `direct` within 0.2 s,
+and the addresses a node published included its router's public address with a port that is not its local one, which a node learns
+only from QUIC address discovery (UDP 7842 on the relay). With `--paths relay` the path stayed on the relay for the whole run.
+Times next to the public relays' are in the README of that directory: the same within a second or two, except the session
+handover (21.2 s against 9.6 s), which does not use the relay.
+
+Which relay a group uses: the settings of the company's groups carry the company relay, in `group.toml` (shared by the devices of
+the group, read by the node inside the Taco app):
+
+```toml
+[network]
+relay = "https://taco-relay.object.pl/"
+```
+
+A headless `taco-node run` reads no `group.toml`; it takes `--relay https://taco-relay.object.pl/` or the file `relay`.
+Decision (owner, 2026-12-03): company groups use this relay, because the metadata of client work then stays on the company's machine;
+the default in the code stays `public`.

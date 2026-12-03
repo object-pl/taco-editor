@@ -35,8 +35,8 @@ made on the way.
 tablet through `adb reverse` and by the VPS through `ssh -R` (`TABLET_TUNNEL=1`); they ran first, with the earlier preview build,
 and need no token.
 
-The relay in all of these is `https://euc1-1.relay.n0.iroh.link/` (the public one the nodes chose). The company relay of
-`docs/relay.md` is not exposed, so nothing in this directory went through it.
+The relay in all of these is `https://euc1-1.relay.n0.iroh.link/` (the public one the nodes chose). The same checks through the company relay of
+`docs/relay.md` are in `company-relay/`.
 
 ## What the runs found
 
