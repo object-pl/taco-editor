@@ -959,10 +959,11 @@ fn the_find_field_rests_dimmed_and_is_full_under_the_pointer_the_focus_and_text(
     h.hover(ids::tree());
     assert!(h.app.search_field_is_full(&h.ui.cx), "full while it has the focus");
     // So does text in it, once the focus has gone.
+    h.open_from_tree("README.md");
+    h.key("ctrl-shift-f");
     h.type_text("hello");
-    h.key("enter");
     h.key("f6");
     assert!(!h.ui.cx.focus_within(ids::search_input()));
-    h.hover(ids::search_list());
+    h.hover(ids::tabs());
     assert!(h.app.search_field_is_full(&h.ui.cx), "full while it holds text");
 }
