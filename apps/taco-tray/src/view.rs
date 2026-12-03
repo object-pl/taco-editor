@@ -84,6 +84,24 @@ pub fn describe(s: &NodeStatus) -> MenuModel {
     MenuModel { tooltip, info }
 }
 
+/// What the tray says while the node is not running: `error` is `None` when this device has no
+/// group yet, which is how a fresh install starts, and the start error otherwise.
+pub fn not_running(error: Option<&str>) -> MenuModel {
+    match error {
+        None => MenuModel {
+            tooltip: "Taco node: no group on this device yet".to_owned(),
+            info: vec![
+                "No group on this device yet".to_owned(),
+                "Create one here, or join one from another device".to_owned(),
+            ],
+        },
+        Some(e) => MenuModel {
+            tooltip: shorten(&format!("Taco node did not start: {e}"), TOOLTIP_MAX),
+            info: vec!["The node did not start:".to_owned(), shorten(e, LINE_MAX)],
+        },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use taco_node_runner::node::{PeerStatus, TaskStatus};
@@ -150,5 +168,16 @@ mod tests {
         assert!(m.tooltip.chars().count() <= TOOLTIP_MAX, "{}", m.tooltip.len());
         assert!(m.info.iter().all(|l| l.chars().count() <= LINE_MAX), "{:?}", m.info);
         assert!(m.info.contains(&"and 3 more".to_owned()));
+    }
+
+    #[test]
+    fn a_device_without_a_group_says_so_and_a_failed_start_shows_the_error() {
+        let fresh = not_running(None);
+        assert_eq!(fresh.info[0], "No group on this device yet");
+        assert_eq!(fresh.tooltip, "Taco node: no group on this device yet");
+        let failed = not_running(Some(&"x".repeat(300)));
+        assert_eq!(failed.info[0], "The node did not start:");
+        assert!(failed.info.iter().all(|l| l.chars().count() <= LINE_MAX), "{:?}", failed.info);
+        assert!(failed.tooltip.chars().count() <= TOOLTIP_MAX);
     }
 }

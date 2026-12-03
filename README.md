@@ -75,8 +75,12 @@ Both machines print the "why here" record: who offered, who dropped out and why,
 
 `taco-tray.exe` is the node of decision D3: a process started at login, with no console window in a release build. It
 hosts the same node as `taco-node run` and takes the same arguments; without `--group-dir` the group directory is the
-`node` folder of the Taco configuration folder (`%APPDATA%\Taco\node`, `TACO_CONFIG_DIR` overrides). The group is made
-with `taco-node init` (or `device` and `enroll`) as before; the tray does not create one.
+`node` folder of the Taco configuration folder (`%APPDATA%\Taco\node`, `TACO_CONFIG_DIR` overrides). While the folder holds no
+device, as on a fresh install, the tray shows no message box: it waits with "No group on this device yet" at the top of
+the menu and the command "Create a group on this device", which does what `taco-node init` does with the computer's name.
+To join an existing group instead, use `taco-node device` and `enroll` as before, copy `group.state` into the folder
+("Open the group folder") and pick "Start the node again". A start that fails for another reason also waits in the menu
+with the error and that command.
 
 The icon is the Rustaco mark. The tooltip says how many peers are online and how many tasks run; the top of the menu lists
 the group, the peers that answered gossip, each running task with its command, how long it has run and why it is here
@@ -87,7 +91,9 @@ other devices. Commands:
 |---|---|
 | Pause accepting tasks | the node declines every announcement, with the owner as the reason in the "why here" of the announcer; tasks already running finish |
 | Start at login | writes or removes `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\TacoNode` with the path of this program and the arguments it was started with; off by default |
+| Create a group on this device / Start the node again | only while the node is not running, see above |
 | Exclusions | opens `machine.toml` of the group directory in Notepad (a commented template is created if there is none); restart the tray after editing |
+| Open the group folder | opens the group directory in Explorer |
 | Open log | opens `node.log` of the group directory (it rotates to `node.log.1` at 2 MB) |
 | Quit | stops the node (the session lease is released, language servers are killed) |
 
