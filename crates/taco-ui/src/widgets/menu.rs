@@ -99,7 +99,7 @@ pub fn menu(
             .justify_between()
             .gap(24.0)
             .h(row_h)
-            .px(12.0)
+            .px(8.0)
             .bg(if is_active { t.selection.faded(alpha) } else { Color::TRANSPARENT })
             .hover_bg(t.hover)
             .child(text(&item.label, t.ui_text(), fg))
@@ -111,7 +111,7 @@ pub fn menu(
                 }
             });
         if let Some(k) = &item.keys {
-            row = row.child(text(k, t.code_text().line_height(16.0), t.text_muted.faded(alpha)));
+            row = row.child(text(k, t.small_mono(), t.text_muted.faded(alpha)));
         }
         let mut access = Access::new(Role::MenuItem).label(&item.label).position(i + 1, count);
         if let Some(k) = &item.keys {
