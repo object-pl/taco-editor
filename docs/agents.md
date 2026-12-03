@@ -29,7 +29,7 @@ The Taco Installer (`object-pl/taco-installer`) installs the adapter, Kilo CLI a
 packages `agent-claude-code`, `agent-kilo` and `node-runtime` (workload "Agents") and writes the `[agents.kinds.claude]`
 and `[agents.kinds.kilo]` entries of `machine.toml` that point at them. What the archives hold and how they are made:
 `docs/release.md`, section "Upstream packages". In an archive the adapter is `node_modules/@agentclientprotocol/claude-agent-acp/dist/index.js`
-and Kilo is `node_modules/@kilocode/cli/bin/kilo`, both started with the `node` of `node-runtime`.
+and Kilo is `node_modules/@kilocode/cli/bin/kilo`, both started with the `node` of `node-runtime`. The installer's tests (Linux, Windows VM, tablet) found that the node reads these entries from the `machine.toml` in its group directory without any change on the Taco side.
 
 ## Claude Code
 

@@ -6,8 +6,6 @@ name: Release
 on:
   push:
     tags: ["v*"]
-    # TEMPORARY: runs the workflow on this branch for the check of the upstream packages. Removed before the merge.
-    branches: [night/upstream-packages]
   schedule:
     - cron: "23 1 * * *"
   workflow_dispatch:

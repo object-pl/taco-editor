@@ -78,7 +78,9 @@ agent-claude-code 149 / 198 MB. Unpacked, `agent-claude-code` is about 460 MB an
 for Node.js), the same `version` in `release/packages.json`, and for rust-analyzer the licence files if they changed. The `version` of rust-analyzer is the number its binary reports with `--version` (`rust-analyzer 0.3.3138-standalone` for the tag 2026-11-30, so `0.3.3138`), not the date tag, which stays in `tag` and is used in the download URL; the number has to rise with each pin, because the installer compares versions as semver. `taco-feed` refuses a package version that is not `MAJOR.MINOR.PATCH[-pre]`. An npm agent:
 in `release/agents/<name>` change the version in `package.json`, run `npm install --package-lock-only --ignore-scripts`,
 commit both files, and change `version` in the two JSON files above. A unit test of `taco-feed` fails when the two JSON files
-disagree on a version. **Cost.** The archives are rebuilt only when a pin, a lockfile or a script changes: the jobs restore `dist` from a cache
+disagree on a version.
+
+**Cost.** The archives are rebuilt only when a pin, a lockfile or a script changes: the jobs restore `dist` from a cache
 keyed on the hash of those files. The `publish` job uploads all of them on every preview run, because the preview release deletes
 the assets that are not in `dist` (about 400 MB per night, both targets). A stable release uploads them once, to the release of its tag.
 
