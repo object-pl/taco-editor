@@ -109,7 +109,7 @@ pub fn default_layout() -> Layout {
     let bottom = Node::split(
         "bottom",
         Dir::Row,
-        240.0,
+        320.0,
         [
             Panel::Terminal,
             Panel::Problems,
@@ -123,7 +123,7 @@ pub fn default_layout() -> Layout {
         .map(|p| Node::panel(p.id(), 1.0))
         .collect(),
     );
-    let middle = Node::split("middle", Dir::Col, 1000.0, vec![Node::panel(Panel::Editor.id(), 480.0), bottom]);
+    let middle = Node::split("middle", Dir::Col, 1000.0, vec![Node::panel(Panel::Editor.id(), 400.0), bottom]);
     Layout {
         root: Some(Node::split("root", Dir::Row, 1.0, vec![Node::panel(Panel::Explorer.id(), 260.0), middle])),
         open: vec![Panel::Explorer.id().to_owned(), Panel::Editor.id().to_owned()],
