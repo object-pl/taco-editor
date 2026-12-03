@@ -45,10 +45,10 @@ history in the session, builds on Android, A2A, remote debugging.
 | D1 | Text shaping and layout: cosmic-text or parley | parley: it is what the Linebender UI stack builds on, and Rustaco's text grid needs only shaping and fallback from it. Decide with a one-week comparison on the tablet (memory, CJK and emoji fallback, IME preedit). | 2 |
 | D2 | Git for sessions: gix or the git command line | Settled by the spike in `docs/push-spike.md`: two adapters behind the `SessionStore` port. `HttpStore` builds the pack and speaks receive-pack over smart HTTP itself (gix 0.91 has no push); it needs no git binary and ran on the tablet. `GitCliStore` runs `git push --atomic --force-with-lease` on desktop machines. gix stays for reading and fetching. Revisit when gix implements push. | 6 |
 | D3 | The node on Windows: a service or a tray process | A tray process started at login in alpha; a Windows service after alpha. Built 2026-12-01 (`apps/taco-tray`): see phase 7. | 7 |
-| D4 | Agents: which ones in alpha | Taco is a generic ACP client that bundles no agent. The agent is chosen per machine in `[agents]` of `machine.toml`, and its licence is the user's matter (`docs/agents.md` has the entries). The alpha checks two agents: Claude Code through `claude-agent-acp`, and Kilo CLI (MIT) on a local OpenAI-compatible model. Codex and Gemini CLI are configured the same way and are not checked. | 8 |
+| D4 | Agents: which ones in alpha | Taco is a generic ACP client that bundles no agent. The agent is chosen per machine in `[agents]` of `machine.toml`, and its licence is the user's matter (`docs/agents.md` has the entries). The alpha checked two agents: Claude Code through `claude-agent-acp`, and Kilo CLI (MIT) on a local OpenAI-compatible model. Kilo was replaced by taco-agent on 2026-12-03 (D7); the installer and the feed carry no Node.js. Kilo and Claude Code remain as manual instructions in `docs/agents.md` (installed by the user with npm). Codex and Gemini CLI are configured the same way and are not checked. | 8 |
 | D5 | The browser in alpha | Yes, as a client of a node session only (spec 6.4), so it needs no git and no local execution. | 9 |
 | D6 | Extensions: a plugin API or modules | Modules: an extension is a module with the same contract as the built-in ones, and the editor and its UI are modules too. Outside modules are `.taco` files (a zip with `module.toml`, a signature, and `grammar.wasm` with queries for a language or a WebAssembly component for code). Decided with the owner on 2026-12-02. | 11 |
-| D7 | Taco's own coding agent | A separate binary, `taco-agent`, written in Rust (`crates/taco-agent`), decided with the owner on 2026-12-03. It speaks ACP version 1 on stdio, so it is one more `[agents.kinds.NAME]` in `machine.toml` and runs on a node next to the project, in the worktree the node makes. It talks to a model directly: any OpenAI-compatible server with tool calling (`POST /v1/chat/completions`: the company's vLLM, Ollama, LM Studio) or the Anthropic Messages API (`provider = anthropic`, default model `claude-sonnet-5-5`). It has no Node.js and no third-party agent code; its only dependencies besides Taco's own crates are an HTTP client (`ureq`) and ripgrep's search libraries (`grep-regex`, `grep-searcher`, `ignore`). Edits and commands go through ACP permission requests, so the project's `[agents]` policy, the approvals inbox and the diff review apply to it as to any agent. It replaces Kilo CLI as the local-model agent once it passes the same scenarios on the tablet and in the Windows VM; until then Kilo stays (D4). | 12 |
+| D7 | Taco's own coding agent | A separate binary, `taco-agent`, written in Rust (`crates/taco-agent`), decided with the owner on 2026-12-03. It speaks ACP version 1 on stdio, so it is one more `[agents.kinds.NAME]` in `machine.toml` and runs on a node next to the project, in the worktree the node makes. It talks to a model directly: any OpenAI-compatible server with tool calling (`POST /v1/chat/completions`: the company's vLLM, Ollama, LM Studio) or the Anthropic Messages API (`provider = anthropic`, default model `claude-sonnet-5-5`). It has no Node.js and no third-party agent code; its only dependencies besides Taco's own crates are an HTTP client (`ureq`) and ripgrep's search libraries (`grep-regex`, `grep-searcher`, `ignore`). Edits and commands go through ACP permission requests, so the project's `[agents]` policy, the approvals inbox and the diff review apply to it as to any agent. It replaced Kilo CLI as the local-model agent after it passed the same scenarios on the tablet and in the Windows VM. Kilo was replaced by taco-agent on 2026-12-03; the installer and the feed carry no Node.js. | 12 |
 
 ## Phase 0: engineering base (S)
 
@@ -614,6 +614,8 @@ Check: a Gherkin feature `modules.feature`. Scenarios:
 
 ## Phase 12: Taco's own agent (M to L, after alpha)
 
+Kilo was replaced by taco-agent on 2026-12-03; the installer and the feed carry no Node.js.
+
 Decision D7, 2026-12-03. The agent that Taco hosts for local models is written in Rust and lives in this
 repository, so a node needs one binary and no Node.js. `docs/agents.md` has the configuration.
 
@@ -708,12 +710,10 @@ State on 2026-12-03 (branch `night/agent-package`, second slice): `taco-agent` i
   started in the Taco app, the edit request was answered there (12.9 s from the start to the request, 6.0 s from Allow once to idle)
   and the diff was reviewed and accepted there (`docs/agents-check/taco/`). Not done: the Anthropic provider against the real
   service (no key); the feature `agent_devices_taco.feature` on the tablet (it needs the automation endpoint, which the release APK
-  lacks); a longer trial of the agent with a larger task. Kilo CLI and `node-runtime` are still in the installer's agent workload
-  (D4), until the owner decides to drop them.
+  lacks); a longer trial of the agent with a larger task. Kilo was replaced by taco-agent on 2026-12-03; the installer and the feed carry no Node.js (`agent-kilo` and `node-runtime` are gone from the feed).
 
 Check: `agent_taco.feature` in CI, and `agent_devices_taco.feature` in the Windows VM with the real model (passed), plus the
-same flow on the tablet by hand (passed, see the state above). With that, Kilo CLI and `node-runtime` can leave the installer's agent
-workload; the owner decides.
+same flow on the tablet by hand (passed, see the state above). With that, Kilo CLI and `node-runtime` left the installer's agent workload on 2026-12-03: Kilo was replaced by taco-agent; the installer and the feed carry no Node.js.
 
 ## Testing (cross-cutting)
 
