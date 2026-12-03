@@ -356,7 +356,7 @@ A window on a Windows desktop works the same way: start `taco.exe` built with th
   and, in the keyboard's suggestion bar, the word at the caret, so the IME window follows the
   caret while the list is open.
 - The reset between scenarios on a long-running application now clicks the Explorer button first
-  (an earlier scenario may have left the search view up), focuses the tree so that chords have a
+  (an earlier scenario may have left search results in place of the tree), focuses the tree so that chords have a
   place to start, and closes the Problems panel. Closing the last tab puts the focus on the
   explorer; before, the keys had nowhere to go.
 - A step defined only for `When` does not match after a `Then` ("And I take a screenshot"):

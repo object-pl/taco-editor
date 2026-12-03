@@ -1124,6 +1124,8 @@ impl App {
                 cx.request_focus(ids::search_input());
             }
             "view.explorer" => {
+                // "Show explorer" shows the tree: a search that is on ends.
+                self.search_clear(cx);
                 self.side_open = true;
                 cx.request_focus(ids::tree());
             }
