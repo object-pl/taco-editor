@@ -15,9 +15,9 @@ use std::rc::Rc;
 
 use taco_render::{Color, Family, Rect, TextStyle};
 use taco_ui::widgets::{
-    ButtonKind, Direction, Fixed, GAP, InputHooks, InputLook, MenuItem, PanelHeader, RowContent, TreeCallbacks, button,
-    editor_slot_with, icon_button, input, input_with, list, menu, panel_with, popup, segment, split, status_region,
-    tabs_with, tree,
+    ButtonKind, Direction, Fixed, GAP, InputHooks, InputLook, MenuEdges, MenuItem, PanelHeader, RowContent,
+    TreeCallbacks, button, editor_slot_with, icon_button, input, input_with, list, menu_with, panel_with, popup,
+    segment, split, status_region, tabs_with, tree,
 };
 use taco_ui::{Access, Button, Cx, Element, Id, PointerPhase, Role, Side, WindowRequest, div, text};
 
@@ -33,9 +33,32 @@ const SEARCH_REST_STRENGTH: f32 = 0.6;
 /// Width of the palette.
 const PALETTE_WIDTH: f32 = 560.0;
 
+/// A menu item for a command: its action name without the category, which the menu or the
+/// submenu it is in already says. The palette shows the whole title.
 fn command_item(queue: taco_ui::Entity<crate::app::Queue>, id: &'static str) -> MenuItem {
     let c = commands::find(id).expect("a command in the table");
-    MenuItem::new(c.title, c.keys.map(display_keys).as_deref(), move |cx| send(cx, queue, Msg::Command(id)))
+    MenuItem::new(commands::action_name(c.title), c.keys.map(display_keys).as_deref(), move |cx| {
+        send(cx, queue, Msg::Command(id))
+    })
+}
+
+/// The items of a menu from command ids. A command of the menus own category (`home`) is an item; a
+/// command of another category goes into a submenu named after that category, made when the
+/// first of its commands comes; a command without a category is an item.
+fn menu_items(queue: taco_ui::Entity<crate::app::Queue>, home: Option<&str>, ids: &[&'static str]) -> Vec<MenuItem> {
+    let mut items: Vec<MenuItem> = Vec::new();
+    for id in ids {
+        let item = command_item(queue, id);
+        let title = commands::find(id).expect("a command in the table").title;
+        match commands::category(title).filter(|c| Some(*c) != home) {
+            Some(category) => match items.iter_mut().find(|i| i.label == category && !i.submenu.is_empty()) {
+                Some(group) => group.submenu.push(item),
+                None => items.push(MenuItem::submenu(category, vec![item])),
+            },
+            None => items.push(item),
+        }
+    }
+    items
 }
 
 impl App {
@@ -587,19 +610,27 @@ impl App {
             ],
             MenuKind::View => &[
                 "view.explorer",
-                "search.open",
+                "view.sidebar",
                 "view.terminal",
                 "view.problems",
-                "git.changes",
+                "view.tasks",
+                "view.tests",
                 "view.agents",
+                "search.open",
+                "git.changes",
                 "agents.review",
-                "view.sidebar",
+                "theme.choose",
                 "theme.toggle_contrast",
                 "theme.toggle_motion",
             ],
             MenuKind::Go => &["file.open", "palette.open", "workspace.switch", "tab.next", "tab.previous"],
         };
-        let items = ids_of.iter().map(|id| command_item(q, id)).collect();
+        let home = match kind {
+            MenuKind::File => Some("File"),
+            MenuKind::View => Some("View"),
+            MenuKind::Go => None,
+        };
+        let items = menu_items(q, home, ids_of);
         let dismiss: Rc<dyn Fn(&mut Cx)> = Rc::new(move |cx| send(cx, q, Msg::CloseMenu));
         let neighbour = |step: usize| {
             let i = (MENUS.iter().position(|k| *k == kind).unwrap_or(0) + step) % MENUS.len();
@@ -609,9 +640,9 @@ impl App {
                 send(cx, q, Msg::ShowMenu(next, anchor));
             }
         };
-        menu(cx, ids::menu(), kind.name(), &self.menu_state, anchor, Side::Below, items, dismiss)
-            .on_action("menu::previous", neighbour(MENUS.len() - 1))
-            .on_action("menu::next", neighbour(1))
+        let edges =
+            MenuEdges { previous: Some(Rc::new(neighbour(MENUS.len() - 1))), next: Some(Rc::new(neighbour(1))) };
+        menu_with(cx, ids::menu(), kind.name(), &self.menu_state, anchor, Side::Below, items, dismiss, edges)
     }
 
     fn palette_popup(&self, cx: &mut Cx) -> Element {
