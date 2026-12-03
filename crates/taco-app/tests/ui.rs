@@ -289,7 +289,7 @@ fn escape_and_an_empty_field_bring_the_tree_back() {
     assert!(t.by_role(Role::ListBoxOption).is_empty());
     let field = t.expect(Role::TextInput, "Search in files");
     assert!(field.is_focused());
-    assert_eq!(field.value().as_deref(), Some(""));
+    assert_eq!(field.value(), Some(""));
     // Deleting the text does the same.
     h.type_text("hello");
     h.key("enter");
