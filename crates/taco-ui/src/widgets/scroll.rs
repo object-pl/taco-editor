@@ -43,6 +43,7 @@ pub(crate) fn rows<S: HasScroll + 'static>(
     state: &Entity<S>,
     count: usize,
     row_h: f32,
+    inset: f32,
     mut row: impl FnMut(usize) -> Element,
 ) -> Element {
     let scroll = cx.read(state, |s| *s.scroll());
@@ -54,6 +55,7 @@ pub(crate) fn rows<S: HasScroll + 'static>(
     let wrapper = div()
         .col()
         .w_full()
+        .px(inset)
         .no_shrink()
         .mt(first as f32 * row_h - offset)
         .children((first.min(count)..end).map(&mut row));

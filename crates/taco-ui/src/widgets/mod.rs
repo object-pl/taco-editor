@@ -4,6 +4,7 @@
 mod button;
 mod diff;
 mod editor_slot;
+mod icon_button;
 mod input;
 mod list;
 mod menu;
@@ -20,14 +21,15 @@ pub use diff::{
     DiffHandles, DiffMode, DiffModel, DiffState, HunkAction, HunkInfo, HunkKind, Row, RowKind, Spans, diff_view,
 };
 pub use editor_slot::{EditorHooks, editor_slot, editor_slot_with};
+pub use icon_button::{icon_button, segment};
 pub use input::{InputHooks, InputState, input};
 pub use list::{ListState, RowContent, list};
 pub use menu::{MenuItem, MenuState, menu, popup};
-pub use panel::panel;
+pub use panel::{PanelHeader, panel, panel_with};
 pub use scroll::{HasScroll, Scroll};
-pub use split::{Direction, Fixed, SplitState, split};
-pub use status::status_bar;
-pub use tabs::{Tab, TabsState, tabs};
+pub use split::{Direction, Fixed, GAP, SplitState, split};
+pub use status::{status_bar, status_region};
+pub use tabs::{Tab, TabsState, tabs, tabs_with};
 pub use toggle::toggle;
 pub use tree::{TreeCallbacks, TreeNode, TreeState, tree};
 
@@ -45,6 +47,19 @@ pub fn default_keymap() -> Keymap {
 
     k.bind("left", "split::shrink", Some("SplitterColumns")).bind("right", "split::grow", Some("SplitterColumns"));
     k.bind("up", "split::shrink", Some("SplitterRows")).bind("down", "split::grow", Some("SplitterRows"));
+    k.bind("shift-left", "split::shrink_big", Some("SplitterColumns")).bind(
+        "shift-right",
+        "split::grow_big",
+        Some("SplitterColumns"),
+    );
+    k.bind("shift-up", "split::shrink_big", Some("SplitterRows")).bind(
+        "shift-down",
+        "split::grow_big",
+        Some("SplitterRows"),
+    );
+    for context in ["SplitterColumns", "SplitterRows"] {
+        k.bind("home", "split::smallest", Some(context)).bind("end", "split::largest", Some(context));
+    }
 
     for context in ["List", "Tree", "Menu"] {
         k.bind("up", "list::prev", Some(context)).bind("down", "list::next", Some(context));

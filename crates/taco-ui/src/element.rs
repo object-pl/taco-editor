@@ -81,6 +81,9 @@ pub struct Look {
     pub focus_ring: Option<Color>,
     /// Children are clipped to this element's rectangle.
     pub clip: bool,
+    /// A 1 px line through the middle of the element along its long side (a splitter): always
+    /// when the flag is set, otherwise while the pointer is over the element or it has focus.
+    pub center_line: Option<(Color, bool)>,
 }
 
 #[derive(Clone, Default)]
@@ -105,6 +108,9 @@ pub struct Behavior {
     pub on_set_selection: Option<SelectionFn>,
     /// Pointer events pass through to what is below.
     pub hit_transparent: bool,
+    /// The element also takes pointer events this many px outside its rectangle, over what lies
+    /// there (the grab area of a splitter that is only as wide as the gap between two cards).
+    pub hit_slop: f32,
 }
 
 pub(crate) struct TextSpec {
@@ -383,6 +389,13 @@ impl Element {
         self
     }
 
+    /// A 1 px line through the middle along the long side: while hovered or focused, or always
+    /// when `always` is set (a splitter being dragged).
+    pub fn center_line(mut self, color: Color, always: bool) -> Self {
+        self.look.center_line = Some((color, always));
+        self
+    }
+
     /// A 1 px ring in `color` inside the element while it has keyboard focus.
     pub fn focus_ring(mut self, color: Color) -> Self {
         self.look.focus_ring = Some(color);
@@ -489,6 +502,12 @@ impl Element {
 
     pub fn hit_transparent(mut self) -> Self {
         self.behavior.hit_transparent = true;
+        self
+    }
+
+    /// Takes pointer events `px` outside its rectangle too, and wins there over what is below.
+    pub fn hit_slop(mut self, px: f32) -> Self {
+        self.behavior.hit_slop = px;
         self
     }
 

@@ -113,7 +113,7 @@ Where the logs are:
 | The node in the tray | `%APPDATA%\Taco\node\node.log`, opened by the tray menu entry "Open log" (rotates at 2 MB) |
 | The editor on the tablet | `adb logcat -d \| grep -i taco` (the level is info), or `adb logcat -d -s RustStdoutStderr` for panics |
 | The node of the tablet | `adb shell run-as pl.taco.editor cat files/node/node.log` (debug build) |
-| The status line | the "status" messages of the editor, in order: the endpoint has them (`taco_status`) and the status bar shows the last one; session lines are prefixed `Session:` |
+| The status line | the "status" messages of the editor, in order: the endpoint has them (`taco_status`) and the status line in the top bar shows them; session lines are prefixed `Session:` |
 | A headless node on Linux | `journalctl --user -u taco-node`, or `node.log` of its group folder |
 | Windows crash dialogs | Event Viewer, Windows Logs, Application, source "Application Error", program `taco.exe` |
 

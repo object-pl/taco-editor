@@ -23,6 +23,8 @@ mod a11y;
 mod context;
 mod editor;
 mod element;
+pub mod fonts;
+pub mod icons;
 mod input;
 mod keymap;
 mod layout;

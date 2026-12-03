@@ -304,7 +304,7 @@ impl App {
                         .row()
                         .items_center()
                         .gap(12.0)
-                        .px(12.0)
+                        .px(8.0)
                         .grow(1.0)
                         .child(text(&r.preview, t.code_text().line_height(16.0), t.text).grow(1.0))
                         .child(text(

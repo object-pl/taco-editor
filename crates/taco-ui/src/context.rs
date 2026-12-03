@@ -77,6 +77,8 @@ pub struct Cx {
     pub text: TextSystem,
     pub theme: Theme,
     pub settings: Settings,
+    /// Physical pixels per logical pixel of the window, for drawing lines one device pixel wide.
+    pub scale: f32,
     now: f64,
     focus_request: Option<Id>,
     focus_in_request: Option<Id>,
@@ -101,6 +103,7 @@ impl Cx {
             text: TextSystem::new(),
             theme,
             settings: Settings::default(),
+            scale: 1.0,
             now: 0.0,
             focus_request: None,
             focus_in_request: None,

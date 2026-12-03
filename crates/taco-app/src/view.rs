@@ -1,29 +1,32 @@
 //! The view: one function that builds the whole element tree from the application's state.
 //!
-//! The layout follows the shell of a browser code editor built on the Object design system:
-//! a top bar with the product mark, menus, the open document and the one primary action; a
-//! 44 px activity rail of icon buttons in its own card; cards for the side bar, the editor and
-//! the bottom panel with 32 px headers in small mono capitals; a status bar at the bottom. The
-//! cards sit on the canvas colour with 4 px gaps, borders are 1 px lines, corners are square
-//! and nothing casts a shadow. The explorer is a tree with 22 px rows and a 2 px marker on the
-//! selected row, tabs have a 2 px focus-coloured line on the active one.
+//! The layout is the shell of Phenome Volumetric (`@object/kit-editor`), in Rust: a grid of
+//! 4 px, 4 px of padding around the window and 4 px between all cards. A 40 px top bar with the
+//! wordmark, the menus, the open document and the status line; a 44 px rail of 32 px icon
+//! buttons in its own card; cards for the side bar, the editor and the bottom panel with 32 px
+//! headers (icon, title in mono capitals, options, actions). Every card has a 1 px frame in the
+//! line colour, square corners and no shadow, and sits on the page colour. There is no status
+//! bar: the caret position and the like are in the header of the editor, what happens is in the
+//! top bar. A splitter is the 4 px gap between two cards. Text is 12 px on 16 px lines, rows 24
+//! px, controls 24 px, icons 16 px. The focus is a 1 px outline in the ink on the focused
+//! element and never on a whole panel.
 
 use std::rc::Rc;
 
-use taco_render::{Color, Rect};
+use taco_render::{Color, Family, Rect, TextStyle};
 use taco_ui::widgets::{
-    ButtonKind, Direction, Fixed, InputHooks, MenuItem, RowContent, TreeCallbacks, button, editor_slot_with, input,
-    list, menu, panel, popup, split, status_bar, tabs, tree,
+    ButtonKind, Direction, Fixed, GAP, InputHooks, MenuItem, PanelHeader, RowContent, TreeCallbacks, button,
+    editor_slot_with, icon_button, input, list, menu, panel_with, popup, segment, split, status_region, tabs_with,
+    tree,
 };
-use taco_ui::{Access, Button, Cx, Element, Id, PointerPhase, Role, Side, WindowRequest, canvas, div, text};
+use taco_ui::{Access, Button, Cx, Element, Id, PointerPhase, Role, Side, WindowRequest, div, text};
 
 use crate::app::{App, BottomView, MenuKind, Msg, PaletteMode, SideView, display_keys, ids, send};
+use crate::caption::caption_glyph;
 use crate::commands;
-use crate::icons::{Icon, icon};
+use crate::icons::{Icon, SIZE_SMALL, icon, icon_sized};
 use crate::termview::terminal_view;
 
-/// Gap between cards and the canvas padding.
-const GAP: f32 = 4.0;
 /// Width of the palette.
 const PALETTE_WIDTH: f32 = 560.0;
 
@@ -58,29 +61,16 @@ impl App {
             center
         };
         let body = div().row().gap(GAP).child(rail).child(main.grow(1.0)).grow(1.0);
-        let status = self.status(cx);
 
         let chrome = cx.chrome();
         let access = Access::new(Role::Group).label("Taco");
-        let mut root = if chrome.client_decorations {
-            // The top bar is the title bar: flush with the top, inside a 1 px border that goes
-            // away when the window is maximized.
-            let content = div().col().gap(GAP).p(GAP).grow(1.0).child(body).child(status);
-            let frame = div().id(Id::new("app")).key_context("App").col().bg(t.canvas).child(top).child(content);
-            if chrome.maximized { frame } else { frame.p(1.0).border(t.line_strong) }
-        } else {
-            div()
-                .id(Id::new("app"))
-                .key_context("App")
-                .col()
-                .bg(t.canvas)
-                .p(GAP)
-                .gap(GAP)
-                .child(top)
-                .child(body)
-                .child(status)
-        }
-        .access(access);
+        // 4 px of padding around the cards and 4 px between them. The top bar is the title bar of
+        // a window without a system frame. Windows draws the 1 px border of such a window itself;
+        // elsewhere a 1 px line lies in the outer px of the padding, and goes away when maximized.
+        let content = div().col().gap(GAP).p(GAP).grow(1.0).child(top).child(body);
+        let frame = div().id(Id::new("app")).key_context("App").col().bg(t.canvas).child(content);
+        let own_border = cfg!(not(windows)) && chrome.client_decorations && !chrome.maximized;
+        let mut root = if own_border { frame.border(t.line_strong) } else { frame }.access(access);
         for command in commands::COMMANDS {
             let id = command.id;
             root = root.on_action(command.action, move |cx| send(cx, q, Msg::Command(id)));
@@ -128,16 +118,14 @@ impl App {
             }
             menus = menus.child(entry);
         }
-        let mark = match &self.logo {
-            Some(image) => {
-                let image = image.clone();
-                canvas(move |rect, scene, _| scene.image(rect, &image))
-                    .size(LOGO_SIZE.0, LOGO_SIZE.1)
-                    .no_shrink()
-                    .access(Access::new(Role::Image).label("Taco"))
-            }
-            None => text("TACO", t.label_text().weight(700), t.text),
-        };
+        // The wordmark: Major Mono Display, 14 px on 16 px lines, in the ink.
+        let mark = text(
+            "taco",
+            TextStyle { family: Family::Named(taco_ui::fonts::MARK_FAMILY.into()), ..TextStyle::sans(14.0) }
+                .line_height(16.0),
+            t.text,
+        )
+        .access(Access::new(Role::Label).label("Taco"));
         let start = div()
             .row()
             .items_center()
@@ -145,22 +133,24 @@ impl App {
             .child(drag_region("mark", mark))
             .child(menus)
             .child(drag_region("document", text(document, t.code_text().line_height(16.0), t.text_muted)));
-        let save = button(cx, Id::new("top-save"), "Save", ButtonKind::Primary, move |cx| {
-            send(cx, q, Msg::Command("file.save"));
-        });
+        // What happens (a task finished, a session changed state, an agent asks) and the other
+        // status of the application is the line at the right end of the bar.
+        let status = self.status_line(cx);
         let mut bar = div()
             .id(Id::new("top-bar"))
             .row()
             .items_center()
+            .gap(12.0)
             .h(40.0)
+            .p(1.0)
             .pl(12.0)
-            .pr(if chrome.client_decorations { 0.0 } else { 12.0 })
+            .pr(if chrome.client_decorations { 1.0 } else { 8.0 })
             .no_shrink()
             .bg(t.paper)
             .border(t.line)
             .child(start)
             .child(drag_region("space", div().grow(1.0).h_full()).grow(1.0).h(38.0))
-            .child(save);
+            .child(status);
         if chrome.client_decorations {
             let (label, kind) =
                 if chrome.maximized { ("Restore", Icon::Restore) } else { ("Maximize", Icon::Maximize) };
@@ -186,24 +176,7 @@ impl App {
         on_press: impl Fn(&mut Cx) + 'static,
     ) -> Element {
         let t = &cx.theme;
-        let press: Rc<dyn Fn(&mut Cx)> = Rc::new(on_press);
-        let click = press.clone();
-        div()
-            .id(id)
-            .focusable()
-            .key_context("Button")
-            .row()
-            .items_center()
-            .justify_center()
-            .size(32.0, 32.0)
-            .no_shrink()
-            .bg(if active { t.selection } else { Color::TRANSPARENT })
-            .hover_bg(t.hover)
-            .focus_ring(t.focus)
-            .child(icon(kind, if active { t.cue } else { t.text_muted }))
-            .on_click(move |cx, _| click(cx))
-            .on_action("button::press", move |cx| press(cx))
-            .access(Access::new(Role::Button).label(label).toggled(active))
+        icon_button(cx, id, label, 32.0, Some(active), icon(kind, if active { t.cue } else { t.text }), on_press)
     }
 
     fn rail(&self, cx: &Cx) -> Element {
@@ -220,7 +193,7 @@ impl App {
             .w(44.0)
             .no_shrink()
             .p(5.0)
-            .gap(4.0)
+            .gap(GAP)
             .bg(t.paper)
             .border(t.line)
             .child(self.rail_button(cx, Id::new("rail-explorer"), "Explorer", Icon::Files, explorer, move |cx| {
@@ -265,16 +238,16 @@ impl App {
         let t = cx.theme.clone();
         let q = self.queue;
         let name = self.active_slot().map(|s| s.name.clone()).unwrap_or_default();
+        let header =
+            || PanelHeader::new("Explorer").icon(icon_sized(Icon::Files, t.text, SIZE_SMALL)).counter(name.clone());
         let Some(live) = self.live() else {
-            return panel(cx, Id::new("explorer"), "Explorer", Vec::new(), div());
+            return panel_with(cx, Id::new("explorer"), header(), div());
         };
-        let header = vec![text(name, t.code_text().line_height(16.0), t.text_muted)];
         if live.scan.nodes.is_empty() {
-            return panel(
+            return panel_with(
                 cx,
                 Id::new("explorer"),
-                "Explorer",
-                header,
+                header(),
                 div().col().p(12.0).child(text("This folder is empty.", t.ui_text(), t.text_muted)),
             );
         }
@@ -283,14 +256,15 @@ impl App {
             on_menu: None,
         };
         let body = tree(cx, ids::tree(), "Project files", &live.tree, &live.scan.nodes, callbacks, t.row_height());
-        panel(cx, Id::new("explorer"), "Explorer", header, div().col().pt(4.0).child(body.grow(1.0)))
+        panel_with(cx, Id::new("explorer"), header(), div().col().pt(4.0).child(body.grow(1.0)))
     }
 
     fn search(&self, cx: &mut Cx) -> Element {
         let t = cx.theme.clone();
         let q = self.queue;
+        let header = PanelHeader::new("Search").icon(icon_sized(Icon::Search, t.text, SIZE_SMALL));
         let Some(live) = self.live() else {
-            return panel(cx, Id::new("search"), "Search", Vec::new(), div());
+            return panel_with(cx, Id::new("search"), header, div());
         };
         let list_state = live.search_list;
         let hooks = InputHooks {
@@ -325,7 +299,7 @@ impl App {
                 RowContent {
                     element: div()
                         .col()
-                        .px(12.0)
+                        .px(8.0)
                         .grow(1.0)
                         .justify_center()
                         .child(text(&hit.text, t.ui_text(), t.text))
@@ -346,7 +320,7 @@ impl App {
             .child(field)
             .child(text(summary, t.ui_text(), t.text_muted).wrapped())
             .child(results.grow(1.0));
-        panel(cx, Id::new("search"), "Search", Vec::new(), body)
+        panel_with(cx, Id::new("search"), header, body)
     }
 
     // ---- editor area ----
@@ -383,14 +357,20 @@ impl App {
                 .child(hint("Ctrl+Shift+P", "Show all commands"))
                 .child(hint("Ctrl+Shift+F", "Find in files"))
                 .child(hint("Ctrl+J", "Toggle terminal"));
-            return panel(cx, Id::new("editor-panel"), "Editor", Vec::new(), body);
+            return panel_with(
+                cx,
+                Id::new("editor-panel"),
+                PanelHeader::new("Editor").icon(icon_sized(Icon::Files, t.text, SIZE_SMALL)),
+                body,
+            );
         };
         let editor = live.buffer(&active).map(|b| b.editor).expect("the active buffer exists");
         let hooks = self.editor_hooks(cx, &active);
         let slot = editor_slot_with(cx, ids::editor(&active), &editor, &hooks);
         let close = Rc::new(move |cx: &mut Cx, id: &str| send(cx, q, Msg::Close(id.to_owned())));
-        let strip = tabs(cx, ids::tabs(), &live.tabs, &items, Some(close), slot);
-        div().col().bg(t.paper).border(t.line).child(strip.grow(1.0)).clip()
+        let status = text(self.editor_status(cx, &active).join("   "), t.small_mono(), t.text_muted);
+        let strip = tabs_with(cx, ids::tabs(), &live.tabs, &items, Some(close), Some(status), slot);
+        div().id(Id::new("editor-panel")).col().p(1.0).bg(t.paper).border(t.line).child(strip.grow(1.0)).clip()
     }
 
     // ---- bottom panel ----
@@ -399,25 +379,28 @@ impl App {
         let t = cx.theme.clone();
         let q = self.queue;
         let problems = self.live().map_or(0, |l| l.problems.len());
+        // The views of the panel are a segmented control in the header: unframed, the open one
+        // with the selected fill, a line in the cue colour and a semibold label.
         let switch = |cx: &Cx, id: &str, label: &str, to: BottomView| {
-            button(cx, Id::new(id), label, ButtonKind::Ghost, move |cx| send(cx, q, Msg::ShowBottom(to)))
+            segment(cx, Id::new(id), label, view == to, move |cx| send(cx, q, Msg::ShowBottom(to)))
         };
-        let mut actions = vec![
+        let mut options = vec![
             switch(cx, "bottom-terminal", "Terminal", BottomView::Terminal),
             switch(cx, "bottom-problems", &format!("Problems {problems}"), BottomView::Problems),
         ];
-        actions.push(switch(cx, "bottom-tasks", "Tasks", BottomView::Tasks));
-        actions.push(switch(cx, "bottom-tests", &self.tests_title(), BottomView::Tests));
+        options.push(switch(cx, "bottom-tasks", "Tasks", BottomView::Tasks));
+        options.push(switch(cx, "bottom-tests", &self.tests_title(), BottomView::Tests));
         if let Some(title) = self.references_title(cx) {
-            actions.push(switch(cx, "bottom-references", &title, BottomView::References));
+            options.push(switch(cx, "bottom-references", &title, BottomView::References));
         }
         if let Some(title) = self.changes_title(cx) {
-            actions.push(switch(cx, "bottom-changes", &title, BottomView::Changes));
+            options.push(switch(cx, "bottom-changes", &title, BottomView::Changes));
         }
-        actions.push(switch(cx, "bottom-agents", &self.agents_title(), BottomView::Agents));
-        actions.push(button(cx, Id::new("bottom-close"), "Close", ButtonKind::Ghost, move |cx| {
-            send(cx, q, Msg::HideBottom)
-        }));
+        options.push(switch(cx, "bottom-agents", &self.agents_title(), BottomView::Agents));
+        let close =
+            icon_button(cx, Id::new("bottom-close"), "Close", 24.0, None, icon(Icon::Close, t.text), move |cx| {
+                send(cx, q, Msg::HideBottom)
+            });
         let (title, body) = match view {
             BottomView::Terminal => {
                 let body = match self.live().and_then(|l| l.terminal.as_ref()) {
@@ -437,7 +420,18 @@ impl App {
             BottomView::Tests => ("Test explorer", self.tests_body(cx)),
             BottomView::Agents => ("Agents", self.agents_body(cx)),
         };
-        let panel = panel(cx, Id::new("bottom-panel"), title, actions, body);
+        let glyph = match view {
+            BottomView::Terminal => Icon::Terminal,
+            BottomView::Problems => Icon::Problems,
+            BottomView::References => Icon::References,
+            BottomView::Changes => Icon::Changes,
+            BottomView::Tasks => Icon::Tasks,
+            BottomView::Tests => Icon::Tests,
+            BottomView::Agents => Icon::Agents,
+        };
+        let header =
+            PanelHeader::new(title).icon(icon_sized(glyph, t.text, SIZE_SMALL)).options(options).actions(vec![close]);
+        let panel = panel_with(cx, Id::new("bottom-panel"), header, body);
         // The terminal needs Escape for the programs in it; F6 leaves it.
         if view == BottomView::Terminal { panel } else { self.leave_on_escape(panel) }
     }
@@ -467,7 +461,7 @@ impl App {
                         .row()
                         .items_center()
                         .gap(12.0)
-                        .px(12.0)
+                        .px(8.0)
                         .grow(1.0)
                         .child(
                             text(kind, t.code_text().line_height(16.0), if p.error { t.note } else { t.text_muted })
@@ -487,28 +481,37 @@ impl App {
         .grow(1.0)
     }
 
-    // ---- status bar ----
+    // ---- status ----
 
-    fn status(&self, cx: &mut Cx) -> Element {
+    /// What the header of the editor shows: the caret position, the language, the indent and the
+    /// count of unsaved files. It is what the status bar used to hold, next to the text it is about.
+    fn editor_status(&self, cx: &Cx, active: &str) -> Vec<String> {
+        let mut items = Vec::new();
+        if let Some(b) = self.live().and_then(|l| l.buffer(active)) {
+            let s = cx.read(&b.editor, |e| e.accessibility());
+            items.push(format!("Ln {}, Col {}", s.caret.line + 1, s.caret.column + 1));
+            items.push(
+                b.language
+                    .and_then(rustaco_syntax::info)
+                    .map_or_else(|| "Plain text".to_owned(), |i| i.name.to_owned()),
+            );
+            items.push(format!("Spaces: {}", self.settings.tab_size));
+        }
+        let dirty = self.dirty_count(cx);
+        if dirty > 0 {
+            items.push(format!("{dirty} unsaved"));
+        }
+        items
+    }
+
+    /// The status line at the right end of the top bar: what happens is announced; what is merely
+    /// true is not (see `status_region`).
+    fn status_line(&self, cx: &mut Cx) -> Element {
         let slot = self.active_slot();
         let mut left = Vec::new();
-        if let (Some(live), Some(active)) = (self.live(), self.active_buffer_id(cx)) {
-            if let Some(b) = live.buffer(&active) {
-                let s = cx.read(&b.editor, |e| e.accessibility());
-                left.push(format!("Ln {}, Col {}", s.caret.line + 1, s.caret.column + 1));
-                left.push(
-                    b.language
-                        .and_then(rustaco_syntax::info)
-                        .map_or_else(|| "Plain text".to_owned(), |i| i.name.to_owned()),
-                );
-                left.push(format!("Spaces: {}", self.settings.tab_size));
-            }
-            let dirty = self.dirty_count(cx);
-            if dirty > 0 {
-                left.push(format!("{dirty} unsaved"));
-            }
+        if let Some(active) = self.active_buffer_id(cx) {
+            left = self.editor_status(cx, &active);
         }
-        // What happens is announced; what is merely true is not (see `status_bar`).
         let mut messages = Vec::new();
         if let Some(line) = self.session_line() {
             messages.push(line);
@@ -521,13 +524,14 @@ impl App {
         }
         let mut right = Vec::new();
         if !self.settings_problems.is_empty() {
-            right.push(format!("{} settings problems", self.settings_problems.len()));
+            // A warning is the note colour with a word, never colour alone.
+            messages.push(format!("{} settings problems", self.settings_problems.len()));
         }
         if let Some(s) = slot {
             right.push(s.name.clone());
         }
         right.push(cx.theme.name.to_owned());
-        status_bar(cx, Id::new("status"), &left, &messages, &right)
+        status_region(cx, Id::new("status"), &left, &messages, &right)
     }
 
     // ---- popups ----
@@ -609,7 +613,7 @@ impl App {
             move |cx, i, _| {
                 let t = &cx.theme;
                 let item = &source[i];
-                let mut row = div().row().items_center().justify_between().gap(16.0).px(12.0).grow(1.0).child(text(
+                let mut row = div().row().items_center().justify_between().gap(16.0).px(8.0).grow(1.0).child(text(
                     &item.label,
                     t.ui_text(),
                     t.text,
@@ -648,8 +652,6 @@ impl App {
 
 /// The three menus of the top bar, left to right.
 const MENUS: [MenuKind; 3] = [MenuKind::File, MenuKind::View, MenuKind::Go];
-/// Size of the mark in the top bar, logical pixels (the image is 4:3).
-const LOGO_SIZE: (f32, f32) = (32.0, 24.0);
 
 /// A part of the top bar that moves the window when pressed and maximizes it on a double click,
 /// in a window without a system title bar.
@@ -664,7 +666,13 @@ fn drag_region(name: &str, child: Element) -> Element {
 /// A square button of the window frame (minimize, maximize or restore, close).
 fn window_button(cx: &Cx, name: &str, label: &str, kind: Icon, danger: bool, request: WindowRequest) -> Element {
     let t = &cx.theme;
-    let hover = if danger { t.note.faded(0.45) } else { t.hover.over(t.paper) };
+    // Windows 11 colours the close button red under the pointer; a light theme gets a pale red so
+    // that the ink stays readable. The glyph is the cross, so the meaning is not the colour.
+    let hover = match (danger, t.dark) {
+        (true, true) => Color::hex(0xc42b1c),
+        (true, false) => Color::hex(0xf0b4ae),
+        (false, _) => t.hover,
+    };
     div()
         .id(Id::new("window").with(name))
         .focusable()
@@ -676,7 +684,7 @@ fn window_button(cx: &Cx, name: &str, label: &str, kind: Icon, danger: bool, req
         .no_shrink()
         .hover_bg(hover)
         .focus_ring(t.focus)
-        .child(icon(kind, t.text))
+        .child(caption_glyph(kind, t.text))
         .on_click(move |cx, _| cx.request_window(request))
         .on_action("button::press", move |cx| cx.request_window(request))
         .access(Access::new(Role::Button).label(label))

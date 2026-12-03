@@ -615,7 +615,7 @@ pub fn diff_view(
             .access(Access::new(Role::Status).label("No differences"))
     } else {
         let count = all_rows.len();
-        let lines = rows(cx, id.with("rows"), &handles.state, count, row_h, |i| {
+        let lines = rows(cx, id.with("rows"), &handles.state, count, row_h, 0.0, |i| {
             row_element(cx, id, model, &all_rows[i], i, count, actions, handles)
         })
         .access(Access::new(Role::List).label("Lines of the diff").size_of_set(count));

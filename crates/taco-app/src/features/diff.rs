@@ -460,7 +460,7 @@ impl App {
                         .row()
                         .items_center()
                         .gap(12.0)
-                        .px(12.0)
+                        .px(8.0)
                         .grow(1.0)
                         .child(text(&what, t.code_text().line_height(16.0), t.text_muted).w(110.0).no_shrink())
                         .child(text(&e.path, t.ui_text(), t.text).grow(1.0)),

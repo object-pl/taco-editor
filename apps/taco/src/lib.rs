@@ -113,7 +113,7 @@ pub fn new_app(touch: bool, launch: Launch) -> impl taco_platform::App {
 /// The window: the application draws its own title bar on Windows; the other hosts keep the
 /// frame of the system. Android ignores both the frame and the icon.
 fn options() -> Options {
-    const ICON_SIDE: u32 = 64;
+    const ICON_SIDE: u32 = 256;
     Options {
         title: "Taco".to_owned(),
         client_decorations: cfg!(windows),

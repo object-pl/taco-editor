@@ -156,7 +156,6 @@ fn the_shell_is_in_the_accessibility_tree() {
         (Role::Button, "File"),
         (Role::Button, "View"),
         (Role::Button, "Go"),
-        (Role::Button, "Save"),
         (Role::Status, "Status"),
     ] {
         t.expect(role, label);
@@ -590,7 +589,7 @@ fn a_window_with_a_system_frame_has_no_window_buttons() {
     for label in ["Minimize", "Maximize", "Restore", "Close"] {
         assert!(t.find(Role::Button, label).is_none(), "{label}\n{}", t.dump());
     }
-    t.expect(Role::Image, "Taco");
+    t.expect(Role::Label, "Taco");
 }
 
 #[test]
@@ -636,7 +635,7 @@ fn an_empty_part_of_the_top_bar_drags_the_window_and_a_double_click_maximizes() 
     h.ui.pointer_up(x, y, Button::Primary, Modifiers::NONE, false);
     // The buttons of the bar are not drag areas.
     let (cx, cy) = {
-        let r = h.ui.rect_of(Id::new("top-save")).unwrap();
+        let r = h.ui.rect_of(Id::new("window").with("minimize")).unwrap();
         (r.x + r.w / 2.0, r.y + r.h / 2.0)
     };
     h.now += 1.0;
@@ -852,4 +851,52 @@ fn ctrl_alt_h_goes_to_the_matching_contrast_theme_and_back() {
     assert_eq!(h.ui.cx.theme.id, "contrast-day", "a light base goes to Contrast Day");
     h.key("ctrl-alt-h");
     assert_eq!(h.ui.cx.theme.id, "parchment", "and back to where it came from");
+}
+
+#[test]
+fn every_gap_between_cards_is_4_px_and_a_splitter_is_that_gap() {
+    let dir = project("gaps");
+    let mut h = Harness::new(&dir);
+    h.open_from_tree("Cargo.toml");
+    h.key("ctrl-j");
+    h.frames(4);
+    let rect = |name: &str| h.ui.rect_of(Id::new(name)).unwrap_or_else(|| panic!("no {name}\n{}", h.tree().dump()));
+    let (top, rail, side, editor, bottom) =
+        (rect("top-bar"), rect("rail"), rect("explorer"), rect("editor-panel"), rect("bottom-panel"));
+    let (divider_x, divider_y) = (rect("side-split"), rect("bottom-split"));
+    let eq = |a: f32, b: f32, what: &str| assert!((a - b).abs() < 0.01, "{what}: {a} is not {b}");
+    // 4 px of padding around the window.
+    eq(top.x, 4.0, "left padding");
+    eq(top.y, 4.0, "top padding");
+    eq(1280.0 - top.right(), 4.0, "right padding");
+    eq(800.0 - bottom.bottom(), 4.0, "bottom padding");
+    // 4 px between all cards.
+    eq(rail.y - top.bottom(), 4.0, "top bar to rail");
+    eq(side.x - rail.right(), 4.0, "rail to explorer");
+    eq(editor.x - side.right(), 4.0, "explorer to editor");
+    eq(bottom.y - editor.bottom(), 4.0, "editor to bottom panel");
+    eq(editor.right(), top.right(), "the editor reaches the right padding");
+    // A splitter is the gap itself.
+    eq(divider_x.w, 4.0, "side splitter width");
+    eq(divider_y.h, 4.0, "bottom splitter height");
+    // The top bar, the rail and the panels are the sizes of the kit.
+    eq(top.h, 40.0, "top bar");
+    eq(rail.w, 44.0, "rail");
+    let explorer_header = h.ui.rect_of(Id::new("explorer").with("header")).unwrap();
+    eq(explorer_header.h, 32.0, "panel header");
+}
+
+#[test]
+fn there_is_no_status_bar_and_the_caret_position_is_in_the_header_of_the_editor() {
+    let dir = project("nostatusbar");
+    let mut h = Harness::new(&dir);
+    h.open_from_tree("Cargo.toml");
+    let t = h.tree();
+    // The status region is in the top bar; nothing lies below the cards.
+    let bar = h.ui.rect_of(Id::new("top-bar")).unwrap();
+    let status = h.ui.rect_of(Id::new("status")).unwrap();
+    assert!(status.y >= bar.y && status.bottom() <= bar.bottom(), "the status is part of the top bar");
+    let editor = h.ui.rect_of(Id::new("editor-panel")).unwrap();
+    assert_eq!(800.0 - editor.bottom(), 4.0, "the editor reaches the bottom padding: no bar under it");
+    assert!(t.expect(Role::Status, "Status").value().unwrap().contains("Ln 1, Col 1"), "{}", t.dump());
 }

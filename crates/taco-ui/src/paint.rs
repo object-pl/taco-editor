@@ -2,7 +2,7 @@
 
 use std::collections::HashSet;
 
-use taco_render::Scene;
+use taco_render::{Rect, Scene};
 
 use crate::context::Cx;
 use crate::layout::{Laid, NodeKind};
@@ -48,6 +48,16 @@ impl Paint<'_> {
             if let Some((color, width)) = node.look.border {
                 self.scene.border(rect, color, width);
             }
+            if let Some((color, always)) = node.look.center_line
+                && (always || hovered || self.focus == Some(index))
+            {
+                let line = if rect.w <= rect.h {
+                    Rect::new(rect.x + ((rect.w - 1.0) / 2.0).floor(), rect.y, 1.0, rect.h)
+                } else {
+                    Rect::new(rect.x, rect.y + ((rect.h - 1.0) / 2.0).floor(), rect.w, 1.0)
+                };
+                self.scene.quad(line, color);
+            }
             match &mut node.kind {
                 NodeKind::Div => {}
                 NodeKind::Text { shaped, color } => {
@@ -79,7 +89,9 @@ impl Paint<'_> {
             if let Some(c) = clip {
                 self.scene.push_clip(c);
             }
-            self.scene.border(rect, ring, 1.0);
+            // Inside a frame the outline sits one px further in, so both lines show.
+            let at = if self.laid.nodes[index].look.border.is_some() { rect.inflate(-1.0) } else { rect };
+            self.scene.border(at, ring, 1.0);
             if clip.is_some() {
                 self.scene.pop_clip();
             }

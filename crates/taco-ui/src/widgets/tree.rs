@@ -125,6 +125,7 @@ pub fn tree(
     callbacks: TreeCallbacks,
     row_h: f32,
 ) -> Element {
+    let focused = cx.is_focused(id);
     let t = &cx.theme;
     let (expanded, selected, viewport) =
         cx.read(state, |s| (s.expanded.clone(), s.selected.clone(), s.scroll.viewport));
@@ -191,12 +192,13 @@ pub fn tree(
                 }
             })
             .access(access);
-        if is_selected {
-            e = e.child(div().absolute(0.0, 0.0).w(2.0).h(row_h).bg(t.focus).hit_transparent());
+        // The focus is the outline of the current row, not a frame around the whole tree.
+        if is_selected && focused {
+            e = e.border(t.focus);
         }
         e
     };
-    let viewport_el = rows(cx, id.with("rows"), state, count, row_h, build_row).grow(1.0).h_full();
+    let viewport_el = rows(cx, id.with("rows"), state, count, row_h, t.row_inset(), build_row).grow(1.0).h_full();
 
     let nav = |delta: isize| {
         let st = *state;
@@ -222,7 +224,7 @@ pub fn tree(
         .focusable()
         .key_context("Tree")
         .col()
-        .focus_ring(t.focus)
+        .focus_ring(Color::TRANSPARENT)
         .child(viewport_el)
         .on_action("list::prev", nav(-1))
         .on_action("list::next", nav(1))

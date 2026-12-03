@@ -35,3 +35,16 @@ captured, and then announces `git --version` from the host as a build task while
 bidder. Results: `tray-menu-*.png`, `tray-uia.txt` (the menu items UI Automation saw), `tray-announce.txt` ("why here" of the
 host) and `tray-node.log` (the log of the tray node) in `windows-vm/` of the target folder. Set `HOST_NODE` to an existing Linux
 `taco-node` to skip the host build.
+
+## Check the look
+
+`scripts/windows-vm-look.sh [--theme dark] [--scales "100 125"] [--keys] [--no-build]` builds `taco.exe`, runs it as
+`C:\taco\look\taco-look.exe` in the interactive session, sets the display scaling of the VM with `set-dpi.ps1` (live, through
+`DisplayConfigSetDeviceInfo`), lets `look-shot.ps1` cover the work area of the screen with the window, open `main.rs` and the
+terminal (`--keys`) and take a screenshot inside the VM. Results: `look-<theme>-<scale>.png` in `windows-vm/look/` of the target
+folder (`--out` changes it). The display is 1280 x 800 device pixels (Microsoft Basic Display Adapter, no other mode), and Windows
+allows 125% as the largest scaling at that size, so 150% is not possible in this VM: `apps/taco/examples/screenshot.rs` renders the
+same view offscreen at any scale (`... -- out.png folder 853 552 1.5 theme=dark frameless open=src/main.rs`). The VM is shared:
+the script holds `~/winvm.lock`, waits while another `taco`, `taco-tray`, `text-area` or `taco-gallery` process is running, leaves
+the VM running and sets the scaling back to 100%. Other scripts do not take the lock yet, so a screenshot can still catch a window
+of another run; look at it before trusting it.

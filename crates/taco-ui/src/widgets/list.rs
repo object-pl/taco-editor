@@ -55,15 +55,17 @@ pub fn list(
     row: impl Fn(&Cx, usize, bool) -> RowContent,
     on_activate: Option<Rc<dyn Fn(&mut Cx, usize)>>,
 ) -> Element {
+    let focused = cx.is_focused(id);
     let t = &cx.theme;
     let (selected, viewport) = cx.read(state, |s| (s.selected, s.scroll.viewport));
     let page = ((viewport / row_h).floor() as isize - 1).max(1);
     let build_row = |i: usize| {
         let is_selected = selected == Some(i);
         let content = row(cx, i, is_selected);
+        let ring = is_selected && focused;
         let st = *state;
         let activate = on_activate.clone();
-        div()
+        let mut e = div()
             .id(id.with(i))
             .row()
             .items_center()
@@ -81,9 +83,14 @@ pub fn list(
                     a(cx, i);
                 }
             })
-            .access(Access::new(Role::ListBoxOption).label(content.label).selected(is_selected).position(i + 1, count))
+            .access(Access::new(Role::ListBoxOption).label(content.label).selected(is_selected).position(i + 1, count));
+        // The focus is the outline of the current row, not a frame around the whole list.
+        if ring {
+            e = e.border(t.focus);
+        }
+        e
     };
-    let mut viewport_el = rows(cx, id.with("rows"), state, count, row_h, build_row).grow(1.0);
+    let mut viewport_el = rows(cx, id.with("rows"), state, count, row_h, t.row_inset(), build_row).grow(1.0);
     viewport_el = viewport_el.h_full();
 
     let nav = |cx_state: &Entity<ListState>, delta: isize| {
@@ -103,7 +110,7 @@ pub fn list(
         .focusable()
         .key_context("List")
         .col()
-        .focus_ring(t.focus)
+        .focus_ring(taco_render::Color::TRANSPARENT)
         .child(viewport_el)
         .on_action("list::prev", nav(state, -1))
         .on_action("list::next", nav(state, 1))

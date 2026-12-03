@@ -17,6 +17,7 @@
 
 mod agents_panel;
 mod app;
+mod caption;
 pub mod commands;
 mod features;
 pub mod fs;
