@@ -1140,3 +1140,242 @@ fn the_find_field_rests_dimmed_and_is_full_under_the_pointer_the_focus_and_text(
     h.hover(ids::tabs());
     assert!(h.app.search_field_is_full(&h.ui.cx), "full while it holds text");
 }
+
+// ---- panels and the dock ----
+
+impl Harness {
+    fn panel_rect(&self, p: Panel) -> taco_render::Rect {
+        self.ui.rect_of(p.element()).unwrap_or_else(|| panic!("no panel {p:?}\n{}", self.tree().dump()))
+    }
+
+    fn has_panel(&self, p: Panel) -> bool {
+        self.ui.rect_of(p.element()).is_some()
+    }
+
+    fn grip(&self, p: Panel) -> taco_render::Rect {
+        self.ui.rect_of(p.element().with("header").with("grip-title")).expect("the title of the header")
+    }
+
+    fn press_at(&mut self, x: f32, y: f32) {
+        self.ui.pointer_down(x, y, Button::Primary, Modifiers::NONE, false);
+    }
+
+    fn move_at(&mut self, x: f32, y: f32) {
+        self.ui.pointer_move(x, y, Modifiers::NONE, false);
+        self.frames(2);
+    }
+
+    fn release_at(&mut self, x: f32, y: f32) {
+        self.ui.pointer_up(x, y, Button::Primary, Modifiers::NONE, false);
+        self.frames(4);
+    }
+}
+
+#[test]
+fn the_rail_shows_and_hides_a_panel_and_a_hidden_panel_keeps_its_size() {
+    let dir = project("rail-panels");
+    let mut h = Harness::new(&dir);
+    assert!(!h.has_panel(Panel::Terminal));
+    let before = h.panel_rect(Panel::Explorer);
+    h.click(Id::new("rail").with("terminal"));
+    assert!(h.has_panel(Panel::Terminal));
+    let t = h.tree();
+    assert_eq!(t.expect(Role::Button, "Terminal").toggled(), Some(Toggled::True));
+    // The explorer keeps its width while another panel comes and goes.
+    assert_eq!(h.panel_rect(Panel::Explorer).w, before.w);
+    // Size the explorer with the keyboard, hide it and show it again: the size comes back.
+    h.click(Id::new("dock").with("splitter").with("middle"));
+    for _ in 0..5 {
+        h.key("right");
+    }
+    let wide = h.panel_rect(Panel::Explorer).w;
+    assert!(wide > before.w + 30.0, "{wide} against {}", before.w);
+    h.click(Id::new("rail").with("explorer"));
+    assert!(!h.has_panel(Panel::Explorer));
+    h.click(Id::new("rail").with("explorer"));
+    assert!((h.panel_rect(Panel::Explorer).w - wide).abs() < 1.0, "the size is the one it had");
+    // Hiding every panel leaves a note, not a blank window.
+    for p in [Panel::Explorer, Panel::Editor, Panel::Terminal] {
+        h.click(Id::new("rail").with(p.id()));
+    }
+    assert!(h.tree().dump().contains("All panels are hidden"), "{}", h.tree().dump());
+}
+
+#[test]
+fn a_splitter_moves_with_the_keys_and_keeps_the_minimum() {
+    let dir = project("splitter-keys");
+    let mut h = Harness::new(&dir);
+    let splitter = Id::new("dock").with("splitter").with("middle");
+    h.click(splitter);
+    let start = h.panel_rect(Panel::Explorer).w;
+    h.key("right");
+    assert!((h.panel_rect(Panel::Explorer).w - start - 8.0).abs() < 1.0, "8 px a key");
+    h.key("shift-right");
+    assert!((h.panel_rect(Panel::Explorer).w - start - 40.0).abs() < 1.0, "32 px with Shift");
+    h.key("home");
+    let least = h.panel_rect(Panel::Explorer).w;
+    assert!((least - 160.0).abs() < 1.0, "Home goes to the minimum of 160 px, not to 0: {least}");
+    h.key("end");
+    let most = h.panel_rect(Panel::Editor).w;
+    assert!((most - 160.0).abs() < 1.0, "End leaves the other panel its 160 px: {most}");
+    assert!(h.tree().expect(Role::Splitter, "Resize panels").numeric_value().is_some());
+}
+
+#[test]
+fn dragging_a_header_to_an_edge_band_docks_the_panel_there_and_escape_cancels() {
+    let dir = project("drag-panel");
+    let mut h = Harness::new(&dir);
+    let area = h.ui.rect_of(Id::new("dock")).unwrap();
+    let editor_before = h.panel_rect(Panel::Editor);
+    // A press that moves less than 4 px is no drag.
+    let g = h.grip(Panel::Explorer);
+    h.press_at(g.x + 4.0, g.y + 4.0);
+    h.move_at(g.x + 6.0, g.y + 5.0);
+    h.release_at(g.x + 6.0, g.y + 5.0);
+    assert_eq!(h.panel_rect(Panel::Editor), editor_before);
+    // Escape in the middle of a drag cancels it.
+    h.press_at(g.x + 4.0, g.y + 4.0);
+    h.move_at(g.x + 200.0, g.y + 100.0);
+    h.move_at(area.right() - 10.0, area.y + area.h / 2.0);
+    h.key("escape");
+    h.release_at(area.right() - 10.0, area.y + area.h / 2.0);
+    assert_eq!(h.panel_rect(Panel::Editor), editor_before, "nothing moved");
+    assert!(h.panel_rect(Panel::Explorer).x < h.panel_rect(Panel::Editor).x);
+    // A drag to the band along the right edge docks it as a new column there.
+    h.press_at(g.x + 4.0, g.y + 4.0);
+    h.move_at(g.x + 200.0, g.y + 100.0);
+    h.move_at(area.right() - 10.0, area.y + area.h / 2.0);
+    h.release_at(area.right() - 10.0, area.y + area.h / 2.0);
+    let (explorer, editor) = (h.panel_rect(Panel::Explorer), h.panel_rect(Panel::Editor));
+    assert!(explorer.x > editor.x, "the explorer is at the right now: {explorer:?} {editor:?}");
+    assert!((explorer.right() - area.right()).abs() < 1.0);
+    // 25% of the weights of the others: about a fifth of the width.
+    assert!(explorer.w > area.w * 0.15 && explorer.w < area.w * 0.3, "{}", explorer.w);
+    // A drop on the lower zone of a panel puts the panel below it.
+    let editor = h.panel_rect(Panel::Editor);
+    let g = h.grip(Panel::Explorer);
+    h.press_at(g.x + 4.0, g.y + 4.0);
+    h.move_at(g.x - 100.0, g.y + 100.0);
+    h.move_at(editor.x + editor.w / 2.0, editor.bottom() - editor.h * 0.1);
+    h.release_at(editor.x + editor.w / 2.0, editor.bottom() - editor.h * 0.1);
+    let (explorer, editor) = (h.panel_rect(Panel::Explorer), h.panel_rect(Panel::Editor));
+    assert!(explorer.y > editor.y && (explorer.x - editor.x).abs() < 1.0, "below the editor: {explorer:?} {editor:?}");
+}
+
+#[test]
+fn a_press_on_a_control_of_the_header_is_not_a_drag_and_the_menu_lists_the_moves() {
+    let dir = project("panel-menu");
+    let mut h = Harness::new(&dir);
+    let button = Id::new("dock").with("menu-button").with("explorer");
+    let r = h.ui.rect_of(button).unwrap();
+    // Pressing the "..." button and moving away does not start a drag.
+    h.press_at(r.x + 4.0, r.y + 4.0);
+    h.move_at(r.x + 200.0, r.y + 200.0);
+    h.release_at(r.x + 200.0, r.y + 200.0);
+    assert!(h.tree().find(Role::Menu, "Explorer panel menu").is_none(), "a release elsewhere is no click");
+    assert!(h.panel_rect(Panel::Explorer).x < h.panel_rect(Panel::Editor).x, "nothing moved");
+    // The menu lists maximize, the four edges and hide.
+    h.click(button);
+    let t = h.tree();
+    t.expect(Role::Menu, "Explorer panel menu");
+    for label in [
+        "Maximize panel",
+        "Move to the left edge",
+        "Move to the right edge",
+        "Move to the top edge",
+        "Move to the bottom edge",
+        "Hide panel",
+    ] {
+        t.expect(Role::MenuItem, label);
+    }
+    let opener = t.expect(Role::Button, "Explorer panel menu");
+    assert_eq!(opener.is_expanded(), Some(true));
+    assert!(opener.has_popup());
+}
+
+#[test]
+fn move_to_the_right_edge_from_the_menu_and_reset_layout() {
+    let dir = project("panel-menu-move");
+    let mut h = Harness::new(&dir);
+    h.click(Id::new("dock").with("menu-button").with("explorer"));
+    let t = h.tree();
+    let item = t.expect(Role::MenuItem, "Move to the right edge");
+    let row = ids::menu().with(item.position_in_set().unwrap() - 1);
+    h.click(row);
+    let (explorer, editor) = (h.panel_rect(Panel::Explorer), h.panel_rect(Panel::Editor));
+    assert!(explorer.x > editor.x, "at the right: {explorer:?} {editor:?}");
+    // View: Reset layout puts the panels where they started.
+    h.key("ctrl-shift-p");
+    h.type_text("reset layout");
+    h.key("enter");
+    let (explorer, editor) = (h.panel_rect(Panel::Explorer), h.panel_rect(Panel::Editor));
+    assert!(explorer.x < editor.x, "back at the left: {explorer:?} {editor:?}");
+}
+
+#[test]
+fn a_double_click_on_a_header_maximizes_it_and_escape_restores() {
+    let dir = project("maximize");
+    let mut h = Harness::new(&dir);
+    let before = h.panel_rect(Panel::Editor);
+    let g = h.grip(Panel::Editor);
+    let (x, y) = (g.x + 4.0, g.y + 4.0);
+    let double_click = |h: &mut Harness| {
+        h.press_at(x, y);
+        h.ui.pointer_up(x, y, Button::Primary, Modifiers::NONE, false);
+        h.press_at(x, y);
+        h.ui.pointer_up(x, y, Button::Primary, Modifiers::NONE, false);
+        h.frames(4);
+    };
+    double_click(&mut h);
+    assert!(!h.has_panel(Panel::Explorer), "the others are out of the way");
+    let area = h.ui.rect_of(Id::new("dock")).unwrap();
+    assert_eq!(h.panel_rect(Panel::Editor).w, area.w, "the maximized panel fills the work area");
+    assert!(status(&h).contains("Editor maximized"), "{}", status(&h));
+    // The other panels are alive: their state is in the application, and they come back as they were.
+    h.key("escape");
+    assert!(h.has_panel(Panel::Explorer));
+    assert_eq!(h.panel_rect(Panel::Editor), before);
+    assert!(status(&h).contains("Editor restored"), "{}", status(&h));
+    // A second double click restores as well.
+    double_click(&mut h);
+    assert!(!h.has_panel(Panel::Explorer));
+    let g = h.grip(Panel::Editor);
+    let (x, y) = (g.x + 4.0, g.y + 4.0);
+    h.press_at(x, y);
+    h.ui.pointer_up(x, y, Button::Primary, Modifiers::NONE, false);
+    h.press_at(x, y);
+    h.ui.pointer_up(x, y, Button::Primary, Modifiers::NONE, false);
+    h.frames(4);
+    assert!(h.has_panel(Panel::Explorer));
+    // Pressing a rail button leaves the maximized view.
+    double_click(&mut h);
+    h.click(Id::new("rail").with("terminal"));
+    assert!(h.has_panel(Panel::Explorer) && h.has_panel(Panel::Terminal));
+}
+
+#[test]
+fn the_layout_is_kept_per_device_next_to_the_machine_settings_and_comes_back() {
+    let dir = project("layout-file");
+    let host = quiet_host();
+    let file = host.machine.as_ref().unwrap().parent().unwrap().join("layout.json");
+    let mut h = Harness::with(&[&dir.0], host.clone());
+    h.click(Id::new("rail").with("terminal"));
+    h.click(Id::new("dock").with("menu-button").with("terminal"));
+    let t = h.tree();
+    let item = t.expect(Role::MenuItem, "Move to the left edge");
+    h.click(ids::menu().with(item.position_in_set().unwrap() - 1));
+    // The file is written about a second after the change, not at every frame.
+    assert!(!file.exists(), "nothing is written at once");
+    h.frames(30);
+    let text = std::fs::read_to_string(&file).expect("layout.json next to machine.toml");
+    let saved = taco_app::layout_from_json(&text);
+    assert!(saved.is_open("terminal") && saved.is_open("explorer"), "{text}");
+    // A new window with the same machine settings starts with that layout.
+    let h2 = Harness::with(&[&dir.0], host.clone());
+    assert!(h2.has_panel(Panel::Terminal), "the terminal is still open");
+    assert!(h2.panel_rect(Panel::Terminal).x < h2.panel_rect(Panel::Explorer).x, "and at the left edge");
+    // A file that is not a layout gives the defaults, and the program starts.
+    std::fs::write(&file, "garbage").unwrap();
+    let h3 = Harness::with(&[&dir.0], host);
+    assert!(h3.has_panel(Panel::Explorer) && !h3.has_panel(Panel::Terminal));
+}

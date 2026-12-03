@@ -51,8 +51,8 @@ fn main() {
     let mut d = RemoteDriver::connect(&addr, &token, platform, false).expect("connect");
 
     // A click puts the focus in the window, where the keys of the application are bound.
-    wait_for(&mut d, "the Explorer button", 60, |t| t.find("button", "Explorer").is_some());
-    d.act(&Target::find("button", "Explorer"), ActionKind::Click).expect("click Explorer");
+    wait_for(&mut d, "the application bar", 60, |t| t.find("toolbar", "Application bar").is_some());
+    d.act(&Target::find("toolbar", "Application bar"), ActionKind::Click).expect("click the application bar");
     d.key("ctrl-shift-a").expect("open the agents panel");
     let t = wait_for(&mut d, "all the requests as rows", 120, |t| rows(t).len() >= MIN_REQUESTS);
     let first = rows(&t);
