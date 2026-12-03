@@ -65,14 +65,14 @@ name, version and the licence field. A licence field of the form `SEE LICENSE IN
 
 **Open owner decision: the Claude Agent SDK.** `@agentclientprotocol/claude-agent-acp` depends on
 `@anthropic-ai/claude-agent-sdk` and on its platform package (`@anthropic-ai/claude-agent-sdk-win32-x64`,
-`-linux-x64`), a native program of about 200 MB. Their licence is Anthropic's ("SEE LICENSE IN README.md" and
+`-linux-x64`), the Claude Code program itself (`claude.exe` is 406 MB). Their licence is Anthropic's ("SEE LICENSE IN README.md" and
 `LICENSE.md`), not an open source one. The archive carries both texts, but whether Taco may redistribute these files on its
 own release is not settled. The alternative is an installer that fetches the packages of a lockfile from the npm registry
 itself, checking the integrity hashes of the lockfile, so that Taco never hosts them. `@kilocode/cli` and the adapter are MIT
 and Apache-2.0; the licence field of `@kilocode/cli-linux-x64*` says "SEE LICENSE IN LICENSE" and the file is MIT.
 
-Sizes of the archives (Linux): rust-analyzer 12 MB, node-runtime 36 MB, agent-kilo 101 MB, agent-claude-code 149 MB. The
-unpacked folders are about three to four times as large (`agent-claude-code` 459 MB).
+Sizes of the archives (Linux / Windows): rust-analyzer 12 / 14 MB, node-runtime 36 / 37 MB, agent-kilo 101 / 129 MB,
+agent-claude-code 149 / 198 MB. Unpacked, `agent-claude-code` is about 460 MB and `agent-kilo` 475 MB on Windows.
 
 **Bumping a pin.** rust-analyzer and Node.js: change `version`, `url`, `sha256` in `release/upstream.json` (and `shasums`
 for Node.js), the same `version` in `release/packages.json`, and for rust-analyzer the licence files if they changed. An npm agent:
