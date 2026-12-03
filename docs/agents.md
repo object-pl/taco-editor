@@ -25,11 +25,11 @@ own git worktree; its change reaches the repository only when a device accepts t
 `scripts/agents-devices.sh` writes both entries below into a test group and runs the check of criterion 4 on
 the tablet and in the Windows VM (`scripts/agents-devices.sh setup`, `AGENT=kilo scripts/agents-devices.sh android`).
 
-The Taco Installer (`object-pl/taco-installer`) installs the adapter, Kilo CLI and the Node.js they run on as the
-packages `agent-claude-code`, `agent-kilo` and `node-runtime` (workload "Agents") and writes the `[agents.kinds.claude]`
-and `[agents.kinds.kilo]` entries of `machine.toml` that point at them. What the archives hold and how they are made:
-`docs/release.md`, section "Upstream packages". In an archive the adapter is `node_modules/@agentclientprotocol/claude-agent-acp/dist/index.js`
-and Kilo is `node_modules/@kilocode/cli/bin/kilo`, both started with the `node` of `node-runtime`. The installer's tests (Linux, Windows VM, tablet) found that the node reads these entries from the `machine.toml` in its group directory without any change on the Taco side.
+The Taco Installer (`object-pl/taco-installer`) installs Kilo CLI and the Node.js it runs on as the
+packages `agent-kilo` and `node-runtime` (workload "Agents") and writes the `[agents.kinds.kilo]` entry of `machine.toml`
+that points at them. Taco and its feed contain only permissive code, so Claude Code is not a package: its adapter is
+proprietary in part and has to be installed from npm (see "Claude Code"). What the archives hold and how they are made:
+`docs/release.md`, section "Upstream packages". In an archive Kilo is `node_modules/@kilocode/cli/bin/kilo`, started with the `node` of `node-runtime`. The installer's tests (Linux, Windows VM, tablet) found that the node reads these entries from the `machine.toml` in its group directory without any change on the Taco side.
 
 ## Claude Code
 

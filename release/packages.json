@@ -5,7 +5,6 @@
     { "id": "taco-android", "title": "Taco for Android", "license": "MIT", "depends": [] },
     { "id": "rust-analyzer", "title": "rust-analyzer", "license": "MIT OR Apache-2.0", "depends": [], "version": "0.3.3138" },
     { "id": "node-runtime", "title": "Node.js runtime", "license": "MIT", "depends": [], "version": "26.14.0" },
-    { "id": "agent-claude-code", "title": "Claude Code agent adapter", "license": "Apache-2.0", "depends": ["node-runtime"], "version": "0.113.0" },
     { "id": "agent-kilo", "title": "Kilo CLI agent", "license": "MIT", "depends": ["node-runtime"], "version": "7.4.22" }
   ],
   "workloads": [
@@ -13,6 +12,6 @@
     { "id": "node", "title": "Build and agent machine", "packages": ["taco-node"] },
     { "id": "tablet", "title": "Tablet or phone", "packages": ["taco-android"] },
     { "id": "rust", "title": "Rust", "packages": ["rust-analyzer"] },
-    { "id": "agents", "title": "Agents", "packages": ["node-runtime", "agent-claude-code", "agent-kilo"] }
+    { "id": "agents", "title": "Agents", "packages": ["node-runtime", "agent-kilo"] }
   ]
 }

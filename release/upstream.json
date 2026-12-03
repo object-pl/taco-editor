@@ -34,15 +34,6 @@
       }
     }
   },
-  "agent-claude-code": {
-    "kind": "npm",
-    "version": "0.113.0",
-    "license": "Apache-2.0",
-    "source": "https://www.npmjs.com/package/@agentclientprotocol/claude-agent-acp/v/0.113.0",
-    "dir": "release/agents/claude-code",
-    "npm": "@agentclientprotocol/claude-agent-acp",
-    "entry": "node_modules/@agentclientprotocol/claude-agent-acp/dist/index.js"
-  },
   "agent-kilo": {
     "kind": "npm",
     "version": "7.4.22",
