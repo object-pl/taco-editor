@@ -462,6 +462,12 @@ impl Adapter {
     }
 
     fn claude_line(&mut self, sid: &str, generation: u64, line: &Value) {
+        debug(format_args!(
+            "line {} {} {}",
+            line.get("type").and_then(Value::as_str).unwrap_or("?"),
+            line.get("subtype").and_then(Value::as_str).unwrap_or(""),
+            line.get("terminal_reason").and_then(Value::as_str).unwrap_or("")
+        ));
         let Some(session) = self.sessions.get_mut(sid) else { return };
         if session.proc.as_ref().is_none_or(|p| p.generation != generation) {
             return;

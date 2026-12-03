@@ -266,7 +266,7 @@ fn cancellation_of_a_running_command() {
     assert!(!dir.join("slept.txt").exists());
     // The session still works after a cancellation.
     let a = client.prompt(&session, "Reply with the single word ready. Use no tools.", |_| Reply::Nothing);
-    println!("after the cancellation: {:?}", a.text());
+    println!("after the cancellation: {:?} {}", a.text(), a.response);
     assert!(a.text().to_lowercase().contains("ready"), "{}", a.text());
 }
 
