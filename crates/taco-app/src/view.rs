@@ -65,12 +65,12 @@ impl App {
         let chrome = cx.chrome();
         let access = Access::new(Role::Group).label("Taco");
         // 4 px of padding around the cards and 4 px between them. The top bar is the title bar of
-        // a window without a system frame; the 1 px line of the window frame lies in the outer
-        // px of the padding and goes away when the window is maximized.
+        // a window without a system frame. Windows draws the 1 px border of such a window itself;
+        // elsewhere a 1 px line lies in the outer px of the padding, and goes away when maximized.
         let content = div().col().gap(GAP).p(GAP).grow(1.0).child(top).child(body);
         let frame = div().id(Id::new("app")).key_context("App").col().bg(t.canvas).child(content);
-        let mut root = if chrome.client_decorations && !chrome.maximized { frame.border(t.line_strong) } else { frame }
-            .access(access);
+        let own_border = cfg!(not(windows)) && chrome.client_decorations && !chrome.maximized;
+        let mut root = if own_border { frame.border(t.line_strong) } else { frame }.access(access);
         for command in commands::COMMANDS {
             let id = command.id;
             root = root.on_action(command.action, move |cx| send(cx, q, Msg::Command(id)));
