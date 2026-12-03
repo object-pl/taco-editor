@@ -23,13 +23,11 @@ Every request for permission goes to the approvals inbox first. What may happen 
 project's `[agents]` policy in `.taco/policy.toml`, not the agent's own settings. The agent works in its
 own git worktree; its change reaches the repository only when a device accepts the review.
 `scripts/agents-devices.sh` writes both entries below into a test group and runs the check of criterion 4 on
-the tablet and in the Windows VM (`scripts/agents-devices.sh setup`, `AGENT=kilo scripts/agents-devices.sh android`).
+the tablet and in the Windows VM (`scripts/agents-devices.sh setup`, `AGENT=kilo scripts/agents-devices.sh android`, optional, see "Kilo CLI").
 
-The Taco Installer (`object-pl/taco-installer`) installs Taco's own agent as the package `taco-agent` and Kilo CLI with the Node.js it runs on as the
-packages `agent-kilo` and `node-runtime` (workload "Agents"), and writes the `[agents.kinds.taco]` and `[agents.kinds.kilo]` entries of `machine.toml`
-that point at them. Taco and its feed contain only permissive code, so Claude Code is not a package: its adapter is
-proprietary in part and has to be installed from npm (see "Claude Code"). What the archives hold and how they are made:
-`docs/release.md`, section "Upstream packages". In an archive Kilo is `node_modules/@kilocode/cli/bin/kilo`, started with the `node` of `node-runtime`. The installer's tests (Linux, Windows VM, tablet) found that the node reads these entries from the `machine.toml` in its group directory without any change on the Taco side.
+The Taco Installer (`object-pl/taco-installer`) installs Taco's own agent as the package `taco-agent` (workload "Agents") and writes the
+`[agents.kinds.taco]` entry of `machine.toml` that points at it. Kilo CLI was replaced by `taco-agent` on 2026-12-03; the installer and the feed carry neither Kilo nor Node.js. Claude Code is not a package: its adapter is proprietary in part and the user installs it from npm (see "Claude Code"). What the archives hold and how they are made:
+`docs/release.md`, section "Upstream packages". The installer's tests (Linux, Windows VM, tablet) found that the node reads these entries from the `machine.toml` in its group directory without any change on the Taco side.
 
 ## Claude Code
 
@@ -53,7 +51,9 @@ offers it, so the edit reaches the inbox.
 A Rust agent that starts the `claude` already installed on the machine, without Node.js, is an experiment and is
 not packaged or installed by anything: `docs/claude-adapter-spike.md`. As an agent kind it is `program = ".../taco-agent-claude"`.
 
-## Kilo CLI
+## Kilo CLI (manual, optional)
+
+Kilo CLI is not installed by the Taco Installer and is not in the feed. The user installs it with npm (the command below), and `scripts/agents-devices.sh` does the same for the device check. The entry is a manual one.
 
 | | |
 |---|---|

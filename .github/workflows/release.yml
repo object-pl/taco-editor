@@ -143,16 +143,12 @@ jobs:
         id: cache
         with:
           path: dist
-          key: upstream-windows-${{ hashFiles('release/upstream.json', 'release/agents/**', 'release/licenses/**', 'scripts/package-upstream.sh', 'scripts/collect-licenses.mjs') }}
-      - uses: actions/setup-node@v4
-        if: steps.cache.outputs.cache-hit != 'true'
-        with:
-          node-version: "26.14.0"
+          key: upstream-windows-${{ hashFiles('release/upstream.json', 'release/licenses/**', 'scripts/package-upstream.sh') }}
       - name: Archives
         if: steps.cache.outputs.cache-hit != 'true'
         shell: bash
         run: |
-          for package in rust-analyzer node-runtime agent-kilo; do
+          for package in rust-analyzer; do
             scripts/package-upstream.sh "$package" x86_64-pc-windows-msvc dist
           done
       - run: ls -l dist
@@ -175,17 +171,13 @@ jobs:
         id: cache
         with:
           path: dist
-          key: upstream-linux-${{ hashFiles('release/upstream.json', 'release/agents/**', 'release/licenses/**', 'scripts/package-upstream.sh', 'scripts/collect-licenses.mjs') }}
-      - uses: actions/setup-node@v4
-        if: steps.cache.outputs.cache-hit != 'true'
-        with:
-          node-version: "26.14.0"
+          key: upstream-linux-${{ hashFiles('release/upstream.json', 'release/licenses/**', 'scripts/package-upstream.sh') }}
       - name: Archives
         if: steps.cache.outputs.cache-hit != 'true'
         shell: bash
         run: |
-          sudo apt-get install -y zstd xz-utils
-          for package in rust-analyzer node-runtime agent-kilo; do
+          sudo apt-get install -y zstd
+          for package in rust-analyzer; do
             scripts/package-upstream.sh "$package" x86_64-unknown-linux-gnu dist
           done
       - run: ls -l dist

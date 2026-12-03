@@ -23,7 +23,7 @@ dispatch needs the file there too. The scheduled run checks out `develop`.
 | `taco-agent` | `x86_64-pc-windows-msvc` | `taco-agent-<version>-x86_64-pc-windows-msvc.zip` | `taco-agent.exe` |
 | `taco-agent` | `x86_64-unknown-linux-gnu` | `taco-agent-<version>-x86_64-unknown-linux-gnu.tar.zst` | `taco-agent` |
 | `taco-android` | `aarch64-linux-android` | `taco-android-<version>-aarch64-linux-android.apk` | the signed APK (`pl.taco.editor`) |
-| `rust-analyzer`, `node-runtime`, `agent-kilo` | both desktop targets | `<package>-<pinned version>-<target>.zip` / `.tar.zst` | see "Upstream packages" |
+| `rust-analyzer` | both desktop targets | `<package>-<pinned version>-<target>.zip` / `.tar.zst` | see "Upstream packages" |
 
 Every desktop archive also holds `LICENSE` and `THIRD-PARTY-NOTICES.txt` (the licence texts of the crates in
 the binaries, from `cargo about` with `about.toml` and `about.hbs`); the archives of `taco-editor` and `taco-node` hold `licenses/` (the font and icon
@@ -37,55 +37,39 @@ without packages. The workspace version is `0.0.0`; the version of a release is 
 names and the feed, and it is not written into the binaries yet.
 
 `taco-agent` is built from `crates/taco-agent` in the same two jobs as the editor and the node and is listed with
-its own version, the one of the release. Until Kilo CLI and `node-runtime` leave the installer (ROADMAP, phase 12) the
-workload `agents` holds `node-runtime`, `agent-kilo` and `taco-agent`. The installer writes the `[agents.kinds.taco]` entry
+its own version, the one of the release. The workload `agents` holds only `taco-agent`: Kilo CLI and `node-runtime` were
+dropped on 2026-12-03, so the installer and the feed carry no Node.js. The installer writes the `[agents.kinds.taco]` entry
 of `machine.toml` for it (`docs/agents.md`, "Taco agent").
 
 ## Upstream packages
 
-Three packages are not built from this repository. Their pins are in `release/upstream.json`; the jobs
+One package is not built from this repository. Its pin is in `release/upstream.json`; the jobs
 `upstream-windows` and `upstream-linux` of the workflow run `scripts/package-upstream.sh <package> <target> dist` for each
 and the `publish` job puts the archives on the release next to the others. The feed lists them like any package: the
 URL is an asset of the release of the channel (not an upstream URL, which differs from the sentence in the installer's
 `DESIGN.md`), the `sha256` is the one of the Taco-built archive, and `version` is the pinned upstream version, not the
 version of the release. The installer reads only `.zip` and `.tar.zst` archives with the files at the top level;
-rust-analyzer ships a `.gz` on Linux and Node.js a `.tar.xz` inside a wrapper folder, so a repackaging is needed in any case.
+rust-analyzer ships a `.gz` on Linux, so a repackaging is needed in any case. The script reads the pins with `jq`, which the GitHub runners have.
 
 | Package | Pin | Licence | Contents of the archive | Source of the pin |
 |---|---|---|---|---|
 | `rust-analyzer` | 0.3.3138 (tag 2026-11-30) | MIT OR Apache-2.0 | `rust-analyzer[.exe]`, `licenses/LICENSE-MIT`, `licenses/LICENSE-APACHE` (copied from the repository at that tag into `release/licenses/rust-analyzer`) | the sha256 of the files of the GitHub release |
-| `node-runtime` | 26.14.0 (LTS "Lithium") | MIT | `node[.exe]`, `LICENSE` (the text of the official archive, which lists the licences of the bundled components), `licenses/INDEX.txt`. No npm. | the sha256 of the official archive; the script also compares it with `SHASUMS256.txt` of nodejs.org |
-| `agent-kilo` | `@kilocode/cli` 7.4.22 | MIT | the same layout. Entry script: `node_modules/@kilocode/cli/bin/kilo`, started with `node`; the program is the `@kilocode/cli-<os>-<arch>` package next to it | `release/agents/kilo/package-lock.json` |
 
-`agent-kilo` depends on `node-runtime`. The workloads are `rust` (`rust-analyzer`) and `agents` (`node-runtime`, `taco-agent`
-and `agent-kilo`; `taco-agent` is built here, see "Packages"). Nothing in the feed declares system entries for them; the installer knows them by package id and writes
-the `[agents.kinds.*]` entries of `machine.toml` (`docs/agents.md`).
-
-How an npm package is made: `npm ci --ignore-scripts --omit=dev` from the committed lockfile, on a runner of the target's
-own OS with Node.js 26.14.0 (the platform binaries are optional packages, so each OS installs its own). No install script
-ever runs, and the lockfile fixes every version with its integrity hash, so the result is the same on each run. Then the
-script deletes `node_modules/.bin` (the installer refuses links in an archive; the entry script is started by path), checks
-that no link is left, checks the installed version against the pin and runs `scripts/collect-licenses.mjs`: the licence,
-notice and copying files of every package in `node_modules` go to `licenses/<name>@<version>/` and `licenses/INDEX.txt` lists
-name, version and the licence field. A licence field of the form `SEE LICENSE IN <file>` copies that file.
+The workloads are `rust` (`rust-analyzer`) and `agents` (`taco-agent`, built here, see "Packages"). Nothing in the feed declares system entries for them; the installer knows them by package id and writes
+the `[agents.kinds.taco]` entry of `machine.toml` (`docs/agents.md`).
 
 **Licence rule.** The release and the feed contain only code under a permissive licence (MIT, Apache-2.0, BSD, ISC and
 similar). A proprietary agent is not packaged: Claude Code (`@agentclientprotocol/claude-agent-acp` is Apache-2.0, but it
 depends on `@anthropic-ai/claude-agent-sdk` and on the platform package that holds the `claude` program, both under
 Anthropic's terms) is not in the feed as an archive. The installer fetches such an agent from its publisher on the user's
-machine, after the user accepts the publisher's licence. `@kilocode/cli` is MIT; the licence field of
-`@kilocode/cli-linux-x64*` says "SEE LICENSE IN LICENSE" and the file is MIT.
+machine, after the user accepts the publisher's licence.
 
-Sizes of the archives (Linux / Windows): rust-analyzer 12 / 14 MB, node-runtime 36 / 37 MB, agent-kilo 101 / 129 MB.
-Unpacked, `agent-kilo` is 475 MB on Windows.
+Size of the archives (Linux / Windows): rust-analyzer 12 / 14 MB.
 
-**Bumping a pin.** rust-analyzer and Node.js: change `version`, `url`, `sha256` in `release/upstream.json` (and `shasums`
-for Node.js), the same `version` in `release/packages.json`, and for rust-analyzer the licence files if they changed. The `version` of rust-analyzer is the number its binary reports with `--version` (`rust-analyzer 0.3.3138-standalone` for the tag 2026-11-30, so `0.3.3138`), not the date tag, which stays in `tag` and is used in the download URL; the number has to rise with each pin, because the installer compares versions as semver. `taco-feed` refuses a package version that is not `MAJOR.MINOR.PATCH[-pre]`. An npm agent:
-in `release/agents/<name>` change the version in `package.json`, run `npm install --package-lock-only --ignore-scripts`,
-commit both files, and change `version` in the two JSON files above. A unit test of `taco-feed` fails when the two JSON files
+**Bumping a pin.** Change `version`, `url`, `sha256` in `release/upstream.json`, the same `version` in `release/packages.json`, and the licence files if they changed. The `version` of rust-analyzer is the number its binary reports with `--version` (`rust-analyzer 0.3.3138-standalone` for the tag 2026-11-30, so `0.3.3138`), not the date tag, which stays in `tag` and is used in the download URL; the number has to rise with each pin, because the installer compares versions as semver. `taco-feed` refuses a package version that is not `MAJOR.MINOR.PATCH[-pre]`. A unit test of `taco-feed` fails when the two JSON files
 disagree on a version.
 
-**Cost.** The archives are rebuilt only when a pin, a lockfile or a script changes: the jobs restore `dist` from a cache
+**Cost.** The archives are rebuilt only when a pin or a script changes: the jobs restore `dist` from a cache
 keyed on the hash of those files. The `publish` job uploads all of them on every preview run, because the preview release deletes
 the assets that are not in `dist` (about 330 MB per night, both targets). A stable release uploads them once, to the release of its tag.
 

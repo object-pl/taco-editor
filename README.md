@@ -178,7 +178,7 @@ status bar counts the requests that wait.
 
 Claude Code runs through `@agentclientprotocol/claude-agent-acp` (Apache-2.0, installed with `npm install --prefix DIR`), which runs the
 Claude Code that is signed in on the node; Taco never signs in. The adapter's own auto mode is replaced by the mode in which it asks.
-Kilo CLI (MIT) is the second agent the alpha checks, on a local OpenAI-compatible model; `docs/agents.md` has the `[agents]` entries of both agents. `AGENT=kilo scripts/agents-devices.sh android` runs its feature.
+Kilo CLI (MIT) was the second agent the alpha checked, on a local OpenAI-compatible model; it is not in the installer or the feed any more (replaced by taco-agent on 2026-12-03), and `docs/agents.md` keeps its `[agents]` entry as a manual instruction. `AGENT=kilo scripts/agents-devices.sh android` still runs its feature, with Kilo installed by npm by hand.
 `scripts/agents-devices.sh` sets up a fake crate and a group of three devices, hosts the agent on a headless node and runs
 `tests/features/agent_devices.feature` against the tablet or the Windows VM. Without an editor,
 `cargo run -p taco-node-runner --example agents_probe -- --group-dir DIR list|start|approvals|allow|review|accept ...` does the same from a
