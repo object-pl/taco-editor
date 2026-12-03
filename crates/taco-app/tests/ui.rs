@@ -52,7 +52,11 @@ fn project(tag: &str) -> TempDir {
 /// Host settings with the language server off: the demo project has a `Cargo.toml`, and a
 /// rust-analyzer that happens to be installed would put its own messages in the status bar.
 fn quiet_host() -> HostPaths {
-    let dir = std::env::temp_dir().join(format!("taco-ui-host-{}", std::process::id()));
+    // One folder for each window: the layout of the panels is kept next to machine.toml, and a test
+    // must not start with the layout another one left.
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("taco-ui-host-{}-{n}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let machine = dir.join("machine.toml");
     std::fs::write(&machine, "[lsp]\nrust = \"off\"\n").unwrap();
@@ -596,7 +600,7 @@ fn hovering_another_menu_title_switches_the_open_menu() {
     assert_eq!(h.open_menu().as_deref(), Some("File"));
     h.hover(ids::menu_button("View"));
     assert_eq!(h.open_menu().as_deref(), Some("View"), "{}", h.tree().dump());
-    h.tree().expect(Role::MenuItem, "Toggle side bar");
+    h.tree().expect(Role::MenuItem, "Reset layout");
     h.hover(ids::menu_button("Go"));
     assert_eq!(h.open_menu().as_deref(), Some("Go"));
     // Hovering the title of the open menu keeps it open.
@@ -903,10 +907,14 @@ fn every_gap_between_cards_is_4_px_and_a_splitter_is_that_gap() {
     h.open_from_tree("Cargo.toml");
     h.key("ctrl-j");
     h.frames(4);
-    let rect = |name: &str| h.ui.rect_of(Id::new(name)).unwrap_or_else(|| panic!("no {name}\n{}", h.tree().dump()));
-    let (top, rail, side, editor, bottom) =
-        (rect("top-bar"), rect("rail"), rect("explorer"), rect("editor-panel"), rect("bottom-panel"));
-    let (divider_x, divider_y) = (rect("side-split"), rect("bottom-split"));
+    let rect = |id: Id| h.ui.rect_of(id).unwrap_or_else(|| panic!("no element {id:?}\n{}", h.tree().dump()));
+    let (top, rail) = (rect(Id::new("top-bar")), rect(Id::new("rail")));
+    let (side, editor, bottom) =
+        (rect(Panel::Explorer.element()), rect(Panel::Editor.element()), rect(Panel::Terminal.element()));
+    // A splitter is named after the node on its far side: the middle column, the terminal.
+    let dock = Id::new("dock");
+    let (divider_x, divider_y) =
+        (rect(dock.with("splitter").with("middle")), rect(dock.with("splitter").with("terminal")));
     let eq = |a: f32, b: f32, what: &str| assert!((a - b).abs() < 0.01, "{what}: {a} is not {b}");
     // 4 px of padding around the window.
     eq(top.x, 4.0, "left padding");
@@ -968,8 +976,8 @@ fn menus_name_actions_without_the_category_and_group_other_categories_in_submenu
     h.click(ids::menu_button("View"));
     let t = h.tree();
     // A command of the menu's own category is an item named by its action.
-    t.expect(Role::MenuItem, "Toggle side bar");
-    assert!(t.find(Role::MenuItem, "View: Toggle side bar").is_none());
+    t.expect(Role::MenuItem, "Reset layout");
+    assert!(t.find(Role::MenuItem, "View: Reset layout").is_none());
     // The others are in submenus named after their category.
     for category in ["Search", "Theme", "Source control"] {
         let item = t.expect(Role::MenuItem, category);
@@ -978,7 +986,7 @@ fn menus_name_actions_without_the_category_and_group_other_categories_in_submenu
     }
     assert!(t.find(Role::MenuItem, "Find in files").is_none(), "{}", t.dump());
     assert!(t.find(Role::MenuItem, "Toggle high contrast").is_none());
-    assert!(t.find(Role::MenuItem, "Toggle side bar").is_some_and(|i| !i.has_popup()));
+    assert!(t.find(Role::MenuItem, "Reset layout").is_some_and(|i| !i.has_popup()));
     // The shortcut of a command is on its item in the submenu, once it is open.
     h.click(h.menu_row("Search"));
     let t = h.tree();
@@ -1020,7 +1028,7 @@ fn hovering_an_item_opens_its_submenu_after_a_delay_and_a_click_runs_an_item_of_
     let parent = h.ui.rect_of(search).unwrap();
     assert!(sub.x0 as f32 >= parent.x + parent.w - 1.0, "{sub:?} {parent:?}");
     // Going to another item of the menu that has no submenu closes it after the delay.
-    h.move_to(h.menu_row("Toggle side bar"), 8);
+    h.move_to(h.menu_row("Reset layout"), 8);
     assert_eq!(h.tree().expect(Role::MenuItem, "Search").is_expanded(), Some(false));
 }
 
