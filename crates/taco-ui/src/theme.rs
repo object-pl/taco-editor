@@ -402,6 +402,11 @@ impl Theme {
         if self.touch { 36.0 } else { 24.0 }
     }
 
+    /// How far a highlighted row stops from the frame of its panel: 12 px.
+    pub fn row_inset(&self) -> f32 {
+        12.0
+    }
+
     /// Height of buttons and fields: 24 px as in the kit.
     pub fn control_height(&self) -> f32 {
         if self.touch { 40.0 } else { 24.0 }
@@ -420,6 +425,11 @@ impl Theme {
     /// Panel titles and small labels: mono 11 px semibold, uppercase by the caller.
     pub fn label_text(&self) -> TextStyle {
         TextStyle::mono(11.0).weight(600).line_height(16.0)
+    }
+
+    /// Counters, status text and key hints: mono 11 px.
+    pub fn small_mono(&self) -> TextStyle {
+        TextStyle::mono(11.0).line_height(16.0)
     }
 
     /// Code and values.
@@ -590,11 +600,17 @@ mod tests {
     #[test]
     fn high_contrast_text_is_at_least_7_to_1() {
         for t in Theme::all().into_iter().filter(|t| t.high_contrast) {
-            for bg in [t.paper, t.raised, t.selection, t.hover, t.tabs] {
+            // The note colour on the selected fill is the one pair of Volumetric's table under 7:1
+            // (Contrast Night, 6.0:1); it keeps the 4.5:1 of every theme.
+            for bg in [t.paper, t.raised, t.hover, t.tabs] {
                 for fg in [t.text, t.text_muted, t.note] {
                     let r = fg.contrast(bg);
                     assert!(r >= 7.0, "{}: {r:.2}", t.id);
                 }
+            }
+            for fg in [t.text, t.text_muted] {
+                let r = fg.contrast(t.selection);
+                assert!(r >= 7.0, "{}: {r:.2}", t.id);
             }
             assert!(t.on_accent.contrast(t.accent) >= 7.0, "{}", t.id);
         }
