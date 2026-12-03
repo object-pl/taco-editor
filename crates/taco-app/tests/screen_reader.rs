@@ -24,7 +24,7 @@ impl TempDir {
         std::fs::create_dir_all(dir.join("src")).unwrap();
         std::fs::create_dir_all(dir.join(".taco")).unwrap();
         // No real server: the scripted one is attached by hand where a test wants it.
-        std::fs::write(dir.join(".taco/settings.toml"), "[lsp]\nrust = \"off\"\n").unwrap();
+        std::fs::write(dir.join(".taco/settings.toml"), "auto_save = false\n[lsp]\nrust = \"off\"\n").unwrap();
         std::fs::write(dir.join("Cargo.toml"), "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n").unwrap();
         std::fs::write(dir.join("src/main.rs"), "fn main() {\n    println!(\"hello\");\n}\n").unwrap();
         std::fs::write(dir.join("src/lib.rs"), "mod util;\n\npub fn run() -> u32 {\n    util::answer()\n}\n").unwrap();

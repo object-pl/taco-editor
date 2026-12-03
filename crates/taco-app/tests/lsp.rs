@@ -28,7 +28,7 @@ fn published_diagnostics_become_problems_and_open_in_the_editor() {
     std::fs::write(dir.join("Cargo.toml"), "[package]\nname = \"m\"\n").unwrap();
     // No real server for this workspace.
     std::fs::create_dir_all(dir.join(".taco")).unwrap();
-    std::fs::write(dir.join(".taco/settings.toml"), "[lsp]\nrust = \"off\"\n").unwrap();
+    std::fs::write(dir.join(".taco/settings.toml"), "auto_save = false\n[lsp]\nrust = \"off\"\n").unwrap();
 
     let (client_in, to_client) = std::io::pipe().unwrap();
     let (server_in, client_out) = std::io::pipe().unwrap();

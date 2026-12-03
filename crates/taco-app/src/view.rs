@@ -36,7 +36,7 @@ const PALETTE_WIDTH: f32 = 560.0;
 
 /// A menu item for a command: its action name without the category, which the menu or the
 /// submenu it is in already says. The palette shows the whole title.
-fn command_item(queue: taco_ui::Entity<crate::app::Queue>, id: &'static str) -> MenuItem {
+pub(crate) fn command_item(queue: taco_ui::Entity<crate::app::Queue>, id: &'static str) -> MenuItem {
     let c = commands::find(id).expect("a command in the table");
     MenuItem::new(commands::action_name(c.title), c.keys.map(display_keys).as_deref(), move |cx| {
         send(cx, queue, Msg::Command(id))
@@ -86,6 +86,7 @@ impl App {
         let frame = div().id(Id::new("app")).key_context("App").col().bg(t.canvas).child(content);
         let own_border = cfg!(not(windows)) && chrome.client_decorations && !chrome.maximized;
         let mut root = if own_border { frame.border(t.line_strong) } else { frame }.access(access);
+        root = root.on_key(self.chord_handler());
         for command in commands::COMMANDS {
             let id = command.id;
             root = root.on_action(command.action, move |cx| send(cx, q, Msg::Command(id)));
@@ -458,6 +459,9 @@ impl App {
         let q = self.queue;
         let items = self.tabs(cx);
         let (Some(live), Some(active)) = (self.live(), self.active_buffer_id(cx)) else {
+            if self.live().is_none() {
+                return self.empty_state(cx);
+            }
             let hint = |keys: &str, what: &str| {
                 div()
                     .row()
@@ -613,30 +617,7 @@ impl App {
             ],
             MenuKind::Go => &["file.open", "palette.open", "workspace.switch", "tab.next", "tab.previous"],
         };
-        let home = match kind {
-            MenuKind::File => Some("File"),
-            MenuKind::View => Some("View"),
-            MenuKind::Go => None,
-        };
-        let mut items = menu_items(q, home, ids_of);
-        if kind == MenuKind::View {
-            // The panels come first, each with a check mark while it is shown; a click shows or hides it.
-            let panels = Panel::ALL.map(|p| {
-                let keys = match p {
-                    Panel::Explorer => Some("view.sidebar"),
-                    Panel::Terminal => Some("view.terminal"),
-                    Panel::Problems => Some("view.problems"),
-                    Panel::Tasks => Some("view.tasks"),
-                    Panel::Tests => Some("view.tests"),
-                    Panel::Agents => Some("view.agents"),
-                    Panel::Editor | Panel::Changes | Panel::References => None,
-                };
-                let keys = keys.and_then(commands::find).and_then(|c| c.keys).map(display_keys);
-                MenuItem::new(p.title(), keys.as_deref(), move |cx| send(cx, q, Msg::TogglePanel(p)))
-                    .checked(self.panel_open(cx, p))
-            });
-            items.splice(0..0, panels);
-        }
+        let items = self.menu_items(cx, kind, ids_of);
         let dismiss: Rc<dyn Fn(&mut Cx)> = Rc::new(move |cx| send(cx, q, Msg::CloseMenu));
         let neighbour = |step: usize| {
             let i = (MENUS.iter().position(|k| *k == kind).unwrap_or(0) + step) % MENUS.len();
@@ -651,6 +632,39 @@ impl App {
         menu_with(cx, ids::menu(), kind.name(), &self.menu_state, anchor, Side::Below, items, dismiss, edges)
     }
 
+    /// The items of a menu: its commands, with the commands of other categories in submenus. The File
+    /// menu starts with the folder commands and the recent folders; the View menu starts with the
+    /// panels, each with a check mark while it is shown (a click shows or hides it).
+    fn menu_items(&self, cx: &Cx, kind: MenuKind, ids: &[&'static str]) -> Vec<MenuItem> {
+        let q = self.queue;
+        let home = match kind {
+            MenuKind::File => Some("File"),
+            MenuKind::View => Some("View"),
+            MenuKind::Go => None,
+        };
+        let mut items = Vec::new();
+        match kind {
+            MenuKind::File => items.extend(self.folder_menu_items()),
+            MenuKind::View => items.extend(Panel::ALL.map(|p| {
+                let keys = match p {
+                    Panel::Explorer => Some("view.sidebar"),
+                    Panel::Terminal => Some("view.terminal"),
+                    Panel::Problems => Some("view.problems"),
+                    Panel::Tasks => Some("view.tasks"),
+                    Panel::Tests => Some("view.tests"),
+                    Panel::Agents => Some("view.agents"),
+                    Panel::Editor | Panel::Changes | Panel::References => None,
+                };
+                let keys = keys.and_then(commands::find).and_then(|c| c.keys).map(display_keys);
+                MenuItem::new(p.title(), keys.as_deref(), move |cx| send(cx, q, Msg::TogglePanel(p)))
+                    .checked(self.panel_open(cx, p))
+            })),
+            MenuKind::Go => {}
+        }
+        items.extend(menu_items(q, home, ids));
+        items
+    }
+
     fn palette_popup(&self, cx: &mut Cx) -> Element {
         let t = cx.theme.clone();
         let q = self.queue;
@@ -663,6 +677,7 @@ impl App {
             PaletteMode::Files => ("Go to file", "Type a file name"),
             PaletteMode::Workspaces => ("Switch workspace", "Type a workspace name"),
             PaletteMode::Themes => ("Choose theme", "Type a theme name"),
+            PaletteMode::Recent => ("Open recent folder", "Type a folder name"),
         };
         let hooks = InputHooks {
             on_submit: Some(Rc::new(move |cx, _| send(cx, q, Msg::PaletteRun(None)))),

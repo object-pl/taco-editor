@@ -75,6 +75,7 @@ impl App {
     pub fn service(&mut self, cx: &mut Cx, platform: &mut dyn Platform) {
         self.start_terminal(cx, platform);
         self.pump_terminal(cx);
+        self.folders_service(cx, platform);
         self.keep_watch(cx, platform);
         if std::mem::take(&mut self.services.resync) {
             self.resync(cx);
@@ -282,7 +283,7 @@ impl App {
         let Some(slot) = self.slots.get(self.active) else { return };
         let disk = slot.ws.read(Path::new(id));
         let Some(buffer) = self.live().and_then(|l| l.buffer(id)) else { return };
-        let (editor, saved, was_conflict) = (buffer.editor, buffer.saved, buffer.conflict);
+        let (editor, saved, was_conflict, known_disk) = (buffer.editor, buffer.saved, buffer.conflict, buffer.disk);
         let (text, version) = cx.read(&editor, |e| (e.doc.text(), e.doc.model().version()));
         let dirty = version != saved;
         let disk_text = match disk {
@@ -301,6 +302,14 @@ impl App {
                 // Disk and buffer agree: nothing to load, and no conflict any more.
                 if let Some(b) = self.buffer_mut(id) {
                     b.saved = version;
+                    b.conflict = false;
+                    b.disk = crate::autosave::text_hash(&t);
+                }
+            }
+            Some(t) if crate::autosave::text_hash(&t) == known_disk => {
+                // The disk holds what this app last read or wrote: the echo of its own save, seen
+                // after the person typed on. Not an outside change, so no reload and no conflict.
+                if let Some(b) = self.buffer_mut(id) {
                     b.conflict = false;
                 }
             }
@@ -335,6 +344,7 @@ impl App {
         if let Some(b) = self.buffer_mut(id) {
             b.saved = version;
             b.conflict = false;
+            b.disk = crate::autosave::text_hash(text);
         }
     }
 

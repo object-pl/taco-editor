@@ -3,8 +3,9 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Duration;
 
 use taco_render::Rect;
@@ -97,9 +98,42 @@ pub struct HeadlessPlatform {
     pty_size: Rc<Cell<(u16, u16)>>,
     /// Programs started so far, as `(program, rows, cols)`.
     pub spawned: Vec<(String, u16, u16)>,
+    /// Whether this platform has a folder dialog; tests switch it on.
+    pub folder_dialog: bool,
+    /// The dialogs the app opened; a test keeps a clone to answer them after the platform moved.
+    pub folder_dialogs: Rc<FolderDialogs>,
+}
+
+/// The folder dialogs of a [`HeadlessPlatform`]: what the app asked for and the answer to the open one.
+#[derive(Default)]
+pub struct FolderDialogs {
+    /// The start folder the app gave each dialog it opened.
+    pub asked: RefCell<Vec<Option<PathBuf>>>,
+    open: RefCell<Option<Sender<Option<PathBuf>>>>,
+}
+
+impl FolderDialogs {
+    /// Answers the dialog that is open: the chosen folder, or `None` for a cancel. Returns whether
+    /// one was open.
+    pub fn answer(&self, answer: Option<PathBuf>) -> bool {
+        match self.open.borrow_mut().take() {
+            Some(tx) => tx.send(answer).is_ok(),
+            None => false,
+        }
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.open.borrow().is_some()
+    }
 }
 
 impl HeadlessPlatform {
+    /// A platform that has a folder dialog; the test answers it through [`HeadlessPlatform::folder_dialogs`].
+    pub fn with_folder_dialog(mut self) -> HeadlessPlatform {
+        self.folder_dialog = true;
+        self
+    }
+
     /// The last terminal size (rows, columns) given to a program of this platform.
     pub fn pty_size(&self) -> (u16, u16) {
         self.pty_size.get()
@@ -132,6 +166,20 @@ impl Platform for HeadlessPlatform {
 
     fn insets(&mut self, _scale: f32) -> Insets {
         self.insets
+    }
+
+    fn can_pick_folder(&self) -> bool {
+        self.folder_dialog
+    }
+
+    fn pick_folder(&mut self, start: Option<&Path>) -> Result<Receiver<Option<PathBuf>>, PlatformError> {
+        if !self.folder_dialog {
+            return Err(PlatformError::unsupported("the folder dialog", "headless"));
+        }
+        let (tx, rx) = channel();
+        self.folder_dialogs.asked.borrow_mut().push(start.map(Path::to_owned));
+        *self.folder_dialogs.open.borrow_mut() = Some(tx);
+        Ok(rx)
     }
 }
 
