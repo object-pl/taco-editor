@@ -19,7 +19,7 @@ use taco_ui::widgets::{
     editor_slot_with, icon_button, input, list, menu, panel_with, popup, segment, split, status_region, tabs_with,
     tree,
 };
-use taco_ui::{Access, Button, Cx, Element, Id, PointerPhase, Role, Side, WindowRequest, canvas, div, text};
+use taco_ui::{Access, Button, Cx, Element, Id, PointerPhase, Role, Side, WindowRequest, div, text};
 
 use crate::app::{App, BottomView, MenuKind, Msg, PaletteMode, SideView, display_keys, ids, send};
 use crate::caption::caption_glyph;
