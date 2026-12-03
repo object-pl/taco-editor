@@ -1184,7 +1184,7 @@ fn the_rail_shows_and_hides_a_panel_and_a_hidden_panel_keeps_its_size() {
     // The explorer keeps its width while another panel comes and goes.
     assert_eq!(h.panel_rect(Panel::Explorer).w, before.w);
     // Size the explorer with the keyboard, hide it and show it again: the size comes back.
-    h.click(Id::new("dock").with("splitter").with("editor"));
+    h.click(Id::new("dock").with("splitter").with("middle"));
     for _ in 0..5 {
         h.key("right");
     }
@@ -1363,8 +1363,7 @@ fn the_layout_is_kept_per_device_next_to_the_machine_settings_and_comes_back() {
     let t = h.tree();
     let item = t.expect(Role::MenuItem, "Move to the left edge");
     h.click(Id::new("dock").with("menu").with(item.position_in_set().unwrap() - 1));
-    // The file is written about a second after the change, not at every frame.
-    assert!(!file.exists(), "nothing is written at once");
+    // The file is written when the layout changed, at most about once a second.
     h.frames(30);
     let text = std::fs::read_to_string(&file).expect("layout.json next to machine.toml");
     let saved = taco_app::layout_from_json(&text);
