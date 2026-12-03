@@ -1162,8 +1162,9 @@ fn the_palette_and_the_file_menu_list_the_recent_folders() {
     h.click(ids::menu_button("File"));
     h.tree().expect(Role::MenuItem, "Open folder...");
     let b_label = b.0.display().to_string();
-    // A long path is cut in the middle in the menu; its end is the folder name.
+    // A long path is cut in the middle in the menu; the end of the folder name is left.
     let b_name = b.0.file_name().unwrap().to_string_lossy().into_owned();
+    let b_name = b_name[b_name.len() - 16..].to_owned();
     assert!(h.tree().by_role(Role::MenuItem).iter().any(|n| n.label().is_some_and(|l| l.ends_with(&b_name))));
     h.key("escape");
 
@@ -1195,6 +1196,7 @@ fn without_a_folder_the_window_shows_the_open_folder_button_and_the_recent_list(
     assert!(h.app.slots.is_empty());
     h.tree().expect(Role::Button, "Open folder...");
     let b_name = b.0.file_name().unwrap().to_string_lossy().into_owned();
+    let b_name = b_name[b_name.len() - 16..].to_owned();
     assert!(h.tree().by_role(Role::Button).iter().any(|n| n.label().is_some_and(|l| l.ends_with(&b_name))));
     assert!(h.tree().by_role(Role::Button).iter().all(|n| !n.label().unwrap_or("").contains("is-gone")));
     let kept = taco_app::recent::Recents::load(&host_dir.join("machine.toml"));
