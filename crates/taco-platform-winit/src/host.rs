@@ -307,7 +307,15 @@ impl<P: Platform> ApplicationHandler<UserEvent> for Host<P> {
                     .with_visible(false);
                 if let Some(icon) = &self.options.icon {
                     match Icon::from_rgba(icon.rgba.clone(), icon.width, icon.height) {
-                        Ok(icon) => attributes = attributes.with_window_icon(Some(icon)),
+                        Ok(icon) => {
+                            // The taskbar and Alt+Tab use the big icon, the title bar the small one.
+                            #[cfg(windows)]
+                            {
+                                use winit::platform::windows::WindowAttributesExtWindows as _;
+                                attributes = attributes.with_taskbar_icon(Some(icon.clone()));
+                            }
+                            attributes = attributes.with_window_icon(Some(icon));
+                        }
                         Err(e) => log::warn!("window icon: {e}"),
                     }
                 }
