@@ -35,8 +35,8 @@ public static class DisplayScale {
         return p;
     }
 
-    // Returns the scale in effect after the call, in percent.
-    public static int Set(int percent) {
+    // Returns the scale in effect after the call, in percent, and the range the display allows.
+    public static string Set(int percent) {
         long adapter; uint id; FirstSource(out adapter, out id);
         IntPtr get = Packet(-3, 32, adapter, id);
         if (DisplayConfigGetDeviceInfo(get) != 0) throw new Exception("get DPI scale");
@@ -49,9 +49,9 @@ public static class DisplayScale {
         Marshal.WriteInt32(set, 20, rel);
         if (DisplayConfigSetDeviceInfo(set) != 0) throw new Exception("set DPI scale");
         if (DisplayConfigGetDeviceInfo(get) != 0) throw new Exception("get DPI scale");
-        return Steps[recommended + Marshal.ReadInt32(get, 24)];
+        return Steps[recommended + Marshal.ReadInt32(get, 24)] + "% (allowed " + Steps[0 + recommended + min] + "% to " + Steps[recommended + max] + "%, recommended " + Steps[recommended] + "%)";
     }
 }
 '@
 $now = [DisplayScale]::Set($Percent)
-"scale: $now"
+"scale: $now" | Tee-Object -FilePath "$PSScriptRootset-dpi.txt"
