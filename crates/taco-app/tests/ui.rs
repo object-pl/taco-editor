@@ -1378,6 +1378,7 @@ fn the_layout_is_kept_per_device_next_to_the_machine_settings_and_comes_back() {
     std::fs::write(&file, "garbage").unwrap();
     let h3 = Harness::with(&[&dir.0], host);
     assert!(h3.has_panel(Panel::Explorer) && !h3.has_panel(Panel::Terminal));
+}
 
 // ---- auto save ----
 
