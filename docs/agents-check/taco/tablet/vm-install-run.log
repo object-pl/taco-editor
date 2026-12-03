@@ -1,0 +1,18 @@
+taco-node: the directory already holds a device
+--- node log
+taco-agent 0.0.0: openai model qwen at http://192.0.2.1:28301/v1
+--- ACP lines (1.2931181 s)
+{"id":1,"jsonrpc":"2.0","result":{"agentCapabilities":{"loadSession":false,"promptCapabilities":{"audio":false,"embeddedContext":false,"image":false}},"agentInfo":{"name":"taco-agent","title":"Taco agent","version":"0.0.0"},"authMethods":[],"protocolVersion":1}}
+{"id":2,"jsonrpc":"2.0","result":{"sessionId":"taco-1"}}
+{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"taco-1","update":{"content":{"text":"The user is asking me to respond with just the","type":"text"},"sessionUpdate":"agent_thought_chunk"}}}
+{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"taco-1","update":{"content":{"text":" word \"ready\" and hasn't requested any tools","type":"text"},"sessionUpdate":"agent_thought_chunk"}}}
+{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"taco-1","update":{"content":{"text":", so I'll keep my response simple and direct","type":"text"},"sessionUpdate":"agent_thought_chunk"}}}
+{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"taco-1","update":{"content":{"text":".\n","type":"text"},"sessionUpdate":"agent_thought_chunk"}}}
+{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"taco-1","update":{"content":{"text":"\n\nready","type":"text"},"sessionUpdate":"agent_message_chunk"}}}
+{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"taco-1","update":{"sessionUpdate":"usage_update","size":65536,"used":1291}}}
+{"id":3,"jsonrpc":"2.0","result":{"stopReason":"end_turn","usage":{"inputTokens":1255,"outputTokens":36,"totalTokens":1291}}}
+--err
+node vm listening as device a6a73a16
+peer line: a6a73a168bbb5c32deda4d40970bab45e9a4a68f37cb0c1d2ffdca98e67c47e8 addr=192.0.2.1:7393 addr=[fec0::432f:672c:c4e9:349f]:54205
+capabilities: windows x86_64, 4 cores, 6076 MB, form factor laptop
+hosting agents for the group (taco/agents/1)

@@ -70,7 +70,7 @@ jobs:
           path: THIRD-PARTY-NOTICES.txt
 
   windows:
-    name: taco-editor and taco-node for Windows
+    name: taco-editor, taco-node and taco-agent for Windows
     needs: [meta, notices]
     runs-on: windows-latest
     env:
@@ -88,11 +88,11 @@ jobs:
         with:
           name: notices
           path: notices
-      - run: cargo build --release --locked --bin taco --bin taco-tray --bin taco-node
+      - run: cargo build --release --locked --bin taco --bin taco-tray --bin taco-node --bin taco-agent
       - name: Archives
         shell: bash
         run: |
-          for package in taco-editor taco-node; do
+          for package in taco-editor taco-node taco-agent; do
             scripts/package-release.sh "$package" x86_64-pc-windows-msvc "${{ needs.meta.outputs.version }}" target/release dist notices/THIRD-PARTY-NOTICES.txt
           done
       - uses: actions/upload-artifact@v4
@@ -101,7 +101,7 @@ jobs:
           path: dist/*
 
   linux:
-    name: taco-editor and taco-node for Linux
+    name: taco-editor, taco-node and taco-agent for Linux
     needs: [meta, notices]
     # The oldest image still offered: the binaries need its glibc (2.35) or newer.
     runs-on: ubuntu-22.04
@@ -119,10 +119,10 @@ jobs:
         with:
           name: notices
           path: notices
-      - run: cargo build --release --locked --bin taco --bin taco-node
+      - run: cargo build --release --locked --bin taco --bin taco-node --bin taco-agent
       - name: Archives
         run: |
-          for package in taco-editor taco-node; do
+          for package in taco-editor taco-node taco-agent; do
             scripts/package-release.sh "$package" x86_64-unknown-linux-gnu "${{ needs.meta.outputs.version }}" target/release dist notices/THIRD-PARTY-NOTICES.txt
           done
       - uses: actions/upload-artifact@v4
