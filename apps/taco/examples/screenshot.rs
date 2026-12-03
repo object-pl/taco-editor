@@ -2,7 +2,7 @@
 //!
 //! `cargo run -p taco-editor --example screenshot -- out.png folder [width height scale] [flags]`
 //!
-//! Flags: `open=src/main.rs` (repeatable), `palette`, `files=query`, `search=text`, `menu=File`,
+//! Flags: `theme=<id>` (one of the eight themes), `open=src/main.rs` (repeatable), `palette`, `files=query`, `search=text`, `menu=File`,
 //! `terminal=command`, `problems`, `hc`, `touch`, `fold`, `type=text`, `nosidebar`, `frameless` (the
 //! window without a system title bar, as on Windows), `maximized` (with `frameless`),
 //! `hover=View` (the pointer over a menu title after `menu=` opened another menu).
@@ -25,6 +25,17 @@ fn main() {
     };
 
     let config = std::env::temp_dir().join(format!("taco-shot-config-{}", std::process::id()));
+    if let Some(theme) = values("theme").first() {
+        std::fs::create_dir_all(&config).expect("a config folder");
+        std::fs::write(
+            config.join("machine.toml"),
+            format!(
+                "theme = \"{theme}\"
+"
+            ),
+        )
+        .expect("machine.toml");
+    }
     let host = HostPaths {
         group: Some(config.join("group.toml")),
         machine: Some(config.join("machine.toml")),
