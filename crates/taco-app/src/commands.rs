@@ -33,6 +33,8 @@ pub const COMMANDS: &[Command] = &[
     c!("file.close", "File: Close tab", Some("ctrl-w")),
     c!("file.reload", "File: Reload from disk", None),
     c!("file.open", "Go to file...", Some("ctrl-p")),
+    c!("folder.open", "File: Open folder... (Ctrl+K Ctrl+O)", None),
+    c!("folder.recent", "File: Open recent", None),
     c!("palette.open", "Show all commands", Some("ctrl-shift-p")),
     c!("search.open", "Search: Find in files", Some("ctrl-shift-f")),
     c!("view.explorer", "View: Show explorer", Some("ctrl-shift-e")),

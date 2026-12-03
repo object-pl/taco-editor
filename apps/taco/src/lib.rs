@@ -1,8 +1,9 @@
 //! The Taco editor as a program: `taco-app` on the platform crates (`taco-platform-windows` on
 //! the desktop, `taco-platform-android` in the GameActivity), like the gallery.
 //!
-//! `taco folder...` opens the folders as workspaces. The group and machine settings are
-//! `group.toml` and `machine.toml` in the configuration folder (`%APPDATA%\Taco`, or
+//! `taco folder...` opens the folders as workspaces; without an argument it opens the folder opened
+//! last (`state.toml` next to `machine.toml`), or shows an empty window. The group and machine
+//! settings are `group.toml` and `machine.toml` in the configuration folder (`%APPDATA%\Taco`, or
 //! `$XDG_CONFIG_HOME/taco`, or `~/.config/taco`); `TACO_CONFIG_DIR` overrides it. The project
 //! settings are `.taco/settings.toml` inside a workspace.
 
@@ -28,8 +29,13 @@ pub struct Launch {
 impl Launch {
     pub fn from_args(args: impl Iterator<Item = String>, config_dir: Option<PathBuf>) -> Launch {
         let mut folders: Vec<PathBuf> = args.map(PathBuf::from).collect();
+        let machine = config_dir.as_ref().map(|d| d.join("machine.toml"));
         if folders.is_empty() {
-            folders.push(std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+            // No argument: the folder opened last, if it is still there. Not the current folder: a
+            // program started from the Start menu runs in its install folder. With nothing to
+            // open the window shows the empty state (Open folder..., the recent list).
+            let recent = machine.as_deref().map(taco_app::recent::Recents::load).unwrap_or_default();
+            folders.extend(recent.last_existing().map(PathBuf::from));
         }
         let host = HostPaths {
             group: config_dir.as_ref().map(|d| d.join("group.toml")),
@@ -179,5 +185,52 @@ fn android_main(app: taco_platform_android::AndroidApp) {
     let launch = android_launch(&app);
     if let Err(e) = taco_platform_android::run(app, new_app(true, launch), options()) {
         log::error!("{e}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn config(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("taco-launch-{tag}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn remember(config: &std::path::Path, folders: &[&std::path::Path]) {
+        let mut recent = taco_app::recent::Recents::new();
+        for f in folders.iter().rev() {
+            recent.add(f.to_path_buf());
+        }
+        recent.save(&config.join("machine.toml")).unwrap();
+    }
+
+    #[test]
+    fn without_arguments_the_folder_opened_last_is_opened() {
+        let config = config("last");
+        let (one, two) = (config.join("one"), config.join("two"));
+        std::fs::create_dir_all(&one).unwrap();
+        std::fs::create_dir_all(&two).unwrap();
+        remember(&config, &[&two, &one]);
+        let launch = Launch::from_args(std::iter::empty(), Some(config.clone()));
+        assert_eq!(launch.folders, [two]);
+        // Arguments win, and the current directory is never the answer.
+        let launch = Launch::from_args(["x".to_owned()].into_iter(), Some(config.clone()));
+        assert_eq!(launch.folders, [PathBuf::from("x")]);
+        let _ = std::fs::remove_dir_all(config);
+    }
+
+    #[test]
+    fn without_arguments_and_without_a_last_folder_nothing_is_opened() {
+        let config = config("none");
+        assert!(Launch::from_args(std::iter::empty(), Some(config.clone())).folders.is_empty(), "no state file");
+        // The newest folder is gone: the window starts empty instead of opening an older one.
+        let older = config.join("older");
+        std::fs::create_dir_all(&older).unwrap();
+        remember(&config, &[&config.join("gone"), &older]);
+        assert!(Launch::from_args(std::iter::empty(), Some(config.clone())).folders.is_empty());
+        assert!(Launch::from_args(std::iter::empty(), None).folders.is_empty(), "no configuration folder");
+        let _ = std::fs::remove_dir_all(config);
     }
 }

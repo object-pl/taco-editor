@@ -21,7 +21,7 @@ impl Project {
         std::fs::create_dir_all(dir.join("src/util")).unwrap();
         std::fs::create_dir_all(dir.join(".taco")).unwrap();
         // No real server: the scripted one is attached by hand.
-        std::fs::write(dir.join(".taco/settings.toml"), "[lsp]\nrust = \"off\"\n").unwrap();
+        std::fs::write(dir.join(".taco/settings.toml"), "auto_save = false\n[lsp]\nrust = \"off\"\n").unwrap();
         std::fs::write(dir.join("Cargo.toml"), "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n").unwrap();
         std::fs::write(dir.join("src/lib.rs"), "mod util;\n\npub fn run() -> u32 {\n    util::answer()\n}\n").unwrap();
         std::fs::write(dir.join("src/util/mod.rs"), "pub fn answer() -> u32 {\n    42\n}\n").unwrap();

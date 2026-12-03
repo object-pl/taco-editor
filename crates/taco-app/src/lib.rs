@@ -17,9 +17,11 @@
 
 mod agents_panel;
 mod app;
+mod autosave;
 mod caption;
 pub mod commands;
 mod features;
+mod folders;
 pub mod fs;
 mod gitcli;
 mod icons;
@@ -27,6 +29,7 @@ pub mod identity;
 mod logo;
 mod lsp;
 pub mod pair;
+pub mod recent;
 pub mod search;
 mod services;
 pub mod session;
@@ -105,9 +108,11 @@ pub fn new_shell_with_connectors(
     }
     let app = Rc::new(RefCell::new(app));
     let ui = Ui::new(cx, commands::keymap(), "Taco");
-    let (for_view, for_editor, for_lifecycle, for_services) = (app.clone(), app.clone(), app.clone(), app);
+    let (for_view, for_editor, for_lifecycle, for_services, for_save) =
+        (app.clone(), app.clone(), app.clone(), app.clone(), app);
     UiShell::new(ui, move |cx| for_view.borrow_mut().view(cx))
         .with_editor_finder(move |cx| for_editor.borrow().focused_editor(cx))
         .with_lifecycle_hook(move |l| for_lifecycle.borrow_mut().lifecycle(l))
         .with_services(move |cx, platform| for_services.borrow_mut().service(cx, platform))
+        .with_save_hook(move |cx, moment| for_save.borrow_mut().save_moment(cx, moment))
 }
