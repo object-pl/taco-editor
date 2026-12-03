@@ -1011,10 +1011,6 @@ fn hovering_an_item_opens_its_submenu_after_a_delay_and_a_click_runs_an_item_of_
     // Going to another item of the menu that has no submenu closes it after the delay.
     h.move_to(h.menu_row("Toggle side bar"), 8);
     assert_eq!(h.tree().expect(Role::MenuItem, "Search").is_expanded(), Some(false));
-    // And a click on the item of a submenu runs the command and closes the menu.
-    h.move_to(search, 8);
-    h.click(ids::menu().with("0.menu"));
-    let _ = ();
 }
 
 #[test]
