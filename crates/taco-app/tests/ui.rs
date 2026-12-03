@@ -828,7 +828,7 @@ fn theme_choose_theme_lists_the_eight_themes_and_applies_the_choice() {
     h.frames(2);
     let t = h.tree();
     t.expect(Role::Dialog, "Choose theme");
-    let names: Vec<String> = t.by_role(Role::ListBoxOption).iter().filter_map(|o| o.label()).collect();
+    let names: Vec<&str> = t.by_role(Role::ListBoxOption).iter().filter_map(|o| o.label()).collect();
     assert_eq!(names.len(), 8, "{names:?}");
     assert!(names[0].starts_with("Light") && names[1].starts_with("Dark, current"), "{names:?}");
     h.type_text("dune");
