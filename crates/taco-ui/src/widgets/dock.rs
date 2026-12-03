@@ -217,11 +217,18 @@ pub fn dock(cx: &mut Cx, id: Id, state: &Entity<DockState>, panels: Vec<DockPane
     };
     root = match content {
         Some(c) => root.child(c.grow(1.0)),
-        None => root.child(div().grow(1.0).items_center().justify_center().bg(t.paper).border(t.line).child(text(
-            "All panels are hidden. Use the buttons on the left to show them.",
-            t.ui_text(),
-            t.text_muted,
-        ))),
+        None => {
+            let note = "All panels are hidden. Use the buttons on the left to show them.";
+            root.child(
+                div()
+                    .grow(1.0)
+                    .items_center()
+                    .justify_center()
+                    .bg(t.paper)
+                    .border(t.line)
+                    .child(text(note, t.ui_text(), t.text_muted).access(Access::new(Role::Label).label(note))),
+            )
+        }
     };
 
     if let Some((dragged, pos, target, hover)) = drag {
