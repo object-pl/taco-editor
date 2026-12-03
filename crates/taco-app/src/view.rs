@@ -299,7 +299,7 @@ impl App {
                 RowContent {
                     element: div()
                         .col()
-                        .px(12.0)
+                        .px(8.0)
                         .grow(1.0)
                         .justify_center()
                         .child(text(&hit.text, t.ui_text(), t.text))
@@ -461,7 +461,7 @@ impl App {
                         .row()
                         .items_center()
                         .gap(12.0)
-                        .px(12.0)
+                        .px(8.0)
                         .grow(1.0)
                         .child(
                             text(kind, t.code_text().line_height(16.0), if p.error { t.note } else { t.text_muted })
@@ -613,7 +613,7 @@ impl App {
             move |cx, i, _| {
                 let t = &cx.theme;
                 let item = &source[i];
-                let mut row = div().row().items_center().justify_between().gap(16.0).px(12.0).grow(1.0).child(text(
+                let mut row = div().row().items_center().justify_between().gap(16.0).px(8.0).grow(1.0).child(text(
                     &item.label,
                     t.ui_text(),
                     t.text,
