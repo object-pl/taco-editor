@@ -489,6 +489,16 @@ impl Adapter {
         // The conversation is stored now: a new process can resume it.
         session.resume = true;
         let Some(turn) = session.turn.take() else { return };
+        if turn.cancelled
+            && let Some(mut p) = session.proc.take()
+        {
+            // SIGINT ends the turn and then the process (observed with Claude Code 2.1.311: a result with
+            // `terminal_reason` `aborted_tools`, then exit status 0). The next prompt starts a new process that
+            // resumes the conversation; a prompt written to this one would be lost.
+            drop(p.stdin);
+            let _ = p.child.kill();
+            let _ = p.child.wait();
+        }
         self.update(sid, &end.usage_update);
         if let Some(why) = end.error.filter(|_| !turn.cancelled) {
             return self.respond_error(&turn.request_id, -32000, &why);
