@@ -13,7 +13,7 @@
 
 use std::rc::Rc;
 
-use taco_render::Rect;
+use taco_render::{Color, Family, Rect, TextStyle};
 use taco_ui::widgets::{
     ButtonKind, Direction, Fixed, GAP, InputHooks, MenuItem, PanelHeader, RowContent, TreeCallbacks, button,
     editor_slot_with, icon_button, input, list, menu, panel_with, popup, segment, split, status_region, tabs_with,
@@ -22,6 +22,7 @@ use taco_ui::widgets::{
 use taco_ui::{Access, Button, Cx, Element, Id, PointerPhase, Role, Side, WindowRequest, canvas, div, text};
 
 use crate::app::{App, BottomView, MenuKind, Msg, PaletteMode, SideView, display_keys, ids, send};
+use crate::caption::caption_glyph;
 use crate::commands;
 use crate::icons::{Icon, SIZE_SMALL, icon, icon_sized};
 use crate::termview::terminal_view;
@@ -117,16 +118,14 @@ impl App {
             }
             menus = menus.child(entry);
         }
-        let mark = match &self.logo {
-            Some(image) => {
-                let image = image.clone();
-                canvas(move |rect, scene, _| scene.image(rect, &image))
-                    .size(LOGO_SIZE.0, LOGO_SIZE.1)
-                    .no_shrink()
-                    .access(Access::new(Role::Image).label("Taco"))
-            }
-            None => text("TACO", t.label_text().weight(700), t.text),
-        };
+        // The wordmark: Major Mono Display, 14 px on 16 px lines, in the ink.
+        let mark = text(
+            "taco",
+            TextStyle { family: Family::Named(taco_ui::fonts::MARK_FAMILY.into()), ..TextStyle::sans(14.0) }
+                .line_height(16.0),
+            t.text,
+        )
+        .access(Access::new(Role::Label).label("Taco"));
         let start = div()
             .row()
             .items_center()
@@ -653,8 +652,6 @@ impl App {
 
 /// The three menus of the top bar, left to right.
 const MENUS: [MenuKind; 3] = [MenuKind::File, MenuKind::View, MenuKind::Go];
-/// Size of the mark in the top bar, logical pixels (the image is 4:3).
-const LOGO_SIZE: (f32, f32) = (32.0, 24.0);
 
 /// A part of the top bar that moves the window when pressed and maximizes it on a double click,
 /// in a window without a system title bar.
@@ -669,7 +666,13 @@ fn drag_region(name: &str, child: Element) -> Element {
 /// A square button of the window frame (minimize, maximize or restore, close).
 fn window_button(cx: &Cx, name: &str, label: &str, kind: Icon, danger: bool, request: WindowRequest) -> Element {
     let t = &cx.theme;
-    let hover = if danger { t.note.faded(0.45) } else { t.hover.over(t.paper) };
+    // Windows 11 colours the close button red under the pointer; a light theme gets a pale red so
+    // that the ink stays readable. The glyph is the cross, so the meaning is not the colour.
+    let hover = match (danger, t.dark) {
+        (true, true) => Color::hex(0xc42b1c),
+        (true, false) => Color::hex(0xf0b4ae),
+        (false, _) => t.hover,
+    };
     div()
         .id(Id::new("window").with(name))
         .focusable()
@@ -681,7 +684,7 @@ fn window_button(cx: &Cx, name: &str, label: &str, kind: Icon, danger: bool, req
         .no_shrink()
         .hover_bg(hover)
         .focus_ring(t.focus)
-        .child(icon(kind, t.text))
+        .child(caption_glyph(kind, t.text))
         .on_click(move |cx, _| cx.request_window(request))
         .on_action("button::press", move |cx| cx.request_window(request))
         .access(Access::new(Role::Button).label(label))

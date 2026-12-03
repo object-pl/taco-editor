@@ -85,6 +85,7 @@ impl Ui {
         if self.viewport != (width, height) || self.scale != scale {
             self.viewport = (width, height);
             self.scale = scale;
+            self.cx.scale = scale;
             self.dirty = true;
         }
     }
