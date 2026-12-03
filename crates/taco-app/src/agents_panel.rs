@@ -143,7 +143,6 @@ pub(crate) struct AgentsPanel {
     /// The agent whose activity is fetched: node, name, next line number, the lines.
     activity: Option<(String, String, u64, Vec<String>)>,
     review: Option<Review>,
-    sized: bool,
     /// The panel was open when a review took its room; it comes back when the review closes.
     reopen: bool,
 }
@@ -164,7 +163,6 @@ impl Default for AgentsPanel {
             message: None,
             activity: None,
             review: None,
-            sized: false,
             reopen: false,
         }
     }

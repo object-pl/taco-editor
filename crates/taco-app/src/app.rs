@@ -1254,6 +1254,15 @@ impl App {
     /// colours, language server answers. Changes the context only when something changed, so a
     /// quiet application draws no frames.
     pub(crate) fn upkeep(&mut self, cx: &mut Cx) {
+        // What the dock did (a panel maximized or restored) is announced; the layout is kept on disk.
+        if let Some(event) = cx.update(&self.dock, |d, _| d.event.take()) {
+            let title = |id: &str| Panel::from_id(id).map_or(id.to_owned(), |p| p.title().to_owned());
+            self.say(match event {
+                taco_ui::widgets::DockEvent::Maximized(id) => format!("{} maximized", title(&id)),
+                taco_ui::widgets::DockEvent::Restored(id) => format!("{} restored", title(&id)),
+            });
+        }
+        self.save_layout_if_changed(cx);
         let active = self.active_buffer_id(cx);
         let Some(live) = self.slots.get_mut(self.active).and_then(|s| s.live.as_mut()) else { return };
         let mut more = false;

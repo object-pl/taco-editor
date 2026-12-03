@@ -263,15 +263,6 @@ impl App {
         }
     }
 
-    pub(crate) fn toggle_panel(&mut self, cx: &mut Cx, p: Panel) {
-        if self.panel_open(cx, p) {
-            self.hide_panel(cx, p);
-        } else {
-            self.show_panel(cx, p);
-            self.focus_panel(cx, p);
-        }
-    }
-
     /// Moves the focus into a panel: a screen reader user who opens a panel is in it.
     pub(crate) fn focus_panel(&mut self, cx: &mut Cx, p: Panel) {
         match p {
