@@ -156,7 +156,6 @@ fn the_shell_is_in_the_accessibility_tree() {
         (Role::Button, "File"),
         (Role::Button, "View"),
         (Role::Button, "Go"),
-        (Role::Button, "Save"),
         (Role::Status, "Status"),
     ] {
         t.expect(role, label);
@@ -636,7 +635,7 @@ fn an_empty_part_of_the_top_bar_drags_the_window_and_a_double_click_maximizes() 
     h.ui.pointer_up(x, y, Button::Primary, Modifiers::NONE, false);
     // The buttons of the bar are not drag areas.
     let (cx, cy) = {
-        let r = h.ui.rect_of(Id::new("top-save")).unwrap();
+        let r = h.ui.rect_of(Id::new("window").with("minimize")).unwrap();
         (r.x + r.w / 2.0, r.y + r.h / 2.0)
     };
     h.now += 1.0;
