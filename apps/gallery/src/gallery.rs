@@ -104,7 +104,7 @@ impl Gallery {
             menu: None,
             restore_focus: None,
         };
-        let tabs_state = TabsState { active: "src/lib.rs".into() };
+        let tabs_state = TabsState::new("src/lib.rs");
         Gallery {
             app: cx.new_entity(app),
             tree: cx.new_entity(tree_state),

@@ -36,6 +36,11 @@ pub struct TabsState {
 }
 
 impl TabsState {
+    /// A strip whose open tab is `active`.
+    pub fn new(active: &str) -> TabsState {
+        TabsState { active: active.into(), hover: None }
+    }
+
     fn index(&self, tabs: &[Tab]) -> usize {
         tabs.iter().position(|t| t.id == self.active).unwrap_or(0)
     }
