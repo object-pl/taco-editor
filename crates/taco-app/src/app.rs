@@ -1002,6 +1002,10 @@ impl App {
     fn search_escape(&mut self, cx: &mut Cx) {
         let typed = self.live().is_some_and(|l| cx.read(&l.search_input, |i| !i.text.is_empty()));
         if !typed && !self.search_active() {
+            // A maximized panel is restored before the focus moves.
+            if cx.update(&self.dock, |d, _| d.escape()) {
+                return;
+            }
             if let Some(path) = self.active_buffer_id(cx) {
                 cx.request_focus(ids::editor(&path));
             }
@@ -1283,6 +1287,10 @@ impl App {
                 cx.request_focus(ids::menu());
             }
             Msg::FocusEditor => {
+                // Escape in a panel restores a maximized panel first.
+                if cx.update(&self.dock, |d, _| d.escape()) {
+                    return;
+                }
                 if let Some(path) = self.active_buffer_id(cx) {
                     cx.request_focus(ids::editor(&path));
                 }

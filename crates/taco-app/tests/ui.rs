@@ -1692,3 +1692,21 @@ fn without_a_folder_the_window_shows_the_open_folder_button_and_the_recent_list(
     assert_eq!(h.app.slots.len(), 1);
     h.tree().expect(Role::TreeItem, "notes.md");
 }
+
+#[test]
+fn escape_inside_a_maximized_panel_restores_it_before_the_focus_moves() {
+    let dir = project("maximize-escape");
+    let mut h = Harness::new(&dir);
+    h.open_from_tree("README.md");
+    h.click(Id::new("dock").with("menu-button").with("explorer"));
+    let t = h.tree();
+    let item = t.expect(Role::MenuItem, "Maximize panel");
+    h.click(Id::new("dock").with("menu").with(item.position_in_set().unwrap() - 1));
+    assert!(!h.has_panel(Panel::Editor));
+    // The focus is in the explorer; Escape restores the layout first.
+    h.key("escape");
+    assert!(h.has_panel(Panel::Editor));
+    // Escape again is the old Escape: the focus goes to the open file.
+    h.key("escape");
+    assert!(h.tree().expect(Role::MultilineTextInput, "README.md").is_focused());
+}
