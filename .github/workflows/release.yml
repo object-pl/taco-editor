@@ -32,6 +32,8 @@ jobs:
       ref: ${{ steps.meta.outputs.ref }}
     steps:
       - id: meta
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           if [ "$GITHUB_REF_TYPE" = tag ]; then
             channel=stable
@@ -40,7 +42,17 @@ jobs:
             ref="$GITHUB_REF"
           else
             channel=preview
-            version="0.0.0-preview.$(date -u +%Y%m%d).$GITHUB_RUN_NUMBER"
+            # A preview is newer than the latest stable release and older than the next one:
+            # after v0.1.0 it is 0.1.1-preview.<date>.<run>. With 0.0.0 the installer kept a
+            # stable install and never moved it to the preview channel.
+            latest=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName 2>/dev/null || true)
+            latest="${latest#v}"
+            if [[ "$latest" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
+              base="${BASH_REMATCH[1]}.${BASH_REMATCH[2]}.$((BASH_REMATCH[3] + 1))"
+            else
+              base=0.0.0
+            fi
+            version="$base-preview.$(date -u +%Y%m%d).$GITHUB_RUN_NUMBER"
             tag=preview
             # The schedule runs on the default branch's workflow file, and builds develop.
             if [ "$GITHUB_EVENT_NAME" = schedule ]; then ref=develop; else ref="$GITHUB_REF"; fi
