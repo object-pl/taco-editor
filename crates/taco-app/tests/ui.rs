@@ -636,7 +636,7 @@ fn a_window_with_a_system_frame_has_no_window_buttons() {
     for label in ["Minimize", "Maximize", "Restore", "Close"] {
         assert!(t.find(Role::Button, label).is_none(), "{label}\n{}", t.dump());
     }
-    t.expect(Role::Label, "Taco");
+    t.expect(Role::Image, "Taco");
 }
 
 #[test]

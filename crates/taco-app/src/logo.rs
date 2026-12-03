@@ -1,4 +1,4 @@
-//! The mark in the top bar and on the window: the Rustaco taco (`assets/icons/rustaco.png`, from
+//! The mark in the corner of the top bar and on the window: the Rustaco taco (`assets/icons/rustaco.png`, from
 //! the Rustaco repository, MIT).
 
 use taco_render::Image;
@@ -10,6 +10,22 @@ pub const LOGO_PNG: &[u8] = include_bytes!("../../../assets/icons/rustaco.png");
 pub fn logo() -> Option<Image> {
     Image::from_png(LOGO_PNG).ok()
 }
+
+/// The mark for the corner of the top bar: decoded once and scaled to `MARK_W` by `MARK_H`
+/// logical pixels at twice that resolution, so the GPU samples it down instead of 480 px wide.
+pub fn corner_mark() -> Option<Image> {
+    static MARK: std::sync::OnceLock<Option<Image>> = std::sync::OnceLock::new();
+    MARK.get_or_init(|| {
+        let image = logo()?;
+        let (w, h) = ((MARK_W * 2.0) as u32, (MARK_H * 2.0) as u32);
+        Image::from_rgba(w, h, image.resized(w, h)).ok()
+    })
+    .clone()
+}
+
+/// The size of the corner mark in logical pixels, 4:3 like the image.
+pub const MARK_W: f32 = 24.0;
+pub const MARK_H: f32 = 18.0;
 
 /// The mark as a square RGBA bitmap of `side` pixels for the window and taskbar icon: the 4:3
 /// image fills the width and sits in the middle of transparent rows.
@@ -31,6 +47,12 @@ mod tests {
     fn the_bundled_mark_decodes_at_480_by_360() {
         let image = logo().expect("decodes");
         assert_eq!((image.width(), image.height()), (480, 360));
+    }
+
+    #[test]
+    fn the_corner_mark_is_scaled_to_twice_its_logical_size() {
+        let mark = corner_mark().expect("a mark");
+        assert_eq!((mark.width(), mark.height()), (48, 36));
     }
 
     #[test]

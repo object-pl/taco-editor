@@ -62,8 +62,8 @@ A grid of 4 px. Checked by tests in `crates/taco-app/tests/ui.rs` (`every_gap_be
 | What | Measure |
 |---|---|
 | Window padding, gap between cards | 4 px |
-| Card | paper fill, 1 px frame in `line`, square corners, no shadow; the content sits inside the frame |
-| Top bar | 40 px card; wordmark "taco" in Major Mono Display 14 px; menus; the document in mono muted; the status line at the right; on Windows the window buttons at the right end |
+| Card | paper fill, 1 px frame in `line`, square corners, no shadow; the content sits inside the frame, and the frame is painted after the content, so a body that fills the card (tab strip, text area, terminal, lists) cannot cover it |
+| Top bar | 40 px card; the Taco mark (24 by 18 px, centred over the rail); menus; the document in mono muted; the status line at the right; on Windows the window buttons at the right end |
 | Rail | 44 px card, one 32 px icon button for each of the nine panels, 5 px padding, 4 px gap; a shown panel has the selected fill, a 1 px frame and the icon in `cue` |
 | Panel header | 32 px and a 1 px line under it: a 12 px icon, the title in mono 11 px semibold capitals, options (segmented control), counter in muted mono, a status slot, icon buttons; 12 px left padding, 8 px right, 8 px between parts |
 | Text | 12 px sans on 16 px lines; 11 px mono for counters, status and key hints; code 12 px on 20 px lines |
