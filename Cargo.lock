@@ -6967,6 +6967,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "taco-agent-claude"
+version = "0.0.0"
+dependencies = [
+ "rand 0.8.8",
+ "serde_json",
+ "taco-agents",
+ "taco-exec",
+ "taco-identity",
+]
+
+[[package]]
 name = "taco-agents"
 version = "0.0.0"
 dependencies = [

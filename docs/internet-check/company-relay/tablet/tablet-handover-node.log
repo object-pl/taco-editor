@@ -1,0 +1,5 @@
+2026-12-03 02:39:04 node tablet listening as device 6f8ff035
+2026-12-03 02:39:04 peer line: 6f8ff035d8342705b11330dcbe119ecf121b6b2024869dc1e9fa8ad4e8941f24 relay=https://taco-relay.object.pl/ addr=192.0.2.1:48138 addr=192.0.2.1:58496 addr=192.0.2.1:60739
+2026-12-03 02:39:04 capabilities: android aarch64, 8 cores, 3416 MB, form factor tablet
+2026-12-03 02:39:05 peer list: published this node's address
+2026-12-03 02:39:06 peer list: 2 other node(s) on the remote

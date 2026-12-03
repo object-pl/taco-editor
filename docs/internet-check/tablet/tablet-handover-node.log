@@ -1,0 +1,4 @@
+2026-12-03 01:34:26 node tablet listening as device 8d0224f1
+2026-12-03 01:34:26 peer line: 8d0224f1a57ae17a482696ffba80b4cd756223686ea3afaddef5069c29a0950a relay=https://euc1-1.relay.n0.iroh.link./ addr=192.0.2.1:18038 addr=192.0.2.1:51426 addr=192.0.2.1:41548
+2026-12-03 01:34:26 capabilities: android aarch64, 8 cores, 3416 MB, form factor tablet
+2026-12-03 01:34:26 peer list: session store unavailable: cannot run git: No such file or directory (os error 2)

@@ -1,0 +1,18 @@
+2026-12-03 02:34:47 node tablet listening as device 6f8ff035
+2026-12-03 02:34:47 peer line: 6f8ff035d8342705b11330dcbe119ecf121b6b2024869dc1e9fa8ad4e8941f24 relay=https://taco-relay.object.pl/ addr=192.0.2.1:45960 addr=192.0.2.1:21142 addr=192.0.2.1:60023
+2026-12-03 02:34:47 capabilities: android aarch64, 8 cores, 3416 MB, form factor tablet
+2026-12-03 02:34:49 peer list: published this node's address
+2026-12-03 02:34:49 peer list: 2 other node(s) on the remote
+2026-12-03 02:34:49 path to 8c2787f7: relay relay:https://taco-relay.object.pl/
+2026-12-03 02:34:49 path to 8c2787f7: direct ip:192.0.2.1:33406
+2026-12-03 02:35:00 path from 8c2787f7: direct ip:192.0.2.1:33406
+2026-12-03 02:35:10 2 node(s) in the gossip list
+2026-12-03 02:35:10 snapshot 7ab517316c26
+2026-12-03 02:35:10 no earlier runs of this project: default estimate
+2026-12-03 02:35:16 --- why here ---
+2026-12-03 02:35:16 task-1796265310981: profile standard, scoring weighted
+chosen: vps score 0.29 (about 610 s; warm cache 0.00, free cores 0.01, power 0.10, transfer 0.08, availability 0.10)
+dropped out: tablet: the machine is excluded from test for all projects (work-kind exclusion)
+task-1796265310981 runs on vps
+
+2026-12-03 02:35:20 task-1796265310981 ran on vps: exit code 0 in 3638 ms

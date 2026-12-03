@@ -106,7 +106,7 @@ Stan sesji leży w ukrytych referencjach zdalnego repozytorium, w przestrzeni gr
 | `refs/taco/<grupa>/lease` | ID urządzenia, numer generacji, czas, podpis |
 | `refs/taco/<grupa>/wip/<gałąź>` | łańcuch migawek: commit z pełnym stanem katalogu roboczego i niezapisanymi buforami, rodzicem jest poprzednia migawka lub `HEAD` |
 | `refs/taco/<grupa>/session` | stan UI jako JSON z odwołaniem do migawki, szyfrowany do kluczy urządzeń grupy |
-| `refs/taco/<grupa>/peers` | podpisana lista urządzeń grupy z ich adresami iroh |
+| `refs/taco/<grupa>/peers` | podpisana lista urządzeń grupy z ich adresami iroh, zaszyfrowana (age) do urządzeń grupy |
 
 Prawdziwy commit użytkownika zeruje łańcuch migawek na nowym `HEAD`. Gałęzie i historia projektu pozostają bez zmian.
 
@@ -214,7 +214,7 @@ A2A (komunikacja między agentami) jest poza etapem 1.
 - Połączenia między węzłami i urządzeniami idą przez iroh: adresowanie kluczem publicznym, hole punching przez NAT, relay jako droga awaryjna. Połączenia są szyfrowane end-to-end.
 - Przeglądarka łączy się zawsze przez relay, bo nie może wysyłać pakietów UDP na dowolne adresy.
 - Domyślnie używane są publiczne relaye iroh. Użytkownik lub firma może wskazać własny relay (jedna binarka). Instalacja firmowa, która przetwarza kod klientów, używa własnego relaya.
-- Katalog peerów leży w `refs/taco/<grupa>/peers`. Repozytorium pełni rolę punktu spotkań, bez osobnego serwera odkrywania.
+- Katalog peerów leży w `refs/taco/<grupa>/peers`, zaszyfrowany (age) do urządzeń grupy; podpisy rekordów są w środku i sprawdzane po odszyfrowaniu. Repozytorium pełni rolę punktu spotkań, bez osobnego serwera odkrywania.
 - Git między węzłami: węzeł wykonujący może pobrać obiekty migawki bezpośrednio od zlecającego.
 - Droga połączenia (bezpośrednio, przez relay) jest wymienną strategią. Szyfrowanie, kompresja, ponowne łączenie i logowanie są dekoratorami transportu. Zdalny węzeł jest dla UI proxy tego samego traita `Workspace` co węzeł lokalny.
 - Android nie nasłuchuje w tle. Tablet inicjuje połączenia i w etapie 1 nie wykonuje pracy dla innych.

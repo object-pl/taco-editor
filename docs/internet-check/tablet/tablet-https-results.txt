@@ -1,0 +1,6 @@
+tablet_first_running_seconds=7.446146398
+tablet_remote=https
+tablet_task_status=Task status: cargo test: exit code 0 after 3.0 s on vps
+tablet_seconds=15.280481946
+tablet_summary=Test summary: 2 passed, 0 failed, 0 ignored, 0 not run, on vps, 3.0 s
+tablet_path=direct

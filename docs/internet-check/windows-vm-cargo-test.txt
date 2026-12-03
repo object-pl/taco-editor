@@ -1,0 +1,37 @@
+== vm
+== rust in the VM
+linker: C:\taco\rust\rustup\toolchains\stable-x86_64-pc-windows-msvc\lib\rustlib\x86_64-pc-windows-msvc\bin\rust-lld.exe
+== copy
+== group
+
+
+== tray
+taco-tray is running in the VM
+== the project
+== run 1: the tests end
+output arrived: 17 lines so far, the task is still running
+announce exit: 1
+chosen: vm score 0.31 (about 310 s; warm cache 0.00, free cores 0.03, power 0.10, transfer 0.08, availability 0.10)
+dropped out: host: the machine is excluded from test for all projects (work-kind exclusion)
+test tests::fails_on_purpose ... FAILED
+---- tests::fails_on_purpose stdout ----
+thread 'tests::fails_on_purpose' (9528) panicked at src\lib.rs:16:9:
+    tests::fails_on_purpose
+test result: FAILED. 2 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 60.02s
+task-1796254146845 ran on vm: exit code 101 in 64507 ms
+== run 2: Ctrl+C while the long test runs
+attempt 1: the long test did not start, again in 10 s
+attempt 2: the long test did not start, again in 10 s
+attempt 3: the long test did not start, again in 10 s
+announce exit after SIGINT: 1, 0 s after the key
+interrupted: cancelling the announced task
+asking vm to cancel task-1796254254789
+task-1796254254789 ran on vm: exit code -1073741510 in 6374 ms (cancelled)
+2026-12-02 23:29:05 running task-1796254146845 (test) on 8a8dae8fde5f: cargo test
+2026-12-02 23:30:11 finished task-1796254146845 with exit code 101 in 64507 ms
+2026-12-02 23:30:53 running task-1796254254789 (test) on 8a8dae8fde5f: cargo test
+2026-12-02 23:31:00 cancel requested for task-1796254254789
+2026-12-02 23:31:00 finished task-1796254254789 with exit code -1073741510 in 6374 ms (cancelled)
+results in /var/home/mateuszzwierzycki/work/night-internet/target/windows-vm/cargo-test
+PASS
+shutting the VM down

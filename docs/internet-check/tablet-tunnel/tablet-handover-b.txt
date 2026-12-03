@@ -1,0 +1,9 @@
+node mz1-session listening as device 48970d2d
+peer line: 48970d2db0ff91f0ee5b56078d192708ee13fbf964b5f86f479ad6cd11730b09 relay=https://euc1-1.relay.n0.iroh.link./ addr=192.0.2.1:52322 addr=192.0.2.1:65073 addr=192.0.2.1:36688
+capabilities: linux x86_64, 16 cores, 15702 MB, form factor laptop
+peer list: published this node's address
+session: open, 2 file(s) restored
+session: Lease(Held)
+session: Opened { generation: 3 }
+shutting down
+session: lease released

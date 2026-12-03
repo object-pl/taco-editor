@@ -50,6 +50,9 @@ Install: `npm install --prefix /home/me/acp @agentclientprotocol/claude-agent-ac
 auto mode in which it edits without asking; the dialect puts a new session into the mode `default` when the agent
 offers it, so the edit reaches the inbox.
 
+A Rust agent that starts the `claude` already installed on the machine, without Node.js, is an experiment and is
+not packaged or installed by anything: `docs/claude-adapter-spike.md`. As an agent kind it is `program = ".../taco-agent-claude"`.
+
 ## Kilo CLI
 
 | | |

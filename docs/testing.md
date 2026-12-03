@@ -60,7 +60,7 @@ The adapter is chosen by environment variables:
 
 | Variable | Meaning |
 |----------|---------|
-| `TACO_DRIVER` | `headless` (default), `loopback`, `remote` or `browser` |
+| `TACO_DRIVER` | `headless` (default), `loopback`, `remote`, `browser` or `internet` |
 | `TACO_REMOTE_ADDR`, `TACO_REMOTE_TOKEN` | the endpoint of the running app (remote) |
 | `TACO_PLATFORM` | `windows` (default) or `android`, which scenarios the remote driver runs |
 | `TACO_PROJECT_DIR` | the folder the remote app has open, if this machine can write to it; its content is replaced by the demo project |
@@ -72,7 +72,7 @@ The adapter is chosen by environment variables:
 
 | Tag | Meaning |
 |-----|---------|
-| `@headless`, `@windows`, `@android`, `@browser` | the drivers or platforms the scenario runs on; loopback runs `@headless` scenarios |
+| `@headless`, `@windows`, `@android`, `@browser`, `@internet` | the drivers or platforms the scenario runs on; loopback runs `@headless` scenarios; `@internet` needs `TACO_DRIVER=internet` and the variables of `scripts/internet-check.sh` (`docs/internet-check/`) |
 | `@files` | the scenario writes or reads the project folder; skipped where the driver cannot reach it (the tablet) |
 | `@multi-device` | needs two app instances, for example session handover; see "Two devices" below |
 | `@agents`, `@agents-taco`, `@agents-device`, `@agents-device-kilo`, `@agents-device-taco` | nodes that host the scripted agent, or Taco's own agent behind a scripted model server, in the test process; a real agent on a real device (by hand); see "Agents on a node" |
