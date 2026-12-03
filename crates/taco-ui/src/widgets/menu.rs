@@ -129,7 +129,7 @@ pub fn menu(
     menu_with(cx, id, label, state, anchor, side, items, on_dismiss, MenuEdges::default())
 }
 
-/// A menu with submenus. An item with a submenu shows a caret at the right. Right or Enter
+/// A menu with submenus. A chosen item closes the menu first and then runs, so a command that moves the focus keeps it. An item with a submenu shows a caret at the right. Right or Enter
 /// opens it and puts the keyboard in it, Left or Escape closes it; the pointer opens it after
 /// [`SUBMENU_DELAY`] on the item, a click or a tap at once. The submenu is a second card to the
 /// right of the item (to the left when it does not fit). The accessibility node of the item is
@@ -209,8 +209,8 @@ pub fn menu_with(
                     }
                 });
                 if enabled && !is_sub {
-                    select(cx);
                     dismiss(cx);
+                    select(cx);
                 }
             });
         if is_sub {
@@ -301,14 +301,14 @@ pub fn menu_with(
             let Some(item) = items_act.get(i) else { return };
             if inside && let Some(sub) = open.and_then(|o| items_act.get(o)).and_then(|o| o.submenu.get(j)) {
                 if sub.enabled {
-                    (sub.on_select)(cx);
                     dismiss_act(cx);
+                    (sub.on_select)(cx);
                 }
             } else if item.is_submenu() && item.enabled {
                 cx.update(&st_act, |s, _| (s.open, s.inside, s.sub_active) = (Some(i), true, 0));
             } else if item.enabled {
-                (item.on_select)(cx);
                 dismiss_act(cx);
+                (item.on_select)(cx);
             }
         })
         // Right opens the submenu of the highlighted item; without one it goes to the next menu.
@@ -392,8 +392,8 @@ fn submenu(
             .on_hover_enter(move |cx| cx.update(&enter, |s, _| (s.sub_active, s.pending) = (j, None)))
             .on_click(move |cx, _| {
                 if enabled {
-                    select(cx);
                     dismiss(cx);
+                    select(cx);
                 }
             });
         if let Some(k) = &sub.keys {
