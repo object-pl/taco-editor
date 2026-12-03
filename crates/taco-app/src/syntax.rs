@@ -219,3 +219,54 @@ mod tests {
         assert!(syn.syntax.tree().is_some());
     }
 }
+
+#[cfg(test)]
+mod colour_tests {
+    use super::*;
+
+    fn rgba(c: taco_render::Color) -> u32 {
+        u32::from_be_bytes([c.r, c.g, c.b, 255])
+    }
+
+    /// The look of a highlight name in a theme.
+    fn look(theme: &Theme, capture: &str) -> TextStyle {
+        style_table(theme)[rustaco_syntax::style_for_capture(capture) as usize]
+    }
+
+    #[test]
+    fn code_colours_come_from_the_roles_of_every_theme() {
+        for theme in Theme::all() {
+            let id = theme.id;
+            let comment = look(&theme, "comment");
+            assert_eq!((comment.color, comment.italic, comment.bold), (rgba(theme.text_muted), true, false), "{id}");
+            assert_eq!(look(&theme, "string").color, rgba(theme.note), "{id}");
+            assert_eq!(look(&theme, "number").color, rgba(theme.cue), "{id}");
+            let keyword = look(&theme, "keyword");
+            assert_eq!((keyword.color, keyword.bold), (rgba(theme.cue), true), "{id}");
+            let ty = look(&theme, "type");
+            assert_eq!((ty.color, ty.bold), (rgba(theme.cue), true), "{id}");
+            let function = look(&theme, "function");
+            assert_eq!((function.color, function.bold), (rgba(theme.text), true), "{id}");
+            let operator = look(&theme, "operator");
+            assert_eq!((operator.color, operator.bold), (rgba(theme.text_muted), false), "{id}");
+            let link = look(&theme, "markup.link");
+            assert_eq!((link.color, link.underline), (rgba(theme.cue), true), "{id}");
+        }
+    }
+
+    #[test]
+    fn kinds_differ_by_more_than_colour() {
+        // Comment, keyword, function and link are told apart by slant, weight or underline too.
+        let theme = Theme::dark();
+        let marks = |c: &str| {
+            let s = look(&theme, c);
+            (s.bold, s.italic, s.underline)
+        };
+        let all = [marks("comment"), marks("keyword"), marks("markup.link"), marks("string")];
+        for (i, a) in all.iter().enumerate() {
+            for b in &all[i + 1..] {
+                assert_ne!(a, b);
+            }
+        }
+    }
+}
