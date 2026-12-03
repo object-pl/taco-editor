@@ -54,4 +54,4 @@ public static class DisplayScale {
 }
 '@
 $now = [DisplayScale]::Set($Percent)
-"scale: $now" | Tee-Object -FilePath "$PSScriptRootset-dpi.txt"
+"scale: $now" | Tee-Object -FilePath (Join-Path $PSScriptRoot 'set-dpi.txt')
