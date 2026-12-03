@@ -29,6 +29,7 @@ pub mod identity;
 mod logo;
 mod lsp;
 pub mod pair;
+mod panels;
 pub mod recent;
 pub mod search;
 mod services;
@@ -44,12 +45,13 @@ mod view;
 
 pub use agents_panel::AgentsMsg;
 pub use app::{
-    App, BottomView, Buffer, BufferKind, HostPaths, Live, MenuKind, Msg, PROJECT_SETTINGS, PaletteItem, PaletteMode,
-    Problem, Slot, WorkspaceSpec, display_keys, ids,
+    App, Buffer, BufferKind, HostPaths, Live, MenuKind, Msg, PROJECT_SETTINGS, PaletteItem, PaletteMode, Problem, Slot,
+    WorkspaceSpec, display_keys, ids,
 };
 pub use features::{ExtMsg, HunkOp, completion_option_id};
 pub use logo::{LOGO_PNG, icon_rgba, logo};
 pub use lsp::{FAKE_SERVER, LspHandle};
+pub use panels::{Panel, default_layout, layout_from_json, layout_to_json};
 pub use session_app::{Dialog, PairDialog, Phase, RestoreSummary, SessionAction, SessionSlot};
 pub use tasks::TaskMsg;
 

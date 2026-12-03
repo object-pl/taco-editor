@@ -21,6 +21,7 @@
 
 mod a11y;
 mod context;
+pub mod dock;
 mod editor;
 mod element;
 pub mod fonts;

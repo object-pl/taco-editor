@@ -325,7 +325,9 @@ cargo run -j1 -p taco-editor --example screenshot -- out.png path/to/folder 1280
 cargo test -j1 -p taco-app -p taco-term
 ```
 
-Keys: Ctrl+P go to file, Ctrl+Shift+P commands, Ctrl+Shift+F find in files (the field at the bottom of the explorer), Ctrl+S save (auto save writes after a second), Ctrl+K Ctrl+O open folder, Ctrl+W close tab, Ctrl+B side bar, Ctrl+J terminal, Ctrl+Shift+[ and ] fold and unfold, Ctrl+Alt+H high contrast, Ctrl+Alt+M reduced motion, F6 and Shift+F6 the next and previous region (side panel, editor, bottom panel); opening a panel puts the focus in it and Escape gives it back to the open file.
+Keys: Ctrl+P go to file, Ctrl+Shift+P commands, Ctrl+Shift+F find in files (the field at the bottom of the explorer), Ctrl+S save (auto save writes after a second), Ctrl+K Ctrl+O open folder, Ctrl+W close tab, Ctrl+B side bar, Ctrl+J terminal, Ctrl+Shift+[ and ] fold and unfold, Ctrl+Alt+H high contrast, Ctrl+Alt+M reduced motion, F6 and Shift+F6 the next and previous shown panel; opening a panel puts the focus in it and Escape gives it back to the open file.
+
+Panels: the nine panels (Explorer, Editor, Terminal, Problems, Tasks, Test explorer, Agents, Source control, References) are cards in a split tree. The rail at the left and the View menu show and hide them; a panel is moved by dragging its header to another panel or to an edge of the window (Escape cancels); the "..." menu of the header has maximize, move to an edge and hide; a double click on the header maximizes and Escape restores. The layout is kept per device in `layout.json` next to `machine.toml`; "View: Reset layout" puts the defaults back. `docs/look.md` has the measures and the rules.
 
 The look (eight themes, the roles of their colours, the 4 px grid, the sizes of cards, headers, icons and window buttons, the focus and splitter rules) is written down in `docs/look.md`; `scripts/windows-vm-look.sh` takes screenshots of it in the Windows VM at 100% and 125% display scaling (150% offscreen, `docs/look.md`).
 

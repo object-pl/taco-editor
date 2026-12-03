@@ -24,8 +24,9 @@ use taco_ui::widgets::{DiffHandles, DiffModel, HunkAction, ListState, RowContent
 use taco_ui::{Cx, Element, Entity, Id, Theme, div, text};
 
 use super::{EditorExt, ExtMsg};
-use crate::app::{App, BottomView, Msg, ids, send};
+use crate::app::{App, Msg, ids, send};
 use crate::gitcli::{self, Entry};
+use crate::panels::Panel;
 #[cfg(feature = "grammars")]
 use crate::syntax::{language_id, style_table};
 
@@ -261,8 +262,8 @@ impl App {
         if let Some(old) = cx.update(&ext, |s, _| s.changes.replace(ChangeList { entries, list, error })) {
             cx.remove(old.list);
         }
-        self.bottom = Some(BottomView::Changes);
-        cx.request_focus_in(Id::new("bottom-panel"));
+        self.show_panel(cx, Panel::Changes);
+        self.focus_panel(cx, Panel::Changes);
         self.say(message);
     }
 
@@ -408,9 +409,8 @@ impl App {
         let q = self.queue;
         let close = Rc::new(move |cx: &mut Cx, id: &str| send(cx, q, Msg::Close(id.to_owned())));
         let items = self.tabs(cx);
-        let t = cx.theme.clone();
         let strip = tabs(cx, ids::tabs(), &live.tabs, &items, Some(close), content);
-        Some(div().col().bg(t.paper).border(t.line).child(strip.grow(1.0)).clip())
+        Some(div().col().child(strip.grow(1.0)).clip())
     }
 
     /// The title of the changes panel.

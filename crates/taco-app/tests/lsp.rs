@@ -74,7 +74,7 @@ fn published_diagnostics_become_problems_and_open_in_the_editor() {
     assert_eq!(p.message, "unused variable: `x`");
 
     // The problems panel lists it, and activating the row puts the caret on its line.
-    app.handle(&mut ui.cx, Msg::ShowBottom(taco_app::BottomView::Problems));
+    app.handle(&mut ui.cx, Msg::TogglePanel(taco_app::Panel::Problems));
     frames(&mut ui, &mut app, &mut now, 3);
     let t = ui.accessibility();
     let option = t.expect(Role::ListBoxOption, "warning: unused variable: `x`, src/main.rs line 2");

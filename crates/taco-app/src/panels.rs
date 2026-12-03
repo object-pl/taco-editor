@@ -1,0 +1,341 @@
+//! The panels of the window and their layout: which panels exist, where they start, how the
+//! layout is kept per device and put back.
+//!
+//! Every panel is a card the person can show, hide, move by its header, resize and maximize
+//! (`taco_ui::widgets::dock`). The panels are separate cards, not views of one bottom panel:
+//! Volumetric has one view to a panel, and with separate panels two of them can be open side by
+//! side (the terminal next to the problems) at the cost of one more button each in the rail.
+
+use std::path::{Path, PathBuf};
+
+use taco_ui::dock::{Dir, Layout, Node};
+use taco_ui::widgets::{DockState, dock_panel_id};
+use taco_ui::{Cx, Id};
+
+use crate::app::{App, HostPaths};
+use crate::icons::Icon;
+
+/// A panel of the window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Panel {
+    Explorer,
+    Editor,
+    Terminal,
+    Problems,
+    /// References or definitions found by the language server.
+    References,
+    /// The files git reports as changed.
+    Changes,
+    /// The tasks of the project and their output.
+    Tasks,
+    /// The test explorer.
+    Tests,
+    /// The agents of the group, the approval inbox and starting an agent (phase 8).
+    Agents,
+}
+
+impl Panel {
+    /// In the order of the rail.
+    pub const ALL: [Panel; 9] = [
+        Panel::Explorer,
+        Panel::Editor,
+        Panel::Terminal,
+        Panel::Problems,
+        Panel::Tasks,
+        Panel::Tests,
+        Panel::Agents,
+        Panel::Changes,
+        Panel::References,
+    ];
+
+    /// The id in the layout and in the layout file.
+    pub fn id(self) -> &'static str {
+        match self {
+            Panel::Explorer => "explorer",
+            Panel::Editor => "editor",
+            Panel::Terminal => "terminal",
+            Panel::Problems => "problems",
+            Panel::References => "references",
+            Panel::Changes => "changes",
+            Panel::Tasks => "tasks",
+            Panel::Tests => "tests",
+            Panel::Agents => "agents",
+        }
+    }
+
+    pub fn from_id(id: &str) -> Option<Panel> {
+        Panel::ALL.into_iter().find(|p| p.id() == id)
+    }
+
+    /// The title of the header, the label of the rail button and of the View menu item.
+    pub fn title(self) -> &'static str {
+        match self {
+            Panel::Explorer => "Explorer",
+            Panel::Editor => "Editor",
+            Panel::Terminal => "Terminal",
+            Panel::Problems => "Problems",
+            Panel::References => "References",
+            Panel::Changes => "Source control",
+            Panel::Tasks => "Tasks",
+            Panel::Tests => "Test explorer",
+            Panel::Agents => "Agents",
+        }
+    }
+
+    pub fn icon(self) -> Icon {
+        match self {
+            Panel::Explorer => Icon::Files,
+            Panel::Editor => Icon::Code,
+            Panel::Terminal => Icon::Terminal,
+            Panel::Problems => Icon::Problems,
+            Panel::References => Icon::References,
+            Panel::Changes => Icon::Changes,
+            Panel::Tasks => Icon::Tasks,
+            Panel::Tests => Icon::Tests,
+            Panel::Agents => Icon::Agents,
+        }
+    }
+
+    /// The element of the card, for focus and for the tests.
+    pub fn element(self) -> Id {
+        dock_panel_id(App::dock_id(), self.id())
+    }
+}
+
+/// The layout a window starts with, and the one "View: Reset layout" brings back: the explorer in
+/// a column at the left, the editor above a row of the other panels, which are hidden. The
+/// weights are px of a window of about 1280 x 720; only their proportions count.
+pub fn default_layout() -> Layout {
+    let bottom = Node::split(
+        "bottom",
+        Dir::Row,
+        320.0,
+        [
+            Panel::Terminal,
+            Panel::Problems,
+            Panel::Tasks,
+            Panel::Tests,
+            Panel::Agents,
+            Panel::Changes,
+            Panel::References,
+        ]
+        .into_iter()
+        .map(|p| Node::panel(p.id(), 1.0))
+        .collect(),
+    );
+    let middle = Node::split("middle", Dir::Col, 1000.0, vec![Node::panel(Panel::Editor.id(), 400.0), bottom]);
+    Layout {
+        root: Some(Node::split("root", Dir::Row, 1.0, vec![Node::panel(Panel::Explorer.id(), 260.0), middle])),
+        open: vec![Panel::Explorer.id().to_owned(), Panel::Editor.id().to_owned()],
+    }
+}
+
+// ---- the layout file ----
+
+/// The file the layout of this device is kept in: `layout.json` next to `machine.toml`. The
+/// layout is state, not a setting: it changes at every drag, it is a tree of weights nobody
+/// edits by hand, and `machine.toml` is read and rewritten by the person and the settings
+/// reload. A host without a machine settings file (the browser, a phone) keeps nothing.
+pub fn layout_path(host: &HostPaths) -> Option<PathBuf> {
+    host.machine.as_deref().and_then(Path::parent).map(|d| d.join("layout.json"))
+}
+
+fn node_to_json(n: &Node) -> serde_json::Value {
+    match n {
+        Node::Panel { id, weight } => serde_json::json!({"type": "panel", "id": id, "weight": weight}),
+        Node::Split { id, dir, weight, children } => serde_json::json!({
+            "type": "split",
+            "id": id,
+            "dir": if *dir == Dir::Row { "row" } else { "col" },
+            "weight": weight,
+            "children": children.iter().map(node_to_json).collect::<Vec<_>>(),
+        }),
+    }
+}
+
+fn node_from_json(v: &serde_json::Value, depth: usize) -> Option<Node> {
+    if depth > 16 {
+        return None;
+    }
+    let id = v.get("id")?.as_str()?;
+    let weight = v.get("weight")?.as_f64()? as f32;
+    match v.get("type")?.as_str()? {
+        "panel" => Some(Node::panel(id, weight)),
+        "split" => {
+            let dir = match v.get("dir")?.as_str()? {
+                "row" => Dir::Row,
+                "col" => Dir::Col,
+                _ => return None,
+            };
+            let children: Option<Vec<Node>> =
+                v.get("children")?.as_array()?.iter().map(|c| node_from_json(c, depth + 1)).collect();
+            Some(Node::split(id, dir, weight, children?))
+        }
+        _ => None,
+    }
+}
+
+/// The text of the layout file.
+pub fn layout_to_json(layout: &Layout) -> String {
+    let value = serde_json::json!({
+        "version": 1,
+        "root": layout.root.as_ref().map(node_to_json),
+        "open": layout.open,
+    });
+    serde_json::to_string_pretty(&value).unwrap_or_default() + "\n"
+}
+
+/// The layout in `text`, fitted to the panels of this version of the program (see
+/// [`Layout::reconciled`]). Text that is not a layout gives the defaults.
+pub fn layout_from_json(text: &str) -> Layout {
+    let defaults = default_layout();
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(text) else { return defaults };
+    if v.get("version").and_then(|x| x.as_u64()) != Some(1) {
+        return defaults;
+    }
+    let root = v.get("root").and_then(|r| node_from_json(r, 0));
+    let open: Vec<String> = v
+        .get("open")
+        .and_then(|o| o.as_array())
+        .map(|a| a.iter().filter_map(|s| s.as_str().map(str::to_owned)).collect())
+        .unwrap_or_default();
+    match root {
+        Some(root) => Layout::reconciled(Layout { root: Some(root), open }, &defaults),
+        None => defaults,
+    }
+}
+
+impl App {
+    /// The element of the dock, the work area the panels are in.
+    pub fn dock_id() -> Id {
+        Id::new("dock")
+    }
+
+    /// The layout of this device: the file when there is one, else the defaults.
+    pub(crate) fn load_layout(host: &HostPaths) -> Layout {
+        let Some(path) = layout_path(host) else { return default_layout() };
+        match std::fs::read_to_string(&path) {
+            Ok(text) => layout_from_json(&text),
+            Err(_) => default_layout(),
+        }
+    }
+
+    /// Writes the layout when it changed and nothing is being dragged. Called every frame; it
+    /// writes at most about once in a second while the person works on the layout.
+    pub(crate) fn save_layout_if_changed(&mut self, cx: &mut Cx) {
+        let (revision, busy) = cx.read(&self.dock, |d| (d.revision, d.busy()));
+        if busy || revision == self.layout_saved {
+            return;
+        }
+        let now = cx.now();
+        if now - self.layout_saved_at < 1.0 {
+            cx.request_frame_at(self.layout_saved_at + 1.0);
+            return;
+        }
+        self.layout_saved = revision;
+        self.layout_saved_at = now;
+        let Some(path) = layout_path(&self.host) else { return };
+        let text = cx.read(&self.dock, |d| layout_to_json(&d.layout));
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        // A failure to write loses the layout of the next start, nothing else.
+        if let Err(e) = std::fs::write(&path, text) {
+            self.say(format!("The layout could not be saved: {e}"));
+        }
+    }
+
+    pub fn panel_open(&self, cx: &Cx, p: Panel) -> bool {
+        cx.read(&self.dock, |d| d.layout.is_open(p.id()))
+    }
+
+    /// Shows a panel (no focus change).
+    pub(crate) fn show_panel(&mut self, cx: &mut Cx, p: Panel) {
+        cx.update(&self.dock, |d, _| d.show(p.id()));
+    }
+
+    /// Hides a panel; if the focus was inside it, the open file gets it.
+    pub(crate) fn hide_panel(&mut self, cx: &mut Cx, p: Panel) {
+        let inside = cx.focus_within(p.element());
+        cx.update(&self.dock, |d, _| d.hide(p.id()));
+        if inside && let Some(path) = self.active_buffer_id(cx) {
+            cx.request_focus(crate::app::ids::editor(&path));
+        }
+    }
+
+    /// Moves the focus into a panel: a screen reader user who opens a panel is in it.
+    pub(crate) fn focus_panel(&mut self, cx: &mut Cx, p: Panel) {
+        match p {
+            Panel::Terminal => cx.request_focus(crate::app::ids::terminal()),
+            Panel::Explorer => cx.request_focus(crate::app::ids::tree()),
+            Panel::Editor => {
+                if let Some(path) = self.active_buffer_id(cx) {
+                    cx.request_focus(crate::app::ids::editor(&path));
+                }
+            }
+            _ => cx.request_focus_in(p.element()),
+        }
+    }
+
+    /// "View: Reset layout".
+    pub(crate) fn reset_layout(&mut self, cx: &mut Cx) {
+        cx.update(&self.dock, |d, _| d.reset(default_layout()));
+        self.say("Layout reset");
+    }
+
+    /// The dock state of a new window.
+    pub(crate) fn new_dock(cx: &mut Cx, host: &HostPaths) -> taco_ui::Entity<DockState> {
+        DockState::new(cx, Self::load_layout(host))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_defaults_hold_every_panel_once_and_show_the_explorer_and_the_editor() {
+        let l = default_layout();
+        let ids: Vec<&str> = Panel::ALL.iter().map(|p| p.id()).collect();
+        assert!(l.is_valid_for(&ids));
+        assert_eq!(l.open, ["explorer", "editor"]);
+        for p in Panel::ALL {
+            assert_eq!(Panel::from_id(p.id()), Some(p));
+        }
+    }
+
+    #[test]
+    fn a_layout_survives_the_file() {
+        let mut l = default_layout();
+        l.toggle("terminal");
+        l.dock_panel("terminal", taco_ui::dock::DockSide::Left);
+        let text = layout_to_json(&l);
+        assert_eq!(layout_from_json(&text), l);
+    }
+
+    #[test]
+    fn a_file_that_is_not_a_layout_gives_the_defaults() {
+        let d = default_layout();
+        assert_eq!(layout_from_json(""), d);
+        assert_eq!(layout_from_json("not json"), d);
+        assert_eq!(layout_from_json("{\"version\": 7}"), d);
+        assert_eq!(layout_from_json("{\"version\": 1, \"root\": {\"type\": \"panel\"}}"), d);
+    }
+
+    #[test]
+    fn a_file_from_a_version_with_other_panels_is_fitted_panel_by_panel() {
+        // An older file without "references" and with a panel the program no longer has.
+        let mut l = default_layout();
+        l.dock_panel("explorer", taco_ui::dock::DockSide::Right);
+        let text = layout_to_json(&l)
+            .replace("\"id\": \"references\"", "\"id\": \"gone\"")
+            .replace("\"open\": [", "\"open\": [\n    \"gone\",");
+        let got = layout_from_json(&text);
+        let ids: Vec<&str> = Panel::ALL.iter().map(|p| p.id()).collect();
+        assert!(got.is_valid_for(&ids), "{:?}", got.panel_ids());
+        // The person's move of the explorer to the right edge stays.
+        let Some(Node::Split { children, .. }) = &got.root else { panic!() };
+        assert_eq!(children.last().map(Node::id), Some("explorer"));
+        assert!(!got.is_open("gone") && !got.is_open("references"));
+    }
+}

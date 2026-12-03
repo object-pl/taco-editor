@@ -18,6 +18,8 @@ pub struct MenuItem {
     /// The items of a submenu. An item that has some opens them (to the right of the menu) and
     /// does nothing else; `on_select` and `keys` are not used then. A submenu has no submenus.
     pub submenu: Vec<MenuItem>,
+    /// A check mark before the label when `Some(true)`; `Some` makes the item a check box (a panel that is shown).
+    pub checked: Option<bool>,
 }
 
 impl MenuItem {
@@ -28,12 +30,26 @@ impl MenuItem {
             enabled: true,
             on_select: Rc::new(on_select),
             submenu: Vec::new(),
+            checked: None,
         }
+    }
+
+    /// Makes the item a check box that is on or off.
+    pub fn checked(mut self, on: bool) -> MenuItem {
+        self.checked = Some(on);
+        self
     }
 
     /// An item that opens a submenu of `items`.
     pub fn submenu(label: &str, items: Vec<MenuItem>) -> MenuItem {
-        MenuItem { label: label.into(), keys: None, enabled: true, on_select: Rc::new(|_| {}), submenu: items }
+        MenuItem {
+            label: label.into(),
+            keys: None,
+            enabled: true,
+            on_select: Rc::new(|_| {}),
+            submenu: items,
+            checked: None,
+        }
     }
 
     fn is_submenu(&self) -> bool {
@@ -172,6 +188,7 @@ pub fn menu_with(
     let count = items.len();
     let items = Rc::new(items);
 
+    let any_checked = items.iter().any(|i| i.checked.is_some());
     let mut column = div().col().min_w(220.0).py(4.0);
     for (i, item) in items.iter().enumerate() {
         let highlighted = if open.is_some() { open == Some(i) } else { i == active };
@@ -190,7 +207,7 @@ pub fn menu_with(
             .px(8.0)
             .bg(if highlighted { t.selection.faded(alpha) } else { Color::TRANSPARENT })
             .hover_bg(t.hover)
-            .child(text(&item.label, t.ui_text(), fg))
+            .child(label_cell(&t, item, fg, alpha, any_checked))
             .on_hover_enter(move |cx| {
                 let now = cx.now();
                 cx.update(&enter, |s, _| s.pending = Some((i, now)));
@@ -218,7 +235,11 @@ pub fn menu_with(
         } else if let Some(k) = &item.keys {
             row = row.child(text(k, t.small_mono(), t.text_muted.faded(alpha)));
         }
-        let mut access = Access::new(Role::MenuItem).label(&item.label).position(i + 1, count);
+        let role = if item.checked.is_some() { Role::MenuItemCheckBox } else { Role::MenuItem };
+        let mut access = Access::new(role).label(&item.label).position(i + 1, count);
+        if let Some(on) = item.checked {
+            access = access.toggled(on);
+        }
         if let Some(k) = &item.keys {
             access = access.shortcut(k);
         }
@@ -354,6 +375,20 @@ pub fn menu_with(
     }
     e = e.overlay(anchor, side, Some(on_dismiss));
     e
+}
+
+/// The label of an item; in a menu with check boxes it has a 12 px slot before it that holds the mark.
+fn label_cell(t: &crate::theme::Theme, item: &MenuItem, fg: Color, alpha: f32, any_checked: bool) -> Element {
+    let label = text(&item.label, t.ui_text(), fg);
+    if !any_checked {
+        return label;
+    }
+    let mark = if item.checked == Some(true) {
+        icon_sized(Icon::Check, t.text.faded(alpha), SIZE_SMALL)
+    } else {
+        div().size(SIZE_SMALL, SIZE_SMALL).no_shrink()
+    };
+    div().row().items_center().gap(8.0).child(mark).child(label)
 }
 
 /// The card of the submenu of item `parent`, to the right of `anchor` (the item). `active` is

@@ -316,6 +316,17 @@ impl Ui {
     /// Order: bound actions along the focus path (deepest context first), the raw key handlers,
     /// built-in focus movement and popup dismissal, then typed text.
     pub fn key_down(&mut self, keystroke: &Keystroke, text: Option<&str>) -> bool {
+        // Escape while a pointer drag goes on belongs to what holds the pointer (a panel being dragged
+        // cancels), whatever has the keyboard focus.
+        if keystroke.key == "escape"
+            && let Some(c) = &self.capture
+            && let Some(i) = self.laid.find(c.id)
+            && let Some(f) = self.laid.nodes[i].behavior.on_key.clone()
+            && f(&mut self.cx, keystroke)
+        {
+            self.after_event();
+            return true;
+        }
         let path = self.focus_path();
         let contexts = self.laid.contexts(&path);
         for action in self.keymap.resolve(keystroke, &contexts) {

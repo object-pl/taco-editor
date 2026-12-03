@@ -13,7 +13,7 @@ use taco_platform::Platform;
 use taco_ui::widgets::{ButtonKind, MenuItem, button, panel};
 use taco_ui::{Cx, Element, Entity, Id, Keystroke, div, text};
 
-use crate::app::{App, MenuKind, Msg, Slot, WorkspaceSpec, send};
+use crate::app::{App, Msg, Slot, WorkspaceSpec, send};
 use crate::recent::{Recents, display_name, same_folder};
 use crate::status::StatusStream;
 
@@ -191,12 +191,11 @@ impl App {
 
     // ---- what the window shows ----
 
-    /// The File menu's items: the folder commands and the recent folders join the commands the
-    /// menu lists; other menus are the commands only.
-    pub(crate) fn menu_items(&self, kind: MenuKind, ids: &[&'static str]) -> Vec<MenuItem> {
+    /// The folder commands and the recent folders: the first items of the File menu.
+    pub(crate) fn folder_menu_items(&self) -> Vec<MenuItem> {
         let q = self.queue;
         let mut items: Vec<MenuItem> = Vec::new();
-        if kind == MenuKind::File && self.folders.can_pick {
+        if self.folders.can_pick {
             items.push(MenuItem::new("Open folder...", Some("Ctrl+K Ctrl+O"), move |cx| {
                 send(cx, q, Msg::Command("folder.open"))
             }));
@@ -217,12 +216,6 @@ impl App {
                 items.push(MenuItem::submenu("Open recent", sub));
             }
         }
-        let home = match kind {
-            MenuKind::File => Some("File"),
-            MenuKind::View => Some("View"),
-            MenuKind::Go => None,
-        };
-        items.extend(crate::view::grouped_items(q, home, ids));
         items
     }
 

@@ -15,16 +15,17 @@ use std::rc::Rc;
 
 use taco_render::{Color, Family, Rect, TextStyle};
 use taco_ui::widgets::{
-    ButtonKind, Direction, Fixed, GAP, InputHooks, InputLook, MenuEdges, MenuItem, PanelHeader, RowContent,
-    TreeCallbacks, button, editor_slot_with, icon_button, input, input_with, list, menu_with, panel_with, popup,
-    segment, split, status_region, tabs_with, tree,
+    ButtonKind, DockPanel, GAP, InputHooks, InputLook, MenuEdges, MenuItem, PanelHeader, RowContent, TreeCallbacks,
+    button, dock, editor_slot_with, icon_button, input, input_with, list, menu_with, popup, status_region, tabs_with,
+    tree,
 };
 use taco_ui::{Access, Button, Cx, Element, Id, PointerPhase, Role, Side, WindowRequest, div, text};
 
-use crate::app::{App, BottomView, MenuKind, Msg, PaletteMode, display_keys, ids, send};
+use crate::app::{App, MenuKind, Msg, PaletteMode, display_keys, ids, send};
 use crate::caption::caption_glyph;
 use crate::commands;
 use crate::icons::{Icon, SIZE_SMALL, icon, icon_sized};
+use crate::panels::Panel;
 use crate::termview::terminal_view;
 
 /// How much of its strength the find-in-files field has at rest.
@@ -76,21 +77,9 @@ impl App {
 
         let top = self.top_bar(cx);
         let rail = self.rail(cx);
-        let editor = self.editor_area(cx);
-        let center = match self.bottom {
-            Some(view) => {
-                let bottom = self.bottom_panel(cx, view);
-                split(cx, Id::new("bottom-split"), &self.bottom_split, Direction::Rows, Fixed::Second, editor, bottom)
-            }
-            None => editor,
-        };
-        let main = if self.side_open {
-            let side = self.side_panel(cx);
-            split(cx, Id::new("side-split"), &self.side_split, Direction::Columns, Fixed::First, side, center)
-        } else {
-            center
-        };
-        let body = div().row().gap(GAP).child(rail).child(main.grow(1.0)).grow(1.0);
+        let panels = self.dock_panels(cx);
+        let work = dock(cx, App::dock_id(), &self.dock, panels);
+        let body = div().row().gap(GAP).child(rail).child(work.grow(1.0)).grow(1.0);
 
         let chrome = cx.chrome();
         let access = Access::new(Role::Group).label("Taco");
@@ -106,6 +95,12 @@ impl App {
             let id = command.id;
             root = root.on_action(command.action, move |cx| send(cx, q, Msg::Command(id)));
         }
+        // Escape ends a drag of a panel and restores a maximized one, unless something nearer took the key.
+        let dock_state = self.dock;
+        root = root.on_key(move |cx, key| {
+            let plain = !key.mods.ctrl && !key.mods.alt && !key.mods.shift && !key.mods.meta;
+            key.key == "escape" && plain && cx.update(&dock_state, |d, _| d.escape())
+        });
         for card in self.editor_cards(cx) {
             root = root.child(card);
         }
@@ -210,13 +205,11 @@ impl App {
         icon_button(cx, id, label, 32.0, Some(active), icon(kind, if active { t.cue } else { t.text }), on_press)
     }
 
+    /// The rail: one button for every panel, on while the panel is shown; a press shows or hides it.
     fn rail(&self, cx: &Cx) -> Element {
         let t = &cx.theme;
         let q = self.queue;
-        let explorer = self.side_open;
-        let terminal = self.bottom == Some(BottomView::Terminal);
-        let problems = self.bottom == Some(BottomView::Problems);
-        div()
+        let mut rail = div()
             .id(Id::new("rail"))
             .col()
             .items_center()
@@ -225,41 +218,35 @@ impl App {
             .p(5.0)
             .gap(GAP)
             .bg(t.paper)
-            .border(t.line)
-            .child(self.rail_button(cx, Id::new("rail-explorer"), "Explorer", Icon::Files, explorer, move |cx| {
-                send(cx, q, Msg::Command("view.explorer"))
-            }))
-            .child(self.rail_button(cx, Id::new("rail-terminal"), "Terminal", Icon::Terminal, terminal, move |cx| {
-                send(cx, q, Msg::Command("view.terminal"))
-            }))
-            .child(self.rail_button(cx, Id::new("rail-problems"), "Problems", Icon::Problems, problems, move |cx| {
-                send(cx, q, Msg::Command("view.problems"))
-            }))
-            .access(Access::new(Role::Toolbar).label("Views").orientation(taco_ui::Orientation::Vertical))
+            .border(t.line);
+        for p in Panel::ALL {
+            let open = self.panel_open(cx, p);
+            // A panel that has something to say says it in the label of its button, shown or not.
+            let note = match p {
+                Panel::Tests => self.tests_counter(),
+                Panel::Agents => self.agents_counter(),
+                _ => None,
+            };
+            let label = match note {
+                Some(note) => format!("{}, {note}", p.title()),
+                None => p.title().to_owned(),
+            };
+            rail = rail.child(self.rail_button(cx, Id::new("rail").with(p.id()), &label, p.icon(), open, move |cx| {
+                send(cx, q, Msg::TogglePanel(p))
+            }));
+        }
+        rail.access(Access::new(Role::Toolbar).label("Views").orientation(taco_ui::Orientation::Vertical))
     }
 
     // ---- side bar ----
 
-    /// Escape inside a panel hands the focus back to the open file.
-    fn leave_on_escape(&self, panel: Element) -> Element {
+    /// Escape inside a panel sends `msg`: the focus goes back to the open file (the explorer ends a search first).
+    fn escape_sends(&self, msg: Msg) -> Rc<dyn Fn(&mut Cx, &taco_ui::Keystroke) -> bool> {
         let q = self.queue;
-        panel.on_key(move |cx, key| {
+        Rc::new(move |cx, key| {
             let plain = !key.mods.ctrl && !key.mods.alt && !key.mods.shift && !key.mods.meta;
             if key.key == "escape" && plain {
-                send(cx, q, Msg::FocusEditor);
-                return true;
-            }
-            false
-        })
-    }
-
-    fn side_panel(&self, cx: &mut Cx) -> Element {
-        let q = self.queue;
-        // Escape ends a search that is on; with none, it hands the focus back to the open file.
-        self.explorer(cx).on_key(move |cx, key| {
-            let plain = !key.mods.ctrl && !key.mods.alt && !key.mods.shift && !key.mods.meta;
-            if key.key == "escape" && plain {
-                send(cx, q, Msg::SearchEscape);
+                send(cx, q, msg.clone());
                 return true;
             }
             false
@@ -268,13 +255,13 @@ impl App {
 
     /// The explorer: the file tree, or the results of a search in its place while one is on, and
     /// the find-in-files field at the bottom.
-    fn explorer(&self, cx: &mut Cx) -> Element {
+    fn explorer(&self, cx: &mut Cx) -> (PanelHeader, Element) {
         let t = cx.theme.clone();
         let q = self.queue;
         let name = self.active_slot().map(|s| s.name.clone()).unwrap_or_default();
         let Some(live) = self.live() else {
             let header = PanelHeader::new("Explorer").icon(icon_sized(Icon::Files, t.text, SIZE_SMALL)).counter(name);
-            return panel_with(cx, Id::new("explorer"), header, div());
+            return (header, div());
         };
         let searching = self.search_active();
         let counter = if searching { format!("{} results", live.results.hits.len()) } else { name };
@@ -292,7 +279,7 @@ impl App {
             div().col().pt(4.0).child(tree.grow(1.0))
         };
         let field = self.search_field(cx, searching);
-        panel_with(cx, Id::new("explorer"), header, div().col().child(body.grow(1.0)).child(field))
+        (header, div().col().child(body.grow(1.0)).child(field))
     }
 
     /// The find-in-files field at the bottom of the explorer: a 1 px frame, the magnifier, the hint
@@ -386,21 +373,107 @@ impl App {
             .child(results.grow(1.0))
     }
 
-    // ---- editor area ----
+    // ---- panels ----
 
-    fn editor_area(&self, cx: &mut Cx) -> Element {
+    /// The panels that are shown, built for this frame. A hidden panel is not built: what it holds
+    /// (the terminal, the lists, the editors) lives in entities of the application.
+    fn dock_panels(&self, cx: &mut Cx) -> Vec<DockPanel> {
+        let mut out = Vec::new();
+        for p in Panel::ALL {
+            if !self.panel_open(cx, p) {
+                continue;
+            }
+            let (header, body) = self.panel_parts(cx, p);
+            // Escape hands the focus back to the file; in the explorer it ends a search first, and the
+            // terminal keeps the key for the programs in it (F6 leaves it).
+            let on_key = match p {
+                Panel::Terminal | Panel::Editor => None,
+                Panel::Explorer => Some(self.escape_sends(Msg::SearchEscape)),
+                _ => Some(self.escape_sends(Msg::FocusEditor)),
+            };
+            out.push(DockPanel {
+                id: p.id().to_owned(),
+                title: p.title().to_owned(),
+                icon: p.icon(),
+                header,
+                body,
+                on_key,
+            });
+        }
+        out
+    }
+
+    /// The header and the body of a panel. The dock adds the handle and the "..." menu to the header.
+    fn panel_parts(&self, cx: &mut Cx, p: Panel) -> (PanelHeader, Element) {
+        let t = cx.theme.clone();
+        let header = PanelHeader::new(p.title()).icon(icon_sized(p.icon(), t.text, SIZE_SMALL));
+        match p {
+            Panel::Explorer => self.explorer(cx),
+            Panel::Editor => self.editor_parts(cx),
+            Panel::Terminal => {
+                let body = match self.live().and_then(|l| l.terminal.as_ref()) {
+                    Some(session) => terminal_view(cx, session, self.cell),
+                    None => div().col().p(12.0).child(text(
+                        "No terminal is running. Use Terminal: Restart terminal from the command palette.",
+                        t.ui_text(),
+                        t.text_muted,
+                    )),
+                };
+                // The terminal needs Escape for the programs in it; F6 leaves it.
+                (header, body)
+            }
+            Panel::Problems => {
+                let n = self.live().map_or(0, |l| l.problems.len());
+                (header.counter(format!("{n} problems")), self.problems_body(cx))
+            }
+            Panel::References => {
+                let header = match self.references_title(cx) {
+                    Some(title) => header.counter(title),
+                    None => header,
+                };
+                (header, self.references_body(cx))
+            }
+            Panel::Changes => {
+                let header = match self.changes_title(cx) {
+                    Some(title) => header.counter(title),
+                    None => header,
+                };
+                (header, self.changes_body(cx))
+            }
+            Panel::Tasks => (header, self.tasks_body(cx)),
+            Panel::Tests => {
+                let header = match self.tests_counter() {
+                    Some(c) => header.counter(c),
+                    None => header,
+                };
+                (header, self.tests_body(cx))
+            }
+            Panel::Agents => {
+                let header = match self.agents_counter() {
+                    Some(c) => header.counter(c),
+                    None => header,
+                };
+                (header, self.agents_body(cx))
+            }
+        }
+    }
+
+    /// The editor: a header like the other panels, the tabs and the open file below it. A review
+    /// of an agent's branch takes the place of the file, with its own title and buttons.
+    fn editor_parts(&self, cx: &mut Cx) -> (PanelHeader, Element) {
+        let t = cx.theme.clone();
+        let header = PanelHeader::new("Editor").icon(icon_sized(Icon::Code, t.text, SIZE_SMALL));
         if let Some(review) = self.review_area(cx) {
             return review;
         }
         if let Some(diff) = self.diff_area(cx) {
-            return diff;
+            return (header, diff);
         }
-        let t = cx.theme.clone();
         let q = self.queue;
         let items = self.tabs(cx);
         let (Some(live), Some(active)) = (self.live(), self.active_buffer_id(cx)) else {
             if self.live().is_none() {
-                return self.empty_state(cx);
+                return (header, self.empty_state(cx));
             }
             let hint = |keys: &str, what: &str| {
                 div()
@@ -423,12 +496,7 @@ impl App {
                 .child(hint("Ctrl+Shift+P", "Show all commands"))
                 .child(hint("Ctrl+Shift+F", "Find in files"))
                 .child(hint("Ctrl+J", "Toggle terminal"));
-            return panel_with(
-                cx,
-                Id::new("editor-panel"),
-                PanelHeader::new("Editor").icon(icon_sized(Icon::Files, t.text, SIZE_SMALL)),
-                body,
-            );
+            return (header, body);
         };
         let editor = live.buffer(&active).map(|b| b.editor).expect("the active buffer exists");
         let hooks = self.editor_hooks(cx, &active);
@@ -436,70 +504,7 @@ impl App {
         let close = Rc::new(move |cx: &mut Cx, id: &str| send(cx, q, Msg::Close(id.to_owned())));
         let status = text(self.editor_status(cx, &active).join("   "), t.small_mono(), t.text_muted);
         let strip = tabs_with(cx, ids::tabs(), &live.tabs, &items, Some(close), Some(status), slot);
-        div().id(Id::new("editor-panel")).col().p(1.0).bg(t.paper).border(t.line).child(strip.grow(1.0)).clip()
-    }
-
-    // ---- bottom panel ----
-
-    fn bottom_panel(&self, cx: &mut Cx, view: BottomView) -> Element {
-        let t = cx.theme.clone();
-        let q = self.queue;
-        let problems = self.live().map_or(0, |l| l.problems.len());
-        // The views of the panel are a segmented control in the header: unframed, the open one
-        // with the selected fill, a line in the cue colour and a semibold label.
-        let switch = |cx: &Cx, id: &str, label: &str, to: BottomView| {
-            segment(cx, Id::new(id), label, view == to, move |cx| send(cx, q, Msg::ShowBottom(to)))
-        };
-        let mut options = vec![
-            switch(cx, "bottom-terminal", "Terminal", BottomView::Terminal),
-            switch(cx, "bottom-problems", &format!("Problems {problems}"), BottomView::Problems),
-        ];
-        options.push(switch(cx, "bottom-tasks", "Tasks", BottomView::Tasks));
-        options.push(switch(cx, "bottom-tests", &self.tests_title(), BottomView::Tests));
-        if let Some(title) = self.references_title(cx) {
-            options.push(switch(cx, "bottom-references", &title, BottomView::References));
-        }
-        if let Some(title) = self.changes_title(cx) {
-            options.push(switch(cx, "bottom-changes", &title, BottomView::Changes));
-        }
-        options.push(switch(cx, "bottom-agents", &self.agents_title(), BottomView::Agents));
-        let close =
-            icon_button(cx, Id::new("bottom-close"), "Close", 24.0, None, icon(Icon::Close, t.text), move |cx| {
-                send(cx, q, Msg::HideBottom)
-            });
-        let (title, body) = match view {
-            BottomView::Terminal => {
-                let body = match self.live().and_then(|l| l.terminal.as_ref()) {
-                    Some(session) => terminal_view(cx, session, self.cell),
-                    None => div().col().p(12.0).child(text(
-                        "No terminal is running. Use Terminal: Restart terminal from the command palette.",
-                        t.ui_text(),
-                        t.text_muted,
-                    )),
-                };
-                ("Terminal", body)
-            }
-            BottomView::Problems => ("Problems", self.problems_body(cx)),
-            BottomView::References => ("References", self.references_body(cx)),
-            BottomView::Changes => ("Changes", self.changes_body(cx)),
-            BottomView::Tasks => ("Tasks", self.tasks_body(cx)),
-            BottomView::Tests => ("Test explorer", self.tests_body(cx)),
-            BottomView::Agents => ("Agents", self.agents_body(cx)),
-        };
-        let glyph = match view {
-            BottomView::Terminal => Icon::Terminal,
-            BottomView::Problems => Icon::Problems,
-            BottomView::References => Icon::References,
-            BottomView::Changes => Icon::Changes,
-            BottomView::Tasks => Icon::Tasks,
-            BottomView::Tests => Icon::Tests,
-            BottomView::Agents => Icon::Agents,
-        };
-        let header =
-            PanelHeader::new(title).icon(icon_sized(glyph, t.text, SIZE_SMALL)).options(options).actions(vec![close]);
-        let panel = panel_with(cx, Id::new("bottom-panel"), header, body);
-        // The terminal needs Escape for the programs in it; F6 leaves it.
-        if view == BottomView::Terminal { panel } else { self.leave_on_escape(panel) }
+        (header.counter(active), strip)
     }
 
     fn problems_body(&self, cx: &mut Cx) -> Element {
@@ -614,24 +619,12 @@ impl App {
                 "settings.open_machine",
                 "settings.open_group",
             ],
-            MenuKind::View => &[
-                "view.explorer",
-                "view.sidebar",
-                "view.terminal",
-                "view.problems",
-                "view.tasks",
-                "view.tests",
-                "view.agents",
-                "search.open",
-                "git.changes",
-                "agents.review",
-                "theme.choose",
-                "theme.toggle_contrast",
-                "theme.toggle_motion",
-            ],
+            MenuKind::View => {
+                &["view.reset_layout", "search.open", "theme.choose", "theme.toggle_contrast", "theme.toggle_motion"]
+            }
             MenuKind::Go => &["file.open", "palette.open", "workspace.switch", "tab.next", "tab.previous"],
         };
-        let items = self.menu_items(kind, ids_of);
+        let items = self.menu_items(cx, kind, ids_of);
         let dismiss: Rc<dyn Fn(&mut Cx)> = Rc::new(move |cx| send(cx, q, Msg::CloseMenu));
         let neighbour = |step: usize| {
             let i = (MENUS.iter().position(|k| *k == kind).unwrap_or(0) + step) % MENUS.len();
@@ -644,6 +637,39 @@ impl App {
         let edges =
             MenuEdges { previous: Some(Rc::new(neighbour(MENUS.len() - 1))), next: Some(Rc::new(neighbour(1))) };
         menu_with(cx, ids::menu(), kind.name(), &self.menu_state, anchor, Side::Below, items, dismiss, edges)
+    }
+
+    /// The items of a menu: its commands, with the commands of other categories in submenus. The File
+    /// menu starts with the folder commands and the recent folders; the View menu starts with the
+    /// panels, each with a check mark while it is shown (a click shows or hides it).
+    fn menu_items(&self, cx: &Cx, kind: MenuKind, ids: &[&'static str]) -> Vec<MenuItem> {
+        let q = self.queue;
+        let home = match kind {
+            MenuKind::File => Some("File"),
+            MenuKind::View => Some("View"),
+            MenuKind::Go => None,
+        };
+        let mut items = Vec::new();
+        match kind {
+            MenuKind::File => items.extend(self.folder_menu_items()),
+            MenuKind::View => items.extend(Panel::ALL.map(|p| {
+                let keys = match p {
+                    Panel::Explorer => Some("view.sidebar"),
+                    Panel::Terminal => Some("view.terminal"),
+                    Panel::Problems => Some("view.problems"),
+                    Panel::Tasks => Some("view.tasks"),
+                    Panel::Tests => Some("view.tests"),
+                    Panel::Agents => Some("view.agents"),
+                    Panel::Editor | Panel::Changes | Panel::References => None,
+                };
+                let keys = keys.and_then(commands::find).and_then(|c| c.keys).map(display_keys);
+                MenuItem::new(p.title(), keys.as_deref(), move |cx| send(cx, q, Msg::TogglePanel(p)))
+                    .checked(self.panel_open(cx, p))
+            })),
+            MenuKind::Go => {}
+        }
+        items.extend(grouped_items(q, home, ids));
+        items
     }
 
     fn palette_popup(&self, cx: &mut Cx) -> Element {

@@ -48,3 +48,12 @@ same view offscreen at any scale (`... -- out.png folder 853 552 1.5 theme=dark 
 the script holds `~/winvm.lock`, waits while another `taco`, `taco-tray`, `text-area` or `taco-gallery` process is running, leaves
 the VM running and sets the scaling back to 100%. Other scripts do not take the lock yet, so a screenshot can still catch a window
 of another run; look at it before trusting it.
+
+## Play steps with the keyboard and the pointer
+
+`scripts/windows-vm-shots.sh --steps FILE [--theme dark] [--scale 100] [--no-build] [--out DIR]` builds `taco.exe`, starts it as
+`C:\taco\ui\taco-ui.exe` on a small made-up project and plays the steps of FILE with `steps-shot.ps1` in the interactive session:
+`keys` (SendKeys text), `type`, `move X,Y`, `click X,Y`, `down` and `up`, `drag X1,Y1 X2,Y2` (the button stays down until `up`),
+`wait MS` and `shot NAME`. Coordinates are device pixels of the 1280 x 800 screen; the window covers the work area. It takes
+`~/winvm.lock`, waits while another Taco program runs in the VM and copies the pictures and the log of the run to `--out`.
+It was written for checking the find field, the submenus and the docking.

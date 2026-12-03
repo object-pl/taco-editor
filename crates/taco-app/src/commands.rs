@@ -39,6 +39,7 @@ pub const COMMANDS: &[Command] = &[
     c!("search.open", "Search: Find in files", Some("ctrl-shift-f")),
     c!("view.explorer", "View: Show explorer", Some("ctrl-shift-e")),
     c!("view.sidebar", "View: Toggle side bar", Some("ctrl-b")),
+    c!("view.reset_layout", "View: Reset layout", None),
     c!("view.next_region", "View: Focus the next region", Some("f6")),
     c!("view.previous_region", "View: Focus the previous region", Some("shift-f6")),
     c!("view.terminal", "View: Toggle terminal", Some("ctrl-j")),

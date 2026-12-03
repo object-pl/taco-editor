@@ -64,7 +64,7 @@ A grid of 4 px. Checked by tests in `crates/taco-app/tests/ui.rs` (`every_gap_be
 | Window padding, gap between cards | 4 px |
 | Card | paper fill, 1 px frame in `line`, square corners, no shadow; the content sits inside the frame |
 | Top bar | 40 px card; wordmark "taco" in Major Mono Display 14 px; menus; the document in mono muted; the status line at the right; on Windows the window buttons at the right end |
-| Rail | 44 px card, 32 px icon buttons, 5 px padding, 4 px gap; an open panel has the selected fill, a 1 px frame and the icon in `cue` |
+| Rail | 44 px card, one 32 px icon button for each of the nine panels, 5 px padding, 4 px gap; a shown panel has the selected fill, a 1 px frame and the icon in `cue` |
 | Panel header | 32 px and a 1 px line under it: a 12 px icon, the title in mono 11 px semibold capitals, options (segmented control), counter in muted mono, a status slot, icon buttons; 12 px left padding, 8 px right, 8 px between parts |
 | Text | 12 px sans on 16 px lines; 11 px mono for counters, status and key hints; code 12 px on 20 px lines |
 | Controls | 24 px high; rows of trees and lists 24 px; a highlighted row stops 12 px inside the frame of the panel |
@@ -131,6 +131,58 @@ The strip has the `tabs` colour; the open tab has the `tab_active` colour, the c
 joins the editor. No line under the strip, no accent line, no frame. The open tab has the ink, the others the muted ink. The
 close button shows on the open tab and on the tab under the pointer (on every tab on a touch screen); a tab with unsaved
 changes shows a dot in its place until the pointer is over it.
+
+### Panels and the dock
+
+The window is a set of panels in a split tree, as in Phenome Volumetric: Explorer, Editor, Terminal, Problems, Tasks, Test
+explorer, Agents, Source control and References. Each is a card with a 32 px header. The Terminal, Problems, Tasks, Tests,
+Agents, Source control and References panels are separate cards, not views of one bottom panel: two of them can be open next
+to each other, and each keeps its own place and size. The price is one more button in the rail for each. At the start
+the Explorer is a column at the left, the Editor sits above a row that holds the other seven (hidden), and only the Explorer
+and the Editor are shown. There are no tabs between panels and no floating windows.
+
+**Showing and hiding.** The rail has one 32 px button for every panel; it is on (selected fill, cue frame and icon) while the
+panel is shown, and a press shows or hides it. The buttons of the Test explorer and the Agents say what they hold in their labels ("Test explorer, 1 failed", "Agents, 2 to answer"), shown or not. The View menu lists the same panels with a check mark in front of the shown
+ones, and the keys of the commands (Ctrl+B Explorer, Ctrl+J Terminal, Ctrl+Shift+M Problems, Ctrl+Shift+B Tasks,
+Ctrl+Alt+T Test explorer, Ctrl+Shift+A Agents) toggle them. A hidden panel keeps its place in the tree and its weight, and
+what it holds (the terminal, the lists, the open files) lives on in the application, so showing it again gives it back as it
+was. Opening a panel moves the focus into it; F6 and Shift+F6 go to the next and previous shown panel in layout order.
+When every panel is hidden the work area says so.
+
+**Layout.** The tree has panel nodes and split nodes (row or column); every child has a weight and the children of a split share
+its room in proportion. Hiding a panel keeps its weight; a split with one shown child gives way to the child. Moving or
+hiding a panel gives its room to its neighbour, so the others keep their size, and a split inside a split of the same
+direction is merged into it. The model is `crates/taco-ui/src/dock.rs`, tested without a window.
+
+**Moving.** A press on the header that is not on a control (the icon, the title, the free space and the counter are the handle; the
+options and the buttons are not) and that moves 4 px starts a drag. A 220 x 120 px card with the panel's icon and title follows the
+pointer, with grey lines for a body. Drop dots show the targets: 10 px squares in the muted ink, at the middle of the four 24 px
+bands along the edges of the work area, and, over a panel, at the middle of its four zones (the outer 30% on each side; the
+middle of a panel is no target). The dot of the target under the pointer is 20 px, in the `cue` colour with a 1 px ink frame:
+size, colour and frame, so it does not depend on colour. A rectangle in the cue colour (a 1 px frame and a 14% fill) shows
+where the panel will go: for an edge a slice of 22% of the work area, at most 360 px, and for a panel half of it. A drop on an edge
+makes a new column or row of a quarter of the weights of the others; a drop on a zone puts the panel beside the other and
+gives it half of the other's room. Escape cancels the drag, and so does a release outside every target. Moving a panel shows it.
+
+**The "..." menu** at the right of every header has Maximize panel (Restore panel), Move to the left, right, top and bottom edge,
+and Hide panel. The button announces a menu and its expanded state. **Maximize:** a double press on the header or the menu item
+gives the panel the whole work area; Escape or a second double press restores. The other panels are not built meanwhile (they
+are not sized to 0 and resized: their state is in the application and they come back at their old size), the splitters
+are gone, and the layout file does not know about it. The status line says "Explorer maximized" and "Explorer restored".
+
+**Splitters** are the 4 px gap between two cards (see above). Dragging keeps both neighbours at 160 px across and 96 px down at
+least, or half of what they share when that is less. Arrow keys move 8 px, with Shift 32 px, Home and End to the limits (each side
+keeps its minimum); the role is separator with the size of the first neighbour as its value.
+
+**Where it is kept.** The layout of a device is `layout.json` next to `machine.toml` (the configuration folder), written
+when the layout has changed and nothing is being dragged, at most once a second. It is state and not a setting: it changes at every
+drag, it is a tree of weights that nobody edits, and `machine.toml` is hand-written and rewritten by the settings
+commands and reloaded when it changes. It is per device because the screens differ. A host without a machine file (the browser)
+keeps nothing. A file that is not a layout, or has another version, gives the defaults. A file written by another version of Taco
+is fitted panel by panel: a panel it no longer has is removed (its room goes to its neighbour); a panel it lacks is put back next to
+the panel that is its neighbour in the defaults and is shown if the defaults show it; every other panel keeps its place, weight
+and state. "View: Reset layout" puts the defaults back at once. The session snapshot (hand-over to another device) carries only which
+panels are open.
 
 ## Fonts
 
