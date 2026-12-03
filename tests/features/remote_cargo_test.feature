@@ -24,7 +24,7 @@ Feature: cargo test on a node
     And a test run is in progress on a node
     When the user presses Ctrl+C in the terminal of the task
     Then within 30 seconds the status "Task status" has a value containing "stopped (interrupted)"
-    When I click a button containing "Tests"
+    When I click the button "Test explorer"
     Then within 10 seconds a tree item containing "FAILED  fails_on_purpose" is shown
     And a tree item containing "passed  adds" is shown
     When I open the test containing "fails_on_purpose"

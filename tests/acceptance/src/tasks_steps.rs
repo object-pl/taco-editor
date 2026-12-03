@@ -269,7 +269,8 @@ step!(run_in_progress, |w, a| {
     // The failing test is the first to end; the slow one keeps the run going.
     with_wait(w, 120, |w| {
         w.eventually("the failing test to be reported", |t| {
-            t.by_role("button").iter().find(|n| n.label.as_deref().is_some_and(|l| l.contains("1 failed"))).map(|_| ())
+            // The count is the counter in the header of the Test explorer panel, which the Tasks run opens.
+            t.by_role("label").iter().find(|n| n.label.as_deref().is_some_and(|l| l.contains("1 failed"))).map(|_| ())
         });
     });
     w.eventually("the task to be running still", |t| {

@@ -98,7 +98,10 @@ impl PanelHeader {
         }
         row = row.child(handle(div().grow(1.0).h_full(), "grip-space"));
         if let Some(counter) = self.counter {
-            row = row.child(handle(text(counter, t.small_mono(), t.text_muted), "grip-counter"));
+            // The counter is read by a screen reader as a label, and by the tests.
+            let note =
+                text(&counter, t.small_mono(), t.text_muted).access(Access::new(Role::Label).label(counter.clone()));
+            row = row.child(handle(note, "grip-counter"));
         }
         if let Some(status) = self.status {
             row = row.child(div().row().items_center().ml(0.0).clip().child(status));
