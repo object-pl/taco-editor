@@ -221,10 +221,19 @@ impl App {
             .border(t.line);
         for p in Panel::ALL {
             let open = self.panel_open(cx, p);
-            rail =
-                rail.child(self.rail_button(cx, Id::new("rail").with(p.id()), p.title(), p.icon(), open, move |cx| {
-                    send(cx, q, Msg::TogglePanel(p))
-                }));
+            // A panel that has something to say says it in the label of its button, shown or not.
+            let note = match p {
+                Panel::Tests => self.tests_counter(),
+                Panel::Agents => self.agents_counter(),
+                _ => None,
+            };
+            let label = match note {
+                Some(note) => format!("{}, {note}", p.title()),
+                None => p.title().to_owned(),
+            };
+            rail = rail.child(self.rail_button(cx, Id::new("rail").with(p.id()), &label, p.icon(), open, move |cx| {
+                send(cx, q, Msg::TogglePanel(p))
+            }));
         }
         rail.access(Access::new(Role::Toolbar).label("Views").orientation(taco_ui::Orientation::Vertical))
     }
