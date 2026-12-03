@@ -174,7 +174,7 @@ device list. The node offers the service `taco/agents/1` and adds the label `age
 `View: Show agents` (`Ctrl+Shift+A`) lists the agents of all nodes, starts one (the node by bidding for the work kind `agent`, or pinned),
 shows the requests with Allow once, Reject and the proposed edit, and opens an agent's branch against its base in the diff view; Accept changes
 merges it into the branch checked out in the node's repository after a second press, closing the review keeps the branch. A badge in the
-status bar counts the requests that wait.
+top bar counts the requests that wait.
 
 Claude Code runs through `@agentclientprotocol/claude-agent-acp` (Apache-2.0, installed with `npm install --prefix DIR`), which runs the
 Claude Code that is signed in on the node; Taco never signs in. The adapter's own auto mode is replaced by the mode in which it asks.
@@ -327,11 +327,13 @@ cargo test -j1 -p taco-app -p taco-term
 
 Keys: Ctrl+P go to file, Ctrl+Shift+P commands, Ctrl+Shift+F find in files, Ctrl+S save, Ctrl+W close tab, Ctrl+B side bar, Ctrl+J terminal, Ctrl+Shift+[ and ] fold and unfold, Ctrl+Alt+H high contrast, Ctrl+Alt+M reduced motion, F6 and Shift+F6 the next and previous region (side panel, editor, bottom panel); opening a panel puts the focus in it and Escape gives it back to the open file.
 
+The look (eight themes, the roles of their colours, the 4 px grid, the sizes of cards, headers, icons and window buttons, the focus and splitter rules) is written down in `docs/look.md`; `scripts/windows-vm-look.sh` takes screenshots of it in the Windows VM at 100% and 125% display scaling.
+
 Accessibility (alpha criterion 6): the text area is exposed to screen readers as a run of text per line with the caret as a selection, a completion list is a list box whose active option is the focus, a diagnostic at the caret is read, and messages are one polite live region. `docs/accessibility.md` says what is exposed, what is checked by machine (UI Automation in the Windows VM with NVDA's own log, `uiautomator` on the tablet, Chromium on the browser mirror, `tests/features/screen_readers.feature` everywhere) and how to check by listening with NVDA and TalkBack. The two weeks of daily use (criterion 1) have their checklist in `docs/alpha-checklist.md`.
 
 The editor on the desktop writes its log to `taco.log` in the configuration folder (`%APPDATA%\Taco` on Windows, 2 MB and one rotated file; `TACO_LOG=debug` for more), panics included; on Android the messages go to logcat.
 
-Settings are three TOML files and the more specific one wins: the group file (`group.toml`) and the machine file (`machine.toml`) in `%APPDATA%\Taco` or `~/.config/taco` (`TACO_CONFIG_DIR` overrides), and `.taco/settings.toml` in the workspace. Keys: `theme` (`dark`, `high-contrast`), `reduced_motion`, `editor.tab_size`, `files.exclude`, `terminal.shell`, `lsp.rust` (a program, `off`, `node:auto` or `node:<name>`). Settings commands open the files in tabs and apply them on save.
+Settings are three TOML files and the more specific one wins: the group file (`group.toml`) and the machine file (`machine.toml`) in `%APPDATA%\Taco` or `~/.config/taco` (`TACO_CONFIG_DIR` overrides), and `.taco/settings.toml` in the workspace. Keys: `theme` (`light`, `dark`, `ember`, `tidewater`, `contrast-night`, `dune`, `parchment`, `contrast-day`; `high-contrast` still means Contrast Night; `docs/look.md`), `reduced_motion`, `editor.tab_size`, `files.exclude`, `terminal.shell`, `lsp.rust` (a program, `off`, `node:auto` or `node:<name>`). Settings commands open the files in tabs and apply them on save.
 
 The language server for Rust is rust-analyzer when the workspace has a `Cargo.toml` and it is installed. On Android the editor starts no local language server: it asks a node (`lsp.rust = "node:auto"`, see "Language servers on a node") once it has a group connection, and says nothing when it has none. Syntax highlighting needs no server.
 

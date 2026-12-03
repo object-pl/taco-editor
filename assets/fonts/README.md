@@ -16,3 +16,15 @@ Phosphor Icons is MIT-licensed, a permissive licence the repository already allo
 | `IBMPlexMono-Regular.ttf`, `-Medium`, `-SemiBold`, `-Bold`, `-Italic` | IBM Plex Mono | https://github.com/IBM/plex | SIL Open Font License 1.1 |
 
 A browser has no system fonts the editor can use, so `scripts/build-web.sh` copies these files next to the bundle and the page fetches them before the first frame. The desktop and Android builds do not bundle them: they use the family when it is installed and fall back to a system font (`taco-render`, `Family`). The OFL allows bundling and redistributing the unmodified fonts with software; the fonts are not sold on their own and keep their name, and the licence text stays in this folder. `deny.toml` checks crates and the OFL is not a crate licence, so this is a decision made here: OFL 1.1 is a permissive licence for fonts, the same standing as MIT for Phosphor.
+
+## Major Mono Display (the wordmark)
+
+| File | What | Source | Licence |
+|---|---|---|---|
+| `MajorMonoDisplay-Regular.ttf` | Major Mono Display, the font of the wordmark "taco" in the top bar | https://github.com/google/fonts/tree/main/ofl/majormonodisplay | SIL Open Font License 1.1, see `LICENSE-MajorMonoDisplay.txt` |
+
+Same terms as IBM Plex above: bundled unmodified, the licence text next to the file, and `scripts/package-release.sh` copies every `LICENSE-*.txt` of this folder into `licenses/` of the release archives.
+
+## Which build bundles what
+
+The desktop and Android builds bundle IBM Plex, Major Mono Display and Phosphor Thin and register them at start (`taco_ui::fonts::register`), so the look does not depend on installed fonts. The browser build bundles Major Mono Display and Phosphor Thin and loads the Plex files as separate downloads.
