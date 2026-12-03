@@ -119,6 +119,7 @@ for scale in $scales; do
 done
 echo "== scaling back to 100%"
 interactive "-File C:\\taco\\look\\set-dpi.ps1 100" "C:\\taco\\look\\set-dpi.ps1" 30 >/dev/null
+sleep 8
 vmssh 'Stop-Process -Name taco-look -Force -ErrorAction SilentlyContinue; schtasks /Delete /TN taco-look /F | Out-Null' >/dev/null 2>&1
 [ "$fail" = 0 ] && echo PASS || echo FAIL
 exit "$fail"
