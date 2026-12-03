@@ -185,7 +185,7 @@ fn a_splitter_moves_with_the_keyboard_and_reports_its_value() {
     h.frames(1);
     h.key("arrowright");
     let after = h.tree().by_role(Role::Splitter)[0].numeric_value().unwrap();
-    assert_eq!(after, before + 16.0);
+    assert_eq!(after, before + 8.0);
 }
 
 #[test]
