@@ -6,7 +6,7 @@
 //! workspace.
 //!
 //! ```toml
-//! theme = "dark"                 # or "high-contrast"
+//! theme = "dark"                 # light, dark, ember, tidewater, contrast-night, dune, parchment, contrast-day
 //! reduced_motion = false
 //!
 //! [editor]
@@ -51,25 +51,11 @@ impl Layer {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ThemeChoice {
-    Dark,
-    HighContrast,
-}
-
-impl ThemeChoice {
-    pub fn name(self) -> &'static str {
-        match self {
-            ThemeChoice::Dark => "dark",
-            ThemeChoice::HighContrast => "high-contrast",
-        }
-    }
-}
-
 /// The settings the application reads, with the defaults used for anything the layers leave out.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
-    pub theme: ThemeChoice,
+    /// The id of a theme (`dark`, `contrast-night`, ...); see `Theme::ids`.
+    pub theme: String,
     pub reduced_motion: bool,
     pub tab_size: usize,
     /// Names left out of the file tree, the file list and find in files.
@@ -98,7 +84,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Settings {
         Settings {
-            theme: ThemeChoice::Dark,
+            theme: taco_ui::DEFAULT_THEME.to_owned(),
             reduced_motion: false,
             tab_size: 4,
             exclude: vec![".git".into(), "target".into(), "node_modules".into()],
@@ -154,10 +140,12 @@ impl Settings {
         let mut problems = Vec::new();
         let mut bad = |key: &str, want: &str| problems.push(format!("setting `{key}` must be {want}"));
         if let Some(v) = get(table, "theme") {
-            match v.as_str() {
-                Some("dark") => s.theme = ThemeChoice::Dark,
-                Some("high-contrast") => s.theme = ThemeChoice::HighContrast,
-                _ => bad("theme", "\"dark\" or \"high-contrast\""),
+            match v.as_str().and_then(taco_ui::Theme::by_id) {
+                Some(t) => s.theme = t.id.to_owned(),
+                None => bad(
+                    "theme",
+                    "the id of a theme: light, dark, ember, tidewater, contrast-night, dune, parchment or contrast-day",
+                ),
             }
         }
         if let Some(v) = get(table, "reduced_motion") {
@@ -328,7 +316,7 @@ mod tests {
         assert!(problems.is_empty(), "{problems:?}");
         assert_eq!(s.tab_size, 8);
         assert_eq!(s.shell.as_deref(), Some("zsh"));
-        assert_eq!(s.theme, ThemeChoice::Dark);
+        assert_eq!(s.theme, "dark");
         assert_eq!(l.origin("editor.tab_size"), Some(Layer::Project));
         assert_eq!(l.origin("terminal.shell"), Some(Layer::Machine));
         assert_eq!(l.origin("theme"), Some(Layer::Group));
@@ -432,7 +420,7 @@ adapter = \"ftp\"
         l.set_text(Layer::Project, "theme = \"high-contrast\"").unwrap();
         let err = l.set_text(Layer::Project, "theme = ").unwrap_err();
         assert!(err.starts_with("project settings"), "{err}");
-        assert_eq!(l.resolved().0.theme, ThemeChoice::HighContrast);
+        assert_eq!(l.resolved().0.theme, "contrast-night");
     }
 
     #[test]

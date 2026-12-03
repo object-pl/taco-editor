@@ -1024,7 +1024,7 @@ impl App {
                     body = body.child(muted("Joining...".into()));
                 }
                 if let Some(e) = &j.error {
-                    body = body.child(text(e, t.ui_text(), t.error));
+                    body = body.child(text(e, t.ui_text(), t.note));
                 }
                 buttons.push(button(
                     cx,

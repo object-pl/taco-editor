@@ -30,7 +30,7 @@ use crate::identity::Identity;
 use crate::lsp::LspHandle;
 use crate::search::{SearchOptions, SearchResults, find_in_files, rank};
 use crate::session_app::{Dialog, SessionAction, SessionSlot};
-use crate::settings::{Layer, Settings, SettingsLayers, ThemeChoice};
+use crate::settings::{Layer, Settings, SettingsLayers};
 use crate::status::StatusStream;
 use crate::syntax::{FileSyntax, language_id, style_table};
 use crate::terminal::TerminalSession;
@@ -109,6 +109,8 @@ pub enum PaletteMode {
     Commands,
     Files,
     Workspaces,
+    /// The eight themes: "Theme: Choose theme".
+    Themes,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -134,6 +136,8 @@ pub enum Msg {
     Open(String),
     Close(String),
     Command(&'static str),
+    /// Choose the theme with this id (the machine setting `theme`).
+    SetTheme(&'static str),
     PaletteOpen(PaletteMode),
     PaletteClose,
     /// Run the palette's selected item (the one at this index when given).
@@ -336,6 +340,8 @@ pub struct App {
     /// The terminal's cell size in logical pixels.
     pub(crate) cell: (f32, f32),
     pub(crate) touch: bool,
+    /// The theme a person left for a contrast theme with Ctrl+Alt+H, to go back to it.
+    pub(crate) before_contrast: Option<String>,
     /// What the platform services keep for the app: the file watcher, a terminal that was asked
     /// for and the events not yet applied (see `services`).
     pub(crate) services: crate::services::Services,
@@ -399,6 +405,7 @@ impl App {
             close_armed: None,
             cell: (cw, TERMINAL_LINE),
             touch,
+            before_contrast: None,
             services: Default::default(),
             lsp_connector: None,
             overwrite_armed: None,
@@ -530,11 +537,8 @@ impl App {
                 self.settings_problems.push(p);
             }
         }
-        let wanted = match self.settings.theme {
-            ThemeChoice::Dark => Theme::dark(),
-            ThemeChoice::HighContrast => Theme::high_contrast(),
-        };
-        if cx.theme.name != wanted.name {
+        let wanted = Theme::by_id(&self.settings.theme).unwrap_or_else(Theme::dark);
+        if cx.theme.id != wanted.id {
             let theme = wanted.with_touch(self.touch);
             cx.set_theme(theme.clone());
             self.restyle_editors(cx, &theme);
@@ -847,6 +851,18 @@ impl App {
                     })
                     .collect()
             }
+            PaletteMode::Themes => {
+                let all = Theme::all();
+                rank(&query, all.iter().map(|t| t.name))
+                    .into_iter()
+                    .filter_map(|(_, name)| {
+                        let t = all.iter().find(|t| t.name == name)?;
+                        let base = if t.dark { "dark" } else { "light" };
+                        let detail = if t.id == cx.theme.id { format!("current, {base}") } else { base.to_owned() };
+                        Some(PaletteItem { label: t.name.to_owned(), detail: Some(detail), run: Msg::SetTheme(t.id) })
+                    })
+                    .collect()
+            }
             PaletteMode::Workspaces => {
                 let names: Vec<&str> = self.slots.iter().map(|s| s.name.as_str()).collect();
                 rank(&query, names)
@@ -1151,9 +1167,17 @@ impl App {
                 self.apply_settings(cx);
                 self.say("Settings reloaded");
             }
+            "theme.choose" => self.open_palette(cx, PaletteMode::Themes),
             "theme.toggle_contrast" => {
-                let next = if cx.theme.high_contrast { "dark" } else { "high-contrast" };
-                self.set_setting(cx, Layer::Machine, "theme", Value::String(next.into()));
+                // Contrast Night or Contrast Day by the base of the current theme; pressed again,
+                // the theme from before comes back (Dark or Light when none is remembered).
+                let next = if cx.theme.high_contrast {
+                    self.before_contrast.take().unwrap_or_else(|| cx.theme.plain_twin().id.to_owned())
+                } else {
+                    self.before_contrast = Some(cx.theme.id.to_owned());
+                    cx.theme.contrast_twin().id.to_owned()
+                };
+                self.set_setting(cx, Layer::Machine, "theme", Value::String(next));
             }
             "theme.toggle_motion" => {
                 let next = !cx.settings.reduced_motion;
@@ -1172,6 +1196,7 @@ impl App {
             Msg::Open(path) => self.open_file(cx, &path),
             Msg::Close(id) => self.close_buffer(cx, &id),
             Msg::Command(id) => self.run_command(cx, id),
+            Msg::SetTheme(id) => self.set_setting(cx, Layer::Machine, "theme", Value::String(id.into())),
             Msg::PaletteOpen(mode) => self.open_palette(cx, mode),
             Msg::PaletteClose => self.close_palette(cx),
             Msg::PaletteRun(at) => self.run_palette(cx, at),

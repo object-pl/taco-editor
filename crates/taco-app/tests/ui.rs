@@ -307,7 +307,7 @@ fn settings_layers_apply_in_order_and_commands_write_the_machine_layer() {
     h.key("ctrl-alt-h");
     assert!(h.ui.cx.theme.high_contrast);
     let machine = config.read("machine.toml");
-    assert!(machine.contains("theme = \"high-contrast\"") && machine.contains("tab_size = 3"), "{machine}");
+    assert!(machine.contains("theme = \"contrast-night\"") && machine.contains("tab_size = 3"), "{machine}");
     // The project layer wins over a machine value for the same key.
     dir.write(".taco/settings.toml", "theme = \"dark\"\n");
     h.app.run_command(&mut h.ui.cx, "settings.reload");
@@ -817,4 +817,39 @@ fn six_requests_in_the_inbox_scroll_and_follow_the_tab_key() {
         }
     }
     assert_eq!(reached, [1, 2, 3, 4, 5, 6], "{}", h.tree().dump());
+}
+
+#[test]
+fn theme_choose_theme_lists_the_eight_themes_and_applies_the_choice() {
+    let dir = project("themes");
+    let mut h = Harness::new(&dir);
+    assert_eq!(h.ui.cx.theme.id, "dark", "Dark is the default");
+    h.app.run_command(&mut h.ui.cx, "theme.choose");
+    h.frames(2);
+    let t = h.tree();
+    t.expect(Role::Dialog, "Choose theme");
+    let names: Vec<&str> = t.by_role(Role::ListBoxOption).iter().filter_map(|o| o.label()).collect();
+    assert_eq!(names.len(), 8, "{names:?}");
+    assert!(names[0].starts_with("Light") && names[1].starts_with("Dark, current"), "{names:?}");
+    h.type_text("dune");
+    h.key("enter");
+    h.frames(3);
+    assert_eq!(h.ui.cx.theme.id, "dune");
+    assert!(!h.ui.cx.theme.dark);
+}
+
+#[test]
+fn ctrl_alt_h_goes_to_the_matching_contrast_theme_and_back() {
+    let dir = project("contrastpair");
+    let mut h = Harness::new(&dir);
+    h.app.run_command(&mut h.ui.cx, "theme.choose");
+    h.frames(2);
+    h.type_text("parch");
+    h.key("enter");
+    h.frames(3);
+    assert_eq!(h.ui.cx.theme.id, "parchment");
+    h.key("ctrl-alt-h");
+    assert_eq!(h.ui.cx.theme.id, "contrast-day", "a light base goes to Contrast Day");
+    h.key("ctrl-alt-h");
+    assert_eq!(h.ui.cx.theme.id, "parchment", "and back to where it came from");
 }

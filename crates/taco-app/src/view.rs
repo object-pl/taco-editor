@@ -156,7 +156,7 @@ impl App {
             .pl(12.0)
             .pr(if chrome.client_decorations { 0.0 } else { 12.0 })
             .no_shrink()
-            .bg(t.panel)
+            .bg(t.paper)
             .border(t.line)
             .child(start)
             .child(drag_region("space", div().grow(1.0).h_full()).grow(1.0).h(38.0))
@@ -200,7 +200,7 @@ impl App {
             .bg(if active { t.selection } else { Color::TRANSPARENT })
             .hover_bg(t.hover)
             .focus_ring(t.focus)
-            .child(icon(kind, if active { t.focus } else { t.text_muted }))
+            .child(icon(kind, if active { t.cue } else { t.text_muted }))
             .on_click(move |cx, _| click(cx))
             .on_action("button::press", move |cx| press(cx))
             .access(Access::new(Role::Button).label(label).toggled(active))
@@ -221,7 +221,7 @@ impl App {
             .no_shrink()
             .p(5.0)
             .gap(4.0)
-            .bg(t.panel)
+            .bg(t.paper)
             .border(t.line)
             .child(self.rail_button(cx, Id::new("rail-explorer"), "Explorer", Icon::Files, explorer, move |cx| {
                 send(cx, q, Msg::Command("view.explorer"))
@@ -470,7 +470,7 @@ impl App {
                         .px(12.0)
                         .grow(1.0)
                         .child(
-                            text(kind, t.code_text().line_height(16.0), if p.error { t.error } else { t.text_muted })
+                            text(kind, t.code_text().line_height(16.0), if p.error { t.note } else { t.text_muted })
                                 .w(56.0),
                         )
                         .child(text(&p.message, t.ui_text(), t.text).grow(1.0))
@@ -584,6 +584,7 @@ impl App {
             PaletteMode::Commands => ("Command palette", "Type a command"),
             PaletteMode::Files => ("Go to file", "Type a file name"),
             PaletteMode::Workspaces => ("Switch workspace", "Type a workspace name"),
+            PaletteMode::Themes => ("Choose theme", "Type a theme name"),
         };
         let hooks = InputHooks {
             on_submit: Some(Rc::new(move |cx, _| send(cx, q, Msg::PaletteRun(None)))),
@@ -663,7 +664,7 @@ fn drag_region(name: &str, child: Element) -> Element {
 /// A square button of the window frame (minimize, maximize or restore, close).
 fn window_button(cx: &Cx, name: &str, label: &str, kind: Icon, danger: bool, request: WindowRequest) -> Element {
     let t = &cx.theme;
-    let hover = if danger { t.error.faded(0.45) } else { t.hover.over(t.panel) };
+    let hover = if danger { t.note.faded(0.45) } else { t.hover.over(t.paper) };
     div()
         .id(Id::new("window").with(name))
         .focusable()

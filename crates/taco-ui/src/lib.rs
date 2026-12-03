@@ -39,5 +39,5 @@ pub use element::{Element, Id, Side, canvas, div, text};
 pub use input::{Button, Keystroke, Modifiers, Pointer, PointerPhase, TextInput, Touch, TouchPhase};
 pub use keymap::{Binding, Keymap};
 pub use rustaco_input::ime::{ImeState, ImeWindow};
-pub use theme::{ReaderProfile, Settings, Theme};
+pub use theme::{DEFAULT_THEME, ReaderProfile, Settings, Theme};
 pub use ui::Ui;

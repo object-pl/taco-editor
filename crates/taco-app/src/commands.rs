@@ -80,6 +80,7 @@ pub const COMMANDS: &[Command] = &[
     c!("session.info", "Session: Show state", None),
     c!("device.pair", "Device: Pair a device (QR code)", None),
     c!("device.join", "Device: Join a group (type the pairing code)", None),
+    c!("theme.choose", "Theme: Choose theme", None),
     c!("theme.toggle_contrast", "Theme: Toggle high contrast", Some("ctrl-alt-h")),
     c!("theme.toggle_motion", "Theme: Toggle reduced motion", Some("ctrl-alt-m")),
 ];

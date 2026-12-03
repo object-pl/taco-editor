@@ -433,7 +433,7 @@ impl App {
             ));
         };
         if let Some(e) = error {
-            return div().col().p(12.0).child(text(e, t.ui_text(), t.error).wrapped());
+            return div().col().p(12.0).child(text(e, t.ui_text(), t.note).wrapped());
         }
         if entries.is_empty() {
             return div().col().p(12.0).child(text(

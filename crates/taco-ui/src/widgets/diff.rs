@@ -713,8 +713,8 @@ fn row_element(
 ) -> Element {
     let t = &cx.theme;
     let row_h = t.row_height();
-    let added_bg = t.focus.faded(0.16);
-    let removed_bg = t.error.faded(0.16);
+    let added_bg = t.cue.faded(0.16);
+    let removed_bg = t.note.faded(0.16);
     let number = |n: Option<usize>| {
         div().w(NUMBER_WIDTH).no_shrink().row().justify_end().pr(8.0).child(text(
             n.map(|n| (n + 1).to_string()).unwrap_or_default(),
@@ -733,7 +733,7 @@ fn row_element(
                 .gap(6.0)
                 .h(row_h)
                 .px(8.0)
-                .bg(t.panel)
+                .bg(t.paper)
                 .child(text(model.describe(h), t.ui_text().weight(600), t.text))
                 .child(div().grow(1.0));
             for (k, a) in actions.iter().enumerate() {
@@ -809,7 +809,7 @@ fn row_element(
                             .child(content);
                         (e, label)
                     }
-                    None => (div().row().h(row_h).grow(1.0).w(0.0).bg(t.panel.faded(0.5)), String::new()),
+                    None => (div().row().h(row_h).grow(1.0).w(0.0).bg(t.paper.faded(0.5)), String::new()),
                 }
             };
             let (l, ll) = half(left, true);
@@ -843,8 +843,8 @@ fn side(model: &DiffModel, old: bool, line: usize) -> SideLine<'_> {
 fn tint(t: &crate::theme::Theme, kind: RowKind, added: Color, removed: Color) -> (Color, &'static str, Color, Color) {
     match kind {
         RowKind::Context => (Color::TRANSPARENT, " ", t.text_muted, Color::TRANSPARENT),
-        RowKind::Added => (added, "+", t.focus, t.focus.faded(0.4)),
-        RowKind::Removed => (removed, "\u{2212}", t.error, t.error.faded(0.4)),
+        RowKind::Added => (added, "+", t.cue, t.cue.faded(0.4)),
+        RowKind::Removed => (removed, "\u{2212}", t.note, t.note.faded(0.4)),
     }
 }
 

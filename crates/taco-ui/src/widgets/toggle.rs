@@ -16,12 +16,12 @@ pub fn toggle(cx: &Cx, id: Id, label: &str, on: bool, on_change: impl Fn(&mut Cx
         .w(28.0)
         .h(14.0)
         .no_shrink()
-        .border(if on { t.focus } else { t.line_strong })
-        .bg(if on { t.focus.faded(0.35) } else { t.panel })
+        .border(if on { t.cue } else { t.line_strong })
+        .bg(if on { t.selection } else { t.paper })
         .row()
         .items_center()
         .px(2.0)
-        .child(div().w(8.0).h(8.0).ml(if on { 14.0 } else { 0.0 }).bg(if on { t.focus } else { t.text_muted }));
+        .child(div().w(8.0).h(8.0).ml(if on { 14.0 } else { 0.0 }).bg(if on { t.cue } else { t.text_muted }));
     div()
         .id(id)
         .focusable()

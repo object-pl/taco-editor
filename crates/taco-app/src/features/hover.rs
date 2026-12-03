@@ -326,7 +326,7 @@ impl App {
         let mut lines = 0;
         for (severity, message) in &problems {
             let (word, color) = match severity {
-                DiagnosticSeverity::Error => ("error", t.error),
+                DiagnosticSeverity::Error => ("error", t.note),
                 DiagnosticSeverity::Warning => ("warning", t.accent),
                 DiagnosticSeverity::Hint => ("hint", t.text_muted),
             };

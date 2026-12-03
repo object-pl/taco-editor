@@ -140,7 +140,7 @@ fn the_list_builds_only_the_visible_rows() {
     assert_eq!(first.position_in_set(), Some(1));
     // Scroll far down: other rows exist, still few.
     let r = h.ui.rect_of(ids::problems()).unwrap();
-    h.ui.scroll(r.x + 50.0, r.y + 50.0, 0.0, 22.0 * 3000.0);
+    h.ui.scroll(r.x + 50.0, r.y + 50.0, 0.0, 24.0 * 3000.0);
     h.frames(3);
     let t = h.tree();
     let rows = t.by_role(Role::ListBoxOption);

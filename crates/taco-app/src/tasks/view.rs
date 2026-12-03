@@ -207,7 +207,7 @@ impl App {
         let mut col = div().col().child(bar).child(status_line);
         let notices: Vec<&String> = self.tasks.file_problems.iter().chain(self.tasks.notice.as_ref()).collect();
         for n in notices {
-            col = col.child(div().px(12.0).py(2.0).no_shrink().child(text(n, t.ui_text(), t.error).wrapped()));
+            col = col.child(div().px(12.0).py(2.0).no_shrink().child(text(n, t.ui_text(), t.note).wrapped()));
         }
         let why = self.why_text();
         let output = output_view(cx, q, &self.tasks.grid, &self.tasks.back, self.cell);
@@ -257,7 +257,7 @@ impl App {
             head.push_str(&format!(", ran on {p}"));
         }
         col =
-            col.child(text(&head, t.ui_text(), if case.status == Status::Failed { t.error } else { t.text }).wrapped());
+            col.child(text(&head, t.ui_text(), if case.status == Status::Failed { t.note } else { t.text }).wrapped());
         let mut details = head.clone();
         if let Some(at) = case.target() {
             let where_ = if case.failed_at.is_some() { "failed at" } else { "defined at" };
@@ -369,7 +369,7 @@ impl App {
                 .row()
                 .gap(1.0)
                 .child(tests_tree.grow(1.0))
-                .child(div().w(420.0).no_shrink().bg(t.panel).child(detail))
+                .child(div().w(420.0).no_shrink().bg(t.paper).child(detail))
                 .grow(1.0),
         )
     }

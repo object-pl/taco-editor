@@ -59,7 +59,7 @@ pub fn tabs(
     let items: Rc<Vec<Tab>> = Rc::new(items.to_vec());
     let strip_id = id.with("strip");
 
-    let mut strip = div().row().h(t.bar_height()).no_shrink().bg(t.panel).clip();
+    let mut strip = div().row().h(t.bar_height()).no_shrink().bg(t.paper).clip();
     for (i, tab) in items.iter().enumerate() {
         let is_active = i == active;
         let st = *state;
@@ -78,7 +78,7 @@ pub fn tabs(
             .px(12.0)
             .no_shrink()
             .bg(if is_active { t.paper } else { Color::TRANSPARENT })
-            .hover_bg(if is_active { t.paper } else { t.hover.over(t.panel) })
+            .hover_bg(if is_active { t.paper } else { t.hover.over(t.paper) })
             .child(text(label, t.ui_text(), if is_active { t.text } else { t.text_muted }))
             .on_click(move |cx, _| cx.update(&st, |s, _| s.select(&items_click, i)))
             .access(

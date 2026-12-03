@@ -7,9 +7,9 @@
 
 use std::time::Duration;
 
+use rustaco_syntax::{Colors, Style, Theme as SyntaxTheme, ThemeRule, detect};
 #[cfg(feature = "grammars")]
 use rustaco_syntax::{Syntax, by_id};
-use rustaco_syntax::{detect, themes};
 use rustaco_view::paint::TextStyle;
 use taco_ui::{RustacoEditor, Theme};
 
@@ -24,10 +24,47 @@ pub fn language_id(path: &str, first_line: &str) -> Option<&'static str> {
     Some(info.id)
 }
 
-/// The colours for the style ids of the highlighter, matching the UI theme.
+/// The colours for the style ids of the highlighter, derived from the roles of the UI theme the
+/// way the kit's code editor derives them (a comment is muted and italic, a string takes the note
+/// colour, a number the cue, a keyword and a type the cue in bold, a function the ink in bold, an
+/// operator the muted ink, a link the cue underlined). Kinds differ by weight, slant or underline
+/// as well as by colour.
 pub fn style_table(theme: &Theme) -> Vec<TextStyle> {
-    let colours = if theme.high_contrast { themes::high_contrast() } else { themes::dark() };
-    colours.palette().styles
+    syntax_theme(theme).palette().styles
+}
+
+fn syntax_theme(theme: &Theme) -> SyntaxTheme {
+    let rgba = |c: taco_render::Color| u32::from_be_bytes([c.r, c.g, c.b, 255]);
+    let (ink, muted, cue, note) = (rgba(theme.text), rgba(theme.text_muted), rgba(theme.cue), rgba(theme.note));
+    let rules: [(&[&str], u32, Style); 11] = [
+        (&["comment", "punctuation.definition.comment"], muted, Style { italic: Some(true), ..Style::default() }),
+        (&["string", "markup.raw", "markup.inline.raw"], note, Style::default()),
+        (&["constant", "variable.language"], cue, Style::default()),
+        (&["keyword", "storage"], cue, Style { bold: Some(true), ..Style::default() }),
+        (&["keyword.operator", "punctuation"], muted, Style { bold: Some(false), ..Style::default() }),
+        (
+            &["entity.name.tag", "entity.name.type", "entity.name.namespace", "support.type"],
+            cue,
+            Style { bold: Some(true), ..Style::default() },
+        ),
+        (&["entity.other.attribute-name", "variable.parameter"], ink, Style { italic: Some(true), ..Style::default() }),
+        (&["entity.name.function", "support.function"], ink, Style { bold: Some(true), ..Style::default() }),
+        (&["markup.heading", "markup.bold"], ink, Style { bold: Some(true), ..Style::default() }),
+        (&["markup.italic"], ink, Style { italic: Some(true), ..Style::default() }),
+        (&["markup.underline.link", "string.other.link"], cue, Style { underline: Some(true), ..Style::default() }),
+    ];
+    let mut out = Vec::new();
+    for (selectors, color, style) in rules {
+        for selector in selectors {
+            out.push(ThemeRule { selector: (*selector).to_owned(), style: Style { foreground: Some(color), ..style } });
+        }
+    }
+    let colors = Colors {
+        background: rgba(theme.paper),
+        foreground: ink,
+        ..if theme.dark { Colors::DARK } else { Colors::LIGHT }
+    };
+    SyntaxTheme { rules: out, colors }
 }
 
 #[cfg(feature = "grammars")]
