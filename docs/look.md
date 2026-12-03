@@ -106,5 +106,7 @@ what is installed; the web build loads the Plex files as separate downloads. The
 
 ## Checking the look on Windows
 
-`scripts/windows-vm-look.sh` builds `taco.exe`, starts it in the Windows VM at 100%, 125% and 150% display scaling in a chosen
-theme and takes a screenshot of each (see `scripts/windows-vm/README.md` for the VM).
+`scripts/windows-vm-look.sh` builds `taco.exe`, starts it in the Windows VM at 100% and 125% display scaling in a chosen
+theme and takes a screenshot of each (see `scripts/windows-vm/README.md` for the VM). The display of that VM is 1280 x 800 and
+Windows allows 125% at most at that size; 150% comes from `apps/taco/examples/screenshot.rs`, which renders the same view
+offscreen at any scale.

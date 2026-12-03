@@ -327,7 +327,7 @@ cargo test -j1 -p taco-app -p taco-term
 
 Keys: Ctrl+P go to file, Ctrl+Shift+P commands, Ctrl+Shift+F find in files, Ctrl+S save, Ctrl+W close tab, Ctrl+B side bar, Ctrl+J terminal, Ctrl+Shift+[ and ] fold and unfold, Ctrl+Alt+H high contrast, Ctrl+Alt+M reduced motion, F6 and Shift+F6 the next and previous region (side panel, editor, bottom panel); opening a panel puts the focus in it and Escape gives it back to the open file.
 
-The look (eight themes, the roles of their colours, the 4 px grid, the sizes of cards, headers, icons and window buttons, the focus and splitter rules) is written down in `docs/look.md`; `scripts/windows-vm-look.sh` takes screenshots of it in the Windows VM at 100% and 125% display scaling.
+The look (eight themes, the roles of their colours, the 4 px grid, the sizes of cards, headers, icons and window buttons, the focus and splitter rules) is written down in `docs/look.md`; `scripts/windows-vm-look.sh` takes screenshots of it in the Windows VM at 100% and 125% display scaling (150% offscreen, `docs/look.md`).
 
 Accessibility (alpha criterion 6): the text area is exposed to screen readers as a run of text per line with the caret as a selection, a completion list is a list box whose active option is the focus, a diagnostic at the caret is read, and messages are one polite live region. `docs/accessibility.md` says what is exposed, what is checked by machine (UI Automation in the Windows VM with NVDA's own log, `uiautomator` on the tablet, Chromium on the browser mirror, `tests/features/screen_readers.feature` everywhere) and how to check by listening with NVDA and TalkBack. The two weeks of daily use (criterion 1) have their checklist in `docs/alpha-checklist.md`.
 
