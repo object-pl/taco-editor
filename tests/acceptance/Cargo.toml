@@ -15,6 +15,7 @@ name = "acceptance"
 harness = false
 
 [dependencies]
+taco-agent = { path = "../../crates/taco-agent" }
 taco-agents = { path = "../../crates/taco-agents" }
 taco-identity = { path = "../../crates/taco-identity" }
 taco-net = { path = "../../crates/taco-net" }

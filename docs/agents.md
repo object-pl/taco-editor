@@ -1,7 +1,7 @@
 # Agents: the `[agents]` section of `machine.toml`
 
-Taco is a generic ACP client (Agent Client Protocol, version 1 over stdio) and bundles no agent. A node
-hosts an agent when `machine.toml` in its group directory lists at least one repository and one agent kind.
+Taco is a generic ACP client (Agent Client Protocol, version 1 over stdio) and bundles no third-party agent
+(its own is `taco-agent`, see "Taco agent"). A node hosts an agent when `machine.toml` in its group directory lists at least one repository and one agent kind.
 A device names a kind and a repository; it never names a program or a path. The licence of an agent, and of
 the model behind it, is the licence of whoever installs it on a machine.
 
@@ -121,9 +121,70 @@ Notes on Kilo:
 - A small model may follow the task with a command (for example `cargo test`) after the edit. That is a second
   request in the inbox. The script's task for Kilo says not to run commands so that the flow has one request.
 
+## Taco agent
+
+| | |
+|---|---|
+| Agent | `taco-agent` (`crates/taco-agent` in this repository), MIT, Rust, no Node.js and no third-party agent code |
+| Model | an OpenAI-compatible server with tool calling (`provider = openai`, the default), or the Anthropic Messages API (`--provider anthropic`) |
+| Checked | the scripted model server in CI (`agent_taco.feature`); the real model on the home network, on a Linux node with the requests answered in a Windows 11 VM (`agent_devices_taco.feature`): `docs/agents-check/taco/`. Not yet on the tablet. |
+
+`taco-agent` is a separate program that speaks ACP version 1 on stdio. The node starts it in the agent's worktree
+like any other kind. Design and decisions: `ROADMAP.md`, D7 and phase 12.
+
+```toml
+[agents.kinds.taco]
+program = "/home/me/taco/taco-agent"
+args = ["--endpoint", "http://192.168.68.128:18301/v1", "--model", "qwen"]
+```
+
+For an endpoint that wants a key, the key goes into the environment of the kind, not into `args`:
+
+```toml
+[agents.kinds.taco.env]
+TACO_AGENT_KEY = "..."
+```
+
+The options, also in `taco-agent --help`. An option can also come from the environment of the kind where the
+table says so.
+
+| Option | Meaning | Default |
+|---|---|---|
+| `--provider` (`TACO_AGENT_PROVIDER`) | `openai` or `anthropic` | `openai` |
+| `--endpoint` (`TACO_AGENT_ENDPOINT`) | base URL; `/chat/completions` or `/messages` is appended | none for `openai`; `https://api.anthropic.com/v1` for `anthropic` |
+| `--model` (`TACO_AGENT_MODEL`) | model id | none for `openai`; `claude-sonnet-5-5` for `anthropic` |
+| `--key-env NAME` | the environment variable that holds the key | `TACO_AGENT_KEY`; `ANTHROPIC_API_KEY` for `anthropic`, where it is required |
+| `--context-tokens` (`TACO_AGENT_CONTEXT_TOKENS`) | size of the model's window | 32768 |
+| `--max-output-tokens` | longest answer of one request (`anthropic` only) | 8192 |
+| `--max-steps` | model requests in one turn | 40 |
+| `--command-timeout` | seconds a command may run | 120 |
+| `--no-thinking` | `chat_template_kwargs.enable_thinking = false` for a model that thinks first (`openai` only) | off |
+
+Notes on the Taco agent:
+
+- The key is read from the environment, sent only to the endpoint in an `Authorization: Bearer` header (`openai`)
+  or `x-api-key` (`anthropic`), and does not appear in a log, in a message to the client, or in the environment of
+  a command the agent runs. The HTTP client ignores proxy settings, so nothing but the endpoint is contacted.
+- The model needs tool calling. For vLLM that means `--enable-auto-tool-choice` and a `--tool-call-parser`. Against
+  a server that refuses tools the session continues as a chat without them and says so. See phase 12 of the roadmap
+  for the whole behaviour, and `taco-agent` tests for the proof.
+- What is asked and what is not: an edit, a new file and a command always go to the client as permission requests
+  (kind `edit` with the diff, kind `execute`), where the project's `[agents]` policy and then a person decide. Reading,
+  listing and searching inside the worktree ask nothing; a read outside the worktree or of a file that is secret
+  by name (`.env*`, `*.pem`, `*.key`, `id_rsa*`) is asked as kind `read`.
+- The agent runs a command itself, in the worktree, after it was allowed. It does not use the terminal methods of ACP
+  because Taco offers none yet. The command does not inherit the key. A timeout of 120 seconds ends it with its
+  process tree, and so does a cancel.
+- `AGENTS.md` in the worktree (8,000 bytes at most) is added to the system prompt.
+- The Anthropic provider has been run against the scripted server only; no key has been used with the real service.
+  To turn it on, add a kind with `args = ["--provider", "anthropic"]` and the key in `[agents.kinds.NAME.env]` as
+  `ANTHROPIC_API_KEY`, and check the first session by hand. The current ids are `claude-opus-5-5`,
+  `claude-sonnet-5-5` and `claude-haiku-5-5`; `--model` takes any of them. Data goes to Anthropic's service then, which is
+  a decision for whoever installs the agent, as for Claude Code.
+
 ## Other agents
 
 Any agent that speaks ACP over stdio is configured the same way: a `program`, its `args` and the `env` it needs
-(Gemini CLI, Codex through codex-acp, goose and OpenCode have ACP modes). Only Claude Code and Kilo CLI have been
-run with Taco; the others are not checked, and one that does not ask before it edits needs the setting that
-makes it ask, as Kilo does.
+(Gemini CLI, Codex through codex-acp, goose and OpenCode have ACP modes). Only Claude Code, Kilo CLI and the Taco
+agent have been run with Taco; the others are not checked, and one that does not ask before it edits needs the
+setting that makes it ask, as Kilo does.
