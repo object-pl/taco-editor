@@ -242,14 +242,18 @@ fn cancellation_of_a_running_command() {
     let mut client = Client::start();
     let session = new_session(&mut client, &cwd);
     let started = Instant::now();
-    let mut allowed_at: Option<Instant> = None;
+    // The cancel is sent six seconds after the command was announced, whether or not it needed an approval.
+    let mut announced_at: Option<Instant> = None;
     let mut cancelled = false;
-    let a = client.prompt(&session, "Run `sleep 120` with the Bash tool and wait for it.", |m| {
+    let task = "Run this exact command with the Bash tool and wait for it, with a timeout of 200000 ms: sh -c 'sleep 100; touch slept.txt'";
+    let a = client.prompt(&session, task, |m| {
         if is_permission(m) {
-            allowed_at = Some(Instant::now());
             return select("allow_once");
         }
-        if !cancelled && allowed_at.is_some_and(|t| t.elapsed() > Duration::from_secs(3)) {
+        if m["params"]["update"]["sessionUpdate"] == "tool_call" && announced_at.is_none() {
+            announced_at = Some(Instant::now());
+        }
+        if !cancelled && announced_at.is_some_and(|t| t.elapsed() > Duration::from_secs(6)) {
             cancelled = true;
             return Reply::Notify("session/cancel", json!({"sessionId": session}));
         }
@@ -259,6 +263,7 @@ fn cancellation_of_a_running_command() {
     assert!(cancelled);
     assert_eq!(a.response["result"]["stopReason"], "cancelled", "{}", a.response);
     assert!(started.elapsed() < Duration::from_secs(40));
+    assert!(!dir.join("slept.txt").exists());
     // The session still works after a cancellation.
     let a = client.prompt(&session, "Reply with the single word ready. Use no tools.", |_| Reply::Nothing);
     println!("after the cancellation: {:?}", a.text());
