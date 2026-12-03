@@ -1,0 +1,55 @@
+{
+  "rust-analyzer": {
+    "kind": "binary",
+    "version": "0.3.3138",
+    "tag": "2026-11-30",
+    "license": "MIT OR Apache-2.0",
+    "source": "https://github.com/rust-lang/rust-analyzer/releases/tag/2026-11-30",
+    "licenses": "release/licenses/rust-analyzer",
+    "targets": {
+      "x86_64-pc-windows-msvc": {
+        "url": "https://github.com/rust-lang/rust-analyzer/releases/download/2026-11-30/rust-analyzer-x86_64-pc-windows-msvc.zip",
+        "sha256": "54c1103bd2e9fa94a9814aebd053f0dd9a80a3b260830e5333ce448cbfc18a61"
+      },
+      "x86_64-unknown-linux-gnu": {
+        "url": "https://github.com/rust-lang/rust-analyzer/releases/download/2026-11-30/rust-analyzer-x86_64-unknown-linux-gnu.gz",
+        "sha256": "15adb90cfe2abc96b96806de31f644e3230cc47e632c3da9af1912d0f53f1ba7"
+      }
+    }
+  },
+  "node-runtime": {
+    "kind": "node",
+    "version": "26.14.0",
+    "license": "MIT",
+    "source": "https://nodejs.org/en/blog/release/v26.14.0",
+    "shasums": "https://nodejs.org/dist/v26.14.0/SHASUMS256.txt",
+    "targets": {
+      "x86_64-pc-windows-msvc": {
+        "url": "https://nodejs.org/dist/v26.14.0/node-v26.14.0-win-x64.zip",
+        "sha256": "3a86e25cddbf8d669289f91130c59ba6b0d4a0f4726a5a1d85f26ea50806920c"
+      },
+      "x86_64-unknown-linux-gnu": {
+        "url": "https://nodejs.org/dist/v26.14.0/node-v26.14.0-linux-x64.tar.xz",
+        "sha256": "9d71dc178e15eb59247e7acfc863b1ad501d0c8feffbec81ff775d43cfb0e8f1"
+      }
+    }
+  },
+  "agent-claude-code": {
+    "kind": "npm",
+    "version": "0.113.0",
+    "license": "Apache-2.0",
+    "source": "https://www.npmjs.com/package/@agentclientprotocol/claude-agent-acp/v/0.113.0",
+    "dir": "release/agents/claude-code",
+    "npm": "@agentclientprotocol/claude-agent-acp",
+    "entry": "node_modules/@agentclientprotocol/claude-agent-acp/dist/index.js"
+  },
+  "agent-kilo": {
+    "kind": "npm",
+    "version": "7.4.22",
+    "license": "MIT",
+    "source": "https://www.npmjs.com/package/@kilocode/cli/v/7.4.22",
+    "dir": "release/agents/kilo",
+    "npm": "@kilocode/cli",
+    "entry": "node_modules/@kilocode/cli/bin/kilo"
+  }
+}

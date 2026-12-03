@@ -90,6 +90,10 @@ struct PackageInfo {
     license: String,
     #[serde(default)]
     depends: Vec<String>,
+    /// The version of a package that Taco does not build (an upstream pin, `release/upstream.json`): its
+    /// archives are named with it and the feed says it, instead of the version of the release.
+    #[serde(default)]
+    version: Option<String>,
 }
 
 struct BuildArgs<'a> {
@@ -110,6 +114,22 @@ fn release_tag(channel: &str, version: &str) -> String {
 fn target_of(file: &str, id: &str, version: &str) -> Option<String> {
     let rest = file.strip_prefix(&format!("{id}-{version}-"))?;
     EXTENSIONS.iter().find_map(|ext| rest.strip_suffix(&format!(".{ext}"))).map(str::to_string)
+}
+
+/// `MAJOR.MINOR.PATCH` with an optional `-prerelease` of dot-separated alphanumerics, which is what the installer's
+/// semver parser accepts. A feed with any other version is refused by every installer, so it is never written.
+fn is_semver(v: &str) -> bool {
+    let (core, pre) = match v.split_once('-') {
+        Some((c, p)) => (c, Some(p)),
+        None => (v, None),
+    };
+    let num = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()) && (s == "0" || !s.starts_with('0'));
+    let parts: Vec<&str> = core.split('.').collect();
+    parts.len() == 3
+        && parts.iter().all(|s| num(s))
+        && pre.is_none_or(|p| {
+            p.split('.').all(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
+        })
 }
 
 fn sha256_of(path: &Path) -> Result<(String, u64)> {
@@ -135,9 +155,16 @@ fn build_feed(args: &BuildArgs, manifest: &Manifest, dir: &Path, installer: Opti
     let base = format!("https://github.com/{}/releases", args.repo);
     let mut packages = Vec::new();
     for info in &manifest.packages {
+        let version = info.version.as_deref().unwrap_or(args.version);
+        if !is_semver(version) {
+            return Err(format!(
+                "package {} has version {version:?}, which is not semver (MAJOR.MINOR.PATCH[-pre])",
+                info.id
+            ));
+        }
         let mut targets = BTreeMap::new();
         for file in &files {
-            if let Some(target) = target_of(file, &info.id, args.version) {
+            if let Some(target) = target_of(file, &info.id, version) {
                 let (sha256, size) = sha256_of(&dir.join(file))?;
                 targets.insert(target, Target { url: format!("{base}/download/{tag}/{file}"), sha256, size });
             }
@@ -147,7 +174,7 @@ fn build_feed(args: &BuildArgs, manifest: &Manifest, dir: &Path, installer: Opti
         }
         packages.push(Package {
             id: info.id.clone(),
-            version: args.version.to_string(),
+            version: version.to_string(),
             title: info.title.clone(),
             license: info.license.clone(),
             depends: info.depends.clone(),
@@ -554,6 +581,56 @@ mod tests {
     }
 
     #[test]
+    fn versions_have_to_be_semver() {
+        for ok in ["0.3.3138", "26.14.0", "0.0.0-preview.20261203.10", "1.2.3-rc.1"] {
+            assert!(is_semver(ok), "{ok}");
+        }
+        for bad in ["2026-11-30", "1.2", "01.2.3", "1.2.3.4", "v1.2.3", "", "1.2.3-"] {
+            assert!(!is_semver(bad), "{bad}");
+        }
+        let dir = archive_dir(&["taco-editor-2026-11-30-x86_64-pc-windows-msvc.zip"]);
+        assert!(build_feed(&args("stable", "2026-11-30"), &manifest(), &dir, None).is_err());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_pinned_package_keeps_its_own_version_in_names_and_feed() {
+        let manifest: Manifest = serde_json::from_str(
+            r#"{
+              "packages": [
+                {"id": "taco-editor", "title": "Taco editor", "license": "MIT"},
+                {"id": "agent-claude-code", "title": "Claude Code", "license": "Apache-2.0", "depends": ["node-runtime"], "version": "0.113.0"},
+                {"id": "node-runtime", "title": "Node.js", "license": "MIT", "version": "26.14.0"}
+              ],
+              "workloads": [{"id": "agents", "title": "Agents", "packages": ["node-runtime", "agent-claude-code"]}]
+            }"#,
+        )
+        .unwrap();
+        let v = "0.0.0-preview.20261202.7";
+        let dir = archive_dir(&[
+            &format!("taco-editor-{v}-x86_64-pc-windows-msvc.zip"),
+            "agent-claude-code-0.113.0-x86_64-pc-windows-msvc.zip",
+            "node-runtime-26.14.0-x86_64-unknown-linux-gnu.tar.zst",
+            // A pinned package from another night is not this night's.
+            "node-runtime-26.13.0-x86_64-unknown-linux-gnu.tar.zst",
+        ]);
+        let feed = build_feed(&args("preview", v), &manifest, &dir, None).unwrap();
+        let by_id = |id: &str| feed.packages.iter().find(|p| p.id == id).unwrap();
+        assert_eq!(by_id("taco-editor").version, v);
+        assert_eq!(by_id("agent-claude-code").version, "0.113.0");
+        assert_eq!(by_id("agent-claude-code").depends, ["node-runtime"]);
+        let node = by_id("node-runtime");
+        assert_eq!(node.version, "26.14.0");
+        assert_eq!(node.targets.len(), 1);
+        assert_eq!(
+            node.targets["x86_64-unknown-linux-gnu"].url,
+            "https://github.com/example/taco/releases/download/preview/node-runtime-26.14.0-x86_64-unknown-linux-gnu.tar.zst"
+        );
+        assert_eq!(feed.workloads[0].packages, ["node-runtime", "agent-claude-code"]);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn the_installer_block_is_optional() {
         let dir = archive_dir(&["taco-editor-0.1.0-x86_64-pc-windows-msvc.zip"]);
         let without = build_feed(&args("stable", "0.1.0"), &manifest(), &dir, None).unwrap();
@@ -707,5 +784,32 @@ mod tests {
         assert!(run(&[s("verify"), s("--pub"), p(&public), p(&feed)]).is_err());
         run(&[s("verify"), s("--pub"), p(&public), p(&feed), s("--ignore-expiry")]).unwrap();
         let _ = fs::remove_dir_all(dir);
+    }
+}
+
+#[cfg(test)]
+mod pins {
+    use super::*;
+
+    /// `release/packages.json` and `release/upstream.json` both carry the version of an upstream package; they
+    /// have to agree, or the archive the script makes is not the one the feed looks for.
+    #[test]
+    fn the_manifest_and_the_upstream_pins_agree() {
+        let release = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../release");
+        let manifest: Manifest = serde_json::from_str(&read_text(&release.join("packages.json")).unwrap()).unwrap();
+        let pins: serde_json::Value =
+            serde_json::from_str(&read_text(&release.join("upstream.json")).unwrap()).unwrap();
+        let pinned = pins.as_object().unwrap();
+        for info in &manifest.packages {
+            assert!(info.version.as_deref().is_none_or(is_semver), "{} version is not semver", info.id);
+            match (&info.version, pinned.get(&info.id)) {
+                (Some(v), Some(pin)) => assert_eq!(pin["version"].as_str(), Some(v.as_str()), "{}", info.id),
+                (None, None) => {}
+                _ => panic!("{} is pinned in only one of packages.json and upstream.json", info.id),
+            }
+        }
+        for id in pinned.keys() {
+            assert!(manifest.packages.iter().any(|p| &p.id == id), "{id} is pinned but not in packages.json");
+        }
     }
 }
