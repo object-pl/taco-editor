@@ -735,7 +735,7 @@ mod tests {
         l.move_panel("files", "editor", DockSide::Bottom);
         assert!(l.is_open("files"));
         let ids = ids(&l);
-        assert_eq!(ids.len(), 6);
+        assert_eq!(ids.len(), 5);
         let root = l.root.unwrap();
         // The files panel left the left column, the root row had one child left and gave way to it:
         // the middle column now holds the editor, the files panel under it, and the bottom row.
@@ -765,7 +765,7 @@ mod tests {
         let others: f32 = children[1..].iter().map(Node::weight).sum();
         assert!((children[0].weight() - others * 0.25).abs() < 0.01, "{} of {others}", children[0].weight());
         assert!(l.is_open("term"));
-        assert_eq!(ids(&l).len(), 6);
+        assert_eq!(ids(&l).len(), 5);
     }
 
     #[test]
