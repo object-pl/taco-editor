@@ -882,8 +882,6 @@ fn every_gap_between_cards_is_4_px_and_a_splitter_is_that_gap() {
     // The top bar, the rail and the panels are the sizes of the kit.
     eq(top.h, 40.0, "top bar");
     eq(rail.w, 44.0, "rail");
-    let header = rect("explorer").h.min(100.0);
-    assert!(header > 32.0);
     let explorer_header = h.ui.rect_of(Id::new("explorer").with("header")).unwrap();
     eq(explorer_header.h, 33.0, "panel header (32 px and its 1 px line)");
 }
