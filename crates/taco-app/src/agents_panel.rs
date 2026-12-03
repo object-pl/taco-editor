@@ -572,9 +572,15 @@ impl App {
             .edits
             .iter()
             .map(|e| {
-                // The agent's paths are absolute in its worktree; the request already holds them relative.
-                let path =
-                    view.paths.iter().find(|p| e.path.ends_with(p.as_str())).cloned().unwrap_or_else(|| e.path.clone());
+                // The agent's paths are absolute in its worktree; the request already holds them relative, with `/`.
+                // An agent on Windows writes the absolute path with `\`.
+                let absolute = e.path.replace('\\', "/");
+                let path = view
+                    .paths
+                    .iter()
+                    .find(|p| absolute.ends_with(p.as_str()))
+                    .cloned()
+                    .unwrap_or_else(|| e.path.clone());
                 let model = build_model(cx, &path, e.old.as_deref().unwrap_or(""), &e.new);
                 let handles = DiffHandles::new(cx);
                 ReviewItem {
