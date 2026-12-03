@@ -1198,7 +1198,12 @@ fn the_rail_shows_and_hides_a_panel_and_a_hidden_panel_keeps_its_size() {
     for p in [Panel::Explorer, Panel::Editor, Panel::Terminal] {
         h.click(Id::new("rail").with(p.id()));
     }
-    assert!(h.tree().find(Role::Label, "All panels are hidden. Use the buttons on the left to show them.").is_some());
+    let t = h.tree();
+    assert!(
+        t.find(Role::Label, "All panels are hidden. Use the buttons on the left to show them.").is_some(),
+        "{}",
+        t.dump()
+    );
 }
 
 #[test]
