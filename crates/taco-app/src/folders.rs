@@ -13,7 +13,7 @@ use taco_platform::Platform;
 use taco_ui::widgets::{ButtonKind, MenuItem, button, panel};
 use taco_ui::{Cx, Element, Entity, Id, Keystroke, div, text};
 
-use crate::app::{App, MenuKind, Msg, Slot, WorkspaceSpec, send};
+use crate::app::{App, Msg, Slot, WorkspaceSpec, send};
 use crate::recent::{Recents, display_name, same_folder};
 use crate::status::StatusStream;
 

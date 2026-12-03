@@ -209,7 +209,7 @@ impl Layout {
     }
 
     /// Docks panel `id` on an edge of the whole work area, as a new column or row. It takes a
-    /// quarter of what the others have, and at least 1 (a weight, not px).
+    /// quarter of what the others have together (a weight, not px).
     pub fn dock_panel(&mut self, id: &str, side: DockSide) {
         let Some(root) = &self.root else { return };
         if !root.has_panel(id) {
@@ -224,7 +224,7 @@ impl Layout {
             Node::Split { children, dir: d, .. } if *d == dir => children.iter().map(Node::weight).sum(),
             other => other.weight(),
         };
-        let moved = Node::panel(id, (total * 0.25).max(1.0));
+        let moved = Node::panel(id, (total * 0.25).max(f32::EPSILON));
         let root = match rest {
             Node::Split { id: sid, dir: d, weight, mut children } if merges => {
                 if side.before() {

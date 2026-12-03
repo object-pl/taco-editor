@@ -1184,7 +1184,7 @@ fn the_rail_shows_and_hides_a_panel_and_a_hidden_panel_keeps_its_size() {
     // The explorer keeps its width while another panel comes and goes.
     assert_eq!(h.panel_rect(Panel::Explorer).w, before.w);
     // Size the explorer with the keyboard, hide it and show it again: the size comes back.
-    h.click(Id::new("dock").with("splitter").with("middle"));
+    h.click(Id::new("dock").with("splitter").with("editor"));
     for _ in 0..5 {
         h.key("right");
     }
@@ -1198,14 +1198,15 @@ fn the_rail_shows_and_hides_a_panel_and_a_hidden_panel_keeps_its_size() {
     for p in [Panel::Explorer, Panel::Editor, Panel::Terminal] {
         h.click(Id::new("rail").with(p.id()));
     }
-    assert!(h.tree().dump().contains("All panels are hidden"), "{}", h.tree().dump());
+    assert!(h.tree().find(Role::Label, "All panels are hidden. Use the buttons on the left to show them.").is_some());
 }
 
 #[test]
 fn a_splitter_moves_with_the_keys_and_keeps_the_minimum() {
     let dir = project("splitter-keys");
     let mut h = Harness::new(&dir);
-    let splitter = Id::new("dock").with("splitter").with("middle");
+    // The middle column has one panel shown, so it stands in the tree under that panel id.
+    let splitter = Id::new("dock").with("splitter").with("editor");
     h.click(splitter);
     let start = h.panel_rect(Panel::Explorer).w;
     h.key("right");
@@ -1300,7 +1301,7 @@ fn move_to_the_right_edge_from_the_menu_and_reset_layout() {
     h.click(Id::new("dock").with("menu-button").with("explorer"));
     let t = h.tree();
     let item = t.expect(Role::MenuItem, "Move to the right edge");
-    let row = ids::menu().with(item.position_in_set().unwrap() - 1);
+    let row = Id::new("dock").with("menu").with(item.position_in_set().unwrap() - 1);
     h.click(row);
     let (explorer, editor) = (h.panel_rect(Panel::Explorer), h.panel_rect(Panel::Editor));
     assert!(explorer.x > editor.x, "at the right: {explorer:?} {editor:?}");
@@ -1320,6 +1321,8 @@ fn a_double_click_on_a_header_maximizes_it_and_escape_restores() {
     let g = h.grip(Panel::Editor);
     let (x, y) = (g.x + 4.0, g.y + 4.0);
     let double_click = |h: &mut Harness| {
+        // Long enough after the last press that this one starts a new count.
+        h.frames(12);
         h.press_at(x, y);
         h.ui.pointer_up(x, y, Button::Primary, Modifiers::NONE, false);
         h.press_at(x, y);
@@ -1336,16 +1339,12 @@ fn a_double_click_on_a_header_maximizes_it_and_escape_restores() {
     assert!(h.has_panel(Panel::Explorer));
     assert_eq!(h.panel_rect(Panel::Editor), before);
     assert!(status(&h).contains("Editor restored"), "{}", status(&h));
-    // A second double click restores as well.
+    // A second double click maximizes and a third restores.
     double_click(&mut h);
     assert!(!h.has_panel(Panel::Explorer));
     let g = h.grip(Panel::Editor);
-    let (x, y) = (g.x + 4.0, g.y + 4.0);
-    h.press_at(x, y);
-    h.ui.pointer_up(x, y, Button::Primary, Modifiers::NONE, false);
-    h.press_at(x, y);
-    h.ui.pointer_up(x, y, Button::Primary, Modifiers::NONE, false);
-    h.frames(4);
+    let _ = g;
+    double_click(&mut h);
     assert!(h.has_panel(Panel::Explorer));
     // Pressing a rail button leaves the maximized view.
     double_click(&mut h);
@@ -1363,7 +1362,7 @@ fn the_layout_is_kept_per_device_next_to_the_machine_settings_and_comes_back() {
     h.click(Id::new("dock").with("menu-button").with("terminal"));
     let t = h.tree();
     let item = t.expect(Role::MenuItem, "Move to the left edge");
-    h.click(ids::menu().with(item.position_in_set().unwrap() - 1));
+    h.click(Id::new("dock").with("menu").with(item.position_in_set().unwrap() - 1));
     // The file is written about a second after the change, not at every frame.
     assert!(!file.exists(), "nothing is written at once");
     h.frames(30);
@@ -1641,10 +1640,14 @@ fn the_palette_and_the_file_menu_list_the_recent_folders() {
     h.click(ids::menu_button("File"));
     h.tree().expect(Role::MenuItem, "Open folder...");
     let b_label = b.0.display().to_string();
+    // The recent folders are a submenu of the File menu.
+    assert!(h.tree().expect(Role::MenuItem, "Open recent").has_popup());
+    h.click(h.menu_row("Open recent"));
     // A long path is cut in the middle in the menu; the end of the folder name is left.
     let b_name = b.0.file_name().unwrap().to_string_lossy().into_owned();
     let b_name = b_name[b_name.len() - 16..].to_owned();
     assert!(h.tree().by_role(Role::MenuItem).iter().any(|n| n.label().is_some_and(|l| l.ends_with(&b_name))));
+    h.key("escape");
     h.key("escape");
 
     h.key("ctrl-shift-p");
