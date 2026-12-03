@@ -108,8 +108,19 @@ interactive() {
 }
 
 fail=0
+# Another run on the shared VM has a window on the same display: wait until it is gone.
+wait_for_quiet() {
+    for _ in $(seq 1 150); do
+        n="$(vmssh '@(Get-Process taco, taco-tray, text-area, taco-gallery -ErrorAction SilentlyContinue).Count' 2>/dev/null | tr -d '[:space:]')"
+        [ "${n:-0}" = "0" ] && return 0
+        sleep 2
+    done
+    echo "warning: another program of the editor is still running in the VM"
+}
+
 for scale in $scales; do
     echo "== $theme at $scale%"
+    wait_for_quiet
     shot="C:\\taco\\look\\shot-$scale.png"
     if interactive "-File C:\\taco\\look\\look-shot.ps1 -Scale $scale -Out $shot $keys" "$shot.done" 150; then
         vmscp "taco@127.0.0.1:C:/taco/look/shot-$scale.png" "$out/look-$theme-$scale.png" && echo "$out/look-$theme-$scale.png"
