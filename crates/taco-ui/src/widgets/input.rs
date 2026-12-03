@@ -195,7 +195,38 @@ pub fn input(
     state: &Entity<InputState>,
     hooks: InputHooks,
 ) -> Element {
+    input_with(cx, id, label, placeholder, state, hooks, InputLook::default())
+}
+
+/// How a field looks beyond the default: an icon before the text, a mono placeholder (for a hint
+/// with a shortcut) and a strength below 1 for a field that rests dimmed.
+pub struct InputLook {
+    /// A 16 px icon at the left, inside the frame.
+    pub icon: Option<Element>,
+    /// The placeholder in mono 11 px instead of the text face.
+    pub mono_placeholder: bool,
+    /// Opacity of the frame, the text and the icon, 0 to 1.
+    pub strength: f32,
+}
+
+impl Default for InputLook {
+    fn default() -> InputLook {
+        InputLook { icon: None, mono_placeholder: false, strength: 1.0 }
+    }
+}
+
+/// [`input`] with a [`InputLook`].
+pub fn input_with(
+    cx: &mut Cx,
+    id: Id,
+    label: &str,
+    placeholder: &str,
+    state: &Entity<InputState>,
+    hooks: InputHooks,
+    look: InputLook,
+) -> Element {
     let t = cx.theme.clone();
+    let strength = look.strength;
     let style = t.ui_text().line_height(16.0);
     let focused = cx.is_focused(id);
     let now = cx.now();
@@ -229,12 +260,16 @@ pub fn input(
     let mut inner = div().id(id.with("text")).h_full().grow(1.0).clip();
     if sel_a != sel_b && preedit.is_empty() {
         let (x0, x1) = (shaped.caret_rect(sel_a).x, shaped.caret_rect(sel_b).x);
-        inner = inner.child(div().absolute(PAD - scroll_x + x0, top).w(x1 - x0).h(shaped.height).bg(t.selection));
+        inner = inner.child(
+            div().absolute(PAD - scroll_x + x0, top).w(x1 - x0).h(shaped.height).bg(t.selection.faded(strength)),
+        );
     }
     if display.is_empty() {
-        inner = inner.child(text(placeholder, style.clone(), t.text_muted).absolute(PAD, top));
+        let hint = if look.mono_placeholder { t.small_mono() } else { style.clone() };
+        let hint_top = ((h - 2.0 - 16.0) / 2.0).max(0.0);
+        inner = inner.child(text(placeholder, hint, t.text_muted.faded(strength)).absolute(PAD, hint_top));
     } else {
-        inner = inner.child(text(&display, style.clone(), t.text).absolute(PAD - scroll_x, top));
+        inner = inner.child(text(&display, style.clone(), t.text.faded(strength)).absolute(PAD - scroll_x, top));
     }
     let blink_on = if !focused {
         false
@@ -252,7 +287,7 @@ pub fn input(
         .h(shaped.height)
         .hit_transparent();
     if blink_on {
-        caret_el = caret_el.bg(t.text);
+        caret_el = caret_el.bg(t.text.faded(strength));
     }
     inner = inner.child(caret_el).on_layout({
         let st = *state;
@@ -293,8 +328,9 @@ pub fn input(
         .h(h)
         .w_full()
         .bg(t.paper)
-        .border(t.line_strong)
+        .border(t.line_strong.faded(strength))
         .focus_ring(t.focus)
+        .children(look.icon.map(|icon| div().row().items_center().pl(8.0).no_shrink().child(icon)))
         .child(inner)
         .on_text(move |cx, input| {
             let now = cx.now();

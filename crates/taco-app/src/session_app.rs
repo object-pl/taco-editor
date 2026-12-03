@@ -462,10 +462,6 @@ impl App {
         let active_tab = active.and_then(|a| files.iter().position(|b| b.id == a));
         let layout = serde_json::json!({
             "side_open": self.side_open,
-            "side": match self.side {
-                crate::SideView::Explorer => "explorer",
-                crate::SideView::Search => "search",
-            },
             // The lists of references and changes are results of a request, not layout to restore.
             "bottom": self.bottom.and_then(|b| match b {
                 crate::BottomView::Terminal => Some("terminal"),
@@ -603,11 +599,6 @@ impl App {
         if let Some(layout) = ui.layout.as_object() {
             if let Some(open) = layout.get("side_open").and_then(|v| v.as_bool()) {
                 self.side_open = open;
-            }
-            match layout.get("side").and_then(|v| v.as_str()) {
-                Some("search") => self.side = crate::SideView::Search,
-                Some("explorer") => self.side = crate::SideView::Explorer,
-                _ => {}
             }
         }
         restored

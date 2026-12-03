@@ -74,7 +74,7 @@ fn main() {
         frames!(3);
     }
     if let Some(q) = values("search").first() {
-        app.handle(&mut ui.cx, Msg::ShowSide(taco_app::SideView::Search));
+        app.run_command(&mut ui.cx, "search.open");
         frames!(3);
         let r = ui.rect_of(ids::search_input()).expect("the search field");
         ui.pointer_down(r.x + 10.0, r.y + 10.0, Button::Primary, Modifiers::NONE, false);

@@ -42,7 +42,7 @@ mod view;
 pub use agents_panel::AgentsMsg;
 pub use app::{
     App, BottomView, Buffer, BufferKind, HostPaths, Live, MenuKind, Msg, PROJECT_SETTINGS, PaletteItem, PaletteMode,
-    Problem, SideView, Slot, WorkspaceSpec, display_keys, ids,
+    Problem, Slot, WorkspaceSpec, display_keys, ids,
 };
 pub use features::{ExtMsg, HunkOp, completion_option_id};
 pub use logo::{LOGO_PNG, icon_rgba, logo};

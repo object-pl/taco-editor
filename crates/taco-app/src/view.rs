@@ -15,17 +15,20 @@ use std::rc::Rc;
 
 use taco_render::{Color, Family, Rect, TextStyle};
 use taco_ui::widgets::{
-    ButtonKind, Direction, Fixed, GAP, InputHooks, MenuItem, PanelHeader, RowContent, TreeCallbacks, button,
-    editor_slot_with, icon_button, input, list, menu, panel_with, popup, segment, split, status_region, tabs_with,
-    tree,
+    ButtonKind, Direction, Fixed, GAP, InputHooks, InputLook, MenuItem, PanelHeader, RowContent, TreeCallbacks, button,
+    editor_slot_with, icon_button, input, input_with, list, menu, panel_with, popup, segment, split, status_region,
+    tabs_with, tree,
 };
 use taco_ui::{Access, Button, Cx, Element, Id, PointerPhase, Role, Side, WindowRequest, div, text};
 
-use crate::app::{App, BottomView, MenuKind, Msg, PaletteMode, SideView, display_keys, ids, send};
+use crate::app::{App, BottomView, MenuKind, Msg, PaletteMode, display_keys, ids, send};
 use crate::caption::caption_glyph;
 use crate::commands;
 use crate::icons::{Icon, SIZE_SMALL, icon, icon_sized};
 use crate::termview::terminal_view;
+
+/// How much of its strength the find-in-files field has at rest.
+const SEARCH_REST_STRENGTH: f32 = 0.6;
 
 /// Width of the palette.
 const PALETTE_WIDTH: f32 = 560.0;
@@ -182,8 +185,7 @@ impl App {
     fn rail(&self, cx: &Cx) -> Element {
         let t = &cx.theme;
         let q = self.queue;
-        let explorer = self.side_open && self.side == SideView::Explorer;
-        let search = self.side_open && self.side == SideView::Search;
+        let explorer = self.side_open;
         let terminal = self.bottom == Some(BottomView::Terminal);
         let problems = self.bottom == Some(BottomView::Problems);
         div()
@@ -198,9 +200,6 @@ impl App {
             .border(t.line)
             .child(self.rail_button(cx, Id::new("rail-explorer"), "Explorer", Icon::Files, explorer, move |cx| {
                 send(cx, q, Msg::Command("view.explorer"))
-            }))
-            .child(self.rail_button(cx, Id::new("rail-search"), "Search", Icon::Search, search, move |cx| {
-                send(cx, q, Msg::Command("search.open"))
             }))
             .child(self.rail_button(cx, Id::new("rail-terminal"), "Terminal", Icon::Terminal, terminal, move |cx| {
                 send(cx, q, Msg::Command("view.terminal"))
@@ -227,70 +226,112 @@ impl App {
     }
 
     fn side_panel(&self, cx: &mut Cx) -> Element {
-        let panel = match self.side {
-            SideView::Explorer => self.explorer(cx),
-            SideView::Search => self.search(cx),
-        };
-        self.leave_on_escape(panel)
+        let q = self.queue;
+        // Escape ends a search that is on; with none, it hands the focus back to the open file.
+        self.explorer(cx).on_key(move |cx, key| {
+            let plain = !key.mods.ctrl && !key.mods.alt && !key.mods.shift && !key.mods.meta;
+            if key.key == "escape" && plain {
+                send(cx, q, Msg::SearchEscape);
+                return true;
+            }
+            false
+        })
     }
 
+    /// The explorer: the file tree, or the results of a search in its place while one is on, and
+    /// the find-in-files field at the bottom.
     fn explorer(&self, cx: &mut Cx) -> Element {
         let t = cx.theme.clone();
         let q = self.queue;
         let name = self.active_slot().map(|s| s.name.clone()).unwrap_or_default();
-        let header =
-            || PanelHeader::new("Explorer").icon(icon_sized(Icon::Files, t.text, SIZE_SMALL)).counter(name.clone());
         let Some(live) = self.live() else {
-            return panel_with(cx, Id::new("explorer"), header(), div());
+            let header = PanelHeader::new("Explorer").icon(icon_sized(Icon::Files, t.text, SIZE_SMALL)).counter(name);
+            return panel_with(cx, Id::new("explorer"), header, div());
         };
-        if live.scan.nodes.is_empty() {
-            return panel_with(
-                cx,
-                Id::new("explorer"),
-                header(),
-                div().col().p(12.0).child(text("This folder is empty.", t.ui_text(), t.text_muted)),
-            );
-        }
-        let callbacks = TreeCallbacks {
-            on_open: Some(Rc::new(move |cx, path| send(cx, q, Msg::Open(path.to_owned())))),
-            on_menu: None,
+        let searching = self.search_active();
+        let counter = if searching { format!("{} results", live.results.hits.len()) } else { name };
+        let header = PanelHeader::new("Explorer").icon(icon_sized(Icon::Files, t.text, SIZE_SMALL)).counter(counter);
+        let body = if searching {
+            self.search_results(cx)
+        } else if live.scan.nodes.is_empty() {
+            div().col().p(12.0).child(text("This folder is empty.", t.ui_text(), t.text_muted))
+        } else {
+            let callbacks = TreeCallbacks {
+                on_open: Some(Rc::new(move |cx, path| send(cx, q, Msg::Open(path.to_owned())))),
+                on_menu: None,
+            };
+            let tree = tree(cx, ids::tree(), "Project files", &live.tree, &live.scan.nodes, callbacks, t.row_height());
+            div().col().pt(4.0).child(tree.grow(1.0))
         };
-        let body = tree(cx, ids::tree(), "Project files", &live.tree, &live.scan.nodes, callbacks, t.row_height());
-        panel_with(cx, Id::new("explorer"), header(), div().col().pt(4.0).child(body.grow(1.0)))
+        let field = self.search_field(cx, searching);
+        panel_with(cx, Id::new("explorer"), header, div().col().child(body.grow(1.0)).child(field))
     }
 
-    fn search(&self, cx: &mut Cx) -> Element {
+    /// The find-in-files field at the bottom of the explorer: a 1 px frame, the magnifier, the hint
+    /// with the shortcut in mono. At rest it is dimmed; the pointer over it, the focus in it, text
+    /// in it and a touch screen (no pointer to show it) make it full.
+    fn search_field(&self, cx: &mut Cx, searching: bool) -> Element {
         let t = cx.theme.clone();
         let q = self.queue;
-        let header = PanelHeader::new("Search").icon(icon_sized(Icon::Search, t.text, SIZE_SMALL));
-        let Some(live) = self.live() else {
-            return panel_with(cx, Id::new("search"), header, div());
-        };
-        let list_state = live.search_list;
+        let live = self.live().expect("the explorer has a workspace");
+        let hover = cx.read(&self.search_hover, |h| *h);
+        let typed = cx.read(&live.search_input, |i| !i.text.is_empty());
+        let full = t.touch || hover || typed || cx.focus_within(ids::search_input());
+        let strength = if full { 1.0 } else { SEARCH_REST_STRENGTH };
+        let keys = commands::find("search.open").and_then(|c| c.keys).map(display_keys).unwrap_or_default();
         let hooks = InputHooks {
             on_submit: Some(Rc::new(move |cx, _| send(cx, q, Msg::Search))),
-            on_down: Some(Rc::new(move |cx| cx.request_focus(ids::search_list()))),
+            on_change: Some(Rc::new(move |cx| send(cx, q, Msg::SearchChanged))),
+            on_down: Some(Rc::new(move |cx| {
+                cx.request_focus(if searching { ids::search_list() } else { ids::tree() })
+            })),
+            on_escape: Some(Rc::new(move |cx| send(cx, q, Msg::SearchEscape))),
             ..InputHooks::default()
         };
-        let field = input(cx, ids::search_input(), "Search in files", "Find in files", &live.search_input, hooks);
+        let look = InputLook {
+            icon: Some(icon_sized(Icon::Search, t.text.faded(strength), SIZE_SMALL)),
+            mono_placeholder: true,
+            strength,
+        };
+        let field = input_with(
+            cx,
+            ids::search_input(),
+            "Search in files",
+            &format!("Find in files...  {keys}"),
+            &live.search_input,
+            hooks,
+            look,
+        );
+        let (enter, leave) = (self.search_hover, self.search_hover);
+        div()
+            .id(Id::new("search-bar"))
+            .col()
+            .p(8.0)
+            .no_shrink()
+            .child(field)
+            .on_hover_enter(move |cx| cx.update(&enter, |h, _| *h = true))
+            .on_hover_leave(move |cx| cx.update(&leave, |h, _| *h = false))
+    }
+
+    /// What replaces the tree while a search is on: a line with the count, then one row per hit.
+    fn search_results(&self, cx: &mut Cx) -> Element {
+        let t = cx.theme.clone();
+        let q = self.queue;
+        let live = self.live().expect("a search has a workspace");
         let hits = live.results.hits.clone();
         let count = hits.len();
-        let summary = if live.results.query.is_empty() {
-            "Press Enter to search the workspace.".to_owned()
-        } else {
-            format!(
-                "{count} results in {} files{}",
-                live.results.files_searched,
-                if live.results.truncated { ", stopped at the limit" } else { "" }
-            )
-        };
+        let summary = format!(
+            "{count} results in {} files{}",
+            live.results.files_searched,
+            if live.results.truncated { ", stopped at the limit" } else { "" }
+        );
         let rows = Rc::new(hits);
         let row_source = rows.clone();
         let results = list(
             cx,
             ids::search_list(),
             "Search results",
-            &list_state,
+            &live.search_list,
             count,
             t.row_height() * 2.0 - 4.0,
             move |cx, i, _| {
@@ -313,14 +354,10 @@ impl App {
             },
             Some(Rc::new(move |cx, i| send(cx, q, Msg::OpenHit(i)))),
         );
-        let body = div()
+        div()
             .col()
-            .gap(8.0)
-            .p(12.0)
-            .child(field)
-            .child(text(summary, t.ui_text(), t.text_muted).wrapped())
-            .child(results.grow(1.0));
-        panel_with(cx, Id::new("search"), header, body)
+            .child(div().p(12.0).no_shrink().child(text(summary, t.ui_text(), t.text_muted).wrapped()))
+            .child(results.grow(1.0))
     }
 
     // ---- editor area ----

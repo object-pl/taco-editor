@@ -150,7 +150,7 @@ fn the_shell_is_in_the_accessibility_tree() {
         (Role::Toolbar, "Application bar"),
         (Role::Toolbar, "Views"),
         (Role::Button, "Explorer"),
-        (Role::Button, "Search"),
+        (Role::TextInput, "Search in files"),
         (Role::Button, "Terminal"),
         (Role::Button, "Problems"),
         (Role::Button, "File"),
@@ -254,7 +254,7 @@ fn find_in_files_lists_hits_and_opens_one_at_its_line() {
     let dir = project("find");
     let mut h = Harness::new(&dir);
     h.key("ctrl-shift-f");
-    h.tree().expect(Role::Region, "Search");
+    h.tree().expect(Role::Region, "Explorer");
     assert!(h.tree().expect(Role::TextInput, "Search in files").is_focused());
     h.type_text("hello");
     h.key("enter");
@@ -263,12 +263,53 @@ fn find_in_files_lists_hits_and_opens_one_at_its_line() {
     let options = t.by_role(Role::ListBoxOption);
     assert_eq!(options.len(), 1, "{}", t.dump());
     assert!(options[0].label().unwrap().contains("src/main.rs, line 2"), "{}", options[0].label().unwrap());
+    // The results stand in for the tree while the search is on.
+    assert!(t.by_role(Role::Tree).is_empty(), "{}", t.dump());
     h.click(ids::search_list().with(0));
     h.key("enter");
     let t = h.tree();
     t.expect(Role::Tab, "main.rs");
     let editor = t.expect(Role::MultilineTextInput, "src/main.rs");
     assert_eq!(editor.caret_line().as_deref(), Some("    println!(\"hello\");"), "{}", t.dump());
+}
+
+#[test]
+fn escape_and_an_empty_field_bring_the_tree_back() {
+    let dir = project("find-escape");
+    let mut h = Harness::new(&dir);
+    h.key("ctrl-shift-f");
+    h.type_text("hello");
+    h.key("enter");
+    assert_eq!(h.tree().by_role(Role::ListBoxOption).len(), 1);
+    assert!(h.tree().find(Role::Tree, "Project files").is_none());
+    // Escape in the field ends the search and keeps the focus there.
+    h.key("escape");
+    let t = h.tree();
+    t.expect(Role::Tree, "Project files");
+    assert!(t.by_role(Role::ListBoxOption).is_empty());
+    let field = t.expect(Role::TextInput, "Search in files");
+    assert!(field.is_focused());
+    assert_eq!(field.value().as_deref(), Some(""));
+    // Deleting the text does the same.
+    h.type_text("hello");
+    h.key("enter");
+    assert!(h.tree().find(Role::Tree, "Project files").is_none());
+    h.key("ctrl-a");
+    h.key("delete");
+    h.tree().expect(Role::Tree, "Project files");
+    // Escape from the results list ends the search too and moves to the tree.
+    h.type_text("hello");
+    h.key("enter");
+    h.key("down");
+    h.key("escape");
+    let t = h.tree();
+    assert!(t.find(Role::Tree, "Project files").is_some(), "{}", t.dump());
+    assert!(t.by_role(Role::ListBoxOption).is_empty());
+    // With no search on, Escape in the field hands the focus to the open file.
+    h.open_from_tree("README.md");
+    h.key("ctrl-shift-f");
+    h.key("escape");
+    assert!(h.tree().expect(Role::MultilineTextInput, "README.md").is_focused());
 }
 
 #[test]
@@ -518,9 +559,11 @@ fn the_explorer_is_the_side_view_at_the_start() {
     let h = Harness::new(&dir);
     let t = h.tree();
     assert_eq!(t.expect(Role::Button, "Explorer").toggled(), Some(Toggled::True), "{}", t.dump());
-    assert_eq!(t.expect(Role::Button, "Search").toggled(), Some(Toggled::False));
     t.expect(Role::Tree, "Project files");
+    // Search is a field at the bottom of the explorer, not a view of its own.
+    assert!(t.find(Role::Button, "Search").is_none(), "{}", t.dump());
     assert!(t.find(Role::Region, "Search").is_none(), "{}", t.dump());
+    t.expect(Role::TextInput, "Search in files");
 }
 
 // ---- menu bar, window frame, editor keys ----
