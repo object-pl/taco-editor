@@ -33,7 +33,7 @@ const SEARCH_REST_STRENGTH: f32 = 0.5;
 /// Width of the palette.
 const PALETTE_WIDTH: f32 = 560.0;
 
-fn command_item(queue: taco_ui::Entity<crate::app::Queue>, id: &'static str) -> MenuItem {
+pub(crate) fn command_item(queue: taco_ui::Entity<crate::app::Queue>, id: &'static str) -> MenuItem {
     let c = commands::find(id).expect("a command in the table");
     MenuItem::new(c.title, c.keys.map(display_keys).as_deref(), move |cx| send(cx, queue, Msg::Command(id)))
 }
@@ -74,6 +74,7 @@ impl App {
         let frame = div().id(Id::new("app")).key_context("App").col().bg(t.canvas).child(content);
         let own_border = cfg!(not(windows)) && chrome.client_decorations && !chrome.maximized;
         let mut root = if own_border { frame.border(t.line_strong) } else { frame }.access(access);
+        root = root.on_key(self.chord_handler());
         for command in commands::COMMANDS {
             let id = command.id;
             root = root.on_action(command.action, move |cx| send(cx, q, Msg::Command(id)));
@@ -371,6 +372,9 @@ impl App {
         let q = self.queue;
         let items = self.tabs(cx);
         let (Some(live), Some(active)) = (self.live(), self.active_buffer_id(cx)) else {
+            if self.live().is_none() {
+                return self.empty_state(cx);
+            }
             let hint = |keys: &str, what: &str| {
                 div()
                     .row()
@@ -597,7 +601,7 @@ impl App {
             ],
             MenuKind::Go => &["file.open", "palette.open", "workspace.switch", "tab.next", "tab.previous"],
         };
-        let items = ids_of.iter().map(|id| command_item(q, id)).collect();
+        let items = self.menu_items(kind, ids_of);
         let dismiss: Rc<dyn Fn(&mut Cx)> = Rc::new(move |cx| send(cx, q, Msg::CloseMenu));
         let neighbour = |step: usize| {
             let i = (MENUS.iter().position(|k| *k == kind).unwrap_or(0) + step) % MENUS.len();
@@ -624,6 +628,7 @@ impl App {
             PaletteMode::Files => ("Go to file", "Type a file name"),
             PaletteMode::Workspaces => ("Switch workspace", "Type a workspace name"),
             PaletteMode::Themes => ("Choose theme", "Type a theme name"),
+            PaletteMode::Recent => ("Open recent folder", "Type a folder name"),
         };
         let hooks = InputHooks {
             on_submit: Some(Rc::new(move |cx, _| send(cx, q, Msg::PaletteRun(None)))),

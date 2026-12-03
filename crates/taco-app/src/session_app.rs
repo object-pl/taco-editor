@@ -87,6 +87,8 @@ pub struct SessionSlot {
     sent_ui: Option<UiState>,
     ui_checked: f64,
     waiting: Option<f64>,
+    /// UI clock time of the last `SnapshotNow` a save asked for.
+    snapshot_asked: f64,
 }
 
 impl SessionSlot {
@@ -105,6 +107,7 @@ impl SessionSlot {
             sent_ui: None,
             ui_checked: f64::NEG_INFINITY,
             waiting: None,
+            snapshot_asked: f64::NEG_INFINITY,
         }
     }
 
@@ -476,14 +479,20 @@ impl App {
 
     /// Called after a file was saved: it is on disk, so the buffer is no longer unsaved, and a
     /// save is a moment for a snapshot.
-    pub(crate) fn session_saved(&mut self, id: &str) {
+    pub(crate) fn session_saved(&mut self, id: &str, snapshot: bool, now: f64) {
         let Some(slot) = self.session_mut() else { return };
         if !slot.writable() {
             return;
         }
         slot.sent.remove(id);
         slot.client.send(Command::Saved(id.to_owned()));
-        slot.client.send(Command::SnapshotNow);
+        // An auto save comes every pause in typing; a snapshot (a commit pushed to the remote)
+        // for each of them would flood it, so those ask at most once in a while.
+        let due = snapshot || now - slot.snapshot_asked >= crate::autosave::SNAPSHOT_EVERY;
+        if due {
+            slot.snapshot_asked = now;
+            slot.client.send(Command::SnapshotNow);
+        }
     }
 
     /// The platform's lifecycle: a pause (focus lost, Android's `onPause`) takes a snapshot.

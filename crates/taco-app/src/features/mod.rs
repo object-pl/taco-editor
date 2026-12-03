@@ -449,6 +449,10 @@ fn before_key(cx: &mut Cx, ext: Entity<EditorExt>, q: Entity<Queue>, key: &Keyst
             send(cx, q, Msg::Ext(ExtMsg::Hover(None)));
             return true;
         }
+        if now - at < CHORD_WINDOW && key.mods.ctrl && !key.mods.shift && !key.mods.alt && key.key == "o" {
+            send(cx, q, Msg::Command("folder.open"));
+            return true;
+        }
     }
     if key.mods.ctrl && !key.mods.shift && !key.mods.alt && key.key == "k" {
         cx.update(&ext, |s, _| s.chord = Some(now));
