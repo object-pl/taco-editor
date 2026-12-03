@@ -64,7 +64,7 @@ A grid of 4 px. Checked by tests in `crates/taco-app/tests/ui.rs` (`every_gap_be
 | Window padding, gap between cards | 4 px |
 | Card | paper fill, 1 px frame in `line`, square corners, no shadow; the content sits inside the frame |
 | Top bar | 40 px card; wordmark "taco" in Major Mono Display 14 px; menus; the document in mono muted; the status line at the right; on Windows the window buttons at the right end |
-| Rail | 44 px card, 32 px icon buttons, 5 px padding, 4 px gap; the open view has the selected fill, a 1 px frame and the icon in `cue` |
+| Rail | 44 px card, 32 px icon buttons, 5 px padding, 4 px gap; an open panel has the selected fill, a 1 px frame and the icon in `cue` |
 | Panel header | 32 px and a 1 px line under it: a 12 px icon, the title in mono 11 px semibold capitals, options (segmented control), counter in muted mono, a status slot, icon buttons; 12 px left padding, 8 px right, 8 px between parts |
 | Text | 12 px sans on 16 px lines; 11 px mono for counters, status and key hints; code 12 px on 20 px lines |
 | Controls | 24 px high; rows of trees and lists 24 px; a highlighted row stops 12 px inside the frame of the panel |
@@ -89,6 +89,20 @@ never gets a ring around it; the frame of every panel is the same 1 px line whet
 A splitter is the 4 px gap between two cards and draws nothing at rest. A 1 px line in the middle of the gap, in the colour
 of text on the page, shows while the pointer is over it, while it is dragged and while it has keyboard focus. The grab area
 reaches 3 px over the edges of the cards (10 px on touch). Arrow keys move it 8 px, Shift 32 px, Home and End to the ends.
+
+### Find in files
+
+The field sits at the bottom of the Explorer card, in an 8 px frame of padding: 24 px high (40 px on touch), a 1 px frame in
+`line_strong`, the magnifier (16 px) at the left and the hint in mono 11 px, "Find in files...  Ctrl+Shift+F". At rest its
+frame, icon and text are drawn at 50% strength. It is at full strength while the pointer is over the field and the 8 px around
+it, while it has the focus, while it holds text, and always on a touch screen, which has no pointer to wake it. The dimming
+is a choice for calm; the label "Search in files" and the full strength under the focus keep it usable for a screen reader
+and a keyboard.
+
+Ctrl+Shift+F focuses the field and opens the side bar if it is closed. Enter runs the search; the results then take the place
+of the tree in the card, with a line "N results in M files" above them, and the header counter reads "N results". Escape in the
+field, Escape in the results, an emptied field and "View: Show explorer" end the search and bring the tree back. Escape with no
+search on moves the focus to the open file, as in every panel. Down in the field moves into the results.
 
 ### Tabs
 

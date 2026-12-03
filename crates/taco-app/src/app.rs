@@ -83,12 +83,6 @@ pub mod ids {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SideView {
-    Explorer,
-    Search,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BottomView {
     Terminal,
     Problems,
@@ -144,7 +138,12 @@ pub enum Msg {
     PaletteClose,
     /// Run the palette's selected item (the one at this index when given).
     PaletteRun(Option<usize>),
+    /// Enter in the find-in-files field of the explorer.
     Search,
+    /// The text of the find-in-files field changed: an empty field brings the tree back.
+    SearchChanged,
+    /// Escape in the explorer: ends the search, and leaves the explorer when none is active.
+    SearchEscape,
     OpenHit(usize),
     OpenProblem(usize),
     SwitchWorkspace(usize),
@@ -156,7 +155,6 @@ pub enum Msg {
     FocusEditor,
     ShowBottom(BottomView),
     HideBottom,
-    ShowSide(SideView),
     /// Mark focus to return to when a popup closes.
     RestoreFocus,
     /// Completion, hover, definitions and the like (see `features`).
@@ -329,9 +327,10 @@ pub struct App {
     pub(crate) palette_input: Entity<InputState>,
     pub(crate) palette_list: Entity<ListState>,
     pub(crate) menu_state: Entity<MenuState>,
+    /// The pointer is over the find-in-files field of the explorer.
+    pub(crate) search_hover: Entity<bool>,
     pub slots: Vec<Slot>,
     pub active: usize,
-    pub side: SideView,
     pub side_open: bool,
     pub bottom: Option<BottomView>,
     pub palette: Option<PaletteMode>,
@@ -391,6 +390,7 @@ impl App {
             palette_input: cx.new_entity(InputState::new("")),
             palette_list: cx.new_entity(ListState { selected: Some(0), ..ListState::default() }),
             menu_state: cx.new_entity(MenuState::default()),
+            search_hover: cx.new_entity(false),
             slots: specs
                 .into_iter()
                 .map(|s| Slot {
@@ -403,7 +403,6 @@ impl App {
                 })
                 .collect(),
             active: 0,
-            side: SideView::Explorer,
             side_open: true,
             bottom: None,
             palette: None,
@@ -994,6 +993,42 @@ impl App {
         self.say(message);
     }
 
+    /// Whether a search is on: the explorer then shows its results in place of the tree.
+    pub(crate) fn search_active(&self) -> bool {
+        self.live().is_some_and(|l| !l.results.query.is_empty())
+    }
+
+    /// Empties the field and the results; the tree comes back.
+    fn search_clear(&mut self, cx: &mut Cx) {
+        let Some(live) = self.live_mut() else { return };
+        live.results = SearchResults::default();
+        let (input, list) = (live.search_input, live.search_list);
+        cx.update(&input, |i, _| *i = InputState::new(""));
+        cx.update(&list, |l, _| *l = ListState::default());
+    }
+
+    fn search_changed(&mut self, cx: &mut Cx) {
+        let empty = self.live().is_some_and(|l| cx.read(&l.search_input, |i| i.text.is_empty()));
+        if empty && self.search_active() {
+            self.search_clear(cx);
+        }
+    }
+
+    fn search_escape(&mut self, cx: &mut Cx) {
+        let typed = self.live().is_some_and(|l| cx.read(&l.search_input, |i| !i.text.is_empty()));
+        if !typed && !self.search_active() {
+            if let Some(path) = self.active_buffer_id(cx) {
+                cx.request_focus(ids::editor(&path));
+            }
+            return;
+        }
+        let in_results = cx.focus_within(ids::search_list());
+        self.search_clear(cx);
+        if in_results {
+            cx.request_focus(ids::tree());
+        }
+    }
+
     pub(crate) fn open_at(&mut self, cx: &mut Cx, path: &str, line: usize, column: usize) {
         self.open_file(cx, path);
         let Some(buffer) = self.live().and_then(|l| l.buffer(path)) else { return };
@@ -1043,10 +1078,7 @@ impl App {
         }
         let mut regions: Vec<(&str, Id, Target)> = Vec::new();
         if self.side_open {
-            regions.push(match self.side {
-                SideView::Explorer => ("side", Id::new("explorer"), Target::Element(ids::tree())),
-                SideView::Search => ("side", Id::new("search"), Target::Element(ids::search_input())),
-            });
+            regions.push(("side", Id::new("explorer"), Target::Element(ids::tree())));
         }
         if let Some(path) = self.active_buffer_id(cx) {
             regions.push(("editor", ids::tabs(), Target::Element(ids::editor(&path))));
@@ -1149,12 +1181,12 @@ impl App {
             "folder.open" => self.pick_folder(cx),
             "folder.recent" => self.open_palette(cx, PaletteMode::Recent),
             "search.open" => {
-                self.side = SideView::Search;
                 self.side_open = true;
                 cx.request_focus(ids::search_input());
             }
             "view.explorer" => {
-                self.side = SideView::Explorer;
+                // "Show explorer" shows the tree: a search that is on ends.
+                self.search_clear(cx);
                 self.side_open = true;
                 cx.request_focus(ids::tree());
             }
@@ -1259,6 +1291,8 @@ impl App {
             Msg::PaletteClose => self.close_palette(cx),
             Msg::PaletteRun(at) => self.run_palette(cx, at),
             Msg::Search => self.run_search(cx),
+            Msg::SearchChanged => self.search_changed(cx),
+            Msg::SearchEscape => self.search_escape(cx),
             Msg::OpenHit(i) => {
                 if let Some(hit) = self.live().and_then(|l| l.results.hits.get(i)).cloned() {
                     self.open_at(cx, &hit.path, hit.line, hit.column);
@@ -1294,10 +1328,6 @@ impl App {
             }
             Msg::ShowBottom(v) => self.show_bottom(cx, v),
             Msg::HideBottom => self.hide_bottom(cx),
-            Msg::ShowSide(v) => {
-                self.side = v;
-                self.side_open = true;
-            }
             Msg::RestoreFocus => {}
             Msg::Ext(m) => self.handle_ext(cx, m),
             Msg::Session(action) => self.session_action(cx, action),
@@ -1351,4 +1381,16 @@ pub fn display_keys(keys: &str) -> String {
         })
         .collect::<Vec<_>>()
         .join("+")
+}
+
+impl App {
+    /// Whether the find-in-files field of the explorer is at full strength: the pointer is over
+    /// it, it has the focus, it holds text, or the screen is a touch screen. At rest it is dimmed.
+    pub fn search_field_is_full(&self, cx: &Cx) -> bool {
+        let Some(live) = self.live() else { return false };
+        cx.theme.touch
+            || cx.read(&self.search_hover, |h| *h)
+            || cx.read(&live.search_input, |i| !i.text.is_empty())
+            || cx.focus_within(ids::search_input())
+    }
 }

@@ -325,7 +325,7 @@ cargo run -j1 -p taco-editor --example screenshot -- out.png path/to/folder 1280
 cargo test -j1 -p taco-app -p taco-term
 ```
 
-Keys: Ctrl+P go to file, Ctrl+Shift+P commands, Ctrl+Shift+F find in files, Ctrl+S save (auto save writes after a second), Ctrl+K Ctrl+O open folder, Ctrl+W close tab, Ctrl+B side bar, Ctrl+J terminal, Ctrl+Shift+[ and ] fold and unfold, Ctrl+Alt+H high contrast, Ctrl+Alt+M reduced motion, F6 and Shift+F6 the next and previous region (side panel, editor, bottom panel); opening a panel puts the focus in it and Escape gives it back to the open file.
+Keys: Ctrl+P go to file, Ctrl+Shift+P commands, Ctrl+Shift+F find in files (the field at the bottom of the explorer), Ctrl+S save (auto save writes after a second), Ctrl+K Ctrl+O open folder, Ctrl+W close tab, Ctrl+B side bar, Ctrl+J terminal, Ctrl+Shift+[ and ] fold and unfold, Ctrl+Alt+H high contrast, Ctrl+Alt+M reduced motion, F6 and Shift+F6 the next and previous region (side panel, editor, bottom panel); opening a panel puts the focus in it and Escape gives it back to the open file.
 
 The look (eight themes, the roles of their colours, the 4 px grid, the sizes of cards, headers, icons and window buttons, the focus and splitter rules) is written down in `docs/look.md`; `scripts/windows-vm-look.sh` takes screenshots of it in the Windows VM at 100% and 125% display scaling (150% offscreen, `docs/look.md`).
 

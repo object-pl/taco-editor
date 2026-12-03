@@ -22,7 +22,7 @@ pub use diff::{
 };
 pub use editor_slot::{EditorHooks, editor_slot, editor_slot_with};
 pub use icon_button::{icon_button, segment};
-pub use input::{InputHooks, InputState, input};
+pub use input::{InputHooks, InputLook, InputState, input, input_with};
 pub use list::{ListState, RowContent, list};
 pub use menu::{MenuItem, MenuState, menu, popup};
 pub use panel::{PanelHeader, panel, panel_with};
