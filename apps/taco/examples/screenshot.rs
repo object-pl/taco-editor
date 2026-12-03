@@ -27,14 +27,7 @@ fn main() {
     let config = std::env::temp_dir().join(format!("taco-shot-config-{}", std::process::id()));
     if let Some(theme) = values("theme").first() {
         std::fs::create_dir_all(&config).expect("a config folder");
-        std::fs::write(
-            config.join("machine.toml"),
-            format!(
-                "theme = \"{theme}\"
-"
-            ),
-        )
-        .expect("machine.toml");
+        std::fs::write(config.join("machine.toml"), format!("theme = \"{theme}\"\n")).expect("machine.toml");
     }
     let host = HostPaths {
         group: Some(config.join("group.toml")),
