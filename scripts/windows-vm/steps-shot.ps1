@@ -21,6 +21,7 @@ param(
 )
 $ErrorActionPreference = 'Continue'
 New-Item -ItemType Directory -Force $OutDir | Out-Null
+Start-Transcript -Path "$OutDirog.txt" -Force | Out-Null
 Remove-Item "$OutDir\done" -ErrorAction SilentlyContinue
 Add-Type -TypeDefinition @'
 using System;
