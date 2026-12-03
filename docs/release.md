@@ -20,12 +20,14 @@ dispatch needs the file there too. The scheduled run checks out `develop`.
 | `taco-editor` | `x86_64-unknown-linux-gnu` | `taco-editor-<version>-x86_64-unknown-linux-gnu.tar.zst` | `taco` |
 | `taco-node` | `x86_64-pc-windows-msvc` | `taco-node-<version>-x86_64-pc-windows-msvc.zip` | `taco-tray.exe`, `taco-node.exe` |
 | `taco-node` | `x86_64-unknown-linux-gnu` | `taco-node-<version>-x86_64-unknown-linux-gnu.tar.zst` | `taco-node` |
+| `taco-agent` | `x86_64-pc-windows-msvc` | `taco-agent-<version>-x86_64-pc-windows-msvc.zip` | `taco-agent.exe` |
+| `taco-agent` | `x86_64-unknown-linux-gnu` | `taco-agent-<version>-x86_64-unknown-linux-gnu.tar.zst` | `taco-agent` |
 | `taco-android` | `aarch64-linux-android` | `taco-android-<version>-aarch64-linux-android.apk` | the signed APK (`pl.taco.editor`) |
 | `rust-analyzer`, `node-runtime`, `agent-kilo` | both desktop targets | `<package>-<pinned version>-<target>.zip` / `.tar.zst` | see "Upstream packages" |
 
-Every desktop archive also holds `LICENSE`, `THIRD-PARTY-NOTICES.txt` (the licence texts of the crates in
-the binaries, from `cargo about` with `about.toml` and `about.hbs`) and `licenses/` (the font and icon
-licences of `assets/fonts`). Linux archives are `tar.zst` because the installer's design names that
+Every desktop archive also holds `LICENSE` and `THIRD-PARTY-NOTICES.txt` (the licence texts of the crates in
+the binaries, from `cargo about` with `about.toml` and `about.hbs`); the archives of `taco-editor` and `taco-node` hold `licenses/` (the font and icon
+licences of `assets/fonts`), the one of `taco-agent` does not, because the agent has neither. Linux archives are `tar.zst` because the installer's design names that
 format; the Linux binaries are built on Ubuntu 22.04 and need glibc 2.35 or newer. Windows binaries link
 the C runtime statically. `scripts/package-release.sh` makes an archive from a cargo `release` folder.
 
@@ -33,6 +35,11 @@ the C runtime statically. `scripts/package-release.sh` makes an archive from a c
 `version` (the pin of an upstream package, see below) and the workloads. A package without an archive in a run is left out of the feed, and so is a workload
 without packages. The workspace version is `0.0.0`; the version of a release is the one in the file
 names and the feed, and it is not written into the binaries yet.
+
+`taco-agent` is built from `crates/taco-agent` in the same two jobs as the editor and the node and is listed with
+its own version, the one of the release. Until Kilo CLI and `node-runtime` leave the installer (ROADMAP, phase 12) the
+workload `agents` holds `node-runtime`, `agent-kilo` and `taco-agent`. The installer writes the `[agents.kinds.taco]` entry
+of `machine.toml` for it (`docs/agents.md`, "Taco agent").
 
 ## Upstream packages
 
@@ -50,8 +57,8 @@ rust-analyzer ships a `.gz` on Linux and Node.js a `.tar.xz` inside a wrapper fo
 | `node-runtime` | 26.14.0 (LTS "Lithium") | MIT | `node[.exe]`, `LICENSE` (the text of the official archive, which lists the licences of the bundled components), `licenses/INDEX.txt`. No npm. | the sha256 of the official archive; the script also compares it with `SHASUMS256.txt` of nodejs.org |
 | `agent-kilo` | `@kilocode/cli` 7.4.22 | MIT | the same layout. Entry script: `node_modules/@kilocode/cli/bin/kilo`, started with `node`; the program is the `@kilocode/cli-<os>-<arch>` package next to it | `release/agents/kilo/package-lock.json` |
 
-`agent-kilo` depends on `node-runtime`. The workloads are `rust` (`rust-analyzer`) and `agents` (`node-runtime`
-and `agent-kilo`). Nothing in the feed declares system entries for them; the installer knows them by package id and writes
+`agent-kilo` depends on `node-runtime`. The workloads are `rust` (`rust-analyzer`) and `agents` (`node-runtime`, `taco-agent`
+and `agent-kilo`; `taco-agent` is built here, see "Packages"). Nothing in the feed declares system entries for them; the installer knows them by package id and writes
 the `[agents.kinds.*]` entries of `machine.toml` (`docs/agents.md`).
 
 How an npm package is made: `npm ci --ignore-scripts --omit=dev` from the committed lockfile, on a runner of the target's
