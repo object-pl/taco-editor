@@ -11,6 +11,7 @@
 #   scripts/internet-check.sh tablet-handover  a session handover between this machine and the tablet, both ways
 #   scripts/internet-check.sh tablet        `cargo test` started in the Taco app on the tablet runs on the node on the VPS (not in `all`;
 #                                           TABLET_TUNNEL=1 uses a git server here reached through ssh -R and adb reverse)
+#                                           (TABLET_RELAY_SETTING=1 gives the tablet the relay as network.relay in machine.toml, not as the file `relay`)
 #   scripts/internet-check.sh peers-ref     what the git host holds in refs/taco/<group>/peers
 #   scripts/internet-check.sh all           the four checks above, then `stop`
 #   scripts/internet-check.sh stop          stop the node on the VPS (nothing else is left running)
@@ -319,7 +320,10 @@ tablet_start() { # puts the project and the configuration on the tablet and star
     cp "$work/gtablet/device.key" "$work/gtablet/group.state" "$t/identity/"
     cp "$work/gtablet/device.key" "$work/gtablet/group.state" "$t/node/"
     [ "${TABLET_PEERS:-file}" = file ] && echo "$line" > "$t/node/peers.txt"
-    case "$relay" in public) : > "$t/node/relay" ;; none) ;; *) echo "$relay" > "$t/node/relay" ;; esac
+    # TABLET_RELAY_SETTING=1 gives the relay as `network.relay` in machine.toml instead of the file `relay`.
+    if [ -z "${TABLET_RELAY_SETTING:-}" ]; then
+        case "$relay" in public) : > "$t/node/relay" ;; none) ;; *) echo "$relay" > "$t/node/relay" ;; esac
+    fi
     if [ -n "${TABLET_TUNNEL:-}" ]; then
         tablet_remote="http://127.0.0.1:$tport/repo.git"
         printf '[lsp]\nrust = "off"\n[session]\nremote = "%s"\n' "$tablet_remote" > "$t/machine.toml"
@@ -328,6 +332,7 @@ tablet_start() { # puts the project and the configuration on the tablet and star
         printf '[lsp]\nrust = "off"\n[session]\nremote = "%s"\ntoken_file = "%s/token"\n' "$remote" "$tcfg" > "$t/machine.toml"
         (umask 077; printf '%s' "$TACO_SESSION_TOKEN" > "$t/token")
     fi
+    [ -n "${TABLET_RELAY_SETTING:-}" ] && printf '[network]\nrelay = "%s"\n' "$relay" >> "$t/machine.toml"
     tadb shell am force-stop "$pkg"
     tadb shell "rm -rf $tfiles/workspace $tcfg; mkdir -p $tfiles/workspace $tcfg"
     tadb push "$work/proj/." "$tfiles/workspace/" > /dev/null
