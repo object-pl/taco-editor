@@ -66,7 +66,7 @@ The adapter is chosen by environment variables:
 | `TACO_PROJECT_DIR` | the folder the remote app has open, if this machine can write to it; its content is replaced by the demo project |
 | `TACO_REPORT_DIR` | screenshots and tree dumps of failed scenarios are written here |
 | `TACO_WAIT_SECONDS` | how long a `Then` step polls before it fails (10) |
-| `TACO_BROWSER`, `TACO_WEB_NODE`, `TACO_WEB_RELAY`, `TACO_WEB_DIST`, `TACO_WEB_TOOLS`, `TACO_WEB_KEEP` | the browser driver, see "The browser" below |
+| `TACO_BROWSER`, `TACO_WEB_NODE`, `TACO_WEB_RELAY`, `TACO_WEB_DIST`, `TACO_WEB_KEEP`, `TACO_CHROMIUM`, `TACO_FIREFOX`, `TACO_BROWSERS` | the browser driver, see "The browser" below |
 
 ### Tags
 
@@ -127,25 +127,36 @@ header of `crates/taco-fake-lsp/src/lib.rs`.
 Chrome. A scenario with `@browser` starts with `Given a node hosts a session of the demo project`,
 which starts `iroh-relay --dev` (plain HTTP on a loopback port) and a `taco-node` with
 `--web-workspace`, `--web-listen` and `--web-pair-secs`, and `When the session is opened in a browser
-through the relay`, which starts `tests/web/driver.mjs`. The driver script is a Playwright session
-that answers the Driver port's questions on stdin and stdout, one JSON object per line: the tree
-is the ARIA mirror of the page (`data-role` is the AccessKit role, `data-bounds` the box in physical
-pixels, so the steps and the labels are the ones of every other platform), a click lands in the middle
-of a node's box, keys and text are typed into the page, the screenshot is the browser's. The browser
-automation stays in `tests/web`; nothing of it is shipped. The project folder of the scenario is the
-folder the node serves, so `the project file "x" equals "..."` reads what reached the node.
+through the relay`, which opens the page in the browser, in the test process. The browser automation is the
+crate `tests/web-driver` (`taco-web-driver`), written for this and used by nothing that ships. It starts
+Chromium (headless, `--remote-debugging-port=0`) and talks Chrome DevTools Protocol over one WebSocket
+(`tungstenite`, MIT or Apache-2.0): `Page.navigate`, `Runtime.evaluate`, `Input.dispatchMouseEvent` and
+`Input.dispatchKeyEvent`, `Page.captureScreenshot`, `Accessibility.getFullAXTree`, and the console events. Firefox
+dropped CDP in version 129, so it is started with `--remote-debugging-port` and driven through WebDriver BiDi
+(`browsingContext`, `script.evaluate`, `input.performActions`, `log.entryAdded`) over the same kind of WebSocket;
+no geckodriver is needed. The driver answers the Driver port's questions: the tree is the ARIA mirror of the
+page (`data-role` is the AccessKit role, `data-bounds` the box in physical pixels, so the steps and the labels
+are the ones of every other platform), a click lands in the middle of a node's box, keys and text are typed into
+the page as key events of a US keyboard, the screenshot is the browser's. The project folder of the scenario is
+the folder the node serves, so `the project file "x" equals "..."` reads what reached the node.
 
 What the run needs: the `taco-node` binary (`TACO_WEB_NODE`), `iroh-relay` (`TACO_WEB_RELAY`, or on the
 `PATH`; `cargo install iroh-relay --version 1.5.0 --features server`), the bundle (`TACO_WEB_DIST`,
-`scripts/build-web.sh`, default `web/dist`), `node` with `npm install` done in `tests/web` (Playwright
-1.62 and its browsers), `rust-analyzer` for the diagnostics scenario, and for Firefox a display, because
-headless Firefox has no WebGL without one (`Xvfb :97 +extension GLX` and `DISPLAY=:97` is enough; Chrome
-falls back to WebGL2 on SwiftShader and needs nothing). Set `TACO_WAIT_SECONDS` to 60 or more: a cold
-rust-analyzer takes its time. `TACO_WEB_KEEP=1` keeps the logs of the node and the relay and the project
-folder after the scenario. `scripts/web-smoke.sh` does the same flow outside Cucumber (pair, open a file,
-type, wait for a diagnostic, save, compare the file on the node) and writes screenshots; `scripts/web-session.sh`
-starts the relay and the node by hand. `tests/web/webgl-probe.mjs` says which browsers on a machine have
-WebGL2 or WebGPU.
+`scripts/build-web.sh`, default `web/dist`, or the `taco-web` artifact of CI), `rust-analyzer` for the diagnostics
+scenario, and a browser. The browser is the one in `TACO_CHROMIUM` or `TACO_FIREFOX`, else the first
+`chrome`, `chromium`, `google-chrome` or `firefox` on the `PATH`, else the one `scripts/fetch-browsers.sh`
+downloaded into `~/.cache/taco-browsers` (`TACO_BROWSERS`): Chrome for Testing and Firefox, linux x86_64, no npm.
+Firefox needs a display, because headless Firefox has no WebGL without one (`Xvfb :97 +extension GLX` and
+`DISPLAY=:97` is enough, or the display of a desktop session); Chromium falls back to WebGL2 on SwiftShader and
+needs nothing. The browser runs with `--no-sandbox`, since a CI container has no user namespaces for it; it only
+opens the bundle served from loopback. Set `TACO_WAIT_SECONDS` to 60 or more: a cold rust-analyzer takes its time.
+`TACO_WEB_KEEP=1` keeps the logs of the node and the relay and the project folder after the scenario.
+`scripts/web-smoke.sh` does the same flow outside Cucumber (`taco-web-smoke`: pair, open a file, type, wait for a
+diagnostic, save, compare the file on the node) and writes screenshots; `scripts/web-session.sh` starts the relay
+and the node by hand. `taco-webgl-probe` (`cargo run -p taco-web-driver --bin taco-webgl-probe -- firefox`) says
+which settings of a browser on a machine give WebGL2 or WebGPU. What the driver does not do: touch input, and
+a second tab or window. The unit tests (`cargo test -p taco-web-driver`) check the chord
+notation without a browser.
 
 The browser scenarios are not part of `cargo test --workspace`: they need the things above and are
 skipped where `TACO_DRIVER` is not `browser`. They ran on LAPTOP-MZ1 for this phase (the numbers are in
@@ -367,7 +378,7 @@ tree (about 40 small crates) and the three new crates to the cached build.
 ## Accessibility checks on the devices
 
 `scripts/windows-vm-a11y.sh` (UI Automation, optionally NVDA), `scripts/a11y-android.sh` (`uiautomator` after each stage) and
-`tests/web/aria-snapshot.mjs` (the browser mirror in Chromium) check the platform layer for alpha criterion 6; what they prove, how
+`taco-aria-snapshot` (`tests/web-driver`, the browser mirror in Chromium) check the platform layer for alpha criterion 6; what they prove, how
 to run them and where the evidence of the run of 2026-12-01 is (`docs/a11y-check/`) is in `docs/accessibility.md`.
 
 ## Findings of the hardening run (2026-12-02, branch `night/hardening`)

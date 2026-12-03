@@ -546,7 +546,7 @@ fn a_popup_is_a_modal_dialog_and_gives_the_focus_back() {
 
 impl Harness {
     /// The mirror page of the current tree; written to `TACO_ARIA_HTML_DIR/<name>.html` when that
-    /// is set, so that a browser test (`tests/web/aria-snapshot.mjs`) can read it.
+    /// is set, so that `taco-aria-snapshot` (`tests/web-driver`) can read it in a browser.
     fn mirror(&self, name: &str) -> String {
         let html = taco_platform_web::aria::html_of(&self.ui.accessibility_update());
         if let Some(dir) = std::env::var_os("TACO_ARIA_HTML_DIR") {
