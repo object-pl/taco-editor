@@ -12,3 +12,8 @@ taco-platform = { path = "../taco-platform" }
 taco-platform-winit = { path = "../taco-platform-winit" }
 taco-exec = { path = "../taco-exec" }
 arboard = { version = "3", default-features = false }
+
+[target.'cfg(windows)'.dependencies]
+# The system folder dialog (File: Open folder...). Without the xdg-portal and wayland features there
+# is nothing to pull in beyond windows-sys on Windows. MIT.
+rfd = { version = "0.17", default-features = false }

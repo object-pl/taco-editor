@@ -13,6 +13,15 @@ type View = Box<dyn FnMut(&mut Cx) -> Element>;
 type EditorFinder = Box<dyn FnMut(&mut Cx) -> Option<Entity<RustacoEditor>>>;
 type LifecycleHook = Box<dyn FnMut(Lifecycle)>;
 type ServicesHook = Box<dyn FnMut(&mut Cx, &mut dyn Platform)>;
+type SaveHook = Box<dyn FnMut(&mut Cx, SaveMoment)>;
+
+/// A moment at which an app that saves on its own should write what it has: the window lost
+/// the focus (or the app went to the background), or the window is about to close.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SaveMoment {
+    Paused,
+    Closing,
+}
 
 /// The [`App`] that feeds a `taco_ui::Ui`: it turns normalized events into calls on the UI and
 /// builds a frame from the view function. It has no window and no GPU, so tests drive it with
@@ -23,6 +32,7 @@ pub struct UiShell {
     editor: Option<EditorFinder>,
     on_lifecycle: Option<LifecycleHook>,
     services: Option<ServicesHook>,
+    on_save: Option<SaveHook>,
     /// How many copies the UI had made when the system clipboard was last written.
     clipboard_writes: u64,
     /// The cursor the window shows now, so it is set only when it changes.
@@ -37,6 +47,7 @@ impl UiShell {
             editor: None,
             on_lifecycle: None,
             services: None,
+            on_save: None,
             clipboard_writes: 0,
             cursor: CursorIcon::Default,
         }
@@ -64,6 +75,19 @@ impl UiShell {
     pub fn with_services(mut self, hook: impl FnMut(&mut Cx, &mut dyn Platform) + 'static) -> UiShell {
         self.services = Some(Box::new(hook));
         self
+    }
+
+    /// Called, with the UI's context, when the window loses the focus or is about to close; the
+    /// app saves its unsaved files there.
+    pub fn with_save_hook(mut self, hook: impl FnMut(&mut Cx, SaveMoment) + 'static) -> UiShell {
+        self.on_save = Some(Box::new(hook));
+        self
+    }
+
+    fn save_now(&mut self, moment: SaveMoment) {
+        if let Some(hook) = &mut self.on_save {
+            hook(&mut self.ui.cx, moment);
+        }
     }
 
     /// Tells the UI how the window is framed, so it draws the title bar only when the system
@@ -99,7 +123,10 @@ impl UiShell {
                 WindowRequest::Minimize => window.minimize(),
                 WindowRequest::ToggleMaximize => window.toggle_maximize(),
                 WindowRequest::Drag => window.drag_window(),
-                WindowRequest::Close => window.exit(),
+                WindowRequest::Close => {
+                    self.save_now(SaveMoment::Closing);
+                    window.exit()
+                }
             }
         }
     }
@@ -125,7 +152,10 @@ impl App for UiShell {
         }
         match event {
             Event::Resized { .. } => cx.window.request_redraw(),
-            Event::CloseRequested => cx.window.exit(),
+            Event::CloseRequested => {
+                self.save_now(SaveMoment::Closing);
+                cx.window.exit()
+            }
             Event::Key { keystroke, text } => {
                 self.ui.key_down(&keystroke, text.as_deref());
             }
@@ -149,6 +179,9 @@ impl App for UiShell {
             Event::FocusChanged(_) => {}
             Event::Insets(i) => self.ui.set_insets(i.top, i.right, i.bottom, i.left),
             Event::Lifecycle(l) => {
+                if l == Lifecycle::Paused {
+                    self.save_now(SaveMoment::Paused);
+                }
                 if let Some(hook) = &mut self.on_lifecycle {
                     hook(l);
                 }

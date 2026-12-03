@@ -55,7 +55,7 @@ fn quiet_host() -> HostPaths {
     let dir = std::env::temp_dir().join(format!("taco-ui-host-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let machine = dir.join("machine.toml");
-    std::fs::write(&machine, "[lsp]\nrust = \"off\"\n").unwrap();
+    std::fs::write(&machine, "auto_save = false\n[lsp]\nrust = \"off\"\n").unwrap();
     HostPaths { group: None, machine: Some(machine), identity: None }
 }
 
@@ -899,4 +899,308 @@ fn there_is_no_status_bar_and_the_caret_position_is_in_the_header_of_the_editor(
     let editor = h.ui.rect_of(Id::new("editor-panel")).unwrap();
     assert_eq!(800.0 - editor.bottom(), 4.0, "the editor reaches the bottom padding: no bar under it");
     assert!(t.expect(Role::Status, "Status").value().unwrap().contains("Ln 1, Col 1"), "{}", t.dump());
+}
+
+// ---- auto save ----
+
+/// Host settings in a folder of their own: `machine` is the machine file's top-level text.
+fn host_in(tag: &str, machine: &str) -> (HostPaths, PathBuf) {
+    let dir = std::env::temp_dir().join(format!("taco-ui-host-{tag}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("machine.toml");
+    std::fs::write(&file, format!("{machine}\n[lsp]\nrust = \"off\"\n")).unwrap();
+    (HostPaths { group: None, machine: Some(file), identity: None }, dir)
+}
+
+const README: &str = "# Demo\n\nA small project.\n";
+
+fn on_disk_with(dir: &TempDir, host: HostPaths) -> Harness {
+    Harness::on(&[&dir.0], host, Box::new(taco_platform_windows::WindowsPlatform::new()))
+}
+
+#[test]
+fn auto_save_writes_a_second_after_the_last_edit() {
+    let dir = project("auto-timing");
+    let (host, _) = host_in("auto-timing", "auto_save = true");
+    let mut h = Harness::with(&[&dir.0], host);
+    h.open_from_tree("README.md");
+    h.type_text("Hi ");
+    assert!(status(&h).contains("1 unsaved"), "{}", status(&h));
+    h.frames(10);
+    assert_eq!(dir.read("README.md"), README, "half a second after the edit nothing is written");
+    h.frames(14);
+    assert_eq!(dir.read("README.md"), format!("Hi {README}"));
+    assert!(!status(&h).contains("unsaved"), "{}", status(&h));
+    assert!(!status(&h).starts_with("Saved"), "an auto save is quiet: {}", status(&h));
+}
+
+#[test]
+fn every_edit_restarts_the_second() {
+    let dir = project("auto-restart");
+    let (host, _) = host_in("auto-restart", "auto_save = true");
+    let mut h = Harness::with(&[&dir.0], host);
+    h.open_from_tree("README.md");
+    h.type_text("a");
+    h.frames(14);
+    h.type_text("b");
+    h.frames(14);
+    assert_eq!(dir.read("README.md"), README, "typing with pauses under a second writes nothing");
+    h.frames(6);
+    assert_eq!(dir.read("README.md"), format!("ab{README}"));
+}
+
+#[test]
+fn ctrl_s_still_saves_at_once_and_auto_save_off_leaves_the_file_alone() {
+    let dir = project("auto-off");
+    let (host, _) = host_in("auto-off", "auto_save = false");
+    let mut h = Harness::with(&[&dir.0], host);
+    h.open_from_tree("README.md");
+    h.type_text("Hi ");
+    h.frames(60);
+    assert_eq!(dir.read("README.md"), README);
+    h.app.save_moment(&mut h.ui.cx, taco_platform::SaveMoment::Closing);
+    assert_eq!(dir.read("README.md"), README, "closing does not save either when auto save is off");
+    h.key("ctrl-s");
+    assert_eq!(dir.read("README.md"), format!("Hi {README}"));
+}
+
+#[test]
+fn the_project_setting_overrides_the_machine_setting() {
+    let dir = project("auto-layers");
+    dir.write(".taco/settings.toml", "auto_save = true\n[lsp]\nrust = \"off\"\n");
+    let (host, _) = host_in("auto-layers", "auto_save = false");
+    let mut h = Harness::with(&[&dir.0], host);
+    h.open_from_tree("README.md");
+    h.type_text("Hi ");
+    h.frames(30);
+    assert_eq!(dir.read("README.md"), format!("Hi {README}"));
+}
+
+#[test]
+fn losing_the_focus_or_closing_saves_at_once() {
+    let dir = project("auto-flush");
+    let (host, _) = host_in("auto-flush", "auto_save = true");
+    let mut h = Harness::with(&[&dir.0], host);
+    h.open_from_tree("README.md");
+    h.type_text("Hi ");
+    assert_eq!(dir.read("README.md"), README);
+    h.app.save_moment(&mut h.ui.cx, taco_platform::SaveMoment::Paused);
+    assert_eq!(dir.read("README.md"), format!("Hi {README}"), "the window lost the focus");
+    h.type_text("Yo ");
+    h.app.save_moment(&mut h.ui.cx, taco_platform::SaveMoment::Closing);
+    assert_eq!(dir.read("README.md"), format!("Hi Yo {README}"), "the window is closing");
+}
+
+#[test]
+fn leaving_a_tab_or_the_editor_saves_at_once() {
+    let dir = project("auto-leave");
+    let (host, _) = host_in("auto-leave", "auto_save = true");
+    let mut h = Harness::with(&[&dir.0], host);
+    h.open_from_tree("README.md");
+    h.type_text("Hi ");
+    assert_eq!(dir.read("README.md"), README);
+    // Another file's tab takes the focus: the first file is written, not a second later.
+    h.open_from_tree("src/main.rs");
+    assert_eq!(dir.read("README.md"), format!("Hi {README}"));
+    // The focus moves from the editor to the explorer.
+    h.type_text("// x\n");
+    assert_eq!(dir.read("src/main.rs"), "fn main() {\n    println!(\"hello\");\n}\n");
+    h.click(ids::tree().with("src"));
+    assert_eq!(dir.read("src/main.rs"), "// x\nfn main() {\n    println!(\"hello\");\n}\n");
+}
+
+#[test]
+fn a_settings_file_is_left_to_ctrl_s() {
+    let dir = project("auto-settings");
+    let (host, host_dir) = host_in("auto-settings", "auto_save = true");
+    let before = std::fs::read_to_string(host_dir.join("machine.toml")).unwrap();
+    let mut h = Harness::with(&[&dir.0], host);
+    h.app.run_command(&mut h.ui.cx, "settings.open_machine");
+    h.frames(4);
+    h.type_text("# half a line");
+    h.frames(40);
+    h.app.save_moment(&mut h.ui.cx, taco_platform::SaveMoment::Paused);
+    assert_eq!(std::fs::read_to_string(host_dir.join("machine.toml")).unwrap(), before);
+}
+
+#[test]
+fn a_conflicted_buffer_is_never_written_by_auto_save() {
+    let dir = project("auto-conflict");
+    let (host, _) = host_in("auto-conflict", "auto_save = true");
+    let mut h = on_disk_with(&dir, host);
+    h.open_from_tree("README.md");
+    h.type_text("mine ");
+    dir.write("README.md", "# Theirs\n");
+    wait_for(&mut h, "the conflict", |h| h.tree().find(Role::Tab, "README.md (changed on disk)").is_some());
+    h.frames(80);
+    assert_eq!(dir.read("README.md"), "# Theirs\n", "four seconds later the disk still has the other text");
+    h.app.save_moment(&mut h.ui.cx, taco_platform::SaveMoment::Paused);
+    h.frames(2);
+    assert_eq!(dir.read("README.md"), "# Theirs\n", "losing the focus does not write it either");
+    assert!(h.tree().find(Role::Tab, "README.md (changed on disk)").is_some(), "still marked");
+    assert!(first_line(&h, "README.md").starts_with("mine "), "the text is kept");
+}
+
+#[test]
+fn the_echo_of_our_own_save_is_not_a_conflict_when_the_person_typed_on() {
+    let dir = project("auto-echo");
+    let (host, _) = host_in("auto-echo", "auto_save = true");
+    let mut h = on_disk_with(&dir, host);
+    h.open_from_tree("README.md");
+    h.type_text("a");
+    h.frames(24);
+    assert_eq!(dir.read("README.md"), format!("a{README}"));
+    // More typing before the watcher reports the save: the buffer differs from the disk, and the
+    // disk still holds exactly what was written.
+    h.type_text("b");
+    for _ in 0..8 {
+        std::thread::sleep(Duration::from_millis(25));
+        h.frames(1);
+    }
+    assert!(h.tree().find(Role::Tab, "README.md (changed on disk)").is_none(), "{}", h.tree().dump());
+    assert!(!status(&h).contains("changed on disk"), "{}", status(&h));
+    h.frames(40);
+    assert_eq!(dir.read("README.md"), format!("ab{README}"));
+    assert!(!status(&h).contains("unsaved"), "{}", status(&h));
+}
+
+// ---- open folder, recent folders ----
+
+fn dialog_platform() -> (HeadlessPlatform, std::rc::Rc<taco_platform::headless::FolderDialogs>) {
+    let p = HeadlessPlatform::default().with_folder_dialog();
+    let dialogs = p.folder_dialogs.clone();
+    (p, dialogs)
+}
+
+#[test]
+fn open_folder_asks_the_dialog_and_opens_the_answer_as_a_workspace() {
+    let a = project("open-a");
+    let b = TempDir::new("open-b");
+    b.write("notes.md", "# Notes\n");
+    let (host, host_dir) = host_in("open-folder", "");
+    let (platform, dialogs) = dialog_platform();
+    let mut h = Harness::on(&[&a.0], host, Box::new(platform));
+
+    h.app.run_command(&mut h.ui.cx, "folder.open");
+    h.frames(2);
+    assert!(dialogs.is_open());
+    assert_eq!(dialogs.asked.borrow().len(), 1);
+    // The window keeps drawing while the dialog is open.
+    h.frames(5);
+    assert_eq!(h.app.slots.len(), 1);
+    // A second request while one is open opens no second dialog.
+    h.app.run_command(&mut h.ui.cx, "folder.open");
+    h.frames(2);
+    assert_eq!(dialogs.asked.borrow().len(), 1);
+
+    assert!(dialogs.answer(Some(b.0.clone())));
+    h.frames(3);
+    assert_eq!(h.app.slots.len(), 2);
+    assert_eq!(h.app.active, 1);
+    h.tree().expect(Role::TreeItem, "notes.md");
+    let recent = taco_app::recent::Recents::load(&host_dir.join("machine.toml"));
+    assert_eq!(recent.folders()[0], std::path::absolute(&b.0).unwrap(), "the new folder is the newest");
+    assert_eq!(recent.folders()[1], std::path::absolute(&a.0).unwrap());
+
+    // The first folder again: it is switched to, not opened a second time.
+    h.app.run_command(&mut h.ui.cx, "folder.open");
+    h.frames(2);
+    assert!(dialogs.answer(Some(a.0.clone())));
+    h.frames(3);
+    assert_eq!(h.app.slots.len(), 2);
+    assert_eq!(h.app.active, 0);
+
+    // A cancel changes nothing.
+    h.app.run_command(&mut h.ui.cx, "folder.open");
+    h.frames(2);
+    assert!(dialogs.answer(None));
+    h.frames(3);
+    assert_eq!((h.app.slots.len(), h.app.active), (2, 0));
+}
+
+#[test]
+fn a_workspace_with_unsaved_text_is_not_left_by_open_folder() {
+    let a = project("open-keep");
+    let b = TempDir::new("open-keep-b");
+    let (host, _) = host_in("open-keep", "auto_save = false");
+    let (platform, dialogs) = dialog_platform();
+    let mut h = Harness::on(&[&a.0], host, Box::new(platform));
+    h.open_from_tree("README.md");
+    h.type_text("x");
+    h.app.run_command(&mut h.ui.cx, "folder.open");
+    h.frames(2);
+    dialogs.answer(Some(b.0.clone()));
+    h.frames(3);
+    assert_eq!((h.app.slots.len(), h.app.active), (1, 0), "unsaved text keeps the workspace");
+    assert!(status(&h).contains("unsaved"), "{}", status(&h));
+}
+
+#[test]
+fn the_folder_commands_are_hidden_where_there_is_no_dialog() {
+    let a = project("open-hidden");
+    let mut h = Harness::new(&a);
+    h.key("ctrl-shift-p");
+    h.type_text("open folder");
+    assert!(h.tree().by_role(Role::ListBoxOption).iter().all(|n| !n.label().unwrap_or("").contains("Open folder")));
+    h.key("escape");
+    h.click(ids::menu_button("File"));
+    assert!(h.tree().find(Role::MenuItem, "Open folder...").is_none());
+}
+
+#[test]
+fn the_palette_and_the_file_menu_list_the_recent_folders() {
+    let a = project("recent-a");
+    let b = TempDir::new("recent-b");
+    b.write("notes.md", "# Notes\n");
+    let (host, host_dir) = host_in("recent-list", "");
+    let mut seeded = taco_app::recent::Recents::new();
+    seeded.add(b.0.clone());
+    seeded.save(&host_dir.join("machine.toml")).unwrap();
+    let (platform, _) = dialog_platform();
+    let mut h = Harness::on(&[&a.0], host, Box::new(platform));
+
+    h.click(ids::menu_button("File"));
+    h.tree().expect(Role::MenuItem, "Open folder...");
+    let b_label = b.0.display().to_string();
+    // A long path is cut in the middle in the menu; its end is the folder name.
+    let b_name = b.0.file_name().unwrap().to_string_lossy().into_owned();
+    assert!(h.tree().by_role(Role::MenuItem).iter().any(|n| n.label().is_some_and(|l| l.ends_with(&b_name))));
+    h.key("escape");
+
+    h.key("ctrl-shift-p");
+    h.type_text("open recent");
+    h.key("enter");
+    let options: Vec<String> =
+        h.tree().by_role(Role::ListBoxOption).iter().filter_map(|n| n.label().map(str::to_owned)).collect();
+    assert!(options.iter().any(|o| o.contains(&b_label)), "{options:?}");
+    h.key("down");
+    h.key("enter");
+    let by_name = h.app.slots.iter().position(|s| s.root.as_deref() == Some(b.0.as_path()));
+    assert!(by_name.is_some(), "the recent folder is a workspace now");
+    assert_eq!(h.app.active, by_name.unwrap());
+}
+
+#[test]
+fn without_a_folder_the_window_shows_the_open_folder_button_and_the_recent_list() {
+    let b = TempDir::new("empty-b");
+    b.write("notes.md", "# Notes\n");
+    let (host, host_dir) = host_in("empty-state", "");
+    let mut seeded = taco_app::recent::Recents::new();
+    seeded.add(PathBuf::from("/taco-folder-that-is-gone"));
+    seeded.add(b.0.clone());
+    seeded.save(&host_dir.join("machine.toml")).unwrap();
+    let (platform, _) = dialog_platform();
+    let mut h = Harness::on(&[], host, Box::new(platform));
+
+    assert!(h.app.slots.is_empty());
+    h.tree().expect(Role::Button, "Open folder...");
+    let b_name = b.0.file_name().unwrap().to_string_lossy().into_owned();
+    assert!(h.tree().by_role(Role::Button).iter().any(|n| n.label().is_some_and(|l| l.ends_with(&b_name))));
+    assert!(h.tree().by_role(Role::Button).iter().all(|n| !n.label().unwrap_or("").contains("is-gone")));
+    let kept = taco_app::recent::Recents::load(&host_dir.join("machine.toml"));
+    assert_eq!(kept.folders().len(), 1, "a folder that no longer exists is dropped from the list");
+
+    h.click(Id::new("empty-recent").with("0"));
+    assert_eq!(h.app.slots.len(), 1);
+    h.tree().expect(Role::TreeItem, "notes.md");
 }

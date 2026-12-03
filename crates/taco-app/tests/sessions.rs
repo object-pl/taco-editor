@@ -218,7 +218,7 @@ impl Device {
         let config = TempDir::new(tag);
         std::fs::write(
             config.0.join("machine.toml"),
-            format!("[lsp]\nrust = \"off\"\n[session]\nremote = \"{remote_url}\"\n"),
+            format!("auto_save = false\n[lsp]\nrust = \"off\"\n[session]\nremote = \"{remote_url}\"\n"),
         )
         .unwrap();
         Device { config }

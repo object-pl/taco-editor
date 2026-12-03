@@ -23,9 +23,11 @@ pub use app::{App, Context, CursorIcon, ImeClient, ImeTarget, ResizeEdge, Window
 pub use event::{Event, Insets, Lifecycle};
 pub use fs::{FileWatcher, FsEvent, FsEventKind};
 pub use pty::{Pty, PtyEvent, PtySpec};
-pub use shell::UiShell;
+pub use shell::{SaveMoment, UiShell};
 
 use std::fmt;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::Receiver;
 
 /// The error of a platform service.
 #[derive(Debug)]
@@ -73,6 +75,18 @@ pub trait Platform {
     /// the setting; a platform without such a setting leaves it at 1.
     fn text_scale(&mut self) -> f32 {
         1.0
+    }
+
+    /// Whether [`Platform::pick_folder`] can show the system's folder dialog.
+    fn can_pick_folder(&self) -> bool {
+        false
+    }
+
+    /// Opens the system's folder dialog, starting in `start` when that is a folder. The dialog
+    /// runs apart from the UI thread; the answer arrives on the channel as `Some(folder)`, or
+    /// `None` when the person cancelled. An error where there is no such dialog.
+    fn pick_folder(&mut self, _start: Option<&Path>) -> Result<Receiver<Option<PathBuf>>, PlatformError> {
+        Err(PlatformError::unsupported("the folder dialog", self.name()))
     }
 
     /// Starts a program in a pseudo-terminal. An error on platforms that cannot run programs.

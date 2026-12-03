@@ -198,7 +198,8 @@ pub async fn start(canvas_id: String) -> Result<(), JsValue> {
         Rc::new(RefCell::new(has_cargo.then(|| WebLsp::new(lsp_shared.clone()))));
     let flushing = Rc::new(Cell::new(false));
 
-    let (for_view, for_editor, for_lifecycle, for_services) = (app.clone(), app.clone(), app.clone(), app.clone());
+    let (for_view, for_editor, for_lifecycle, for_services, for_save) =
+        (app.clone(), app.clone(), app.clone(), app.clone(), app.clone());
     let services = {
         let (mirror, client, handle, web_lsp, flushing) =
             (mirror.clone(), client.clone(), handle.clone(), web_lsp.clone(), flushing.clone());
@@ -238,6 +239,7 @@ pub async fn start(canvas_id: String) -> Result<(), JsValue> {
     let shell = UiShell::new(ui, move |cx| for_view.borrow_mut().view(cx))
         .with_editor_finder(move |cx| for_editor.borrow().focused_editor(cx))
         .with_lifecycle_hook(move |l| for_lifecycle.borrow_mut().lifecycle(l))
+        .with_save_hook(move |cx, moment| for_save.borrow_mut().save_moment(cx, moment))
         .with_services(services);
 
     let started = taco_platform_web::start(canvas, WebPlatform::new(), Box::new(shell), WebOptions::default())
