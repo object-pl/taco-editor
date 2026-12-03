@@ -103,10 +103,18 @@ impl Client {
         let deadline = Instant::now() + Duration::from_secs(150);
         let (mut updates, mut requests) = (vec![], vec![]);
         loop {
-            let msg = self
-                .rx
-                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-                .expect("the agent answers in time");
+            // Every half second without a message the callback gets a null tick, so a script can act on time.
+            let msg = match self.rx.recv_timeout(Duration::from_millis(500)) {
+                Ok(m) => m,
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    assert!(Instant::now() < deadline, "the agent answers in time");
+                    if let Reply::Notify(m, p) = on(&Value::Null) {
+                        self.write(json!({"jsonrpc": "2.0", "method": m, "params": p}));
+                    }
+                    continue;
+                }
+                Err(e) => panic!("the agent is gone: {e}"),
+            };
             if msg.get("method").is_none() && msg["id"] == json!(id) {
                 return Answer { response: msg, updates, requests };
             }
@@ -217,43 +225,97 @@ fn direct_acp_flow() {
     });
     assert_eq!(a.requests.len(), 1);
     assert!(dir.join("allowed.txt").exists());
+}
 
-    // 5. Cancellation: the command is allowed, then the turn is cancelled while it runs.
+fn new_session(client: &mut Client, cwd: &str) -> String {
+    client.call("initialize", json!({"protocolVersion": 1, "clientCapabilities": {}}), |_| Reply::Nothing);
+    let new = client.call("session/new", json!({"cwd": cwd, "mcpServers": []}), |_| Reply::Nothing);
+    new.response["result"]["sessionId"].as_str().unwrap().to_owned()
+}
+
+/// The command is allowed and runs; the turn is cancelled three seconds later.
+#[test]
+#[ignore = "needs a signed-in claude and spends tokens"]
+fn cancellation_of_a_running_command() {
+    let dir = fixture("cancel-run");
+    let cwd = dir.to_string_lossy().into_owned();
+    let mut client = Client::start();
+    let session = new_session(&mut client, &cwd);
     let started = Instant::now();
+    let mut allowed_at: Option<Instant> = None;
     let mut cancelled = false;
     let a = client.prompt(&session, "Run `sleep 120` with the Bash tool and wait for it.", |m| {
         if is_permission(m) {
+            allowed_at = Some(Instant::now());
             return select("allow_once");
         }
-        if !cancelled && m["method"] == "session/update" && m["params"]["update"]["sessionUpdate"] == "tool_call" {
-            // The permission answer is on its way; give the command a moment to start.
-            std::thread::sleep(Duration::from_secs(4));
+        if !cancelled && allowed_at.is_some_and(|t| t.elapsed() > Duration::from_secs(3)) {
             cancelled = true;
             return Reply::Notify("session/cancel", json!({"sessionId": session}));
         }
         Reply::Nothing
     });
     println!("cancelled after {:?}: {}", started.elapsed(), a.response);
+    assert!(cancelled);
     assert_eq!(a.response["result"]["stopReason"], "cancelled", "{}", a.response);
-    assert!(started.elapsed() < Duration::from_secs(60));
+    assert!(started.elapsed() < Duration::from_secs(40));
+    // The session still works after a cancellation.
+    let a = client.prompt(&session, "Reply with the single word ready. Use no tools.", |_| Reply::Nothing);
+    println!("after the cancellation: {:?}", a.text());
+    assert!(a.text().to_lowercase().contains("ready"), "{}", a.text());
+}
 
-    // 6. Resume: a second adapter process, the same session id.
-    drop(client);
+/// The turn is cancelled while the request waits for the user.
+#[test]
+#[ignore = "needs a signed-in claude and spends tokens"]
+fn cancellation_while_a_request_waits() {
+    let dir = fixture("cancel-ask");
+    let cwd = dir.to_string_lossy().into_owned();
+    let mut client = Client::start();
+    let session = new_session(&mut client, &cwd);
+    let mut cancelled = false;
+    let a = client.prompt(&session, "Run `touch never.txt` with the Bash tool.", |m| {
+        if is_permission(m) && !cancelled {
+            cancelled = true;
+            // No answer to the request: the cancel is the answer.
+            return Reply::Notify("session/cancel", json!({"sessionId": session}));
+        }
+        Reply::Nothing
+    });
+    assert!(cancelled);
+    assert_eq!(a.response["result"]["stopReason"], "cancelled", "{}", a.response);
+    assert!(!dir.join("never.txt").exists());
+}
+
+/// A second adapter process continues the conversation of the first with `session/load`.
+#[test]
+#[ignore = "needs a signed-in claude and spends tokens"]
+fn resume_in_a_second_process() {
+    let dir = fixture("resume");
+    let cwd = dir.to_string_lossy().into_owned();
+    let mut first = Client::start();
+    let session = new_session(&mut first, &cwd);
+    let a =
+        first.prompt(&session, "Remember the word pomegranate. Reply with the single word ok. Use no tools.", |_| {
+            Reply::Nothing
+        });
+    assert_eq!(a.response["result"]["stopReason"], "end_turn");
+    drop(first);
+
     let mut second = Client::start();
     second.call("initialize", json!({"protocolVersion": 1, "clientCapabilities": {}}), |_| Reply::Nothing);
     let load =
         second.call("session/load", json!({"sessionId": session, "cwd": cwd, "mcpServers": []}), |_| Reply::Nothing);
     assert!(load.response.get("error").is_none(), "{}", load.response);
-    let a = second
-        .prompt(&session, "What was the very first word I asked you to reply with? One word.", |_| Reply::Nothing);
-    println!("after resume: {:?}", a.text());
-    assert!(a.text().to_lowercase().contains("pong"), "the conversation was not resumed: {}", a.text());
+    let a =
+        second.prompt(&session, "Which word did I ask you to remember? Reply with that word only.", |_| Reply::Nothing);
+    println!("after the resume: {:?}", a.text());
+    assert!(a.text().to_lowercase().contains("pomegranate"), "the conversation was not resumed: {}", a.text());
 }
 
 fn is_none(_: &Value) -> Reply {
     Reply::Nothing
 }
-
 // ---- through Taco's agent host ----
 
 use taco_agents::model::OptionKind;

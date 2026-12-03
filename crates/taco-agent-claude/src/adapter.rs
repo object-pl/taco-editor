@@ -475,6 +475,10 @@ impl Adapter {
             self.update(sid, update);
         }
         let Some(end) = step.end else { return };
+        debug(format_args!(
+            "result for {sid}: turn={:?}",
+            self.sessions.get(sid).map(|s| s.turn.as_ref().map(|t| t.cancelled))
+        ));
         let session = self.sessions.get_mut(sid).unwrap();
         // The conversation is stored now: a new process can resume it.
         session.resume = true;
@@ -520,6 +524,11 @@ impl Adapter {
     // ---- cancellation ----
 
     fn cancel(&mut self, sid: &str) {
+        debug(format_args!(
+            "cancel {sid}: session known={} turn={}",
+            self.sessions.contains_key(sid),
+            self.sessions.get(sid).is_some_and(|s| s.turn.is_some())
+        ));
         let Some(session) = self.sessions.get_mut(sid) else { return };
         let Some(turn) = session.turn.as_mut() else { return };
         if turn.cancelled {
@@ -681,6 +690,13 @@ fn interrupt(child: &mut Child) {
         }
     }
     let _ = child.kill();
+}
+
+/// A line on stderr when `TACO_CLAUDE_DEBUG` is set.
+fn debug(args: std::fmt::Arguments) {
+    if std::env::var_os("TACO_CLAUDE_DEBUG").is_some() {
+        eprintln!("taco-agent-claude: {args}");
+    }
 }
 
 #[cfg(test)]
