@@ -374,9 +374,9 @@ impl App {
         )
     }
 
-    /// The tests the failed run left, for the title of the panel switch.
-    pub(crate) fn tests_title(&self) -> String {
+    /// The tests the failed run left, for the header of the panel.
+    pub(crate) fn tests_counter(&self) -> Option<String> {
         let n = self.tasks.model.counts();
-        if n.failed > 0 { format!("Tests {} failed", n.failed) } else { "Tests".to_owned() }
+        (n.failed > 0).then(|| format!("{} failed", n.failed))
     }
 }

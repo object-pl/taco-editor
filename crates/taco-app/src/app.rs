@@ -19,7 +19,7 @@ use std::time::Duration;
 
 use taco_node::Workspace;
 use taco_render::Rect;
-use taco_ui::widgets::{InputState, ListState, MenuState, SplitState, Tab, TabsState, TreeState};
+use taco_ui::widgets::{DockState, InputState, ListState, MenuState, Tab, TabsState, TreeState};
 use taco_ui::{Cx, Entity, Id, RustacoEditor, Theme};
 use toml::Value;
 
@@ -28,6 +28,7 @@ use crate::features::{EditorExt, ExtMsg};
 use crate::fs::{LocalWorkspace, Scan, scan};
 use crate::identity::Identity;
 use crate::lsp::LspHandle;
+use crate::panels::Panel;
 use crate::search::{SearchOptions, SearchResults, find_in_files, rank};
 use crate::session_app::{Dialog, SessionAction, SessionSlot};
 use crate::settings::{Layer, Settings, SettingsLayers};
@@ -83,22 +84,6 @@ pub mod ids {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum BottomView {
-    Terminal,
-    Problems,
-    /// References or definitions found by the language server.
-    References,
-    /// The files git reports as changed.
-    Changes,
-    /// The tasks of the project and their output.
-    Tasks,
-    /// The test explorer.
-    Tests,
-    /// The agents of the group, the approval inbox and starting an agent (phase 8).
-    Agents,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PaletteMode {
     Commands,
     Files,
@@ -149,8 +134,8 @@ pub enum Msg {
     CloseMenu,
     /// Escape in a panel: the focus goes back to the open file.
     FocusEditor,
-    ShowBottom(BottomView),
-    HideBottom,
+    /// Show or hide a panel (a button of the rail, an item of the View menu).
+    TogglePanel(Panel),
     /// Mark focus to return to when a popup closes.
     RestoreFocus,
     /// Completion, hover, definitions and the like (see `features`).
@@ -315,8 +300,11 @@ pub struct PaletteItem {
 /// The application.
 pub struct App {
     pub(crate) queue: Entity<Queue>,
-    pub(crate) side_split: Entity<SplitState>,
-    pub(crate) bottom_split: Entity<SplitState>,
+    /// The panels and their layout (taco-ui dock).
+    pub(crate) dock: Entity<DockState>,
+    /// The revision of the layout that is in the layout file, and when it was written.
+    pub(crate) layout_saved: u64,
+    pub(crate) layout_saved_at: f64,
     pub(crate) palette_input: Entity<InputState>,
     pub(crate) palette_list: Entity<ListState>,
     pub(crate) menu_state: Entity<MenuState>,
@@ -324,8 +312,6 @@ pub struct App {
     pub(crate) search_hover: Entity<bool>,
     pub slots: Vec<Slot>,
     pub active: usize,
-    pub side_open: bool,
-    pub bottom: Option<BottomView>,
     pub palette: Option<PaletteMode>,
     pub menu: Option<(MenuKind, Rect)>,
     pub(crate) restore_focus: Option<Id>,
@@ -372,8 +358,9 @@ impl App {
         let cw = cx.text.shape("MMMMMMMMMMMMMMMMMMMM", &style, None).width / 20.0;
         let mut app = App {
             queue,
-            side_split: cx.new_entity(SplitState::new(260.0, 160.0, 560.0)),
-            bottom_split: cx.new_entity(SplitState::new(240.0, 80.0, 640.0)),
+            dock: App::new_dock(cx, &host),
+            layout_saved: 0,
+            layout_saved_at: f64::NEG_INFINITY,
             palette_input: cx.new_entity(InputState::new("")),
             palette_list: cx.new_entity(ListState { selected: Some(0), ..ListState::default() }),
             menu_state: cx.new_entity(MenuState::default()),
@@ -390,8 +377,6 @@ impl App {
                 })
                 .collect(),
             active: 0,
-            side_open: true,
-            bottom: None,
             palette: None,
             menu: None,
             restore_focus: None,
@@ -986,68 +971,55 @@ impl App {
 
     // ---- panels ----
 
-    /// Closes the bottom panel; if the focus was inside it, the open file gets it.
-    fn hide_bottom(&mut self, cx: &mut Cx) {
-        let inside = cx.focus_within(Id::new("bottom-panel"));
-        self.bottom = None;
-        if inside && let Some(path) = self.active_buffer_id(cx) {
-            cx.request_focus(ids::editor(&path));
-        }
-    }
-
-    fn show_bottom(&mut self, cx: &mut Cx, view: BottomView) {
-        self.bottom = Some(view);
-        if view == BottomView::Tests {
-            self.show_tests_room(cx);
-        }
-        if view == BottomView::Terminal {
+    /// Opens a panel and moves the focus into it: a screen reader user who opens a panel is in it.
+    pub(crate) fn open_panel(&mut self, cx: &mut Cx, p: Panel) {
+        self.show_panel(cx, p);
+        if p == Panel::Terminal {
             self.ensure_terminal(cx);
-            cx.request_focus(ids::terminal());
-        } else {
-            // A screen reader user who opens a panel is in it: the focus goes to its body.
-            cx.request_focus_in(Id::new("bottom-panel"));
         }
+        self.focus_panel(cx, p);
     }
 
-    /// F6 and Shift+F6: the focus goes to the next or previous region of the window (the open side
-    /// panel, the editor, the bottom panel), the way a screen reader user jumps between landmarks.
+    /// F6 and Shift+F6: the focus goes to the next or previous region of the window (the panels that
+    /// are shown, in the order they are laid out), the way a screen reader user jumps between landmarks.
     fn cycle_region(&mut self, cx: &mut Cx, step: isize) {
         /// Where the focus goes: an element, or the first one inside a panel.
         enum Target {
             Element(Id),
             Inside(Id),
         }
-        let mut regions: Vec<(&str, Id, Target)> = Vec::new();
-        if self.side_open {
-            regions.push(("side", Id::new("explorer"), Target::Element(ids::tree())));
-        }
-        if let Some(path) = self.active_buffer_id(cx) {
-            regions.push(("editor", ids::tabs(), Target::Element(ids::editor(&path))));
-        }
-        if self.bottom.is_some() {
-            let panel = Id::new("bottom-panel");
-            let target = if self.bottom == Some(BottomView::Terminal) {
-                Target::Element(ids::terminal())
-            } else {
-                Target::Inside(panel)
+        let (order, maximized) = cx.read(&self.dock, |d| {
+            (d.layout.visible_tree().map(|t| t.panel_ids()).unwrap_or_default(), d.maximized().map(str::to_owned))
+        });
+        let mut regions: Vec<(Panel, Target)> = Vec::new();
+        for id in order {
+            let Some(p) = Panel::from_id(&id) else { continue };
+            if maximized.as_ref().is_some_and(|m| *m != id) {
+                continue;
+            }
+            let target = match (p, self.active_buffer_id(cx)) {
+                (Panel::Explorer, _) => Target::Element(ids::tree()),
+                (Panel::Terminal, _) => Target::Element(ids::terminal()),
+                (Panel::Editor, Some(path)) => Target::Element(ids::editor(&path)),
+                _ => Target::Inside(p.element()),
             };
-            regions.push(("bottom", panel, target));
+            regions.push((p, target));
         }
         if regions.len() < 2 {
             return;
         }
-        // Where the focus is now; anything outside the side and bottom panels is the editor.
+        // Where the focus is now; anything outside the panels counts as the editor.
         let here = regions
             .iter()
-            .position(|(_, panel, _)| cx.focus_within(*panel))
-            .or_else(|| regions.iter().position(|(name, _, _)| *name == "editor"));
+            .position(|(p, _)| cx.focus_within(p.element()))
+            .or_else(|| regions.iter().position(|(p, _)| *p == Panel::Editor));
         let n = regions.len() as isize;
         let next = match here {
             Some(i) => (i as isize + step).rem_euclid(n) as usize,
             None if step > 0 => 0,
             None => regions.len() - 1,
         };
-        match &regions[next].2 {
+        match &regions[next].1 {
             Target::Element(id) => cx.request_focus(*id),
             Target::Inside(id) => cx.request_focus_in(*id),
         }
@@ -1070,7 +1042,31 @@ impl App {
         if let Some(live) = self.live_mut() {
             live.terminal = None;
         }
-        self.show_bottom(cx, BottomView::Terminal);
+        self.open_panel(cx, Panel::Terminal);
+    }
+
+    /// A command that shows or hides a panel (the key, the menu, the palette): the panels that need
+    /// their lists read first do that when they are shown.
+    pub(crate) fn toggle_panel_command(&mut self, cx: &mut Cx, p: Panel) {
+        if self.panel_open(cx, p) {
+            self.hide_panel(cx, p);
+            return;
+        }
+        match p {
+            Panel::Tasks => self.tasks_load(false),
+            Panel::Tests => {
+                self.tasks_load(false);
+                if self.tasks.model.is_empty() {
+                    self.tests_discover(cx);
+                }
+            }
+            Panel::Agents => {
+                self.show_agents(cx);
+                return;
+            }
+            _ => {}
+        }
+        self.open_panel(cx, p);
     }
 
     // ---- editor commands ----
@@ -1120,51 +1116,22 @@ impl App {
             "palette.open" => self.open_palette(cx, PaletteMode::Commands),
             "workspace.switch" => self.open_palette(cx, PaletteMode::Workspaces),
             "search.open" => {
-                self.side_open = true;
+                self.show_panel(cx, Panel::Explorer);
                 cx.request_focus(ids::search_input());
             }
             "view.explorer" => {
                 // "Show explorer" shows the tree: a search that is on ends.
                 self.search_clear(cx);
-                self.side_open = true;
-                cx.request_focus(ids::tree());
+                self.open_panel(cx, Panel::Explorer);
             }
-            "view.sidebar" => self.side_open = !self.side_open,
+            "view.sidebar" => self.toggle_panel_command(cx, Panel::Explorer),
             "view.next_region" => self.cycle_region(cx, 1),
             "view.previous_region" => self.cycle_region(cx, -1),
-            "view.terminal" => {
-                if self.bottom == Some(BottomView::Terminal) {
-                    self.hide_bottom(cx);
-                } else {
-                    self.show_bottom(cx, BottomView::Terminal);
-                }
-            }
-            "view.problems" => {
-                if self.bottom == Some(BottomView::Problems) {
-                    self.hide_bottom(cx);
-                } else {
-                    self.show_bottom(cx, BottomView::Problems);
-                }
-            }
-            "view.tasks" => {
-                if self.bottom == Some(BottomView::Tasks) {
-                    self.hide_bottom(cx);
-                } else {
-                    self.tasks_load(false);
-                    self.show_bottom(cx, BottomView::Tasks);
-                }
-            }
-            "view.tests" => {
-                if self.bottom == Some(BottomView::Tests) {
-                    self.hide_bottom(cx);
-                } else {
-                    self.tasks_load(false);
-                    if self.tasks.model.is_empty() {
-                        self.tests_discover(cx);
-                    }
-                    self.show_bottom(cx, BottomView::Tests);
-                }
-            }
+            "view.terminal" => self.toggle_panel_command(cx, Panel::Terminal),
+            "view.problems" => self.toggle_panel_command(cx, Panel::Problems),
+            "view.tasks" => self.toggle_panel_command(cx, Panel::Tasks),
+            "view.tests" => self.toggle_panel_command(cx, Panel::Tests),
+            "view.reset_layout" => self.reset_layout(cx),
             "task.stop" => self.handle_tasks(cx, crate::tasks::TaskMsg::Stop),
             "task.build" => self.handle_tasks(cx, crate::tasks::TaskMsg::Run(0)),
             "tests.run_all" => self.handle_tasks(cx, crate::tasks::TaskMsg::TestsRunAll),
@@ -1264,8 +1231,7 @@ impl App {
                     cx.request_focus(id);
                 }
             }
-            Msg::ShowBottom(v) => self.show_bottom(cx, v),
-            Msg::HideBottom => self.hide_bottom(cx),
+            Msg::TogglePanel(p) => self.toggle_panel_command(cx, p),
             Msg::RestoreFocus => {}
             Msg::Ext(m) => self.handle_ext(cx, m),
             Msg::Session(action) => self.session_action(cx, action),

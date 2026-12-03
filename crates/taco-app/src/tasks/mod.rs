@@ -38,7 +38,8 @@ use taco_term::Terminal;
 use taco_ui::widgets::{InputState, TreeState};
 use taco_ui::{Cx, Entity};
 
-use crate::app::{App, BottomView, Problem};
+use crate::app::{App, Problem};
+use crate::panels::Panel;
 use crate::session::Command as SessionCommand;
 use config::{TaskDef, Tasks};
 use cucumber::CucumberParser;
@@ -252,7 +253,7 @@ impl App {
             TaskMsg::Run(i) => {
                 let Some(def) = self.task_defs().get(i).cloned() else { return };
                 self.tasks.model.elapsed_ms = None;
-                self.bottom = Some(BottomView::Tasks);
+                self.show_panel(cx, Panel::Tasks);
                 let what = if def.kind == WorkKind::Test { What::Rust(None) } else { What::Task };
                 let planned = Planned {
                     name: def.name,
@@ -365,9 +366,8 @@ impl App {
     }
 
     fn begin_plan(&mut self, cx: &mut Cx, mut plan: Vec<Planned>) {
-        self.bottom = Some(BottomView::Tests);
+        self.show_panel(cx, Panel::Tests);
         self.tasks.model.elapsed_ms = None;
-        self.show_tests_room(cx);
         if plan.is_empty() {
             return;
         }
@@ -753,11 +753,6 @@ impl App {
         self.say(format!("Test explorer: {found} tests and scenarios in {scanned} files"));
         self.open_folders(cx);
         cx.notify();
-    }
-
-    /// Gives the bottom panel room for a tree of tests.
-    pub(crate) fn show_tests_room(&mut self, cx: &mut Cx) {
-        cx.update(&self.bottom_split, |s, _| s.size = s.size.max(380.0));
     }
 
     /// Opens the folders (suites and modules) of a small tree, so the results are in view.

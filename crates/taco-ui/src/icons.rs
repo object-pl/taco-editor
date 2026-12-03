@@ -42,6 +42,7 @@ pub enum Icon {
     Changes,
     References,
     Settings,
+    Code,
 }
 
 impl Icon {
@@ -84,11 +85,13 @@ impl Icon {
             Icon::References => '\u{e2e2}',
             // ph-gear
             Icon::Settings => '\u{e270}',
+            // ph-code
+            Icon::Code => '\u{e1bc}',
         }
     }
 
     /// Every icon, for tests.
-    pub const ALL: [Icon; 18] = [
+    pub const ALL: [Icon; 19] = [
         Icon::Files,
         Icon::Search,
         Icon::Terminal,
@@ -107,6 +110,7 @@ impl Icon {
         Icon::Changes,
         Icon::References,
         Icon::Settings,
+        Icon::Code,
     ];
 }
 

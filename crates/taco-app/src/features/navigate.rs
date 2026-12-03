@@ -14,7 +14,8 @@ use taco_ui::widgets::{ListState, RowContent, list};
 use taco_ui::{Cx, Element, Entity, div, text};
 
 use super::{ExtMsg, Kind, Pending, references_id};
-use crate::app::{App, BottomView, Msg, send};
+use crate::app::{App, Msg, send};
+use crate::panels::Panel;
 
 /// Where a jump started.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -233,8 +234,8 @@ impl App {
         if let Some(old) = cx.update(&ext, |s, _| s.refs.replace(RefList { title, entries, list })) {
             cx.remove(old.list);
         }
-        self.bottom = Some(BottomView::References);
-        cx.request_focus_in(taco_ui::Id::new("bottom-panel"));
+        self.show_panel(cx, Panel::References);
+        self.focus_panel(cx, Panel::References);
         let n = cx.read(&ext, |s| s.refs.as_ref().map_or(0, |r| r.entries.len()));
         self.say(format!("{n} places listed in the References panel"));
     }

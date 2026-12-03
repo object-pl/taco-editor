@@ -28,13 +28,15 @@ use taco_agents::{
 };
 use taco_identity::DeviceKey;
 use taco_ui::widgets::{
-    ButtonKind, DiffHandles, DiffModel, InputHooks, InputState, ListState, RowContent, button, diff_view, input, list,
-    panel,
+    ButtonKind, DiffHandles, DiffModel, InputHooks, InputState, ListState, PanelHeader, RowContent, button, diff_view,
+    input, list,
 };
 use taco_ui::{Access, Cx, Element, Entity, Id, Role, div, text};
 
-use crate::app::{App, BottomView, Msg, send};
+use crate::app::{App, Msg, send};
 use crate::features::spans_of;
+use crate::icons::{Icon, SIZE_SMALL, icon_sized};
+use crate::panels::Panel;
 
 /// How often the nodes are asked.
 const POLL: f64 = 1.0;
@@ -399,9 +401,9 @@ impl App {
                 let paths: Vec<String> = files.iter().map(|f| f.path.clone()).collect();
                 self.close_review(cx);
                 // The review gets the room of the panel; closing it brings the panel back.
-                self.agents.reopen = self.bottom == Some(BottomView::Agents);
+                self.agents.reopen = self.panel_open(cx, Panel::Agents);
                 if self.agents.reopen {
-                    self.bottom = None;
+                    self.hide_panel(cx, Panel::Agents);
                 }
                 self.agents.review = Some(Review {
                     node: node.clone(),
@@ -471,8 +473,8 @@ impl App {
     pub(crate) fn agents_command(&mut self, cx: &mut Cx, id: &str) -> bool {
         match id {
             "view.agents" => {
-                if self.bottom == Some(BottomView::Agents) {
-                    self.bottom = None;
+                if self.panel_open(cx, Panel::Agents) {
+                    self.hide_panel(cx, Panel::Agents);
                 } else {
                     self.show_agents(cx);
                 }
@@ -486,15 +488,10 @@ impl App {
         true
     }
 
-    /// Shows the panel, taller than the other bottom panels the first time: it holds a form, the
-    /// requests, a list and the controls.
+    /// Shows the panel and moves the focus into it.
     pub(crate) fn show_agents(&mut self, cx: &mut Cx) {
-        self.bottom = Some(BottomView::Agents);
-        cx.request_focus_in(Id::new("bottom-panel"));
-        if !std::mem::replace(&mut self.agents.sized, true) {
-            let touch = self.touch;
-            cx.update(&self.bottom_split, |s, _| s.size = if touch { 420.0 } else { 340.0 });
-        }
+        self.show_panel(cx, Panel::Agents);
+        self.focus_panel(cx, Panel::Agents);
         self.ensure_agent_widgets(cx);
         self.agents.next_poll = 0.0;
     }
@@ -692,8 +689,8 @@ impl App {
                 }
             }
             cx.remove(review.list);
-            if std::mem::take(&mut self.agents.reopen) && self.bottom.is_none() {
-                self.bottom = Some(BottomView::Agents);
+            if std::mem::take(&mut self.agents.reopen) && !self.panel_open(cx, Panel::Agents) {
+                self.show_panel(cx, Panel::Agents);
             }
         }
     }
@@ -723,10 +720,9 @@ impl App {
 
     // ---- view ----
 
-    /// The text of the panel's button in the bottom bar.
-    pub(crate) fn agents_title(&self) -> String {
+    pub(crate) fn agents_counter(&self) -> Option<String> {
         let n: usize = self.agents.nodes.iter().map(|n| n.pending.len()).sum();
-        if n > 0 { format!("Agents {n}") } else { "Agents".to_owned() }
+        (n > 0).then(|| format!("{n} to answer"))
     }
 
     /// The badge in the status bar: waiting requests first, then the agents at work.
@@ -992,7 +988,7 @@ impl App {
     }
 
     /// The review of an agent's branch (or of a proposed edit) instead of the editor.
-    pub(crate) fn review_area(&self, cx: &mut Cx) -> Option<Element> {
+    pub(crate) fn review_area(&self, cx: &mut Cx) -> Option<(PanelHeader, Element)> {
         let r = self.agents.review.as_ref()?;
         let t = cx.theme.clone();
         let q = self.queue;
@@ -1045,7 +1041,8 @@ impl App {
             send(cx, q, Msg::Agents(AgentsMsg::CloseReview))
         }));
         let body = div().row().gap(4.0).child(files).child(diff.grow(1.0));
-        Some(panel(cx, Id::new("review-panel"), &r.title, actions, body))
+        let header = PanelHeader::new(&r.title).icon(icon_sized(Icon::Changes, t.text, SIZE_SMALL)).actions(actions);
+        Some((header, body))
     }
 }
 

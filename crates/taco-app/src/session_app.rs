@@ -32,6 +32,7 @@ use taco_ui::{Access, Cx, Element, Entity, Id, Role, Side, canvas, div, text};
 use crate::app::{App, Buffer, BufferKind, Msg, send};
 use crate::identity::{GroupDir, device_name};
 use crate::pair::{self, Joined, PairHost};
+use crate::panels::Panel;
 use crate::session::{Command, Event, SessionClient, SessionConfig};
 
 /// How often the UI state is looked at for changes, in seconds.
@@ -460,17 +461,14 @@ impl App {
             .collect();
         let active = self.active_buffer_id(cx);
         let active_tab = active.and_then(|a| files.iter().position(|b| b.id == a));
-        let layout = serde_json::json!({
-            "side_open": self.side_open,
-            // The lists of references and changes are results of a request, not layout to restore.
-            "bottom": self.bottom.and_then(|b| match b {
-                crate::BottomView::Terminal => Some("terminal"),
-                crate::BottomView::Problems => Some("problems"),
-                crate::BottomView::Tasks => Some("tasks"),
-                crate::BottomView::Tests => Some("tests"),
-                crate::BottomView::References | crate::BottomView::Changes | crate::BottomView::Agents => None,
-            }),
-        });
+        // The lists of references and changes are results of a request, not layout to restore. Where the
+        // panels sit is the business of each device (`layout.json`); what is open is part of the session.
+        let open: Vec<&str> = Panel::ALL
+            .into_iter()
+            .filter(|p| !matches!(p, Panel::References | Panel::Changes) && self.panel_open(cx, *p))
+            .map(Panel::id)
+            .collect();
+        let layout = serde_json::json!({ "open_panels": open });
         UiState { tabs, active_tab, layout }
     }
 
@@ -596,8 +594,17 @@ impl App {
         if let Some(path) = active.filter(|p| self.live().is_some_and(|l| l.buffer(p).is_some())) {
             self.activate_tab(cx, &path);
         }
-        if let Some(open) = ui.layout.as_object().and_then(|l| l.get("side_open")).and_then(|v| v.as_bool()) {
-            self.side_open = open;
+        let layout = ui.layout.as_object();
+        if let Some(open) = layout.and_then(|l| l.get("open_panels")).and_then(|v| v.as_array()) {
+            let open: Vec<&str> = open.iter().filter_map(|v| v.as_str()).collect();
+            for p in Panel::ALL {
+                if !matches!(p, Panel::References | Panel::Changes) {
+                    cx.update(&self.dock, |d, _| if open.contains(&p.id()) { d.show(p.id()) } else { d.hide(p.id()) });
+                }
+            }
+        } else if let Some(open) = layout.and_then(|l| l.get("side_open")).and_then(|v| v.as_bool()) {
+            // A snapshot of an older version: the side bar was the explorer.
+            cx.update(&self.dock, |d, _| if open { d.show("explorer") } else { d.hide("explorer") });
         }
         restored
     }
