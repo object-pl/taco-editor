@@ -1127,6 +1127,11 @@ impl App {
                 self.show_agents(cx);
                 return;
             }
+            // The panel lists what git reports, so showing it asks git.
+            Panel::Changes => {
+                self.run_command(cx, "git.changes");
+                return;
+            }
             _ => {}
         }
         self.open_panel(cx, p);

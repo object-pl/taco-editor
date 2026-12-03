@@ -606,15 +606,9 @@ impl App {
                 "settings.open_machine",
                 "settings.open_group",
             ],
-            MenuKind::View => &[
-                "view.reset_layout",
-                "search.open",
-                "git.changes",
-                "agents.review",
-                "theme.choose",
-                "theme.toggle_contrast",
-                "theme.toggle_motion",
-            ],
+            MenuKind::View => {
+                &["view.reset_layout", "search.open", "theme.choose", "theme.toggle_contrast", "theme.toggle_motion"]
+            }
             MenuKind::Go => &["file.open", "palette.open", "workspace.switch", "tab.next", "tab.previous"],
         };
         let items = self.menu_items(cx, kind, ids_of);

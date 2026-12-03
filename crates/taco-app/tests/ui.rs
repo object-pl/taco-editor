@@ -979,7 +979,7 @@ fn menus_name_actions_without_the_category_and_group_other_categories_in_submenu
     t.expect(Role::MenuItem, "Reset layout");
     assert!(t.find(Role::MenuItem, "View: Reset layout").is_none());
     // The others are in submenus named after their category.
-    for category in ["Search", "Theme", "Source control"] {
+    for category in ["Search", "Theme"] {
         let item = t.expect(Role::MenuItem, category);
         assert!(item.has_popup(), "{category}");
         assert_eq!(item.is_expanded(), Some(false), "{category}");
