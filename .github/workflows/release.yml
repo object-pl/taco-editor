@@ -152,7 +152,7 @@ jobs:
         if: steps.cache.outputs.cache-hit != 'true'
         shell: bash
         run: |
-          for package in rust-analyzer node-runtime agent-claude-code agent-kilo; do
+          for package in rust-analyzer node-runtime agent-kilo; do
             scripts/package-upstream.sh "$package" x86_64-pc-windows-msvc dist
           done
       - run: ls -l dist
@@ -185,7 +185,7 @@ jobs:
         shell: bash
         run: |
           sudo apt-get install -y zstd xz-utils
-          for package in rust-analyzer node-runtime agent-claude-code agent-kilo; do
+          for package in rust-analyzer node-runtime agent-kilo; do
             scripts/package-upstream.sh "$package" x86_64-unknown-linux-gnu dist
           done
       - run: ls -l dist

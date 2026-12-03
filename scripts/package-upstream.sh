@@ -3,10 +3,10 @@
 #
 #   scripts/package-upstream.sh <package> <target> <out-dir>
 #
-# <package> is rust-analyzer, node-runtime, agent-claude-code or agent-kilo; <target> is
+# <package> is rust-analyzer, node-runtime or agent-kilo; <target> is
 # x86_64-pc-windows-msvc or x86_64-unknown-linux-gnu. release/upstream.json pins the version and, for the
-# downloads, the sha256 of the upstream file. The npm agents are installed with `npm ci --ignore-scripts` from
-# the lockfile in release/agents/<name>, on the OS of the target (the platform binaries are optional packages).
+# downloads, the sha256 of the upstream file. The npm agent is installed with `npm ci --ignore-scripts` from
+# the lockfile in release/agents/<name>, on the OS of the target (the platform binary is an optional package).
 # The archive is <out-dir>/<package>-<pinned version>-<target>.zip or .tar.zst, files at its top level.
 set -euo pipefail
 
