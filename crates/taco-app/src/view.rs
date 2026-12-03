@@ -46,7 +46,11 @@ pub(crate) fn command_item(queue: taco_ui::Entity<crate::app::Queue>, id: &'stat
 /// The items of a menu from command ids. A command of the menus own category (`home`) is an item; a
 /// command of another category goes into a submenu named after that category, made when the
 /// first of its commands comes; a command without a category is an item.
-fn menu_items(queue: taco_ui::Entity<crate::app::Queue>, home: Option<&str>, ids: &[&'static str]) -> Vec<MenuItem> {
+pub(crate) fn grouped_items(
+    queue: taco_ui::Entity<crate::app::Queue>,
+    home: Option<&str>,
+    ids: &[&'static str],
+) -> Vec<MenuItem> {
     let mut items: Vec<MenuItem> = Vec::new();
     for id in ids {
         let item = command_item(queue, id);
@@ -655,7 +659,7 @@ impl App {
             })),
             MenuKind::Go => {}
         }
-        items.extend(menu_items(q, home, ids));
+        items.extend(grouped_items(q, home, ids));
         items
     }
 

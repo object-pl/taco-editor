@@ -236,7 +236,7 @@ impl Gallery {
             .child(button(cx, ids::more(), "More", ButtonKind::Ghost, move |cx| {
                 let anchor = cx.rect_of(ids::more()).unwrap_or_default();
                 let now = cx.now();
-                cx.update(&more_menu, |m, _| *m = MenuState { active: 0, opened_at: now });
+                cx.update(&more_menu, |m, _| *m = MenuState::opened(now));
                 cx.update(&app, |a, _| {
                     a.menu = Some((anchor, None));
                     a.restore_focus = Some(ids::more());
@@ -285,7 +285,7 @@ impl Gallery {
             on_open: Some(Rc::new(move |cx, id| g.open_file(cx, id))),
             on_menu: Some(Rc::new(move |cx, node, anchor| {
                 let now = cx.now();
-                cx.update(&menu_state, |m, _| *m = MenuState { active: 0, opened_at: now });
+                cx.update(&menu_state, |m, _| *m = MenuState::opened(now));
                 cx.update(&app, |a, _| {
                     a.menu = Some((anchor, Some(node.to_owned())));
                     a.restore_focus = Some(ids::tree());
