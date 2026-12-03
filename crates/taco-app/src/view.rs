@@ -28,7 +28,7 @@ use crate::icons::{Icon, SIZE_SMALL, icon, icon_sized};
 use crate::termview::terminal_view;
 
 /// How much of its strength the find-in-files field has at rest.
-const SEARCH_REST_STRENGTH: f32 = 0.6;
+const SEARCH_REST_STRENGTH: f32 = 0.5;
 
 /// Width of the palette.
 const PALETTE_WIDTH: f32 = 560.0;
