@@ -14,6 +14,7 @@ members = [
     "crates/taco-node",
     "crates/taco-exec",
     "crates/taco-agents",
+    "crates/taco-agent-claude",
     "crates/taco-net",
     "crates/taco-identity",
     "crates/taco-policy",
