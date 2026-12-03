@@ -226,13 +226,13 @@ impl App {
 
     // ---- side bar ----
 
-    /// Escape inside a panel hands the focus back to the open file.
-    fn leave_on_escape(&self, panel: Element) -> Element {
+    /// Escape inside a panel sends `msg`: the focus goes back to the open file (the explorer ends a search first).
+    fn escape_sends(&self, msg: Msg) -> Rc<dyn Fn(&mut Cx, &taco_ui::Keystroke) -> bool> {
         let q = self.queue;
-        panel.on_key(move |cx, key| {
+        Rc::new(move |cx, key| {
             let plain = !key.mods.ctrl && !key.mods.alt && !key.mods.shift && !key.mods.meta;
             if key.key == "escape" && plain {
-                send(cx, q, Msg::FocusEditor);
+                send(cx, q, msg.clone());
                 return true;
             }
             false
@@ -265,16 +265,7 @@ impl App {
             div().col().pt(4.0).child(tree.grow(1.0))
         };
         let field = self.search_field(cx, searching);
-        // Escape ends a search that is on; with none, it hands the focus back to the open file.
-        let body = div().col().child(body.grow(1.0)).child(field).on_key(move |cx, key| {
-            let plain = !key.mods.ctrl && !key.mods.alt && !key.mods.shift && !key.mods.meta;
-            if key.key == "escape" && plain {
-                send(cx, q, Msg::SearchEscape);
-                return true;
-            }
-            false
-        });
-        (header, body)
+        (header, div().col().child(body.grow(1.0)).child(field))
     }
 
     /// The find-in-files field at the bottom of the explorer: a 1 px frame, the magnifier, the hint
@@ -379,7 +370,21 @@ impl App {
                 continue;
             }
             let (header, body) = self.panel_parts(cx, p);
-            out.push(DockPanel { id: p.id().to_owned(), title: p.title().to_owned(), icon: p.icon(), header, body });
+            // Escape hands the focus back to the file; in the explorer it ends a search first, and the
+            // terminal keeps the key for the programs in it (F6 leaves it).
+            let on_key = match p {
+                Panel::Terminal | Panel::Editor => None,
+                Panel::Explorer => Some(self.escape_sends(Msg::SearchEscape)),
+                _ => Some(self.escape_sends(Msg::FocusEditor)),
+            };
+            out.push(DockPanel {
+                id: p.id().to_owned(),
+                title: p.title().to_owned(),
+                icon: p.icon(),
+                header,
+                body,
+                on_key,
+            });
         }
         out
     }
@@ -405,36 +410,36 @@ impl App {
             }
             Panel::Problems => {
                 let n = self.live().map_or(0, |l| l.problems.len());
-                (header.counter(format!("{n} problems")), self.leave_on_escape(self.problems_body(cx)))
+                (header.counter(format!("{n} problems")), self.problems_body(cx))
             }
             Panel::References => {
                 let header = match self.references_title(cx) {
                     Some(title) => header.counter(title),
                     None => header,
                 };
-                (header, self.leave_on_escape(self.references_body(cx)))
+                (header, self.references_body(cx))
             }
             Panel::Changes => {
                 let header = match self.changes_title(cx) {
                     Some(title) => header.counter(title),
                     None => header,
                 };
-                (header, self.leave_on_escape(self.changes_body(cx)))
+                (header, self.changes_body(cx))
             }
-            Panel::Tasks => (header, self.leave_on_escape(self.tasks_body(cx))),
+            Panel::Tasks => (header, self.tasks_body(cx)),
             Panel::Tests => {
                 let header = match self.tests_counter() {
                     Some(c) => header.counter(c),
                     None => header,
                 };
-                (header, self.leave_on_escape(self.tests_body(cx)))
+                (header, self.tests_body(cx))
             }
             Panel::Agents => {
                 let header = match self.agents_counter() {
                     Some(c) => header.counter(c),
                     None => header,
                 };
-                (header, self.leave_on_escape(self.agents_body(cx)))
+                (header, self.agents_body(cx))
             }
         }
     }
