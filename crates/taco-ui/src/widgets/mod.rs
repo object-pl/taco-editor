@@ -24,7 +24,7 @@ pub use editor_slot::{EditorHooks, editor_slot, editor_slot_with};
 pub use icon_button::{icon_button, segment};
 pub use input::{InputHooks, InputLook, InputState, input, input_with};
 pub use list::{ListState, RowContent, list};
-pub use menu::{MenuItem, MenuState, menu, popup};
+pub use menu::{MenuEdges, MenuItem, MenuState, SUBMENU_DELAY, menu, menu_with, popup};
 pub use panel::{PanelHeader, panel, panel_with};
 pub use scroll::{HasScroll, Scroll};
 pub use split::{Direction, Fixed, GAP, SplitState, split};
@@ -68,8 +68,8 @@ pub fn default_keymap() -> Keymap {
         k.bind("enter", "list::activate", Some(context));
     }
     k.bind("space", "list::activate", Some("Menu"));
-    // Left and Right move between the menus of the menu bar while one is open.
-    k.bind("left", "menu::previous", Some("Menu")).bind("right", "menu::next", Some("Menu"));
+    // Left and Right move between the menus of the menu bar while one is open; Right opens a submenu, Left closes it.
+    k.bind("left", "menu::left", Some("Menu")).bind("right", "menu::right", Some("Menu"));
     k.bind("right", "tree::expand", Some("Tree")).bind("left", "tree::collapse", Some("Tree"));
     k.bind("shift-f10", "tree::menu", Some("Tree")).bind("alt-enter", "tree::menu", Some("Tree"));
 

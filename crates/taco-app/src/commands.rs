@@ -87,6 +87,17 @@ pub const COMMANDS: &[Command] = &[
     c!("theme.toggle_motion", "Theme: Toggle reduced motion", Some("ctrl-alt-m")),
 ];
 
+/// The category of a title: "View" in "View: Toggle side bar". A title without a "Category: " prefix
+/// ("Go to file...") has none.
+pub fn category(title: &str) -> Option<&str> {
+    title.split_once(": ").map(|(category, _)| category)
+}
+
+/// A title without its category: "Toggle side bar". The menus show this; the palette shows the whole title.
+pub fn action_name(title: &str) -> &str {
+    title.split_once(": ").map_or(title, |(_, name)| name)
+}
+
 pub fn find(id: &str) -> Option<&'static Command> {
     COMMANDS.iter().find(|c| c.id == id)
 }
@@ -125,6 +136,15 @@ mod tests {
         ids.dedup();
         assert_eq!(ids.len(), COMMANDS.len(), "ids are unique");
         let _ = keymap();
+    }
+
+    #[test]
+    fn a_title_splits_into_category_and_action() {
+        assert_eq!(category("View: Toggle side bar"), Some("View"));
+        assert_eq!(action_name("View: Toggle side bar"), "Toggle side bar");
+        assert_eq!(category("Go to file..."), None);
+        assert_eq!(action_name("Go to file..."), "Go to file...");
+        assert_eq!(action_name("Editor: Show hover (Ctrl+K Ctrl+I)"), "Show hover (Ctrl+K Ctrl+I)");
     }
 
     #[test]

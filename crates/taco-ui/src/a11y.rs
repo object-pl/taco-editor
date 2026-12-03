@@ -22,6 +22,8 @@ pub struct Access {
     pub placeholder: Option<String>,
     pub selected: Option<bool>,
     pub expanded: Option<bool>,
+    /// The element opens a menu (a menu item with a submenu).
+    pub has_popup: bool,
     pub toggled: Option<bool>,
     pub disabled: bool,
     pub read_only: bool,
@@ -184,6 +186,7 @@ impl Access {
             placeholder: None,
             selected: None,
             expanded: None,
+            has_popup: false,
             toggled: None,
             disabled: false,
             read_only: false,
@@ -229,6 +232,12 @@ impl Access {
 
     pub fn expanded(mut self, on: bool) -> Self {
         self.expanded = Some(on);
+        self
+    }
+
+    /// The element opens a menu: a menu item with a submenu. Pair it with [`Access::expanded`].
+    pub fn has_popup(mut self) -> Self {
+        self.has_popup = true;
         self
     }
 
@@ -476,6 +485,9 @@ pub(crate) fn build(laid: &Laid, focus: Option<usize>, scale: f64, title: &str) 
         }
         if let Some(b) = access.expanded {
             n.set_expanded(b);
+        }
+        if access.has_popup {
+            n.set_has_popup(accesskit::HasPopup::Menu);
         }
         if let Some(b) = access.toggled {
             n.set_toggled(if b { Toggled::True } else { Toggled::False });
@@ -732,6 +744,9 @@ impl A11yTree {
             if let Some(e) = n.is_expanded() {
                 out.push_str(if e { " expanded" } else { " collapsed" });
             }
+            if n.has_popup().is_some() {
+                out.push_str(" haspopup");
+            }
             if let Some(t) = n.toggled() {
                 out.push_str(&format!(" {t:?}"));
             }
@@ -870,6 +885,11 @@ impl<'a> A11yNode<'a> {
 
     pub fn is_expanded(&self) -> Option<bool> {
         self.node().is_expanded()
+    }
+
+    /// The node opens a menu (a menu item with a submenu).
+    pub fn has_popup(&self) -> bool {
+        self.node().has_popup().is_some()
     }
 
     pub fn toggled(&self) -> Option<Toggled> {

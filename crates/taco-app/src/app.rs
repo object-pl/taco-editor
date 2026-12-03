@@ -1312,7 +1312,7 @@ impl App {
                 }
                 self.menu = Some((kind, anchor));
                 let now = cx.now();
-                cx.update(&self.menu_state, |m, _| *m = MenuState { active: 0, opened_at: now });
+                cx.update(&self.menu_state, |m, _| *m = MenuState::opened(now));
                 cx.request_focus(ids::menu());
             }
             Msg::FocusEditor => {

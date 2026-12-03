@@ -200,15 +200,29 @@ impl App {
             items.push(MenuItem::new("Open folder...", Some("Ctrl+K Ctrl+O"), move |cx| {
                 send(cx, q, Msg::Command("folder.open"))
             }));
-            items.push(MenuItem::new("Open recent...", None, move |cx| send(cx, q, Msg::Command("folder.recent"))));
-            for folder in self.recents.folders() {
-                let path = folder.clone();
-                items.push(MenuItem::new(&recent_label(folder), None, move |cx| {
-                    send(cx, q, Msg::OpenFolder(path.clone()))
-                }));
+            // The recent folders are a submenu; the last item of it is the palette with all of them.
+            let recents = self.recents.folders();
+            let more = MenuItem::new("Open recent...", None, move |cx| send(cx, q, Msg::Command("folder.recent")));
+            if recents.is_empty() {
+                items.push(more);
+            } else {
+                let mut sub: Vec<MenuItem> = recents
+                    .iter()
+                    .map(|folder| {
+                        let path = folder.clone();
+                        MenuItem::new(&recent_label(folder), None, move |cx| send(cx, q, Msg::OpenFolder(path.clone())))
+                    })
+                    .collect();
+                sub.push(MenuItem::new("More...", None, move |cx| send(cx, q, Msg::Command("folder.recent"))));
+                items.push(MenuItem::submenu("Open recent", sub));
             }
         }
-        items.extend(ids.iter().map(|id| crate::view::command_item(q, id)));
+        let home = match kind {
+            MenuKind::File => Some("File"),
+            MenuKind::View => Some("View"),
+            MenuKind::Go => None,
+        };
+        items.extend(crate::view::grouped_items(q, home, ids));
         items
     }
 
