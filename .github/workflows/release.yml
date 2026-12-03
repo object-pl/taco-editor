@@ -6,8 +6,6 @@ name: Release
 on:
   push:
     tags: ["v*"]
-    # TEMPORARY: runs the workflow on this branch for the check of the taco-agent package. Removed before the merge.
-    branches: [night/agent-package]
   schedule:
     - cron: "23 1 * * *"
   workflow_dispatch:
