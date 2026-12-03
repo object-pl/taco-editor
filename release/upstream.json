@@ -1,7 +1,8 @@
 {
   "rust-analyzer": {
     "kind": "binary",
-    "version": "2026-11-30",
+    "version": "0.3.3138",
+    "tag": "2026-11-30",
     "license": "MIT OR Apache-2.0",
     "source": "https://github.com/rust-lang/rust-analyzer/releases/tag/2026-11-30",
     "licenses": "release/licenses/rust-analyzer",

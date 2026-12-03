@@ -46,7 +46,7 @@ rust-analyzer ships a `.gz` on Linux and Node.js a `.tar.xz` inside a wrapper fo
 
 | Package | Pin | Licence | Contents of the archive | Source of the pin |
 |---|---|---|---|---|
-| `rust-analyzer` | 2026-11-30 | MIT OR Apache-2.0 | `rust-analyzer[.exe]`, `licenses/LICENSE-MIT`, `licenses/LICENSE-APACHE` (copied from the repository at that tag into `release/licenses/rust-analyzer`) | the sha256 of the files of the GitHub release |
+| `rust-analyzer` | 0.3.3138 (tag 2026-11-30) | MIT OR Apache-2.0 | `rust-analyzer[.exe]`, `licenses/LICENSE-MIT`, `licenses/LICENSE-APACHE` (copied from the repository at that tag into `release/licenses/rust-analyzer`) | the sha256 of the files of the GitHub release |
 | `node-runtime` | 26.14.0 (LTS "Lithium") | MIT | `node[.exe]`, `LICENSE` (the text of the official archive, which lists the licences of the bundled components), `licenses/INDEX.txt`. No npm. | the sha256 of the official archive; the script also compares it with `SHASUMS256.txt` of nodejs.org |
 | `agent-claude-code` | `@agentclientprotocol/claude-agent-acp` 0.113.0 | Apache-2.0 | `node_modules/`, `package.json`, `package-lock.json`, `licenses/`. Entry script: `node_modules/@agentclientprotocol/claude-agent-acp/dist/index.js` | `release/agents/claude-code/package-lock.json` |
 | `agent-kilo` | `@kilocode/cli` 7.4.22 | MIT | the same layout. Entry script: `node_modules/@kilocode/cli/bin/kilo`, started with `node`; the program is the `@kilocode/cli-<os>-<arch>` package next to it | `release/agents/kilo/package-lock.json` |
@@ -75,12 +75,10 @@ Sizes of the archives (Linux / Windows): rust-analyzer 12 / 14 MB, node-runtime 
 agent-claude-code 149 / 198 MB. Unpacked, `agent-claude-code` is about 460 MB and `agent-kilo` 475 MB on Windows.
 
 **Bumping a pin.** rust-analyzer and Node.js: change `version`, `url`, `sha256` in `release/upstream.json` (and `shasums`
-for Node.js), the same `version` in `release/packages.json`, and for rust-analyzer the licence files if they changed. An npm agent:
+for Node.js), the same `version` in `release/packages.json`, and for rust-analyzer the licence files if they changed. The `version` of rust-analyzer is the number its binary reports with `--version` (`rust-analyzer 0.3.3138-standalone` for the tag 2026-11-30, so `0.3.3138`), not the date tag, which stays in `tag` and is used in the download URL; the number has to rise with each pin, because the installer compares versions as semver. `taco-feed` refuses a package version that is not `MAJOR.MINOR.PATCH[-pre]`. An npm agent:
 in `release/agents/<name>` change the version in `package.json`, run `npm install --package-lock-only --ignore-scripts`,
 commit both files, and change `version` in the two JSON files above. A unit test of `taco-feed` fails when the two JSON files
-disagree on a version. rust-analyzer's version is its date tag, which is not semver; the installer treats any different version as an update.
-
-**Cost.** The archives are rebuilt only when a pin, a lockfile or a script changes: the jobs restore `dist` from a cache
+disagree on a version. **Cost.** The archives are rebuilt only when a pin, a lockfile or a script changes: the jobs restore `dist` from a cache
 keyed on the hash of those files. The `publish` job uploads all of them on every preview run, because the preview release deletes
 the assets that are not in `dist` (about 400 MB per night, both targets). A stable release uploads them once, to the release of its tag.
 
