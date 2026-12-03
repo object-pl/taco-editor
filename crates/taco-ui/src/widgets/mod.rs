@@ -3,6 +3,7 @@
 
 mod button;
 mod diff;
+mod dock;
 mod editor_slot;
 mod icon_button;
 mod input;
@@ -20,12 +21,13 @@ pub use button::{ButtonKind, button};
 pub use diff::{
     DiffHandles, DiffMode, DiffModel, DiffState, HunkAction, HunkInfo, HunkKind, Row, RowKind, Spans, diff_view,
 };
+pub use dock::{DockEvent, DockPanel, DockState, dock, panel_id as dock_panel_id};
 pub use editor_slot::{EditorHooks, editor_slot, editor_slot_with};
 pub use icon_button::{icon_button, segment};
 pub use input::{InputHooks, InputLook, InputState, input, input_with};
 pub use list::{ListState, RowContent, list};
 pub use menu::{MenuEdges, MenuItem, MenuState, SUBMENU_DELAY, menu, menu_with, popup};
-pub use panel::{PanelHeader, panel, panel_with};
+pub use panel::{Grip, PanelHeader, panel, panel_with};
 pub use scroll::{HasScroll, Scroll};
 pub use split::{Direction, Fixed, GAP, SplitState, split};
 pub use status::{status_bar, status_region};

@@ -1,8 +1,19 @@
 use accesskit::Role;
 
+use std::rc::Rc;
+
 use crate::a11y::Access;
 use crate::context::Cx;
 use crate::element::{Element, Id, div, text};
+use crate::input::{Keystroke, Pointer};
+
+/// What the parts of a header that are not controls do: they are the handle that a panel is
+/// dragged by (the dock). `pointer` gets the presses and moves, `key` the keys while a drag holds the pointer.
+#[derive(Clone)]
+pub struct Grip {
+    pub pointer: Rc<dyn Fn(&mut Cx, &Pointer)>,
+    pub key: Rc<dyn Fn(&mut Cx, &Keystroke) -> bool>,
+}
 
 /// The header of a panel, 32 px high, from left to right: an optional icon, the title in mono
 /// 11 px semibold capitals, `options` (a segmented control), a gap that takes the rest, a counter
@@ -16,6 +27,7 @@ pub struct PanelHeader {
     counter: Option<String>,
     status: Option<Element>,
     actions: Vec<Element>,
+    grip: Option<Grip>,
 }
 
 impl PanelHeader {
@@ -51,20 +63,42 @@ impl PanelHeader {
         self
     }
 
+    /// One more action after the others (the dock adds its "..." menu this way).
+    pub fn action(mut self, action: Element) -> PanelHeader {
+        self.actions.push(action);
+        self
+    }
+
+    /// Makes the icon, the title, the free space and the counter a handle (a press there is not
+    /// a press on a control). The options and the actions are not part of it.
+    pub fn grip(mut self, grip: Grip) -> PanelHeader {
+        self.grip = Some(grip);
+        self
+    }
+
     /// The header as an element, with the 1 px line under it.
     pub fn build(self, cx: &Cx, id: Id) -> Element {
         let t = &cx.theme;
+        let grip = self.grip.clone();
+        // A part of the header that is a handle: it needs an id, so that the pointer stays with it while a drag goes on.
+        let handle = move |part: Element, name: &str| match &grip {
+            Some(g) => {
+                let (pointer, key) = (g.pointer.clone(), g.key.clone());
+                part.id(id.with(name)).on_pointer(move |cx, p| pointer(cx, p)).on_key(move |cx, k| key(cx, k))
+            }
+            None => part,
+        };
         let mut row = div().id(id).row().items_center().gap(8.0).h(t.bar_height()).pl(12.0).pr(8.0).no_shrink().clip();
         if let Some(icon) = self.icon {
-            row = row.child(icon);
+            row = row.child(handle(div().row().items_center().child(icon), "grip-icon"));
         }
-        row = row.child(text(self.title.to_uppercase(), t.label_text(), t.text).no_shrink());
+        row = row.child(handle(text(self.title.to_uppercase(), t.label_text(), t.text).no_shrink(), "grip-title"));
         if !self.options.is_empty() {
             row = row.child(div().row().items_center().gap(2.0).ml(8.0).clip().children(self.options));
         }
-        row = row.child(div().grow(1.0));
+        row = row.child(handle(div().grow(1.0).h_full(), "grip-space"));
         if let Some(counter) = self.counter {
-            row = row.child(text(counter, t.small_mono(), t.text_muted));
+            row = row.child(handle(text(counter, t.small_mono(), t.text_muted), "grip-counter"));
         }
         if let Some(status) = self.status {
             row = row.child(div().row().items_center().ml(0.0).clip().child(status));
