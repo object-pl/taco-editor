@@ -1319,3 +1319,15 @@ pub fn display_keys(keys: &str) -> String {
         .collect::<Vec<_>>()
         .join("+")
 }
+
+impl App {
+    /// Whether the find-in-files field of the explorer is at full strength: the pointer is over
+    /// it, it has the focus, it holds text, or the screen is a touch screen. At rest it is dimmed.
+    pub fn search_field_is_full(&self, cx: &Cx) -> bool {
+        let Some(live) = self.live() else { return false };
+        cx.theme.touch
+            || cx.read(&self.search_hover, |h| *h)
+            || cx.read(&live.search_input, |i| !i.text.is_empty())
+            || cx.focus_within(ids::search_input())
+    }
+}

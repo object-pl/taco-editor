@@ -21,6 +21,7 @@ param(
 )
 $ErrorActionPreference = 'Continue'
 New-Item -ItemType Directory -Force $OutDir | Out-Null
+Start-Transcript -Path "$OutDir\log.txt" -Force | Out-Null
 Remove-Item "$OutDir\done" -ErrorAction SilentlyContinue
 Add-Type -TypeDefinition @'
 using System;
@@ -90,4 +91,5 @@ foreach ($line in Get-Content $Steps) {
 }
 Mouse $LEFTUP
 Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+Stop-Transcript | Out-Null
 'done' | Set-Content "$OutDir\done"

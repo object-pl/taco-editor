@@ -94,7 +94,7 @@ reaches 3 px over the edges of the cards (10 px on touch). Arrow keys move it 8 
 
 The field sits at the bottom of the Explorer card, in an 8 px frame of padding: 24 px high (40 px on touch), a 1 px frame in
 `line_strong`, the magnifier (16 px) at the left and the hint in mono 11 px, "Find in files...  Ctrl+Shift+F". At rest its
-frame, icon and text are drawn at 60% strength. It is at full strength while the pointer is over the field and the 8 px around
+frame, icon and text are drawn at 50% strength. It is at full strength while the pointer is over the field and the 8 px around
 it, while it has the focus, while it holds text, and always on a touch screen, which has no pointer to wake it. The dimming
 is a choice for calm; the label "Search in files" and the full strength under the focus keep it usable for a screen reader
 and a keyboard.

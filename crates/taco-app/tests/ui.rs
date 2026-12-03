@@ -289,7 +289,7 @@ fn escape_and_an_empty_field_bring_the_tree_back() {
     assert!(t.by_role(Role::ListBoxOption).is_empty());
     let field = t.expect(Role::TextInput, "Search in files");
     assert!(field.is_focused());
-    assert_eq!(field.value().as_deref(), Some(""));
+    assert_eq!(field.value(), Some(""));
     // Deleting the text does the same.
     h.type_text("hello");
     h.key("enter");
@@ -1096,4 +1096,27 @@ fn right_and_enter_open_a_submenu_and_left_and_escape_close_it() {
     h.click(ids::menu_button("View"));
     h.key("right");
     assert_eq!(h.open_menu().as_deref(), Some("Go"));
+}
+
+#[test]
+fn the_find_field_rests_dimmed_and_is_full_under_the_pointer_the_focus_and_text() {
+    let dir = project("find-strength");
+    let mut h = Harness::new(&dir);
+    assert!(!h.app.search_field_is_full(&h.ui.cx), "dimmed at rest");
+    h.hover(ids::search_input());
+    assert!(h.app.search_field_is_full(&h.ui.cx), "full under the pointer");
+    // The pointer leaves for the tree: dimmed again.
+    h.hover(ids::tree());
+    assert!(!h.app.search_field_is_full(&h.ui.cx), "dimmed after the pointer left");
+    // The focus keeps it full.
+    h.key("ctrl-shift-f");
+    h.hover(ids::tree());
+    assert!(h.app.search_field_is_full(&h.ui.cx), "full while it has the focus");
+    // So does text in it, once the focus has gone.
+    h.type_text("hello");
+    h.key("enter");
+    h.key("f6");
+    assert!(!h.ui.cx.focus_within(ids::search_input()));
+    h.hover(ids::search_list());
+    assert!(h.app.search_field_is_full(&h.ui.cx), "full while it holds text");
 }

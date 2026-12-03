@@ -744,7 +744,7 @@ impl A11yTree {
             if let Some(e) = n.is_expanded() {
                 out.push_str(if e { " expanded" } else { " collapsed" });
             }
-            if n.has_popup() {
+            if n.has_popup().is_some() {
                 out.push_str(" haspopup");
             }
             if let Some(t) = n.toggled() {

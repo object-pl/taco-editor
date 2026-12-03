@@ -596,10 +596,8 @@ impl App {
         if let Some(path) = active.filter(|p| self.live().is_some_and(|l| l.buffer(p).is_some())) {
             self.activate_tab(cx, &path);
         }
-        if let Some(layout) = ui.layout.as_object() {
-            if let Some(open) = layout.get("side_open").and_then(|v| v.as_bool()) {
-                self.side_open = open;
-            }
+        if let Some(open) = ui.layout.as_object().and_then(|l| l.get("side_open")).and_then(|v| v.as_bool()) {
+            self.side_open = open;
         }
         restored
     }
