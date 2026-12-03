@@ -843,6 +843,7 @@ fn ctrl_alt_h_goes_to_the_matching_contrast_theme_and_back() {
     let dir = project("contrastpair");
     let mut h = Harness::new(&dir);
     h.app.run_command(&mut h.ui.cx, "theme.choose");
+    h.frames(2);
     h.type_text("parch");
     h.key("enter");
     h.frames(3);
