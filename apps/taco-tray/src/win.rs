@@ -195,13 +195,14 @@ pub fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let group_dir: PathBuf = match parsed.group_dir() {
-        Ok(g) => g.path().to_owned(),
+    let dir = match parsed.group_dir() {
+        Ok(g) => g,
         Err(e) => {
             message("Taco node", &format!("No group directory: {e}"));
             return ExitCode::from(2);
         }
     };
+    let group_dir: PathBuf = dir.path().to_owned();
     if !first_instance(&group_dir) {
         return ExitCode::SUCCESS;
     }
@@ -214,48 +215,48 @@ pub fn main() -> ExitCode {
         }
     };
     log.say("tray: starting");
-    let mut config = match cli::run_config(&parsed) {
-        Ok(c) => c,
-        Err(e) => {
-            log.say(format!("tray: {e}"));
-            message("Taco node", &e);
-            return ExitCode::FAILURE;
+    // The node, or why it is not running: `Err(None)` while this device has no group, which is
+    // how a fresh install starts at login; the tray then waits in the menu instead of a message box.
+    let start = || -> Result<Node, Option<String>> {
+        if !group_dir.join("device.key").exists() {
+            return Err(None);
         }
+        let mut config = cli::run_config(&parsed).map_err(Some)?;
+        config.log = log.clone();
+        config.output = Arc::new(|_| {});
+        Node::start(config).map_err(|e| Some(e.to_string()))
     };
-    config.log = log.clone();
-    config.output = Arc::new(|_| {});
-    let machine_path = config.group_dir.machine_settings_path();
-    let node = match Node::start(config) {
-        Ok(n) => n,
-        Err(e) => {
-            log.say(format!("tray: the node did not start: {e}"));
-            message(
-                "Taco node",
-                &format!(
-                    "The node did not start: {e}\n\nThe group directory is {}. Create the group with `taco-node init` \
-                     or copy group.state and device.key from another device.",
-                    group_dir.display()
-                ),
-            );
-            return ExitCode::FAILURE;
-        }
+    let say_start = |node: &Result<Node, Option<String>>| match node {
+        Ok(_) => log.say("tray: the node started"),
+        Err(None) => log.say("tray: no group on this device yet"),
+        Err(Some(e)) => log.say(format!("tray: the node did not start: {e}")),
     };
+    let machine_path = dir.machine_settings_path();
+    let mut node = start();
+    say_start(&node);
 
     let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("taco-tray.exe"));
     let login_command = autostart::command_line(&exe, &login_args);
     let mut login_store = RegistryRun;
 
     let menu = Menu::new();
-    let pause = CheckMenuItem::new("Pause accepting tasks", true, false, None);
+    // Shown only while the node is not running: create the group, or try the start again.
+    let action = MenuItem::new(action_text(&node), true, None);
+    let pause = CheckMenuItem::new("Pause accepting tasks", node.is_ok(), false, None);
     let login = CheckMenuItem::new("Start at login", true, autostart::is_on(&login_store, &login_command), None);
     let exclusions = MenuItem::new("Exclusions (open machine.toml)", true, None);
+    let open_dir = MenuItem::new("Open the group folder", true, None);
     let open_log = MenuItem::new("Open log", true, None);
     let quit = MenuItem::new("Quit", true, None);
+    let _ = menu.append(&PredefinedMenuItem::separator());
+    if node.is_err() {
+        let _ = menu.append(&action);
+    }
     let _ = menu.append_items(&[
-        &PredefinedMenuItem::separator(),
         &pause,
         &login,
         &exclusions,
+        &open_dir,
         &open_log,
         &PredefinedMenuItem::separator(),
         &quit,
@@ -281,17 +282,19 @@ pub fn main() -> ExitCode {
         }
     };
     let mut tray = Tray { tray, menu, info: Vec::new(), shown: Vec::new() };
-    tray.show(&view::describe(&node.status()));
 
     let ids: Ids = Ids {
+        action: action.id().clone(),
         pause: pause.id().clone(),
         login: login.id().clone(),
         exclusions: exclusions.id().clone(),
+        dir: open_dir.id().clone(),
         log: open_log.id().clone(),
         quit: quit.id().clone(),
     };
     let log_path = group_dir.join("node.log");
-    let mut last_refresh = Instant::now();
+    // In the past, so the first pass of the loop fills the menu.
+    let mut last_refresh = Instant::now() - Duration::from_secs(10);
     let mut stopped_said = false;
     'outer: loop {
         let mut msg: MSG = unsafe { std::mem::zeroed() };
@@ -308,8 +311,31 @@ pub fn main() -> ExitCode {
             let id = &event.id;
             if id == &ids.quit {
                 break 'outer;
+            } else if id == &ids.action && node.is_err() {
+                if matches!(node, Err(None)) {
+                    let name = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "first".to_owned());
+                    match dir.init(&name) {
+                        Ok(device) => log.say(format!("tray: group created here, device id {device}")),
+                        Err(e) => {
+                            log.say(format!("tray: the group was not created: {e}"));
+                            message("Taco node", &format!("The group was not created: {e}"));
+                            continue;
+                        }
+                    }
+                }
+                node = start();
+                say_start(&node);
+                if node.is_ok() {
+                    let _ = tray.menu.remove(&action);
+                } else {
+                    action.set_text(action_text(&node));
+                }
+                pause.set_enabled(node.is_ok());
+                last_refresh = Instant::now() - Duration::from_secs(10);
             } else if id == &ids.pause {
-                node.set_paused(pause.is_checked());
+                if let Ok(n) = &node {
+                    n.set_paused(pause.is_checked());
+                }
                 last_refresh = Instant::now() - Duration::from_secs(10);
             } else if id == &ids.login {
                 let want = login.is_checked();
@@ -326,21 +352,31 @@ pub fn main() -> ExitCode {
                     let _ = std::fs::write(&machine_path, MACHINE_TEMPLATE);
                 }
                 open_with_notepad(&machine_path);
+            } else if id == &ids.dir {
+                if let Err(e) = std::process::Command::new("explorer").arg(&group_dir).spawn() {
+                    message("Taco node", &format!("Cannot open {}: {e}", group_dir.display()));
+                }
             } else if id == &ids.log {
                 open_with_notepad(&log_path);
             }
         }
         if last_refresh.elapsed() >= Duration::from_millis(1000) {
             last_refresh = Instant::now();
-            let mut model = view::describe(&node.status());
-            if node.is_finished() {
-                model.tooltip = "Taco node has stopped, see the log".to_owned();
-                model.info.insert(0, "The node has stopped: see the log".to_owned());
-                if !stopped_said {
-                    stopped_said = true;
-                    log.say("tray: the node thread ended");
+            let model = match &node {
+                Ok(n) => {
+                    let mut model = view::describe(&n.status());
+                    if n.is_finished() {
+                        model.tooltip = "Taco node has stopped, see the log".to_owned();
+                        model.info.insert(0, "The node has stopped: see the log".to_owned());
+                        if !stopped_said {
+                            stopped_said = true;
+                            log.say("tray: the node thread ended");
+                        }
+                    }
+                    model
                 }
-            }
+                Err(why) => view::not_running(why.as_deref()),
+            };
             tray.show(&model);
         }
         unsafe {
@@ -349,16 +385,28 @@ pub fn main() -> ExitCode {
     }
     log.say("tray: quitting");
     drop(tray);
-    if let Err(e) = node.stop() {
+    if let Ok(n) = node
+        && let Err(e) = n.stop()
+    {
         log.say(format!("tray: the node ended with an error: {e}"));
     }
     ExitCode::SUCCESS
 }
 
+/// The menu command while the node is not running.
+fn action_text(node: &Result<Node, Option<String>>) -> &'static str {
+    match node {
+        Err(None) => "Create a group on this device",
+        _ => "Start the node again",
+    }
+}
+
 struct Ids {
+    action: MenuId,
     pause: MenuId,
     login: MenuId,
     exclusions: MenuId,
+    dir: MenuId,
     log: MenuId,
     quit: MenuId,
 }
