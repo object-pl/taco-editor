@@ -47,8 +47,16 @@ pub fn default_keymap() -> Keymap {
 
     k.bind("left", "split::shrink", Some("SplitterColumns")).bind("right", "split::grow", Some("SplitterColumns"));
     k.bind("up", "split::shrink", Some("SplitterRows")).bind("down", "split::grow", Some("SplitterRows"));
-    k.bind("shift-left", "split::shrink_big", Some("SplitterColumns")).bind("shift-right", "split::grow_big", Some("SplitterColumns"));
-    k.bind("shift-up", "split::shrink_big", Some("SplitterRows")).bind("shift-down", "split::grow_big", Some("SplitterRows"));
+    k.bind("shift-left", "split::shrink_big", Some("SplitterColumns")).bind(
+        "shift-right",
+        "split::grow_big",
+        Some("SplitterColumns"),
+    );
+    k.bind("shift-up", "split::shrink_big", Some("SplitterRows")).bind(
+        "shift-down",
+        "split::grow_big",
+        Some("SplitterRows"),
+    );
     for context in ["SplitterColumns", "SplitterRows"] {
         k.bind("home", "split::smallest", Some(context)).bind("end", "split::largest", Some(context));
     }

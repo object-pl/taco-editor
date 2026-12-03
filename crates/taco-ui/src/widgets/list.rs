@@ -83,8 +83,7 @@ pub fn list(
                     a(cx, i);
                 }
             })
-            .access(Access::new(Role::ListBoxOption).label(content.label).selected(is_selected).position(i + 1, count))
-;
+            .access(Access::new(Role::ListBoxOption).label(content.label).selected(is_selected).position(i + 1, count));
         // The focus is the outline of the current row, not a frame around the whole list.
         if ring {
             e = e.border(t.focus);

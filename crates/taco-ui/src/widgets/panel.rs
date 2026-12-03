@@ -54,16 +54,7 @@ impl PanelHeader {
     /// The header as an element, with the 1 px line under it.
     pub fn build(self, cx: &Cx, id: Id) -> Element {
         let t = &cx.theme;
-        let mut row = div()
-            .id(id)
-            .row()
-            .items_center()
-            .gap(8.0)
-            .h(t.bar_height())
-            .pl(12.0)
-            .pr(8.0)
-            .no_shrink()
-            .clip();
+        let mut row = div().id(id).row().items_center().gap(8.0).h(t.bar_height()).pl(12.0).pr(8.0).no_shrink().clip();
         if let Some(icon) = self.icon {
             row = row.child(icon);
         }

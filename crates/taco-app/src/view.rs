@@ -13,10 +13,11 @@
 
 use std::rc::Rc;
 
-use taco_render::{Color, Rect};
+use taco_render::Rect;
 use taco_ui::widgets::{
-    Direction, Fixed, GAP, InputHooks, MenuItem, PanelHeader, RowContent, TreeCallbacks,
-    editor_slot_with, icon_button, input, list, menu, panel_with, popup, segment, split, status_region, tabs_with, tree,
+    ButtonKind, Direction, Fixed, GAP, InputHooks, MenuItem, PanelHeader, RowContent, TreeCallbacks, button,
+    editor_slot_with, icon_button, input, list, menu, panel_with, popup, segment, split, status_region, tabs_with,
+    tree,
 };
 use taco_ui::{Access, Button, Cx, Element, Id, PointerPhase, Role, Side, WindowRequest, canvas, div, text};
 
@@ -238,9 +239,8 @@ impl App {
         let t = cx.theme.clone();
         let q = self.queue;
         let name = self.active_slot().map(|s| s.name.clone()).unwrap_or_default();
-        let header = || {
-            PanelHeader::new("Explorer").icon(icon_sized(Icon::Files, t.text, SIZE_SMALL)).counter(name.clone())
-        };
+        let header =
+            || PanelHeader::new("Explorer").icon(icon_sized(Icon::Files, t.text, SIZE_SMALL)).counter(name.clone());
         let Some(live) = self.live() else {
             return panel_with(cx, Id::new("explorer"), header(), div());
         };
@@ -398,9 +398,10 @@ impl App {
             options.push(switch(cx, "bottom-changes", &title, BottomView::Changes));
         }
         options.push(switch(cx, "bottom-agents", &self.agents_title(), BottomView::Agents));
-        let close = icon_button(cx, Id::new("bottom-close"), "Close", 24.0, None, icon(Icon::Close, t.text), move |cx| {
-            send(cx, q, Msg::HideBottom)
-        });
+        let close =
+            icon_button(cx, Id::new("bottom-close"), "Close", 24.0, None, icon(Icon::Close, t.text), move |cx| {
+                send(cx, q, Msg::HideBottom)
+            });
         let (title, body) = match view {
             BottomView::Terminal => {
                 let body = match self.live().and_then(|l| l.terminal.as_ref()) {
@@ -429,10 +430,8 @@ impl App {
             BottomView::Tests => Icon::Tests,
             BottomView::Agents => Icon::Agents,
         };
-        let header = PanelHeader::new(title)
-            .icon(icon_sized(glyph, t.text, SIZE_SMALL))
-            .options(options)
-            .actions(vec![close]);
+        let header =
+            PanelHeader::new(title).icon(icon_sized(glyph, t.text, SIZE_SMALL)).options(options).actions(vec![close]);
         let panel = panel_with(cx, Id::new("bottom-panel"), header, body);
         // The terminal needs Escape for the programs in it; F6 leaves it.
         if view == BottomView::Terminal { panel } else { self.leave_on_escape(panel) }
@@ -493,7 +492,9 @@ impl App {
             let s = cx.read(&b.editor, |e| e.accessibility());
             items.push(format!("Ln {}, Col {}", s.caret.line + 1, s.caret.column + 1));
             items.push(
-                b.language.and_then(rustaco_syntax::info).map_or_else(|| "Plain text".to_owned(), |i| i.name.to_owned()),
+                b.language
+                    .and_then(rustaco_syntax::info)
+                    .map_or_else(|| "Plain text".to_owned(), |i| i.name.to_owned()),
             );
             items.push(format!("Spaces: {}", self.settings.tab_size));
         }

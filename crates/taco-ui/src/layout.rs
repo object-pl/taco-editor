@@ -254,7 +254,9 @@ impl Laid {
     pub fn hit(&self, x: f32, y: f32) -> Option<usize> {
         let window = self.roots.first().copied();
         for &root in self.roots.iter().rev() {
-            if Some(root) == window && let Some(i) = self.hit_slop(x, y) {
+            if Some(root) == window
+                && let Some(i) = self.hit_slop(x, y)
+            {
                 return Some(i);
             }
             if let Some(i) = self.hit_in(root, x, y) {
