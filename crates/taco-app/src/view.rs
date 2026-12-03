@@ -460,7 +460,7 @@ impl App {
         let items = self.tabs(cx);
         let (Some(live), Some(active)) = (self.live(), self.active_buffer_id(cx)) else {
             if self.live().is_none() {
-                return self.empty_state(cx);
+                return (header, self.empty_state(cx));
             }
             let hint = |keys: &str, what: &str| {
                 div()
