@@ -1,0 +1,11 @@
+taco-agent-claude
+
+The mapping of Claude Code tools to ACP tool kinds, titles and diff content (src/translate.rs), the
+permission option set and the structure of the session handling are translated from
+@agentclientprotocol/claude-agent-acp (https://github.com/agentclientprotocol/claude-agent-acp),
+Copyright its contributors, licensed under the Apache License, Version 2.0. Only that adapter was read.
+
+Nothing in this crate was read, copied or ported from @anthropic-ai/claude-agent-sdk or from the `claude`
+binary. The CLI side was written from Anthropic's public documentation of the CLI (https://code.claude.com/docs)
+and from the JSON the CLI printed in test runs. The crate contains no Anthropic code and ships none: it starts
+the `claude` that the user installed and signed in.
