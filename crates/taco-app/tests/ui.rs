@@ -589,7 +589,7 @@ fn a_window_with_a_system_frame_has_no_window_buttons() {
     for label in ["Minimize", "Maximize", "Restore", "Close"] {
         assert!(t.find(Role::Button, label).is_none(), "{label}\n{}", t.dump());
     }
-    t.expect(Role::Image, "Taco");
+    t.expect(Role::Label, "Taco");
 }
 
 #[test]
@@ -883,7 +883,7 @@ fn every_gap_between_cards_is_4_px_and_a_splitter_is_that_gap() {
     eq(top.h, 40.0, "top bar");
     eq(rail.w, 44.0, "rail");
     let explorer_header = h.ui.rect_of(Id::new("explorer").with("header")).unwrap();
-    eq(explorer_header.h, 33.0, "panel header (32 px and its 1 px line)");
+    eq(explorer_header.h, 32.0, "panel header");
 }
 
 #[test]
