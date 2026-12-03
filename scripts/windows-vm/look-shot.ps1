@@ -3,7 +3,7 @@
 #   look-shot.ps1 -Scale 125 -Out C:\taco\look\shot-125.png
 # Reads C:\taco\look\config\machine.toml (the theme) through TACO_CONFIG_DIR, opens the project in
 # C:\taco\look\project. The window is moved to cover the whole screen, which is 1280 x 800 device
-# pixels, so the picture shows what a person with that scaling sees. Writes <Out>.done at the end.
+# pixels less the taskbar), so the picture shows what a person with that scaling sees. Writes <Out>.done at the end.
 param(
     [int]$Scale = 100,
     [string]$Out = 'C:\taco\look\shot.png',
@@ -35,7 +35,8 @@ $p = Start-Process -FilePath $Exe -ArgumentList 'C:\taco\look\project' -PassThru
 for ($i = 0; $i -lt 60 -and $p.MainWindowHandle -eq 0; $i++) { Start-Sleep -Milliseconds 500; $p.Refresh() }
 $h = $p.MainWindowHandle
 [void][Win]::ShowWindow($h, 9)
-[void][Win]::MoveWindow($h, 0, 0, $Width, $Height, $true)
+$area = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
+[void][Win]::MoveWindow($h, $area.X, $area.Y, $area.Width, $area.Height, $true)
 [void][Win]::SetForegroundWindow($h)
 Start-Sleep -Seconds 4
 if ($Keys) {
