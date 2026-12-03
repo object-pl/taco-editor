@@ -849,7 +849,7 @@ impl App {
                         text(
                             format!("asks: {what}{warning}"),
                             t.ui_text(),
-                            if p.outside_worktree { t.error } else { t.text },
+                            if p.outside_worktree { t.note } else { t.text },
                         )
                         .grow(1.0),
                     );
@@ -930,7 +930,7 @@ impl App {
                                     .gap(12.0)
                                     .child(text(&a.name, t.ui_text().weight(600), t.text))
                                     .child(text(format!("on {node}"), t.ui_text(), t.text_muted))
-                                    .child(text(&status, t.ui_text(), if waiting { t.focus } else { t.text_muted }))
+                                    .child(text(&status, t.ui_text(), if waiting { t.cue } else { t.text_muted }))
                                     .child(text(&a.branch, t.code_text().line_height(16.0), t.text_muted)),
                             )
                             .child(text(facts.join("   "), t.code_text().line_height(16.0), t.text_muted)),
@@ -981,7 +981,7 @@ impl App {
             lines.push(m.clone());
             let _ = error;
         }
-        let tone = if self.agents.message.as_ref().is_some_and(|(_, e)| *e) { t.error } else { t.text_muted };
+        let tone = if self.agents.message.as_ref().is_some_and(|(_, e)| *e) { t.note } else { t.text_muted };
         let log = div()
             .col()
             .px(12.0)

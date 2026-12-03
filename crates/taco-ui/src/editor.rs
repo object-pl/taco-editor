@@ -125,7 +125,7 @@ impl RustacoEditor {
         p.indent_guide = rgba(theme.line);
         p.styles = self.syntax_styles.clone();
         self.palette = p;
-        self.diagnostic_colors = [rgba(theme.error), rgba(theme.accent), rgba(theme.text_muted.over(paper))];
+        self.diagnostic_colors = [rgba(theme.note), rgba(theme.accent), rgba(theme.text_muted.over(paper))];
     }
 
     /// Underlines `ranges` (char offsets) as diagnostics, replacing the ones set before. The

@@ -29,7 +29,7 @@ pub fn status_bar(cx: &Cx, id: Id, left: &[String], messages: &[String], right: 
         .h(t.row_height())
         .px(12.0)
         .no_shrink()
-        .bg(t.panel)
+        .bg(t.paper)
         .border(t.line)
         .child(group(left))
         .child(div().row().items_center().gap(16.0).child(announced).child(group(right)))

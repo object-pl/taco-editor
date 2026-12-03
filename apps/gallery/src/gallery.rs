@@ -259,7 +259,7 @@ impl Gallery {
             .h(t.bar_height() + 8.0)
             .px(12.0)
             .no_shrink()
-            .bg(t.panel)
+            .bg(t.paper)
             .border(t.line)
             .child(
                 div().row().items_center().gap(16.0).child(text("TACO GALLERY", t.label_text(), t.text)).child(toolbar),
@@ -334,7 +334,7 @@ impl Gallery {
             |cx, i, _| {
                 let t = &cx.theme;
                 let (kind, message, place) = problem(i);
-                let kind_color = if kind == "error" { t.error } else { t.text_muted };
+                let kind_color = if kind == "error" { t.note } else { t.text_muted };
                 RowContent {
                     element: div()
                         .row()

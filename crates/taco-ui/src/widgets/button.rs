@@ -23,8 +23,8 @@ pub fn button(cx: &Cx, id: Id, label: &str, kind: ButtonKind, on_press: impl Fn(
         ButtonKind::Primary => {
             (t.on_accent, Some(t.accent), None, t.accent.mix(taco_render::Color::hex(0xffffff), 0.2))
         }
-        ButtonKind::Secondary => (t.text, None, Some(t.line_strong), t.hover.over(t.panel)),
-        ButtonKind::Ghost => (t.text, None, None, t.hover.over(t.panel)),
+        ButtonKind::Secondary => (t.text, None, Some(t.line_strong), t.hover.over(t.paper)),
+        ButtonKind::Ghost => (t.text, None, None, t.hover.over(t.paper)),
     };
     let on_click = press.clone();
     let mut e = div()
