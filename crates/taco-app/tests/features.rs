@@ -5,7 +5,7 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use taco_app::{App, BottomView, ExtMsg, HostPaths, LspHandle, Msg, WorkspaceSpec, ids, new_app};
+use taco_app::{App, ExtMsg, HostPaths, LspHandle, Msg, Panel, WorkspaceSpec, ids, new_app};
 use taco_platform::headless::HeadlessPlatform;
 use taco_ui::{A11yTree, Keystroke, Role, TextInput, Ui};
 
@@ -286,7 +286,7 @@ fn references_fill_a_panel_whose_rows_open_the_places() {
     assert_eq!(rows.len(), 2, "{rows:?}");
     assert!(rows.iter().any(|r| r.starts_with("src/lib.rs, line 4")), "{rows:?}");
     assert!(rows.iter().any(|r| r.starts_with("src/util/mod.rs, line 1")), "{rows:?}");
-    assert_eq!(h.app.bottom, Some(BottomView::References));
+    assert!(h.app.panel_open(&h.ui.cx, Panel::References));
     h.app.handle(&mut h.ui.cx, Msg::Ext(ExtMsg::OpenReference(1)));
     h.frames(3);
     assert!(h.tree().find(Role::MultilineTextInput, "src/util/mod.rs").is_some_and(|n| n.is_focused()));
@@ -443,7 +443,7 @@ fn changes_from_git_open_as_diffs_and_a_hunk_can_be_staged() {
 
     let mut h = Harness::new(&dir.0);
     h.command("git.changes");
-    assert_eq!(h.app.bottom, Some(BottomView::Changes));
+    assert!(h.app.panel_open(&h.ui.cx, Panel::Changes));
     let options = h.options();
     assert!(options.contains(&"modified: src/lib.rs".to_owned()), "{options:?}");
     assert!(options.contains(&"untracked: notes.md".to_owned()), "{options:?}");

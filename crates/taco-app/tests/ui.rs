@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use taco_app::{App, HostPaths, WorkspaceSpec, ids, new_app};
+use taco_app::{App, HostPaths, Panel, WorkspaceSpec, ids, new_app};
 use taco_platform::Platform;
 use taco_platform::headless::HeadlessPlatform;
 use taco_ui::{A11yTree, Button, Id, Keystroke, Modifiers, Role, TextInput, Toggled, Ui, WindowChrome, WindowRequest};
@@ -925,7 +925,7 @@ fn every_gap_between_cards_is_4_px_and_a_splitter_is_that_gap() {
     // The top bar, the rail and the panels are the sizes of the kit.
     eq(top.h, 40.0, "top bar");
     eq(rail.w, 44.0, "rail");
-    let explorer_header = h.ui.rect_of(Id::new("explorer").with("header")).unwrap();
+    let explorer_header = h.ui.rect_of(Panel::Explorer.element().with("header")).unwrap();
     eq(explorer_header.h, 32.0, "panel header");
 }
 
@@ -939,7 +939,7 @@ fn there_is_no_status_bar_and_the_caret_position_is_in_the_header_of_the_editor(
     let bar = h.ui.rect_of(Id::new("top-bar")).unwrap();
     let status = h.ui.rect_of(Id::new("status")).unwrap();
     assert!(status.y >= bar.y && status.bottom() <= bar.bottom(), "the status is part of the top bar");
-    let editor = h.ui.rect_of(Id::new("editor-panel")).unwrap();
+    let editor = h.ui.rect_of(Panel::Editor.element()).unwrap();
     assert_eq!(800.0 - editor.bottom(), 4.0, "the editor reaches the bottom padding: no bar under it");
     assert!(t.expect(Role::Status, "Status").value().unwrap().contains("Ln 1, Col 1"), "{}", t.dump());
 }

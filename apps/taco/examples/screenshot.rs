@@ -9,7 +9,7 @@
 
 use std::time::Duration;
 
-use taco_app::{BottomView, HostPaths, MenuKind, Msg, PaletteMode, WorkspaceSpec, ids, new_app};
+use taco_app::{HostPaths, MenuKind, Msg, PaletteMode, WorkspaceSpec, ids, new_app};
 use taco_render::Renderer;
 use taco_ui::{Button, Keystroke, Modifiers, TextInput, WindowChrome};
 
@@ -86,11 +86,11 @@ fn main() {
         frames!(4);
     }
     if flag("problems") {
-        app.handle(&mut ui.cx, Msg::ShowBottom(BottomView::Problems));
+        app.handle(&mut ui.cx, Msg::TogglePanel(taco_app::Panel::Problems));
         frames!(3);
     }
     if let Some(cmd) = values("terminal").first() {
-        app.handle(&mut ui.cx, Msg::ShowBottom(BottomView::Terminal));
+        app.handle(&mut ui.cx, Msg::TogglePanel(taco_app::Panel::Terminal));
         frames!(3);
         std::thread::sleep(Duration::from_millis(800));
         frames!(2);

@@ -506,12 +506,12 @@ fn f6_cycles_the_regions_and_escape_goes_back_to_the_file() {
     h.open("src/main.rs");
     h.command("view.problems");
     let editor = ids::editor("src/main.rs");
-    assert!(h.ui.cx.focus_within(Id::new("bottom-panel")), "opening a panel moves the focus into it");
+    assert!(h.ui.cx.focus_within(taco_app::Panel::Problems.element()), "opening a panel moves the focus into it");
     h.key("escape");
     assert_eq!(h.ui.focused(), Some(editor), "Escape in a panel goes back to the file");
     // The side panel, the editor and the bottom panel, in that order, and round again.
     h.key("f6");
-    assert!(h.ui.cx.focus_within(Id::new("bottom-panel")), "F6 from the editor goes to the bottom panel");
+    assert!(h.ui.cx.focus_within(taco_app::Panel::Problems.element()), "F6 from the editor goes to the bottom panel");
     h.key("f6");
     assert_eq!(h.ui.focused(), Some(ids::tree()), "then round to the side panel");
     h.key("f6");
@@ -521,7 +521,7 @@ fn f6_cycles_the_regions_and_escape_goes_back_to_the_file() {
     // Closing the panel the focus is in gives the focus to the file.
     h.key("f6");
     h.key("f6");
-    assert!(h.ui.cx.focus_within(Id::new("bottom-panel")));
+    assert!(h.ui.cx.focus_within(taco_app::Panel::Problems.element()));
     h.command("view.problems");
     assert_eq!(h.ui.focused(), Some(editor), "a panel that closes under the focus hands it to the file");
 }
