@@ -14,16 +14,23 @@ use std::path::Path;
 
 use taco_identity::{DeviceKey, GroupId, GroupState};
 use taco_net::{PeerAddr, PeerList, peers_ref};
-use taco_session::git::{Auth, GitCliStore, GitSessionStore, Kind, Object};
-use taco_session::{RefUpdate, SessionStore, StoreError};
+use taco_session::config::RemoteSpec;
+use taco_session::git::{Auth, GitSessionStore, Kind, Object};
+use taco_session::{RefUpdate, StoreError};
 
 pub struct PeerRemote {
-    store: GitCliStore,
+    /// Behind a lock because the node shares the remote between its threads and the stores are not `Sync`.
+    store: std::sync::Mutex<Box<dyn GitSessionStore + Send>>,
     name: String,
 }
 
 fn store_err(e: StoreError) -> String {
     e.to_string()
+}
+
+/// Whether a `git` binary can be run: the node of the app on Android cannot.
+fn git_is_installed() -> bool {
+    std::process::Command::new("git").arg("--version").output().is_ok_and(|o| o.status.success())
 }
 
 /// What reading the ref gave.
@@ -40,21 +47,39 @@ pub struct ListRead {
 }
 
 impl PeerRemote {
-    /// `git_dir` is a bare repository the store keeps objects in (created if missing).
+    fn store(&self) -> std::sync::MutexGuard<'_, Box<dyn GitSessionStore + Send>> {
+        self.store.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// `git_dir` is a bare repository the store keeps objects in (created if missing). A machine without
+    /// a `git` binary (the tablet) talks smart HTTP itself, as the session of the app does; that needs an
+    /// `https://` (or loopback `http://`) URL.
     pub fn new(url: &str, token: Option<&str>, git_dir: &Path, group: &GroupId) -> Result<Self, String> {
+        Self::with_adapter(url, token, git_dir, group, git_is_installed())
+    }
+
+    /// Like [`new`](Self::new), with the adapter chosen: `git_cli` runs `git`, otherwise smart HTTP.
+    pub fn with_adapter(
+        url: &str,
+        token: Option<&str>,
+        git_dir: &Path,
+        group: &GroupId,
+        git_cli: bool,
+    ) -> Result<Self, String> {
         let auth = token.map_or(Auth::None, |t| Auth::basic("taco", t.to_owned()));
-        let store = GitCliStore::new(url, auth, git_dir).map_err(store_err)?;
-        Ok(Self { store, name: peers_ref(group) })
+        let spec = if git_cli { RemoteSpec::git_cli(url, auth, git_dir) } else { RemoteSpec::http(url, auth) };
+        let store = spec.open().map_err(store_err)?;
+        Ok(Self { store: std::sync::Mutex::new(store), name: peers_ref(group) })
     }
 
     /// The list as it is on the remote now; empty if nobody published yet.
     pub fn load(&self, key: &DeviceKey, state: &GroupState) -> Result<ListRead, String> {
-        if self.store.read(&self.name).map_err(store_err)?.is_none() {
+        if self.store().read(&self.name).map_err(store_err)?.is_none() {
             return Ok(ListRead::default());
         }
         // The tip that came with the objects, not the one read a moment ago: another node may
         // have published in between.
-        let fetched = self.store.fetch(std::slice::from_ref(&self.name), &[]).map_err(store_err)?;
+        let fetched = self.store().fetch(std::slice::from_ref(&self.name), &[]).map_err(store_err)?;
         let tip = fetched.tip(&self.name).ok_or("the peer list ref vanished")?;
         let blob = fetched
             .objects
@@ -86,16 +111,16 @@ impl PeerRemote {
     /// The blob is encrypted to the devices the group admits now.
     pub fn publish(&self, key: &DeviceKey, state: &GroupState, addr: PeerAddr, now: u64) -> Result<(), String> {
         for _ in 0..5 {
-            let before = self.store.read(&self.name).map_err(store_err)?;
+            let before = self.store().read(&self.name).map_err(store_err)?;
             let mut list = self.load(key, state)?.list;
             list.publish(key, addr.clone(), now).map_err(|e| e.to_string())?;
             let blob = Object::new(Kind::Blob, list.to_encrypted(state).map_err(|e| e.to_string())?);
-            self.store.stage(std::slice::from_ref(&blob)).map_err(store_err)?;
+            self.store().stage(std::slice::from_ref(&blob)).map_err(store_err)?;
             let update = match before {
                 Some(old) => RefUpdate::update(&self.name, old, blob.id().to_vec()),
                 None => RefUpdate::create(&self.name, blob.id().to_vec()),
             };
-            match self.store.write(&[update]) {
+            match self.store().write(&[update]) {
                 Ok(()) => return Ok(()),
                 Err(StoreError::Conflict(_)) => {}
                 Err(e) => return Err(store_err(e)),

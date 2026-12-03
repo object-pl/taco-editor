@@ -8,6 +8,9 @@
 #                                           `cargo test` announced here, pinned to the node on the VPS
 #   scripts/internet-check.sh handover      a session written here is opened by the node on the VPS
 #   scripts/internet-check.sh browser       the web build in headless Chromium here, a node on the VPS
+#   scripts/internet-check.sh tablet-handover  a session handover between this machine and the tablet, both ways
+#   scripts/internet-check.sh tablet        `cargo test` started in the Taco app on the tablet runs on the node on the VPS (not in `all`;
+#                                           TABLET_TUNNEL=1 uses a git server here reached through ssh -R and adb reverse)
 #   scripts/internet-check.sh peers-ref     what the git host holds in refs/taco/<group>/peers
 #   scripts/internet-check.sh all           the four checks above, then `stop`
 #   scripts/internet-check.sh stop          stop the node on the VPS (nothing else is left running)
@@ -130,10 +133,14 @@ do_install() {
     printf '%s' "$TACO_SESSION_TOKEN" | vps "cat > $vps_dir/token && chown $vps_user: $vps_dir/token && chmod 600 $vps_dir/token"
     install_helpers
     say "== the group"
-    rm -rf "$work/gm" "$work/proj"
+    rm -rf "$work/gm" "$work/gtablet" "$work/proj"
     "$node" init --group-dir "$work/gm" --name mz1 > /dev/null || return 1
     vpsid="$(vps_as "rm -rf $vps_dir/group; $vps_dir/bin/taco-node device --group-dir $vps_dir/group" | awk '{print $NF}')"
     "$node" enroll --group-dir "$work/gm" --device "$vpsid" --name vps > /dev/null || return 1
+    # The tablet is the third device: its identity is made here and pushed by `tablet` (the app has no CLI).
+    tabid="$("$node" device --group-dir "$work/gtablet" | awk '{print $NF}')"
+    "$node" enroll --group-dir "$work/gm" --device "$tabid" --name tablet > /dev/null || return 1
+    cp "$work/gm/group.state" "$work/gtablet/group.state"
     scp -q "$work/gm/group.state" "$vps_ssh:$vps_dir/group/group.state" && vps "chown $vps_user: $vps_dir/group/group.state"
     say "== the demo crate"
     make_demo_project "$work/proj"
@@ -255,6 +262,220 @@ do_browser() {
     vps_as "$vps_dir/stop-node.sh" >/dev/null
 }
 
+# --- the tablet ---------------------------------------------------------------------------------
+# The Taco app of a preview build (release signed) on the Galaxy Tab on adb, driven through the accessibility tree
+# (scripts/tablet-ui.py). `install` made the tablet's identity ($work/gtablet). Every adb call takes `flock ~/tablet.lock`;
+# only the package pl.taco.editor is touched.
+#
+# Two ways to give the tablet and the VPS the same session remote:
+#   default            the https remote of the check, with the token in a file on the tablet (`session.token_file`, needs a
+#                      preview build from 2026-12-03 or later);
+#   TABLET_TUNNEL=1    a git server on 127.0.0.1 of this machine, reached by the tablet through `adb reverse` and by the VPS
+#                      through `ssh -R`, so that every machine fetches from http://127.0.0.1:PORT/ (the only plain http the
+#                      session code accepts). It needs no token, so it works with any build.
+# How the tablet and the VPS find each other: by default each gets the other's relay in `peers.txt`. TABLET_PEERS=list leaves
+# `peers.txt` out and relies on the peer list on the remote, which needs an app whose node reads it without a `git` binary
+# (the build of 2026-12-03 has the list only on machines with git: "peer list: session store unavailable: cannot run git").
+
+pkg=pl.taco.editor
+tfiles="/sdcard/Android/data/$pkg/files"
+tcfg="$tfiles/cfg"
+tport="${TABLET_PORT:-9431}"
+tpids=()
+tadb() { flock -w 300 "$HOME/tablet.lock" adb "$@"; }
+tui() { TABLET_LOCK="$HOME/tablet.lock" python3 "$repo/scripts/tablet-ui.py" "$@"; }
+tshot() { tadb exec-out screencap -p > "$ev/$1.png"; }
+
+tablet_cleanup() {
+    for p in "${tpids[@]}"; do kill "$p" 2>/dev/null; done
+    tpids=()
+    [ -n "${TABLET_TUNNEL:-}" ] && tadb reverse --remove "tcp:$tport" >/dev/null 2>&1
+    tadb shell am force-stop "$pkg" >/dev/null 2>&1
+    tadb shell "rm -f $tcfg/token" >/dev/null 2>&1
+}
+
+tablet_tunnel() { # serves a bare repository here and makes 127.0.0.1:$tport reach it from the VPS and the tablet
+    local dir="$work/tunnel"
+    rm -rf "$dir"; mkdir -p "$dir/remote"
+    git clone -q --bare "$work/proj" "$dir/remote/repo.git" && git -C "$dir/remote/repo.git" config http.receivepack true
+    TACO_PORT="$tport" python3 "$repo/crates/taco-session/tests/support/http_backend.py" "$dir/remote" > "$dir/port.txt" 2> "$dir/http.err" &
+    tpids+=($!)
+    sleep 2
+    ssh -o BatchMode=yes -o ExitOnForwardFailure=yes -N -R "$tport:127.0.0.1:$tport" "$vps_ssh" &
+    tpids+=($!)
+    tadb reverse "tcp:$tport" "tcp:$tport" > /dev/null || return 1
+    for _ in $(seq 1 15); do
+        vps "curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:$tport/repo.git/info/refs?service=git-upload-pack" 2>/dev/null | grep -q 200 && return 0
+        sleep 1
+    done
+    say "FAIL: the git server is not reachable from the VPS through the tunnel"
+    return 1
+}
+
+tablet_start() { # puts the project and the configuration on the tablet and starts the app; tablet_remote is set
+    local t="$work/tcfg" line
+    line="$(vps_as "awk '{print \$1, \$2}' $vps_dir/group/self.addr")"
+    rm -rf "$t"; mkdir -p "$t/identity" "$t/node"
+    cp "$work/gtablet/device.key" "$work/gtablet/group.state" "$t/identity/"
+    cp "$work/gtablet/device.key" "$work/gtablet/group.state" "$t/node/"
+    [ "${TABLET_PEERS:-file}" = file ] && echo "$line" > "$t/node/peers.txt"
+    case "$relay" in public) : > "$t/node/relay" ;; none) ;; *) echo "$relay" > "$t/node/relay" ;; esac
+    if [ -n "${TABLET_TUNNEL:-}" ]; then
+        tablet_remote="http://127.0.0.1:$tport/repo.git"
+        printf '[lsp]\nrust = "off"\n[session]\nremote = "%s"\n' "$tablet_remote" > "$t/machine.toml"
+    else
+        tablet_remote="$remote"
+        printf '[lsp]\nrust = "off"\n[session]\nremote = "%s"\ntoken_file = "%s/token"\n' "$remote" "$tcfg" > "$t/machine.toml"
+        (umask 077; printf '%s' "$TACO_SESSION_TOKEN" > "$t/token")
+    fi
+    tadb shell am force-stop "$pkg"
+    tadb shell "rm -rf $tfiles/workspace $tcfg; mkdir -p $tfiles/workspace $tcfg"
+    tadb push "$work/proj/." "$tfiles/workspace/" > /dev/null
+    tadb push "$t/." "$tcfg/" > /dev/null
+    tadb shell "chmod -R a+rwX $tfiles/workspace $tcfg" 2>/dev/null
+    rm -f "$t/token"
+    tadb shell am start -S -n "$pkg/.MainActivity" --es config "$tcfg" > /dev/null
+    tui wait Explorer 40 || { say "FAIL: the app did not come up"; return 1; }
+    sleep 4
+    if [ "${TABLET_PEERS:-file}" = file ]; then
+        # The VPS gets the tablet's relay from the tablet's address file (peers.txt wins over the list).
+        local self
+        self="$(tadb exec-out cat "$tcfg/node/self.addr" 2>/dev/null | tr -d '\r' | head -1 | awk '{print $1, $2}')"
+        [ -n "$self" ] || { say "FAIL: the node of the app wrote no address"; return 1; }
+        printf '%s\n' "$self" | vps "cat > $vps_dir/group/peers.txt && chown $vps_user: $vps_dir/group/peers.txt"
+        sleep 3
+    fi
+}
+
+tablet_pull_log() { # label: the node log of the app, addresses replaced
+    tadb exec-out cat "$tcfg/node/node.log" 2>/dev/null \
+        | sed -E 's/\b([0-9]{1,3}\.){3}[0-9]{1,3}\b/192.0.2.1/g' > "$ev/$1-node.log"
+}
+
+do_tablet() {
+    local tablet_remote
+    trap tablet_cleanup RETURN
+    [ "${TABLET_PEERS:-file}" = list ] && vps_as "rm -f $vps_dir/group/peers.txt"   # only the peer list on the remote tells the VPS where the tablet is
+    start_vps_node || return 1
+    [ -n "${TABLET_TUNNEL:-}" ] && { tablet_tunnel || return 1; }
+    tablet_start || return 1
+    tui text 'Session' > "$ev/tablet-session-status.txt"
+    # A dialog ("the session remote cannot be reached") would take the key; the editor must have the focus.
+    tui has 'cannot be reached' && tui tap Close >/dev/null 2>&1
+    local try
+    for try in 1 2 3; do
+        # Key events reach the app after a touch on a menu; Escape closes the menu again.
+        tui tap View > /dev/null 2>&1; sleep 1
+        tadb shell input keyevent KEYCODE_ESCAPE; sleep 1
+        tadb shell input keycombination KEYCODE_CTRL_LEFT KEYCODE_ALT_LEFT KEYCODE_T
+        tui wait 'Run all' 6 && break
+    done
+    tui has 'Run all' || { say "FAIL: no test explorer"; tshot tablet-0-failed; return 1; }
+    tshot tablet-1-before
+    local t0 status seen_running=0 final=""
+    t0="$(now)"
+    tui tap 'Run all' > /dev/null
+    for _ in $(seq 1 150); do
+        status="$(tui text 'Task status' | head -1)"
+        if [ "$seen_running" = 0 ] && echo "$status" | grep -qi 'running'; then
+            seen_running=1; out tablet_first_running_seconds "$(since "$t0")"
+            tui tap Tasks > /dev/null 2>&1; sleep 1; tshot tablet-2-streaming
+        fi
+        if echo "$status" | grep -qiE 'exit code|ended|finished|stopped|not run'; then final="$status"; break; fi
+        sleep 1
+    done
+    local secs; secs="$(since "$t0")"
+    tui tap Tasks > /dev/null 2>&1; sleep 1
+    tui dump > "$ev/tablet-tasks-tree.txt"
+    tshot tablet-3-tasks-panel
+    tui tap Tests > /dev/null 2>&1; sleep 1
+    tshot tablet-4-tests-panel
+    tui text 'Test summary' > "$ev/tablet-summary.txt"
+    tui dump > "$ev/tablet-tree.txt"
+    tablet_pull_log tablet
+    out tablet_remote "$([ -n "${TABLET_TUNNEL:-}" ] && echo tunnel || echo https)"
+    out tablet_task_status "${final:-none}"
+    out tablet_seconds "$secs"
+    out tablet_summary "$(head -1 "$ev/tablet-summary.txt")"
+    out tablet_path "$(grep -E 'path (to|from)' "$ev/tablet-node.log" | tail -1 | sed -E 's/.*path (to|from) [0-9a-f]+: (relay|direct).*/\2/')"
+    vps_as "$vps_dir/stop-node.sh" >/dev/null
+    echo "$final" | grep -q 'exit code 0' && echo "$final" | grep -q 'vps'
+}
+
+tablet_palette() { # the command palette: Ctrl+Shift+P, the text to filter by, the label of the row to tap
+    tui tap View > /dev/null 2>&1; sleep 1
+    tadb shell input keyevent KEYCODE_ESCAPE; sleep 1
+    tadb shell input keycombination KEYCODE_CTRL_LEFT KEYCODE_SHIFT_LEFT KEYCODE_P; sleep 1
+    tadb shell input text "$1"; sleep 1
+    # Enter goes to the on-screen keyboard that the field raised, so the row of the answer is tapped instead.
+    tui tap "$2" > /dev/null 2>&1
+}
+
+tablet_file() { tadb exec-out cat "$tfiles/workspace/$1" 2>/dev/null | tr -d '\r'; }
+
+do_tablet_handover() {
+    # MZ1 -> tablet: node A here writes a file in its session and stops; the app on the tablet opens the session.
+    # tablet -> MZ1: a file is typed and saved in the app, the session is released from the palette; node B here opens it.
+    local tablet_remote a="$work/tho-a" b="$work/tho-b" log_a="$ev/tablet-handover-a.txt" log_b="$ev/tablet-handover-b.txt" t0 t1 marker1 marker2 pa
+    trap tablet_cleanup RETURN
+    if [ -n "${TABLET_TUNNEL:-}" ]; then
+        tablet_tunnel || return 1
+        tablet_remote="http://127.0.0.1:$tport/repo.git"
+    else
+        tablet_remote="$remote"
+        git_remote ls-remote "$remote" 2>/dev/null | awk '/refs\/taco\// && !/\/peers$/ {print $2}' \
+            | while read -r ref; do git_remote -C "$work/proj" push -q "$remote" ":$ref" >&2 || true; done
+    fi
+    rm -rf "$a" "$b" "$work/tho-gdir"; mkdir -p "$work/tho-gdir"
+    cp "$work/gm/device.key" "$work/gm/group.key" "$work/gm/group.state" "$work/tho-gdir/"
+    git_remote clone -q "$tablet_remote" "$a" 2>/dev/null && git -C "$a" checkout -q main || { say "FAIL: clone"; return 1; }
+    "$node" run --group-dir "$work/tho-gdir" --name mz1-session --form-factor laptop --relay "$relay" \
+        --repo "$a" --session-remote "$tablet_remote" > "$log_a" 2>&1 &
+    pa=$!
+    for _ in $(seq 1 30); do grep -q 'session: open' "$log_a" && break; sleep 1; done
+    marker1="from-mz1-$(date +%s)"
+    printf '%s\n' "$marker1" > "$a/handover-a.txt"
+    sleep 3
+    t0="$(now)"
+    kill -INT "$pa" 2>/dev/null; wait "$pa" 2>/dev/null
+    out mz1_lease_released "$(grep -q 'lease released' "$log_a" && echo yes || echo no)"
+    tablet_start || return 1
+    local got=no
+    for _ in $(seq 1 60); do
+        [ "$(tablet_file handover-a.txt)" = "$marker1" ] && { got=yes; break; }
+        sleep 1
+    done
+    out mz1_to_tablet_file_arrived "$got"
+    local got1="$got"
+    out mz1_to_tablet_seconds "$(since "$t0")"
+    tshot tablet-5-after-mz1-handover
+    tablet_pull_log tablet-handover
+    # The other way: type in the app, save, release.
+    marker2="fromtablet$(date +%s)"
+    tui tap src > /dev/null 2>&1; sleep 1
+    tui tap lib.rs > /dev/null 2>&1; sleep 2
+    tadb shell input tap 1100 300; sleep 1
+    tadb shell input text "//%s$marker2%s"; sleep 1
+    tui tap Save > /dev/null 2>&1; sleep 3
+    tshot tablet-6-typed-and-saved
+    tablet_palette release 'Release session'
+    tui wait 'released' 20 > /dev/null 2>&1
+    sleep 2
+    tshot tablet-7-released
+    t1="$(now)"
+    git_remote clone -q "$tablet_remote" "$b" 2>/dev/null && git -C "$b" checkout -q main || { say "FAIL: clone"; return 1; }
+    "$node" run --group-dir "$work/tho-gdir" --name mz1-session --form-factor laptop --relay "$relay" \
+        --repo "$b" --session-remote "$tablet_remote" > "$log_b" 2>&1 &
+    pa=$!
+    got=no
+    for _ in $(seq 1 60); do grep -q "$marker2" "$b/src/lib.rs" 2>/dev/null && { got=yes; break; }; sleep 1; done
+    out tablet_to_mz1_file_arrived "$got"
+    out tablet_to_mz1_seconds "$(since "$t1")"
+    out mz1_opened "$(grep -q 'session: open' "$log_b" && echo yes || echo no)"
+    kill -INT "$pa" 2>/dev/null; wait "$pa" 2>/dev/null
+    [ "$got1" = yes ] && [ "$got" = yes ]
+}
+
 # --- the ref ------------------------------------------------------------------------------------
 
 do_peers_ref() {
@@ -277,6 +498,8 @@ case "${1:-all}" in
     handover) do_handover ;;
     browser) do_browser ;;
     peers-ref) do_peers_ref ;;
+    tablet) do_tablet ;;
+    tablet-handover) do_tablet_handover ;;
     stop) vps_as "$vps_dir/stop-node.sh" ;;
     clean) vps_as "$vps_dir/stop-node.sh" >/dev/null; vps "rm -rf $vps_dir" && out cleaned yes ;;
     all)
@@ -289,5 +512,5 @@ case "${1:-all}" in
         vps_as "$vps_dir/stop-node.sh" >&2
         exit "$status"
         ;;
-    *) say "usage: $0 install|tasks [auto|relay]|handover|browser|peers-ref|all|stop|clean"; exit 2 ;;
+    *) say "usage: $0 install|tasks [auto|relay]|handover|browser|tablet|tablet-handover|peers-ref|all|stop|clean"; exit 2 ;;
 esac

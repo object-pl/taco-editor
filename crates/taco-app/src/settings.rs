@@ -89,6 +89,10 @@ pub struct Settings {
     /// trimmed). For a device that cannot set variables, like a tablet: put the file in the
     /// configuration folder and keep it private.
     pub session_token_file: Option<String>,
+    /// The relays the node inside the app uses: `public`, `none` or the URL(s) of a relay of your own
+    /// (`network.relay`, the text of `taco-node --relay`). The file `relay` in the node's folder wins over it.
+    /// Unset means the home network only.
+    pub network_relay: Option<String>,
 }
 
 impl Default for Settings {
@@ -104,6 +108,7 @@ impl Default for Settings {
             session_adapter: crate::session::Adapter::Http,
             session_token_env: "TACO_SESSION_TOKEN".into(),
             session_token_file: None,
+            network_relay: None,
         }
     }
 }
@@ -127,6 +132,14 @@ impl Settings {
             let text = std::fs::read_to_string(path).ok()?;
             Some(text.lines().next()?.trim().to_owned()).filter(|t| !t.is_empty())
         })
+    }
+
+    /// Reads the group's and the machine's files: the machine's keys win key by key, as in the editor.
+    pub fn from_texts(group: &str, machine: &str) -> Settings {
+        let mut layers = SettingsLayers::new();
+        let _ = layers.set_text(Layer::Group, group);
+        let _ = layers.set_text(Layer::Machine, machine);
+        layers.resolved().0
     }
 
     /// Reads the settings of one file's text (the machine layer on its own, for example).
@@ -194,6 +207,12 @@ impl Settings {
             match v.as_str() {
                 Some(n) if !n.is_empty() => s.session_token_env = n.to_owned(),
                 _ => bad("session.token_env", "the name of an environment variable"),
+            }
+        }
+        if let Some(v) = get(table, "network.relay") {
+            match v.as_str() {
+                Some(r) if !r.trim().is_empty() => s.network_relay = Some(r.trim().to_owned()),
+                _ => bad("network.relay", "public, none or a relay URL"),
             }
         }
         if let Some(v) = get(table, "session.token_file") {
@@ -332,6 +351,27 @@ mod tests {
         std::fs::write(&file, "\n").unwrap();
         assert_eq!(settings.session_token(), None);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_relay_comes_from_the_settings_and_the_machine_wins() {
+        let s = Settings::from_texts(
+            "[network]
+relay = \"https://relay.example.net/\"
+",
+            "",
+        );
+        assert_eq!(s.network_relay.as_deref(), Some("https://relay.example.net/"));
+        let s = Settings::from_texts(
+            "[network]
+relay = \"https://relay.example.net/\"
+",
+            "[network]
+relay = \"none\"
+",
+        );
+        assert_eq!(s.network_relay.as_deref(), Some("none"));
+        assert_eq!(Settings::from_texts("", "").network_relay, None);
     }
 
     #[test]

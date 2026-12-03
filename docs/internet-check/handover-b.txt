@@ -1,12 +1,11 @@
-RESTORE_SECONDS 2.541549977
+RESTORE_SECONDS 2.035563426
 node vps-session listening as device 136259cf
-peer line: 136259cfe312a070d01b46a1c8b7abccc2e592ff70674f30ce797b759f6d391a relay=https://euc1-1.relay.n0.iroh.link./ addr=192.0.2.1:52516 addr=192.0.2.1:52516 addr=192.0.2.1:52516 addr=192.0.2.1:52516 addr=192.0.2.1:52516 addr=192.0.2.1:52516 addr=192.0.2.1:52516 addr=203.0.113.10:52516
+peer line: 136259cfe312a070d01b46a1c8b7abccc2e592ff70674f30ce797b759f6d391a relay=https://euc1-1.relay.n0.iroh.link./ addr=192.0.2.1:55344 addr=192.0.2.1:55344 addr=192.0.2.1:55344 addr=192.0.2.1:55344 addr=192.0.2.1:55344 addr=192.0.2.1:55344 addr=192.0.2.1:55344 addr=192.0.2.1:55344
 capabilities: linux x86_64, 2 cores, 3914 MB, form factor server
 peer list: published this node's address
-peer list: 1 other node(s) on the remote
 session: open, 1 file(s) restored
 session: Lease(Held)
-session: Opened { generation: 7 }
+session: Opened { generation: 2 }
 shutting down
 session: lease released
-FILE: handover marker 1796254007
+FILE: handover marker 1796261811

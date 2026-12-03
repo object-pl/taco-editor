@@ -108,24 +108,32 @@ pub fn connect(host: &HostPaths) -> Option<GroupLink> {
          [[exclude]]\nkind = \"agent\"\n[[exclude]]\nkind = \"lsp\"\n",
     )
     .ok()?;
-    // The home network is enough unless the group directory has a `relay` file: empty or `public` is
-    // the public relays, a URL is a relay of the company's own.
-    config.relay = match config.group_dir.relay_setting() {
-        Ok(Some(choice)) => choice,
-        Ok(None) => RelayChoice::None,
+    // The settings of the group (`group.toml`) and of this machine (`machine.toml`), the machine's winning.
+    let read =
+        |p: &Option<std::path::PathBuf>| p.as_ref().and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
+    let settings = taco_app::settings::Settings::from_texts(&read(&host.group), &read(&host.machine));
+    // The home network is enough unless a relay is chosen: the file `relay` in the node's folder, else
+    // `network.relay` of the settings (`public`, `none` or the URL of a relay of your own).
+    let chosen = match config.group_dir.relay_setting() {
+        Ok(Some(choice)) => Some(choice),
+        Ok(None) => settings.network_relay.as_deref().and_then(|text| match RelayChoice::parse(text) {
+            Ok(choice) => Some(choice),
+            Err(e) => {
+                log::error!("network.relay: {e}");
+                None
+            }
+        }),
         Err(e) => {
             log::error!("{}: {e}", dir.display());
-            RelayChoice::None
+            None
         }
     };
-    // The peer list on the session remote, when the machine settings name one: the repository is where
-    // the devices find each other, so a tablet needs no address typed in.
-    if let Some(text) = host.machine.as_ref().and_then(|m| std::fs::read_to_string(m).ok()) {
-        let settings = taco_app::settings::Settings::from_text(&text);
-        if let Some(remote) = settings.session_remote.clone() {
-            config.session_token = settings.session_token();
-            config.peers_remote = Some(remote);
-        }
+    config.relay = chosen.unwrap_or(RelayChoice::None);
+    // The peer list on the session remote, when the settings name one: the repository is where the devices
+    // find each other, so a tablet needs no address typed in.
+    if let Some(remote) = settings.session_remote.clone() {
+        config.session_token = settings.session_token();
+        config.peers_remote = Some(remote);
     }
     match Logger::file(&dir.join("node.log")) {
         Ok(log) => config.log = log,
