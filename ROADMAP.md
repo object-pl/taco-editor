@@ -700,15 +700,20 @@ State on 2026-12-03 (branch `night/taco-agent`):
   passed in the Windows 11 VM: 20 steps, from the request to the merge. Logs and screenshots are in
   `docs/agents-check/taco/`. The model called the tools correctly in these runs; they are a handful of runs, not a
   measure of the model.
-- Not done: the same feature on the tablet (the APK needs gradle, which LAPTOP-MZ1 did not have on its PATH), the
-  Anthropic provider against the real service (no key is set up; the tests use the scripted server; `docs/agents.md`
-  says how to turn it on), the installer package and its `machine.toml` entry (the installer repository; the release
-  pipeline of this repository does not build a `taco-agent` archive yet), and the removal of Kilo and Node.js from the
-  installer, which waits for the tablet run and a longer trial of the agent.
+State on 2026-12-03 (branch `night/agent-package`, second slice): `taco-agent` is a package of the release feed (`taco-agent-<version>-<target>`,
+  zip on Windows and tar.zst on Linux, in the workload `agents`; `docs/release.md`), and `object-pl/taco-installer` has the default entry for it:
+  `[agents.kinds.taco]` in both `machine.toml` files, with the provider, the endpoint, the model and the context size asked in the
+  window and on the command line and an optional key stored only in the entry's `env`. It was installed from the preview feed on
+  LAPTOP-MZ1 and in the Windows VM and pointed at the real model. On the tablet (Galaxy Tab, APK of the preview feed) a session was
+  started in the Taco app, the edit request was answered there (12.9 s from the start to the request, 6.0 s from Allow once to idle)
+  and the diff was reviewed and accepted there (`docs/agents-check/taco/`). Not done: the Anthropic provider against the real
+  service (no key); the feature `agent_devices_taco.feature` on the tablet (it needs the automation endpoint, which the release APK
+  lacks); a longer trial of the agent with a larger task. Kilo CLI and `node-runtime` are still in the installer's agent workload
+  (D4), until the owner decides to drop them.
 
-Check: `agent_taco.feature` in CI, and `agent_devices_taco.feature` on the tablet and in the Windows VM with the real
-model (the VM has passed). When the tablet has passed too, Kilo CLI and `node-runtime` leave the installer's agent
-workload.
+Check: `agent_taco.feature` in CI, and `agent_devices_taco.feature` in the Windows VM with the real model (passed), plus the
+same flow on the tablet by hand (passed, see the state above). With that, Kilo CLI and `node-runtime` can leave the installer's agent
+workload; the owner decides.
 
 ## Testing (cross-cutting)
 

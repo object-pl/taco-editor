@@ -46,9 +46,44 @@ writing its first calls, so it depends on what else the machine is doing.
 
 Screenshots: `vm-1-request-arrives.png`, `vm-2-proposed-edit.png`, `vm-3-agent-idle.png`, `vm-4-review-in-the-diff-view.png`, `vm-5-accepted.png`.
 
+## Package, installer and tablet, 2026-12-03 (branch `night/agent-package`)
+
+The agent now ships as the package `taco-agent` of the preview feed (`docs/release.md`), and the tablet ran the
+flow with the APK of the same feed. Addresses in the logs are replaced by `192.0.2.1`; the model's address in the
+Windows log (`http://10.0.2.2:28301/v1`) is the host of the VM as seen from the VM, reached through the same ssh
+forward as before.
+
+| Check | Where | Result |
+|---|---|---|
+| Feed | preview feed of run 47028331689 | `taco-agent` is listed for both targets (2.2 MB Linux, 2.3 MB Windows) in the workload `agents`; `taco-feed verify --pub keys/release.pub` accepts the signature (7 packages); the sha256 of the downloaded Linux archive equals the feed's. The archive holds `taco-agent`, `LICENSE` and `THIRD-PARTY-NOTICES.txt`. |
+| Installer, Linux | LAPTOP-MZ1, `taco-installer` of `night/taco-agent-package`, isolated `HOME` | `install --package taco-node --package taco-agent --taco-endpoint ... --taco-model qwen --taco-context-tokens 65536` wrote `[agents.kinds.taco]` into both `machine.toml` files and kept the hand-written `[agents]` table. The node started from the installed `taco-node` logged `hosting agents for the group (taco/agents/1)`. |
+| Installer, Windows | VM `taco-win11`, `taco-installer.exe` of the same branch (`--root`, own `TACO_CONFIG_DIR`) | The same install exited 0 and wrote the entry with `program = 'C:\...\taco-agent.exe'`. The installed `taco-node.exe` logged `hosting agents ...`. The installed `taco-agent.exe`, started with the arguments of the entry, answered "ready" from the real model in 1.3 s over ACP (`initialize`, `session/new`, `session/prompt`, stop reason `end_turn`, 1291 tokens). Log: `tablet/vm-install-run.log`. |
+| Tablet | Galaxy Tab (SM-X210) with the preview APK `0.0.0-preview.20261203.13` installed by `taco-installer android install`; the node on LAPTOP-MZ1 started from the installed packages | The Agents panel showed `Agent: taco` and `Repository: demo`, the kind that the installer wrote. The session was started on the tablet; the request, the diff, the answer and the review were done on the tablet. Timings below. |
+
+Tablet timings (seconds from tapping "Start agent", `tablet/tablet-run.log`; the screen was driven through the
+accessibility tree with `scripts/tablet-ui.py`, because the release APK has no automation endpoint):
+
+| Step | Time |
+|---|---|
+| Start agent to the approval request on the tablet | 12.9 s |
+| Show diff opened ("Proposed edit of tablet2: Edit src/lib.rs") | 22.6 s (the script's own wait included) |
+| Allow once to "idle, 1 changed files" | 6.0 s |
+| Review changes open, then Accept changes and Confirm merge | 55.8 s in total, the status line says `accepted: merged agent/tablet2 into main as 26fa4026 (1 files)` |
+
+The demo crate on LAPTOP-MZ1 has the merge commit and the new test (`test_add`, three assertions) in `src/lib.rs`.
+Screenshots: `tablet/tablet-1-form-filled.png` to `tablet/tablet-6-accepted.png`.
+
+What the run showed:
+
+- Text typed with `adb shell input text` reaches Taco's fields changed by the keyboard (autocorrect: `src/lib.rs`
+  became `SRC/lub.rs`, "any" became "aby"). A first run with such a task ended without a request. The run in the
+  table used a task without file names: "write a unit test for the function add. edit only the file that has it. do
+  not run commands." (as typed it reads "The function Add ... nas IT"); the model still found `src/lib.rs`.
+  This comes from the test method, not from the app.
+- The Gherkin feature `agent_devices_taco.feature` was not run on the tablet: it needs the automation endpoint, which
+  the release APK does not have, and the debug APK needs gradle.
+
 ## Not run
 
-- The tablet (Galaxy Tab A9+): the APK has to be built with `cargo ndk` and gradle, and gradle was not found on the PATH of
-  LAPTOP-MZ1.
 - The Anthropic provider against the real service: no key is set up. The tests use a scripted server that speaks the
   Messages API.

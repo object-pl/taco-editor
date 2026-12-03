@@ -25,9 +25,9 @@ own git worktree; its change reaches the repository only when a device accepts t
 `scripts/agents-devices.sh` writes both entries below into a test group and runs the check of criterion 4 on
 the tablet and in the Windows VM (`scripts/agents-devices.sh setup`, `AGENT=kilo scripts/agents-devices.sh android`).
 
-The Taco Installer (`object-pl/taco-installer`) installs Kilo CLI and the Node.js it runs on as the
-packages `agent-kilo` and `node-runtime` (workload "Agents") and writes the `[agents.kinds.kilo]` entry of `machine.toml`
-that points at them. Taco and its feed contain only permissive code, so Claude Code is not a package: its adapter is
+The Taco Installer (`object-pl/taco-installer`) installs Taco's own agent as the package `taco-agent` and Kilo CLI with the Node.js it runs on as the
+packages `agent-kilo` and `node-runtime` (workload "Agents"), and writes the `[agents.kinds.taco]` and `[agents.kinds.kilo]` entries of `machine.toml`
+that point at them. Taco and its feed contain only permissive code, so Claude Code is not a package: its adapter is
 proprietary in part and has to be installed from npm (see "Claude Code"). What the archives hold and how they are made:
 `docs/release.md`, section "Upstream packages". In an archive Kilo is `node_modules/@kilocode/cli/bin/kilo`, started with the `node` of `node-runtime`. The installer's tests (Linux, Windows VM, tablet) found that the node reads these entries from the `machine.toml` in its group directory without any change on the Taco side.
 
@@ -127,10 +127,18 @@ Notes on Kilo:
 |---|---|
 | Agent | `taco-agent` (`crates/taco-agent` in this repository), MIT, Rust, no Node.js and no third-party agent code |
 | Model | an OpenAI-compatible server with tool calling (`provider = openai`, the default), or the Anthropic Messages API (`--provider anthropic`) |
-| Checked | the scripted model server in CI (`agent_taco.feature`); the real model on the home network, on a Linux node with the requests answered in a Windows 11 VM (`agent_devices_taco.feature`): `docs/agents-check/taco/`. Not yet on the tablet. |
+| Checked | the scripted model server in CI (`agent_taco.feature`); the real model on the home network, on a Linux node with the requests answered in a Windows 11 VM (`agent_devices_taco.feature`) and on a Galaxy Tab with the APK of the preview feed (started in the app, request answered, diff accepted); installed from the preview feed on Linux and Windows: `docs/agents-check/taco/` |
 
 `taco-agent` is a separate program that speaks ACP version 1 on stdio. The node starts it in the agent's worktree
 like any other kind. Design and decisions: `ROADMAP.md`, D7 and phase 12.
+
+Installed by the installer: the package `taco-agent` (`taco-agent[.exe]`, `LICENSE`, `THIRD-PARTY-NOTICES.txt`, built from
+`crates/taco-agent` in the release workflow, see `docs/release.md`) is in the workload `agents`. `taco-installer install --package taco-agent
+--taco-endpoint <url> --taco-model <id> [--taco-provider anthropic] [--taco-context-tokens <n>]` (or the fields of the window)
+writes `[agents.kinds.taco]` with `program` set to that binary and the options as `args`, into the two `machine.toml` files
+of the installer. A key goes in with `--taco-key-env` or `--taco-key-file` and is stored only in the `env` table of the entry
+(`TACO_AGENT_KEY`, or `ANTHROPIC_API_KEY` for `anthropic`). The installer does not write `[agents.repos]`; the node hosts the agent
+once the file lists a repository.
 
 ```toml
 [agents.kinds.taco]
