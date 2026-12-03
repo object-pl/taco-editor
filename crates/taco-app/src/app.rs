@@ -1001,7 +1001,7 @@ impl App {
                 (Panel::Explorer, _) => Target::Element(ids::tree()),
                 (Panel::Terminal, _) => Target::Element(ids::terminal()),
                 (Panel::Editor, Some(path)) => Target::Element(ids::editor(&path)),
-                _ => Target::Inside(p.element()),
+                _ => Target::Inside(p.body_element()),
             };
             regions.push((p, target));
         }

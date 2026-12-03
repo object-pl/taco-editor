@@ -9,7 +9,7 @@
 use std::path::{Path, PathBuf};
 
 use taco_ui::dock::{Dir, Layout, Node};
-use taco_ui::widgets::{DockState, dock_panel_id};
+use taco_ui::widgets::{DockState, dock_body_id, dock_panel_id};
 use taco_ui::{Cx, Id};
 
 use crate::app::{App, HostPaths};
@@ -99,6 +99,11 @@ impl Panel {
     /// The element of the card, for focus and for the tests.
     pub fn element(self) -> Id {
         dock_panel_id(App::dock_id(), self.id())
+    }
+
+    /// The element around the body of the card: where the focus goes when the panel is opened.
+    pub fn body_element(self) -> Id {
+        dock_body_id(App::dock_id(), self.id())
     }
 }
 
@@ -273,7 +278,7 @@ impl App {
                     cx.request_focus(crate::app::ids::editor(&path));
                 }
             }
-            _ => cx.request_focus_in(p.element()),
+            _ => cx.request_focus_in(p.body_element()),
         }
     }
 

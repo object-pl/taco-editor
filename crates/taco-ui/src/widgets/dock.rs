@@ -176,6 +176,12 @@ pub fn panel_id(dock: Id, panel: &str) -> Id {
     dock.with("panel").with(panel)
 }
 
+/// The element around the body of a panel; the focus goes into it when a panel is opened (the header
+/// has the "..." button, which should not be where a screen reader user lands).
+pub fn body_id(dock: Id, panel: &str) -> Id {
+    dock.with("body").with(panel)
+}
+
 fn split_id(dock: Id, split: &str) -> Id {
     dock.with("split").with(split)
 }
@@ -294,7 +300,8 @@ fn card(
     )
     .access(Access::new(Role::Button).label(format!("{} panel menu", panel.title)).has_popup().expanded(open));
     let header = panel.header.grip(Grip { pointer, key }).action(button);
-    let mut card = panel_with(cx, panel_id(dock_id, &pid), header, panel.body).grow(weight);
+    let body = div().id(body_id(dock_id, &pid)).col().child(panel.body.grow(1.0));
+    let mut card = panel_with(cx, panel_id(dock_id, &pid), header, body).grow(weight);
     if maximized {
         // The maximized panel says so for screen readers through the program's status line.
         card = card.grow(1.0);
