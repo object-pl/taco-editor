@@ -19,6 +19,7 @@
 //! | `Then the status line contains "text"` | the Status node's value |
 //! | `Then there are 2 nodes with the role "tab"` | a count |
 //! | `Then the project file "x" equals "text"` | the file on disk (`@files`) |
+//! | `When I wait 2 seconds` | lets the application run, for checks that something does not happen (auto save of a conflicted file) |
 //!
 //! Inside quotes `\n` is a line break and `\"` is a quote.
 
@@ -65,6 +66,11 @@ step!(open_demo, |w, a| {
 
 step!(open_demo_with_server, |w, a| {
     w.fake_lsp = true;
+    w.open_demo_project();
+});
+
+step!(open_demo_with_auto_save, |w, a| {
+    w.auto_save = true;
     w.open_demo_project();
 });
 
@@ -217,6 +223,14 @@ step!(file_equals, |w, a| {
     }
 });
 
+step!(wait_seconds, |w, a| {
+    let seconds: u64 = a[0].parse().expect("a number of seconds");
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(seconds);
+    while std::time::Instant::now() < until {
+        w.driver().wait(std::time::Duration::from_millis(50));
+    }
+});
+
 step!(file_missing, |w, a| {
     let path = a[0].to_owned();
     let deadline = std::time::Instant::now() + w.settings.wait;
@@ -249,6 +263,7 @@ pub fn collection() -> Collection<TacoWorld> {
     let mut c = Collection::new()
         .given(None, re(r#"^the demo project is open$"#), open_demo as Run)
         .given(None, re(r#"^the demo project is open with the fake language server$"#), open_demo_with_server as Run)
+        .given(None, re(r#"^the demo project is open with auto save on$"#), open_demo_with_auto_save as Run)
         .given(None, re(r#"^everything in the project is committed to git$"#), commit_project as Run);
     let actions: [(&str, Run); 8] = [
         (r#"^I open "((?:[^"\\]|\\.)*)" from the file tree$"#, open_from_tree),
@@ -268,6 +283,7 @@ pub fn collection() -> Collection<TacoWorld> {
     c = c.given(None, shot.clone(), screenshot as Run);
     c = c.when(None, shot.clone(), screenshot as Run);
     c = c.then(None, shot, screenshot as Run);
+    c = c.when(None, re(r#"^I wait (\d+) seconds?$"#), wait_seconds as Run);
     let checks: [(&str, Run); 15] = [
         (r#"^the (.+?) "((?:[^"\\]|\\.)*)" is shown$"#, shown),
         (r#"^the (.+?) "((?:[^"\\]|\\.)*)" is not shown$"#, not_shown),

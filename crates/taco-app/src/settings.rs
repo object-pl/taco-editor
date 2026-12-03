@@ -8,6 +8,7 @@
 //! ```toml
 //! theme = "dark"                 # light, dark, ember, tidewater, contrast-night, dune, parchment, contrast-day
 //! reduced_motion = false
+//! auto_save = true               # save a changed file about a second after the last edit
 //!
 //! [editor]
 //! tab_size = 4
@@ -57,6 +58,9 @@ pub struct Settings {
     /// The id of a theme (`dark`, `contrast-night`, ...); see `Theme::ids`.
     pub theme: String,
     pub reduced_motion: bool,
+    /// Save a changed file about a second after the last edit, when the focus leaves the editor or
+    /// the window, and before the window closes. Ctrl+S saves at once either way.
+    pub auto_save: bool,
     pub tab_size: usize,
     /// Names left out of the file tree, the file list and find in files.
     pub exclude: Vec<String>,
@@ -86,6 +90,7 @@ impl Default for Settings {
         Settings {
             theme: taco_ui::DEFAULT_THEME.to_owned(),
             reduced_motion: false,
+            auto_save: true,
             tab_size: 4,
             exclude: vec![".git".into(), "target".into(), "node_modules".into()],
             shell: None,
@@ -152,6 +157,12 @@ impl Settings {
             match v.as_bool() {
                 Some(b) => s.reduced_motion = b,
                 None => bad("reduced_motion", "true or false"),
+            }
+        }
+        if let Some(v) = get(table, "auto_save") {
+            match v.as_bool() {
+                Some(b) => s.auto_save = b,
+                None => bad("auto_save", "true or false"),
             }
         }
         if let Some(v) = get(table, "editor.tab_size") {
@@ -360,6 +371,20 @@ relay = \"none\"
         );
         assert_eq!(s.network_relay.as_deref(), Some("none"));
         assert_eq!(Settings::from_texts("", "").network_relay, None);
+    }
+
+    #[test]
+    fn auto_save_is_on_by_default_and_the_project_overrides_the_machine() {
+        assert!(Settings::default().auto_save);
+        let mut l = SettingsLayers::new();
+        l.set_text(Layer::Machine, "auto_save = false\n").unwrap();
+        assert!(!l.resolved().0.auto_save);
+        l.set_text(Layer::Project, "auto_save = true\n").unwrap();
+        assert!(l.resolved().0.auto_save);
+        l.set_text(Layer::Project, "auto_save = \"later\"\n").unwrap();
+        let (s, problems) = l.resolved();
+        assert!(s.auto_save, "a wrong type is ignored and the default applies");
+        assert_eq!(problems.len(), 1);
     }
 
     #[test]

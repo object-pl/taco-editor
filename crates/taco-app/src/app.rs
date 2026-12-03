@@ -105,6 +105,8 @@ pub enum PaletteMode {
     Workspaces,
     /// The eight themes: "Theme: Choose theme".
     Themes,
+    /// The folders opened last (File: Open recent).
+    Recent,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -145,6 +147,8 @@ pub enum Msg {
     OpenHit(usize),
     OpenProblem(usize),
     SwitchWorkspace(usize),
+    /// Open this folder as a workspace, or switch to it when it is open already.
+    OpenFolder(PathBuf),
     ShowMenu(MenuKind, Rect),
     CloseMenu,
     /// Escape in a panel: the focus goes back to the open file.
@@ -191,6 +195,9 @@ pub struct Buffer {
     /// The file changed on disk while the buffer had unsaved changes. The buffer keeps its text;
     /// saving asks twice, and "File: Reload from disk" takes the disk's version.
     pub conflict: bool,
+    /// A hash of the text the disk held when the app last read or wrote it. The file watcher's
+    /// echo of our own write carries this text, and is not an outside change.
+    pub(crate) disk: u64,
     pub(crate) syntax: Option<FileSyntax>,
     pub language: Option<&'static str>,
 }
@@ -357,6 +364,12 @@ pub struct App {
     pub(crate) tasks: crate::tasks::TasksState,
     /// The agents panel: the nodes' agents, the approval inbox, the review of a branch.
     pub(crate) agents: crate::agents_panel::AgentsPanel,
+    /// Which buffers have edits waiting to be saved by themselves (see `autosave`).
+    pub(crate) autosave: crate::autosave::AutoSave,
+    /// The folders opened last, kept in `state.toml` next to the machine settings.
+    pub(crate) recents: crate::recent::Recents,
+    /// The folder dialog and the chord that opens it (see `folders`).
+    pub(crate) folders: crate::folders::FolderState,
 }
 
 /// Height of a terminal row and the font size behind it.
@@ -410,10 +423,23 @@ impl App {
             dialog: None,
             tasks: crate::tasks::TasksState::new(cx),
             agents: Default::default(),
+            autosave: Default::default(),
+            recents: Default::default(),
+            folders: crate::folders::FolderState::new(cx),
         };
         app.load_host_settings();
-        if !app.slots.is_empty() {
+        app.load_recents();
+        if app.slots.is_empty() {
+            // No folder to open: the settings (theme, motion) still apply to the empty state.
+            app.apply_settings(cx);
+        } else {
             app.activate(cx, 0);
+            // The folders the app was started with count as opened, the first one last so it is
+            // the newest.
+            let roots: Vec<PathBuf> = app.slots.iter().filter_map(|s| s.root.clone()).collect();
+            for root in roots.into_iter().rev() {
+                app.note_recent(root);
+            }
         }
         app
     }
@@ -439,7 +465,7 @@ impl App {
     }
 
     /// Makes workspace `index` the active one and builds its `Live`.
-    fn activate(&mut self, cx: &mut Cx, index: usize) {
+    pub(crate) fn activate(&mut self, cx: &mut Cx, index: usize) {
         self.active = index;
         self.read_project_settings();
         self.apply_settings(cx);
@@ -466,10 +492,11 @@ impl App {
     }
 
     /// Drops the active workspace's `Live`. Unsaved buffers are the caller's to check.
-    fn deactivate(&mut self, cx: &mut Cx) {
+    pub(crate) fn deactivate(&mut self, cx: &mut Cx) {
         let index = self.active;
         if let Some(live) = self.slots[index].live.take() {
             let buffers = live.buffers.len();
+            self.autosave.reset();
             live.release(cx);
             self.slots[index].status.push(format!("Deactivated, {buffers} buffers closed"));
         }
@@ -481,17 +508,27 @@ impl App {
         })
     }
 
-    fn switch_workspace(&mut self, cx: &mut Cx, index: usize) {
+    pub(crate) fn switch_workspace(&mut self, cx: &mut Cx, index: usize) {
         if index >= self.slots.len() || index == self.active && self.live().is_some() {
             return;
         }
-        let dirty = self.dirty_count(cx);
-        if dirty > 0 {
-            self.say(format!("{dirty} unsaved files: save them before switching workspace"));
+        if !self.leave_workspace(cx) {
             return;
         }
         self.deactivate(cx);
         self.activate(cx, index);
+    }
+
+    /// Saves what auto save may, then reports whether the active workspace can be left: it
+    /// cannot while a file has unsaved changes.
+    pub(crate) fn leave_workspace(&mut self, cx: &mut Cx) -> bool {
+        self.auto_save_flush(cx);
+        let dirty = self.dirty_count(cx);
+        if dirty > 0 {
+            self.say(format!("{dirty} unsaved files: save them before switching workspace"));
+            return false;
+        }
+        true
     }
 
     // ---- settings ----
@@ -652,6 +689,7 @@ impl App {
             editor: cx.new_entity(ed),
             saved,
             conflict: false,
+            disk: crate::autosave::text_hash(text),
             syntax: language.and_then(FileSyntax::new),
             language,
         }
@@ -707,6 +745,13 @@ impl App {
     }
 
     pub(crate) fn activate_tab(&mut self, cx: &mut Cx, id: &str) {
+        if self.live().is_none() {
+            return;
+        }
+        // Leaving a tab saves it (auto save), so the file on disk is what the next tab's work sees.
+        if self.active_buffer_id(cx).is_some_and(|current| current != id) {
+            self.auto_save_flush(cx);
+        }
         let Some(live) = self.live() else { return };
         let tabs = live.tabs;
         cx.update(&tabs, |t, _| t.active = id.to_owned());
@@ -743,20 +788,29 @@ impl App {
             }
         }
         self.lsp_did_close(id);
+        self.autosave.forget(id);
         self.say(format!("Closed {id}"));
     }
 
     fn save_buffer(&mut self, cx: &mut Cx, id: &str) {
         let Some(live) = self.live() else { return };
         let Some(buffer) = live.buffer(id) else { return };
-        let (kind, editor) = (buffer.kind.clone(), buffer.editor);
-        let (text, version) = cx.read(&editor, |e| (e.doc.text(), e.doc.model().version()));
         if buffer.conflict && self.overwrite_armed.as_deref() != Some(id) {
             self.overwrite_armed = Some(id.to_owned());
             self.say(format!("{id} changed on disk: save again to overwrite it, or use File: Reload from disk"));
             return;
         }
         self.overwrite_armed = None;
+        self.write_buffer(cx, id, false);
+    }
+
+    /// Writes a buffer to its file. `quiet` is auto save: no line in the status stream when it
+    /// worked, and the session is not asked for a snapshot every time.
+    pub(crate) fn write_buffer(&mut self, cx: &mut Cx, id: &str, quiet: bool) {
+        let Some(live) = self.live() else { return };
+        let Some(buffer) = live.buffer(id) else { return };
+        let (kind, editor) = (buffer.kind.clone(), buffer.editor);
+        let (text, version) = cx.read(&editor, |e| (e.doc.text(), e.doc.model().version()));
         let result = match &kind {
             BufferKind::File => {
                 self.slots[self.active].ws.write(Path::new(id), text.as_bytes()).map_err(|e| e.to_string())
@@ -773,8 +827,11 @@ impl App {
                 if let Some(b) = self.live_mut().and_then(|l| l.buffers.iter_mut().find(|b| b.id == id)) {
                     b.saved = version;
                     b.conflict = false;
+                    b.disk = crate::autosave::text_hash(&text);
                 }
-                self.say(format!("Saved {id}"));
+                if !quiet {
+                    self.say(format!("Saved {id}"));
+                }
                 match kind {
                     BufferKind::Host(layer) => {
                         let _ = self.layers.set_text(layer, &text);
@@ -786,12 +843,12 @@ impl App {
                     }
                     BufferKind::File => {
                         self.lsp_did_save(id);
-                        self.session_saved(id);
+                        self.session_saved(id, !quiet, cx.now());
                     }
                     BufferKind::Compare => {}
                 }
             }
-            Err(e) => self.say(format!("Could not save {id}: {e}")),
+            Err(e) => self.say(format!("Could not {}save {id}: {e}", if quiet { "auto " } else { "" })),
         }
     }
 
@@ -825,6 +882,7 @@ impl App {
         match mode {
             PaletteMode::Commands => commands::matching(&query)
                 .into_iter()
+                .filter(|c| self.folders.offers(c.id))
                 .take(50)
                 .map(|c: &Command| PaletteItem {
                     label: c.title.to_owned(),
@@ -832,6 +890,7 @@ impl App {
                     run: Msg::Command(c.id),
                 })
                 .collect(),
+            PaletteMode::Recent => self.recent_items(&query),
             PaletteMode::Files => {
                 let Some(live) = self.live() else { return Vec::new() };
                 rank(&query, live.scan.files.iter().map(String::as_str))
@@ -1119,6 +1178,8 @@ impl App {
             "file.open" => self.open_palette(cx, PaletteMode::Files),
             "palette.open" => self.open_palette(cx, PaletteMode::Commands),
             "workspace.switch" => self.open_palette(cx, PaletteMode::Workspaces),
+            "folder.open" => self.pick_folder(cx),
+            "folder.recent" => self.open_palette(cx, PaletteMode::Recent),
             "search.open" => {
                 self.side_open = true;
                 cx.request_focus(ids::search_input());
@@ -1243,6 +1304,7 @@ impl App {
                 }
             }
             Msg::SwitchWorkspace(i) => self.switch_workspace(cx, i),
+            Msg::OpenFolder(path) => self.open_folder(cx, path),
             Msg::Tasks(m) => self.handle_tasks(cx, m),
             Msg::ShowMenu(kind, anchor) => {
                 if self.menu.is_none() {
@@ -1288,6 +1350,7 @@ impl App {
     /// colours, language server answers. Changes the context only when something changed, so a
     /// quiet application draws no frames.
     pub(crate) fn upkeep(&mut self, cx: &mut Cx) {
+        self.auto_save_tick(cx);
         let active = self.active_buffer_id(cx);
         let Some(live) = self.slots.get_mut(self.active).and_then(|s| s.live.as_mut()) else { return };
         let mut more = false;

@@ -35,7 +35,7 @@ const PALETTE_WIDTH: f32 = 560.0;
 
 /// A menu item for a command: its action name without the category, which the menu or the
 /// submenu it is in already says. The palette shows the whole title.
-fn command_item(queue: taco_ui::Entity<crate::app::Queue>, id: &'static str) -> MenuItem {
+pub(crate) fn command_item(queue: taco_ui::Entity<crate::app::Queue>, id: &'static str) -> MenuItem {
     let c = commands::find(id).expect("a command in the table");
     MenuItem::new(commands::action_name(c.title), c.keys.map(display_keys).as_deref(), move |cx| {
         send(cx, queue, Msg::Command(id))
@@ -45,7 +45,11 @@ fn command_item(queue: taco_ui::Entity<crate::app::Queue>, id: &'static str) -> 
 /// The items of a menu from command ids. A command of the menus own category (`home`) is an item; a
 /// command of another category goes into a submenu named after that category, made when the
 /// first of its commands comes; a command without a category is an item.
-fn menu_items(queue: taco_ui::Entity<crate::app::Queue>, home: Option<&str>, ids: &[&'static str]) -> Vec<MenuItem> {
+pub(crate) fn grouped_items(
+    queue: taco_ui::Entity<crate::app::Queue>,
+    home: Option<&str>,
+    ids: &[&'static str],
+) -> Vec<MenuItem> {
     let mut items: Vec<MenuItem> = Vec::new();
     for id in ids {
         let item = command_item(queue, id);
@@ -97,6 +101,7 @@ impl App {
         let frame = div().id(Id::new("app")).key_context("App").col().bg(t.canvas).child(content);
         let own_border = cfg!(not(windows)) && chrome.client_decorations && !chrome.maximized;
         let mut root = if own_border { frame.border(t.line_strong) } else { frame }.access(access);
+        root = root.on_key(self.chord_handler());
         for command in commands::COMMANDS {
             let id = command.id;
             root = root.on_action(command.action, move |cx| send(cx, q, Msg::Command(id)));
@@ -394,6 +399,9 @@ impl App {
         let q = self.queue;
         let items = self.tabs(cx);
         let (Some(live), Some(active)) = (self.live(), self.active_buffer_id(cx)) else {
+            if self.live().is_none() {
+                return self.empty_state(cx);
+            }
             let hint = |keys: &str, what: &str| {
                 div()
                     .row()
@@ -623,12 +631,7 @@ impl App {
             ],
             MenuKind::Go => &["file.open", "palette.open", "workspace.switch", "tab.next", "tab.previous"],
         };
-        let home = match kind {
-            MenuKind::File => Some("File"),
-            MenuKind::View => Some("View"),
-            MenuKind::Go => None,
-        };
-        let items = menu_items(q, home, ids_of);
+        let items = self.menu_items(kind, ids_of);
         let dismiss: Rc<dyn Fn(&mut Cx)> = Rc::new(move |cx| send(cx, q, Msg::CloseMenu));
         let neighbour = |step: usize| {
             let i = (MENUS.iter().position(|k| *k == kind).unwrap_or(0) + step) % MENUS.len();
@@ -655,6 +658,7 @@ impl App {
             PaletteMode::Files => ("Go to file", "Type a file name"),
             PaletteMode::Workspaces => ("Switch workspace", "Type a workspace name"),
             PaletteMode::Themes => ("Choose theme", "Type a theme name"),
+            PaletteMode::Recent => ("Open recent folder", "Type a folder name"),
         };
         let hooks = InputHooks {
             on_submit: Some(Rc::new(move |cx, _| send(cx, q, Msg::PaletteRun(None)))),
