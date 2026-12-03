@@ -44,3 +44,26 @@ fn live_region(messages: &[String]) -> Access {
     let access = Access::new(Role::Status).live(Live::Polite);
     if text.is_empty() { access } else { access.label(text) }
 }
+
+/// The status of the application without a bar of its own: the messages (what happens) as one
+/// line of muted mono text in a polite live region, to put in a header; `left` and `right` are
+/// what is merely true and only part of the accessible value, which is the same as the one of
+/// [`status_bar`]. A line longer than the room is cut.
+pub fn status_region(cx: &Cx, id: Id, left: &[String], messages: &[String], right: &[String]) -> Element {
+    let t = &cx.theme;
+    let all: Vec<&str> = left.iter().chain(messages).chain(right).map(String::as_str).collect();
+    div()
+        .id(id)
+        .row()
+        .items_center()
+        .clip()
+        .child(
+            div()
+                .row()
+                .items_center()
+                .gap(16.0)
+                .children(messages.iter().map(|s| text(s, t.small_mono(), t.text_muted)))
+                .access(live_region(messages)),
+        )
+        .access(Access::new(Role::Status).label("Status").value(all.join(", ")))
+}

@@ -19,13 +19,14 @@ pub enum ButtonKind {
 pub fn button(cx: &Cx, id: Id, label: &str, kind: ButtonKind, on_press: impl Fn(&mut Cx) + 'static) -> Element {
     let t = &cx.theme;
     let press: Rc<dyn Fn(&mut Cx)> = Rc::new(on_press);
+    // As the kit draws them: 24 px, a 1 px frame in the ink, the label in the ink on the card;
+    // the primary button is the action colour with a semibold label; a ghost button has no frame.
     let (fg, bg, border, hover) = match kind {
-        ButtonKind::Primary => {
-            (t.on_accent, Some(t.accent), None, t.accent.mix(taco_render::Color::hex(0xffffff), 0.2))
-        }
-        ButtonKind::Secondary => (t.text, None, Some(t.line_strong), t.hover.over(t.paper)),
-        ButtonKind::Ghost => (t.text, None, None, t.hover.over(t.paper)),
+        ButtonKind::Primary => (t.on_accent, Some(t.accent), Some(t.text), t.accent_hover),
+        ButtonKind::Secondary => (t.text, None, Some(t.text), t.hover),
+        ButtonKind::Ghost => (t.text, None, None, t.hover),
     };
+    let weight = if kind == ButtonKind::Primary { 600 } else { 400 };
     let on_click = press.clone();
     let mut e = div()
         .id(id)
@@ -35,11 +36,11 @@ pub fn button(cx: &Cx, id: Id, label: &str, kind: ButtonKind, on_press: impl Fn(
         .items_center()
         .justify_center()
         .h(t.control_height())
-        .px(12.0)
+        .px(8.0)
         .no_shrink()
         .hover_bg(hover)
         .focus_ring(t.focus)
-        .child(text(label, t.ui_text().weight(500), fg))
+        .child(text(label, t.ui_text().weight(weight), fg))
         .on_click(move |cx, _| on_click(cx))
         .on_action("button::press", move |cx| press(cx))
         .access(Access::new(Role::Button).label(label));

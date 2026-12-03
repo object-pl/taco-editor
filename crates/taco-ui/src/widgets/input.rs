@@ -292,7 +292,7 @@ pub fn input(
         .items_center()
         .h(h)
         .w_full()
-        .bg(t.raised)
+        .bg(t.paper)
         .border(t.line_strong)
         .focus_ring(t.focus)
         .child(inner)

@@ -252,12 +252,24 @@ impl Laid {
     /// The deepest node at a point; popups are tried before the window content, the last
     /// declared first.
     pub fn hit(&self, x: f32, y: f32) -> Option<usize> {
+        let window = self.roots.first().copied();
         for &root in self.roots.iter().rev() {
+            if Some(root) == window && let Some(i) = self.hit_slop(x, y) {
+                return Some(i);
+            }
             if let Some(i) = self.hit_in(root, x, y) {
                 return Some(i);
             }
         }
         None
+    }
+
+    /// A node with a grab area wider than itself, when the point is in that area.
+    fn hit_slop(&self, x: f32, y: f32) -> Option<usize> {
+        self.nodes.iter().position(|n| {
+            let s = n.behavior.hit_slop;
+            s > 0.0 && Rect::new(n.rect.x - s, n.rect.y - s, n.rect.w + 2.0 * s, n.rect.h + 2.0 * s).contains(x, y)
+        })
     }
 
     fn hit_in(&self, index: usize, x: f32, y: f32) -> Option<usize> {

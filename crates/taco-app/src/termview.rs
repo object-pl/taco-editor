@@ -142,7 +142,7 @@ pub fn terminal_view(cx: &mut Cx, session: &Rc<RefCell<TerminalSession>>, cell: 
         .id(ids::terminal())
         .focusable()
         .key_context("Terminal")
-        .focus_ring(t.focus)
+        .focus_ring(taco_render::Color::TRANSPARENT)
         .clip()
         .bg(t.paper)
         .p(4.0)
