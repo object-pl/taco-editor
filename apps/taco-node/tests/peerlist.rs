@@ -126,3 +126,54 @@ fn ref_blob(bare: &std::path::Path, gid: &taco_identity::GroupId) -> Vec<u8> {
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     out.stdout
 }
+
+/// A bare repository behind `git http-backend` (the helper of the session tests); `None` without python3.
+fn http_server(name: &str) -> Option<(std::process::Child, String)> {
+    use std::io::BufRead;
+    let python = ["python3", "python"]
+        .into_iter()
+        .find(|p| Command::new(p).arg("--version").output().is_ok_and(|o| o.status.success()))?;
+    let root = temp(name);
+    let bare = root.join("repo.git");
+    assert!(Command::new("git").args(["init", "-q", "--bare"]).arg(&bare).status().unwrap().success());
+    assert!(
+        Command::new("git")
+            .arg("-C")
+            .arg(&bare)
+            .args(["config", "http.receivepack", "true"])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let script = concat!(env!("CARGO_MANIFEST_DIR"), "/../../crates/taco-session/tests/support/http_backend.py");
+    let mut child = Command::new(python)
+        .arg(script)
+        .arg(&root)
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .expect("the http backend starts");
+    let mut port = String::new();
+    std::io::BufReader::new(child.stdout.take().unwrap()).read_line(&mut port).unwrap();
+    Some((child, format!("http://127.0.0.1:{}/repo.git", port.trim())))
+}
+
+/// The tablet has no `git` binary: its node reads and publishes the peer list over smart HTTP, and a node that
+/// uses `git` reads what it wrote and the other way round.
+#[test]
+fn the_peer_list_works_over_smart_http_and_across_adapters() {
+    let Some((mut server, url)) = http_server("http") else { return };
+    let (a, b) = (DeviceKey::generate(), DeviceKey::generate());
+    let state = group(&[&a, &b]);
+    let gid = state.group();
+    let via_http = PeerRemote::with_adapter(&url, None, &temp("h-git"), &gid, false).unwrap();
+    let via_git = PeerRemote::with_adapter(&url, None, &temp("g-git"), &gid, true).unwrap();
+    assert!(via_http.peers(&a, &state).unwrap().is_empty());
+    via_http.publish(&a, &state, addr(&a, 1111), 10).unwrap();
+    via_git.publish(&b, &state, addr(&b, 2222), 11).unwrap();
+    for (remote, key) in [(&via_http, &a), (&via_git, &b)] {
+        let seen = remote.peers(key, &state).unwrap();
+        assert_eq!(seen.len(), 2);
+        assert!(seen.contains(&addr(&a, 1111)) && seen.contains(&addr(&b, 2222)));
+    }
+    let _ = server.kill();
+}

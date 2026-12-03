@@ -1,0 +1,6 @@
+mz1_lease_released=yes
+mz1_to_tablet_file_arrived=yes
+mz1_to_tablet_seconds=16.584080698
+tablet_to_mz1_file_arrived=yes
+tablet_to_mz1_seconds=7.571407714
+mz1_opened=yes

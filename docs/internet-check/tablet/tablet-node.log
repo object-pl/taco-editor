@@ -1,0 +1,17 @@
+2026-12-03 01:33:03 node tablet listening as device 8d0224f1
+2026-12-03 01:33:03 peer line: 8d0224f1a57ae17a482696ffba80b4cd756223686ea3afaddef5069c29a0950a relay=https://euc1-1.relay.n0.iroh.link./ addr=192.0.2.1:30619 addr=192.0.2.1:65496 addr=192.0.2.1:55688
+2026-12-03 01:33:03 capabilities: android aarch64, 8 cores, 3416 MB, form factor tablet
+2026-12-03 01:33:03 peer list: session store unavailable: cannot run git: No such file or directory (os error 2)
+2026-12-03 01:33:03 path to 136259cf: relay relay:https://euc1-1.relay.n0.iroh.link./
+2026-12-03 01:33:03 path to 136259cf: direct ip:192.0.2.1:45625
+2026-12-03 01:33:13 path from 136259cf: direct ip:192.0.2.1:45625
+2026-12-03 01:33:30 2 node(s) in the gossip list
+2026-12-03 01:33:30 snapshot 5e6402c39208
+2026-12-03 01:33:30 no earlier runs of this project: default estimate
+2026-12-03 01:33:30 --- why here ---
+2026-12-03 01:33:30 task-1796261610239: profile standard, scoring weighted
+chosen: vps score 0.29 (about 610 s; warm cache 0.00, free cores 0.01, power 0.10, transfer 0.08, availability 0.10)
+dropped out: tablet: the machine is excluded from test for all projects (work-kind exclusion)
+task-1796261610239 runs on vps
+
+2026-12-03 01:33:36 task-1796261610239 ran on vps: exit code 0 in 3030 ms

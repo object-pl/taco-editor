@@ -269,11 +269,13 @@ do_browser() {
 #
 # Two ways to give the tablet and the VPS the same session remote:
 #   default            the https remote of the check, with the token in a file on the tablet (`session.token_file`, needs a
-#                      preview build from 2026-12-03 or later) and the peer list on the remote for finding the others;
+#                      preview build from 2026-12-03 or later);
 #   TABLET_TUNNEL=1    a git server on 127.0.0.1 of this machine, reached by the tablet through `adb reverse` and by the VPS
 #                      through `ssh -R`, so that every machine fetches from http://127.0.0.1:PORT/ (the only plain http the
-#                      session code accepts). It needs no token, so it works with any build; the peer list is not used, the
-#                      VPS learns the tablet's relay from `peers.txt`.
+#                      session code accepts). It needs no token, so it works with any build.
+# How the tablet and the VPS find each other: by default each gets the other's relay in `peers.txt`. TABLET_PEERS=list leaves
+# `peers.txt` out and relies on the peer list on the remote, which needs an app whose node reads it without a `git` binary
+# (the build of 2026-12-03 has the list only on machines with git: "peer list: session store unavailable: cannot run git").
 
 pkg=pl.taco.editor
 tfiles="/sdcard/Android/data/$pkg/files"
@@ -316,7 +318,7 @@ tablet_start() { # puts the project and the configuration on the tablet and star
     rm -rf "$t"; mkdir -p "$t/identity" "$t/node"
     cp "$work/gtablet/device.key" "$work/gtablet/group.state" "$t/identity/"
     cp "$work/gtablet/device.key" "$work/gtablet/group.state" "$t/node/"
-    echo "$line" > "$t/node/peers.txt"
+    [ "${TABLET_PEERS:-file}" = file ] && echo "$line" > "$t/node/peers.txt"
     case "$relay" in public) : > "$t/node/relay" ;; none) ;; *) echo "$relay" > "$t/node/relay" ;; esac
     if [ -n "${TABLET_TUNNEL:-}" ]; then
         tablet_remote="http://127.0.0.1:$tport/repo.git"
@@ -335,8 +337,8 @@ tablet_start() { # puts the project and the configuration on the tablet and star
     tadb shell am start -S -n "$pkg/.MainActivity" --es config "$tcfg" > /dev/null
     tui wait Explorer 40 || { say "FAIL: the app did not come up"; return 1; }
     sleep 4
-    if [ -n "${TABLET_TUNNEL:-}" ]; then
-        # The peer list is not used in this mode: the VPS gets the tablet's relay from its own address file.
+    if [ "${TABLET_PEERS:-file}" = file ]; then
+        # The VPS gets the tablet's relay from the tablet's address file (peers.txt wins over the list).
         local self
         self="$(tadb exec-out cat "$tcfg/node/self.addr" 2>/dev/null | tr -d '\r' | head -1 | awk '{print $1, $2}')"
         [ -n "$self" ] || { say "FAIL: the node of the app wrote no address"; return 1; }
@@ -353,6 +355,7 @@ tablet_pull_log() { # label: the node log of the app, addresses replaced
 do_tablet() {
     local tablet_remote
     trap tablet_cleanup RETURN
+    [ "${TABLET_PEERS:-file}" = list ] && vps_as "rm -f $vps_dir/group/peers.txt"   # only the peer list on the remote tells the VPS where the tablet is
     start_vps_node || return 1
     [ -n "${TABLET_TUNNEL:-}" ] && { tablet_tunnel || return 1; }
     tablet_start || return 1

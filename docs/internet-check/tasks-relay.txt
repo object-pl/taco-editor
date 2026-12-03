@@ -1,38 +1,38 @@
-1796253995.885436362 node mz1 listening as device 48970d2d
-1796253995.886521894 peer line: 48970d2db0ff91f0ee5b56078d192708ee13fbf964b5f86f479ad6cd11730b09 relay=https://euc1-1.relay.n0.iroh.link./
-1796253995.956253632 capabilities: linux x86_64, 16 cores, 15702 MB, form factor laptop
-1796253997.687288941 peer list: published this node's address
-1796253997.722701247 path from 136259cf: relay relay:https://euc1-1.relay.n0.iroh.link./
-1796253998.653463251 peer list: 1 other node(s) on the remote
-1796253998.662951844 2 node(s) in the gossip list
-1796253998.663946684 snapshot 81da01ba9496
-1796253998.664933011 estimate from 11 earlier run(s): 1 s warm on the reference machine, cold 1.1x
-1796253998.775934454 path to 136259cf: relay relay:https://euc1-1.relay.n0.iroh.link./
-1796253999.033006126 --- why here ---
-1796253999.034389187 task-1796253998662: profile standard, scoring weighted
-1796253999.035532793 pinned to vps
-1796253999.036600716 chosen: vps score 0.29 (about 13 s; warm cache 0.00, free cores 0.01, power 0.10, transfer 0.08, availability 0.10)
-1796253999.037863027 dropped out: mz1: the task is pinned to vps (pin)
-1796253999.038901599 task-1796253998662 runs on vps
-1796253999.039889310 
-1796253999.060178303 taco-node: snapshot already here 81da01ba9496 (demo, warm worktree)
-1796253999.172104536     Finished `test` profile [unoptimized + debuginfo] target(s) in 0.00s
-1796253999.173590279      Running unittests src/lib.rs (target/x86_64-unknown-linux-musl/debug/build/demo/909daa5ed76b9040/out/demo-909daa5ed76b9040)
-1796253999.174634699 
-1796253999.175855078 running 2 tests
-1796253999.176907183 test tests::adds ... tick 1 of 3
-1796253999.177962827 ok
-1796254000.055824680 tick 2 of 3
-1796254001.057188524 tick 3 of 3
-1796254002.094234930 test tests::prints_for_three_seconds ... ok
-1796254002.095434894 
-1796254002.096466906 test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.00s
-1796254002.097488215 
-1796254002.195732366    Doc-tests demo
-1796254002.196842471 
-1796254002.197966734 running 0 tests
-1796254002.199092396 
-1796254002.200201588 test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
-1796254002.201259328 
-1796254002.287652066 task-1796253998662 ran on vps: exit code 0 in 3050 ms
-1796254002.288889203 announced task has ended
+1796261798.096750968 node mz1 listening as device 48970d2d
+1796261798.097785640 peer line: 48970d2db0ff91f0ee5b56078d192708ee13fbf964b5f86f479ad6cd11730b09 relay=https://euc1-1.relay.n0.iroh.link./
+1796261798.147591047 capabilities: linux x86_64, 16 cores, 15702 MB, form factor laptop
+1796261799.843680002 peer list: published this node's address
+1796261800.700973775 peer list: 1 other node(s) on the remote
+1796261801.300564490 path to 136259cf: relay relay:https://euc1-1.relay.n0.iroh.link./
+1796261801.453633680 2 node(s) in the gossip list
+1796261801.454781448 snapshot 81da01ba9496
+1796261801.455772954 estimate from 13 earlier run(s): 1 s warm on the reference machine, cold 1.1x
+1796261801.630018740 --- why here ---
+1796261801.631200978 task-1796261801452: profile standard, scoring weighted
+1796261801.632241107 pinned to vps
+1796261801.633310116 chosen: vps score 0.29 (about 13 s; warm cache 0.00, free cores 0.01, power 0.10, transfer 0.08, availability 0.10)
+1796261801.634278587 dropped out: mz1: the task is pinned to vps (pin)
+1796261801.635245663 task-1796261801452 runs on vps
+1796261801.636173527 
+1796261805.257640451 path from 136259cf: relay relay:https://euc1-1.relay.n0.iroh.link./
+1796261805.263337257 taco-node: snapshot already here 81da01ba9496 (demo, warm worktree)
+1796261805.359887158     Finished `test` profile [unoptimized + debuginfo] target(s) in 0.01s
+1796261805.361069799      Running unittests src/lib.rs (target/x86_64-unknown-linux-musl/debug/build/demo/909daa5ed76b9040/out/demo-909daa5ed76b9040)
+1796261805.362085372 
+1796261805.363103193 running 2 tests
+1796261805.364202137 tick 1 of 3
+1796261805.365205350 test tests::adds ... ok
+1796261805.366213921 tick 2 of 3
+1796261805.367197197 tick 3 of 3
+1796261805.368192766 test tests::prints_for_three_seconds ... ok
+1796261805.369169157 
+1796261805.370195021 test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.00s
+1796261805.371175797 
+1796261805.372159030    Doc-tests demo
+1796261805.373129407 
+1796261805.374115370 running 0 tests
+1796261805.375067903 
+1796261805.376127140 test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+1796261805.377091030 
+1796261805.451967107 task-1796261801452 ran on vps: exit code 0 in 3054 ms
+1796261805.452990102 announced task has ended
