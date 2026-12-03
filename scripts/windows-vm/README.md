@@ -56,4 +56,4 @@ of another run; look at it before trusting it.
 `keys` (SendKeys text), `type`, `move X,Y`, `click X,Y`, `down` and `up`, `drag X1,Y1 X2,Y2` (the button stays down until `up`),
 `wait MS` and `shot NAME`. Coordinates are device pixels of the 1280 x 800 screen; the window covers the work area. It takes
 `~/winvm.lock`, waits while another Taco program runs in the VM and copies the pictures and the log of the run to `--out`.
-The screenshots of the find field, the submenus and the docking in `docs/look.md` were made this way.
+It was written for checking the find field, the submenus and the docking.
