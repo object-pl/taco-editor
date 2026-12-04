@@ -84,6 +84,10 @@ impl Platform for AndroidPlatform {
         roots
     }
 
+    fn has_pty(&self) -> bool {
+        false
+    }
+
     fn spawn_pty(&mut self, _spec: &PtySpec) -> Result<Box<dyn Pty>, PlatformError> {
         // Builds and tests run on a node, not on the tablet (spec 2, stage 1).
         Err(PlatformError::unsupported("a PTY", "Android"))

@@ -375,6 +375,8 @@ pub struct App {
     pub(crate) overwrite_armed: Option<String>,
     /// The way to a language server on another node, when the host has a group connection.
     pub(crate) lsp_connector: Option<std::sync::Arc<dyn taco_node::lsp::LspConnector>>,
+    /// When to ask again for a language server on the group: the device had no group at the last try.
+    pub(crate) lsp_retry: Option<f64>,
     /// This device's identity, loaded when a session or a pairing needs it.
     pub(crate) identity: Option<Identity>,
     /// The session or pairing dialog on screen.
@@ -440,6 +442,7 @@ impl App {
             before_contrast: None,
             services: Default::default(),
             lsp_connector: None,
+            lsp_retry: None,
             overwrite_armed: None,
             identity: None,
             dialog: None,

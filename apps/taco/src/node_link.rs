@@ -90,7 +90,9 @@ struct Handle(Arc<Lazy>);
 
 impl LspConnector for Handle {
     fn connect(&self, target: &LspTarget) -> io::Result<LspStream> {
-        self.0.with(|s| s.lsp.connect(target)).unwrap_or_else(|| Err(io::Error::other(NO_GROUP)))
+        self.0
+            .with(|s| s.lsp.connect(target))
+            .unwrap_or_else(|| Err(io::Error::new(io::ErrorKind::NotConnected, NO_GROUP)))
     }
 }
 

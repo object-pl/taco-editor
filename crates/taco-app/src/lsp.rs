@@ -223,6 +223,11 @@ impl App {
     /// server (Android) a group's connector makes `node:auto` the default. Without a
     /// connector Android starts nothing: there is no group to ask.
     pub(crate) fn start_language_server(&mut self) {
+        self.start_language_server_with(false);
+    }
+
+    /// `quiet`: a retry, which says nothing in the status bar.
+    fn start_language_server_with(&mut self, quiet: bool) {
         let Some(slot) = self.slots.get(self.active) else { return };
         let Some(root) = slot.root.clone() else { return };
         let has_cargo = slot.live.as_ref().is_some_and(|l| l.scan.files.iter().any(|f| f == "Cargo.toml"));
@@ -253,7 +258,9 @@ impl App {
             if let Some(live) = self.live_mut() {
                 live.lsp = Some(handle);
             }
-            self.say("Asking the group for a rust-analyzer");
+            if !quiet {
+                self.say("Asking the group for a rust-analyzer");
+            }
             return;
         }
         // Android starts no program; the scripted in-process server of tests is no program.
@@ -337,8 +344,15 @@ impl App {
     /// Picks up the handshake result, sends edits, and turns published diagnostics into the
     /// problems list. Touches the context only when something changed.
     pub(crate) fn poll_language_server(&mut self, cx: &mut Cx) {
+        if self.lsp_retry.is_some_and(|at| cx.now() >= at) {
+            self.lsp_retry = None;
+            if self.live().is_some_and(|l| l.lsp.is_none()) {
+                self.start_language_server_with(true);
+            }
+        }
         let mut message = None;
         let mut opened = false;
+        let mut no_group = false;
         {
             let Some(live) = self.slots.get_mut(self.active).and_then(|s| s.live.as_mut()) else { return };
             let Some(lsp) = live.lsp.as_mut() else { return };
@@ -353,8 +367,14 @@ impl App {
                         opened = true;
                     }
                     Ok(Err(e)) => {
-                        message = Some(format!("{} could not start: {e}", lsp.program));
-                        lsp.state = State::Failed;
+                        if e.kind() == std::io::ErrorKind::NotConnected {
+                            // No group yet (the tablet before it is paired): ask again in a while, quietly.
+                            self.lsp_retry = Some(cx.now() + 5.0);
+                            no_group = true;
+                        } else {
+                            message = Some(format!("{} could not start: {e}", lsp.program));
+                            lsp.state = State::Failed;
+                        }
                     }
                     Err(TryRecvError::Empty) => {
                         let at = cx.now() + 0.25;
@@ -404,6 +424,9 @@ impl App {
                     cx.notify();
                 }
             }
+        }
+        if no_group && let Some(live) = self.live_mut() {
+            live.lsp = None;
         }
         if let Some(m) = message {
             self.say(m);

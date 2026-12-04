@@ -222,7 +222,7 @@ impl App {
         }
         if !self.folders.can_pick && self.folders.want_dialog && !self.folders.roots.is_empty() {
             self.folders.want_dialog = false;
-            let start = self.active_slot().and_then(|s| s.root.clone());
+            let start = self.active_slot().and_then(|s| s.root.as_deref()).and_then(Path::parent).map(Path::to_owned);
             let start = start.filter(|r| self.folders.roots.iter().any(|root| r.starts_with(root)));
             self.folders.browse = start.unwrap_or_else(|| self.folders.roots[0].clone());
             self.open_palette(cx, crate::app::PaletteMode::Browse);

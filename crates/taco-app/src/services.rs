@@ -73,6 +73,10 @@ fn folders_of(nodes: &[taco_ui::widgets::TreeNode], out: &mut HashSet<String>) {
 impl App {
     /// The per-frame work that needs the platform. Call it before [`App::view`].
     pub fn service(&mut self, cx: &mut Cx, platform: &mut dyn Platform) {
+        if !platform.has_pty() && self.remote.no_pty.is_none() {
+            self.remote.no_pty = Some(format!("{} has no pseudo-terminal", platform.name()));
+            cx.notify();
+        }
         self.start_terminal(cx, platform);
         self.pump_terminal(cx);
         self.folders_service(cx, platform);

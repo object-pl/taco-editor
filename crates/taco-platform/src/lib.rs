@@ -95,6 +95,12 @@ pub trait Platform {
         Vec::new()
     }
 
+    /// Whether [`Platform::spawn_pty`] can start programs. The editor offers a shell on another device
+    /// of the group where it cannot (Android, the browser).
+    fn has_pty(&self) -> bool {
+        true
+    }
+
     /// Starts a program in a pseudo-terminal. An error on platforms that cannot run programs.
     fn spawn_pty(&mut self, spec: &PtySpec) -> Result<Box<dyn Pty>, PlatformError>;
 
