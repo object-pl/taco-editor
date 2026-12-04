@@ -715,6 +715,33 @@ State on 2026-12-03 (branch `night/agent-package`, second slice): `taco-agent` i
 Check: `agent_taco.feature` in CI, and `agent_devices_taco.feature` in the Windows VM with the real model (passed), plus the
 same flow on the tablet by hand (passed, see the state above). With that, Kilo CLI and `node-runtime` left the installer's agent workload on 2026-12-03: Kilo was replaced by taco-agent; the installer and the feed carry no Node.js.
 
+## Phase 13: waking a device in the background (M, after alpha)
+
+A plan agreed with the owner on 2026-12-05; nothing of it is implemented. On Android the node closes its
+whole iroh endpoint after 30 s in the background, relay link included, so no other device can reach the
+tablet until it is opened again. This phase adds a Wake button next to such a device in the Group panel.
+
+- **Firebase Cloud Messaging is the default way.** It works on every Android device with Google Play
+  without a second app, and it is the one path that Xiaomi, Samsung and Huawei let through when they put
+  background apps to sleep. The message carries no content, only "wake up"; the work itself then goes over
+  iroh as today. Firebase also covers iOS through APNs later.
+- **UnifiedPush is the fallback** for devices without Google (GrapheneOS and similar) and for customers who
+  do not want Google. It needs a distributor app on the device and an ntfy server; the company one would run
+  on the company VPS.
+- **"Keep reachable in background"** is a setting for those who prefer the old behaviour: the endpoint and
+  the relay link stay open (a relay ping every 15 s) and Wake always works, at a cost in battery.
+- **One wake interface in the code**, with FCM, UnifiedPush and "none" behind it. On wake the app reopens
+  the endpoint with the same device key, sends Hello and announces itself; the Group panel of the device that
+  pressed Wake shows connecting until then.
+
+Before any code: a Firebase project on the company account (the owner creates it or gives access), and a
+small sender service holding the Firebase key, most likely next to `taco-relay` on the company VPS. Both are
+production changes and wait for the owner's consent.
+
+Check: the tablet in the background for 10 minutes with its endpoint closed; Wake on the laptop brings it to
+online within a few seconds, through FCM on the Galaxy Tab and the Xiaomi and through UnifiedPush on a device
+without Google.
+
 ## Testing (cross-cutting)
 
 The strategy is in `docs/testing.md`. Levels: unit, integration (real git, real iroh on loopback),
