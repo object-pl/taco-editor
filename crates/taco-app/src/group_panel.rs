@@ -17,7 +17,7 @@ use std::sync::Arc;
 
 use taco_node::group::{DeviceView, GroupConnector, GroupView};
 use taco_ui::widgets::{ButtonKind, TreeCallbacks, TreeNode, TreeState, button, tree};
-use taco_ui::{Cx, Element, Entity, Id, div, text};
+use taco_ui::{Access, Cx, Element, Entity, Id, Role, div, text};
 
 use crate::app::{App, Msg, send};
 use crate::icons::Icon;
@@ -237,7 +237,10 @@ impl App {
     pub(crate) fn group_body(&self, cx: &mut Cx) -> Element {
         let t = cx.theme.clone();
         let q = self.queue;
-        let muted = |s: &str| div().col().p(12.0).no_shrink().child(text(s, t.ui_text(), t.text_muted).wrapped());
+        let muted = |s: &str| {
+            let note = text(s, t.ui_text(), t.text_muted).wrapped().access(Access::new(Role::Label).label(s));
+            div().col().p(12.0).no_shrink().child(note)
+        };
         let (Some(view), Some(state)) = (&self.group.view, &self.group.tree) else {
             let command = |cx: &mut Cx, id: &'static str, label: &str, kind: ButtonKind| {
                 button(cx, Id::new("group").with(id), label, kind, move |cx| send(cx, q, Msg::Command(id)))

@@ -1846,6 +1846,8 @@ fn the_group_panel_lists_this_device_first_and_says_the_state_in_words() {
     h.app.set_group_connector(std::sync::Arc::new(FakeGroup(fake_group())));
     h.key("ctrl-alt-g");
     assert!(h.has_panel(Panel::Group));
+    // The group has the room: the rows of a list are built only while they are in view.
+    h.click(Id::new("rail").with("editor"));
     let t = h.tree();
     // A tree of devices, labelled, with the panel's title and the count in the header.
     assert!(t.find(Role::Tree, "Devices of the group").is_some(), "{}", t.dump());
