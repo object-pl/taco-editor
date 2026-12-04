@@ -40,6 +40,9 @@ pub struct DockPanel {
     /// An instance the person made (a second editor): its menu has "Close panel" in place of
     /// "Hide panel", and the program is told with [`DockEvent::CloseRequested`].
     pub closable: bool,
+    /// An editor: its menu has "Split right" and "Split down", and the program is told with
+    /// [`DockEvent::SplitRequested`].
+    pub splittable: bool,
 }
 
 /// What the program may want to announce.
@@ -49,6 +52,8 @@ pub enum DockEvent {
     Restored(String),
     /// "Close panel" in the menu of a closable panel.
     CloseRequested(String),
+    /// "Split right" or "Split down" in the menu of a splittable panel: a new panel on that side of it.
+    SplitRequested(String, DockSide),
 }
 
 struct Drag {
@@ -228,13 +233,14 @@ pub fn dock(cx: &mut Cx, id: Id, state: &Entity<DockState>, panels: Vec<DockPane
     let titles: HashMap<String, (String, Icon)> =
         panels.iter().map(|p| (p.id.clone(), (p.title.clone(), p.icon))).collect();
     let closable: Vec<String> = panels.iter().filter(|p| p.closable).map(|p| p.id.clone()).collect();
+    let splittable: Vec<String> = panels.iter().filter(|p| p.splittable).map(|p| p.id.clone()).collect();
     let mut by_id: HashMap<String, DockPanel> = panels.into_iter().map(|p| (p.id.clone(), p)).collect();
     let tree = layout.visible_tree();
 
     let mut root = div().id(id).col().grow(1.0).clip();
     let content = match (&max, &tree) {
         (Some(m), _) => by_id.remove(m).map(|p| card(cx, id, state, p, 1.0, true)),
-        (None, Some(node)) => Some(build_node(cx, id, state, node, &mut by_id)),
+        (None, Some(node)) => Some(build_node(cx, id, state, node, 1.0, &mut by_id)),
         (None, None) => None,
     };
     root = match content {
@@ -259,33 +265,39 @@ pub fn dock(cx: &mut Cx, id: Id, state: &Entity<DockState>, panels: Vec<DockPane
     }
     if let Some((panel, anchor)) = menu {
         let title = titles.get(&panel).map(|t| t.0.clone()).unwrap_or_default();
-        let can_close = closable.contains(&panel);
-        root = root.child(panel_menu(cx, id, state, &panel, &title, anchor, max.as_deref() == Some(&panel), can_close));
+        let of = MenuOf { closable: closable.contains(&panel), splittable: splittable.contains(&panel) };
+        root = root.child(panel_menu(cx, id, state, &panel, &title, anchor, max.as_deref() == Some(&panel), of));
     }
     root
 }
 
-/// The element of one node of the visible tree, with `grow` set to its weight.
+/// The element of one node of the visible tree, with `grow` set to `grow`: its weight, scaled so that the
+/// weights of the shown children of a split add up to at least their count. A flex container that is given
+/// less than 1 in all hands only gives out that fraction of its free room, and the weights of the shown
+/// panels add up to less than 1 when the panels beside them are hidden or the layout was stored small.
 fn build_node(
     cx: &mut Cx,
     dock_id: Id,
     state: &Entity<DockState>,
     node: &Node,
+    grow: f32,
     by_id: &mut HashMap<String, DockPanel>,
 ) -> Element {
     match node {
-        Node::Panel { id, weight } => match by_id.remove(id) {
-            Some(p) => card(cx, dock_id, state, p, *weight, false),
-            None => div().grow(*weight),
+        Node::Panel { id, .. } => match by_id.remove(id) {
+            Some(p) => card(cx, dock_id, state, p, grow, false),
+            None => div().grow(grow),
         },
-        Node::Split { id, dir, weight, children } => {
-            let mut e = div().id(split_id(dock_id, id)).grow(*weight);
+        Node::Split { id, dir, children, .. } => {
+            let mut e = div().id(split_id(dock_id, id)).grow(grow);
+            let sum: f32 = children.iter().map(Node::weight).sum();
+            let scale = if sum.is_finite() && sum > 0.0 { children.len() as f32 / sum } else { 1.0 };
             e = if *dir == Dir::Row { e.row() } else { e.col() };
             for (i, child) in children.iter().enumerate() {
                 if i > 0 {
                     e = e.child(splitter(cx, dock_id, state, id, &children[i - 1], child, *dir == Dir::Row));
                 }
-                e = e.child(build_node(cx, dock_id, state, child, by_id));
+                e = e.child(build_node(cx, dock_id, state, child, child.weight() * scale, by_id));
             }
             e
         }
@@ -410,8 +422,17 @@ fn close_menu(cx: &mut Cx, state: &Entity<DockState>) {
     }
 }
 
-/// The "..." menu of a panel: maximize or restore, dock on one of the four edges of the window, hide
-/// (close, for a panel the person made).
+/// What the menu of a panel has beyond maximize and hide.
+#[derive(Clone, Copy)]
+struct MenuOf {
+    /// "Close panel" in place of "Hide panel".
+    closable: bool,
+    /// "Split right" and "Split down" first.
+    splittable: bool,
+}
+
+/// The "..." menu of a panel: split right and down (an editor), maximize or restore, hide (close, for a
+/// panel the person made). A panel is moved by dragging its header.
 #[allow(clippy::too_many_arguments, reason = "the menu of a panel is made of all of them")]
 fn panel_menu(
     cx: &mut Cx,
@@ -421,20 +442,24 @@ fn panel_menu(
     title: &str,
     anchor: Rect,
     maximized: bool,
-    closable: bool,
+    of: MenuOf,
 ) -> Element {
     let st = *state;
     let mut items = Vec::new();
+    if of.splittable {
+        for (label, side) in [("Split right", DockSide::Right), ("Split down", DockSide::Bottom)] {
+            let (p, s) = (panel.to_owned(), st);
+            items.push(MenuItem::new(label, None, move |cx| {
+                cx.update(&s, |d, _| d.event = Some(DockEvent::SplitRequested(p.clone(), side)))
+            }));
+        }
+    }
     let (p, s) = (panel.to_owned(), st);
     items.push(MenuItem::new(if maximized { "Restore panel" } else { "Maximize panel" }, None, move |cx| {
         cx.update(&s, |d, _| d.toggle_maximize(&p))
     }));
-    for side in DockSide::ALL {
-        let (p, s) = (panel.to_owned(), st);
-        items.push(MenuItem::new(side.menu_label(), None, move |cx| cx.update(&s, |d, _| d.dock(&p, side))));
-    }
     let (p, s) = (panel.to_owned(), st);
-    if closable {
+    if of.closable {
         items.push(MenuItem::new("Close panel", None, move |cx| {
             cx.update(&s, |d, _| d.event = Some(DockEvent::CloseRequested(p.clone())))
         }));

@@ -436,6 +436,12 @@ impl App {
     /// "Split editor right" and "Split editor down": a new editor panel beside the active one,
     /// with the active file open in it.
     pub(crate) fn split_editor(&mut self, cx: &mut Cx, side: DockSide) {
+        let from = self.live().map(|l| l.active().id.clone());
+        self.split_editor_panel(cx, from, side);
+    }
+
+    /// The same for the panel `from` (the "Split right" and "Split down" of the menu of an editor panel).
+    pub(crate) fn split_editor_panel(&mut self, cx: &mut Cx, from: Option<String>, side: DockSide) {
         let Some(live) = self.live() else {
             self.say("Open a folder before splitting the editor");
             return;
@@ -444,7 +450,7 @@ impl App {
             self.say(format!("There are {MOST_EDITORS} editors already"));
             return;
         }
-        let from = live.active().id.clone();
+        let Some(from) = from.filter(|f| live.pane(f).is_some()) else { return };
         let Some(id) = (2..=MOST_EDITORS).map(editor_panel_id).find(|id| live.pane(id).is_none()) else { return };
         let file = self.buffer_in(cx, &from);
         // On a narrow screen two columns do not hold code: the new editor goes below.

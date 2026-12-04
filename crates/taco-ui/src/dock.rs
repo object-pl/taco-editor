@@ -54,16 +54,6 @@ impl DockSide {
     fn before(self) -> bool {
         matches!(self, DockSide::Left | DockSide::Top)
     }
-
-    /// The menu item that docks a panel on this edge of the window.
-    pub fn menu_label(self) -> &'static str {
-        match self {
-            DockSide::Left => "Move to the left edge",
-            DockSide::Right => "Move to the right edge",
-            DockSide::Top => "Move to the top edge",
-            DockSide::Bottom => "Move to the bottom edge",
-        }
-    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
