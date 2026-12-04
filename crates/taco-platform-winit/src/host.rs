@@ -203,6 +203,8 @@ impl taco_platform::Window for WinitWindow<'_> {
             CursorIcon::ResizeVertical => WinitCursor::NsResize,
             CursorIcon::ResizeNwSe => WinitCursor::NwseResize,
             CursorIcon::ResizeNeSw => WinitCursor::NeswResize,
+            CursorIcon::Grab => WinitCursor::Grab,
+            CursorIcon::Grabbing => WinitCursor::Grabbing,
         });
     }
 

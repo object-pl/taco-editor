@@ -120,6 +120,9 @@ pub fn keymap() -> Keymap {
             k.bind(keys, command.action, Some("App"));
         }
     }
+    // Second keys for the tabs, as in other editors: Ctrl+Tab and Ctrl+Shift+Tab step through them.
+    k.bind("ctrl-tab", "command::tab.next", Some("App"));
+    k.bind("ctrl-shift-tab", "command::tab.previous", Some("App"));
     k
 }
 
@@ -132,6 +135,14 @@ pub fn matching(query: &str) -> Vec<&'static Command> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ctrl_tab_and_ctrl_shift_tab_step_through_the_tabs() {
+        let k = keymap();
+        let resolve = |keys: &str| k.resolve(&taco_ui::Keystroke::parse(keys).unwrap(), &["App"]);
+        assert!(resolve("ctrl-tab").contains(&"command::tab.next"));
+        assert!(resolve("ctrl-shift-tab").contains(&"command::tab.previous"));
+    }
 
     #[test]
     fn every_command_has_an_action_and_every_key_parses() {

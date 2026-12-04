@@ -80,9 +80,13 @@ node "Status" still carries every value, as the bar did.
 
 ### Focus
 
-The focus is a 1 px outline in the ink on the focused element: the button, the input, the current row of a tree or a list,
-the open tab while the tab strip has the focus. Inside a frame the outline sits 1 px further in, so both lines show. A panel
+The focus is a 1 px outline in the ink on the focused element: the button, the input, the current row of a tree or a list.
+Tabs have no outline: the open tab is marked by its fill and the close button, with or without the focus (Ctrl+Tab and
+Ctrl+Shift+Tab step through the tabs, Ctrl+W closes one). Inside a frame the outline sits 1 px further in, so both lines show. A panel
 never gets a ring around it; the frame of every panel is the same 1 px line whether it has the focus or not.
+
+Cursors: an open hand over the handle of a panel header (a closed hand while it is dragged), the resize arrows over a
+splitter.
 
 ### Splitter
 

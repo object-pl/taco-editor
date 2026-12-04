@@ -3,7 +3,7 @@ use taco_render::Color;
 
 use crate::a11y::Access;
 use crate::context::{Cx, Entity};
-use crate::element::{Element, Id, div};
+use crate::element::{Cursor, Element, Id, div};
 use crate::input::PointerPhase;
 
 /// The gap between two cards and the width of the divider between two panes.
@@ -94,6 +94,7 @@ pub fn split(
         .key_context(if columns { "SplitterColumns" } else { "SplitterRows" })
         .no_shrink()
         .center_line(t.on_canvas, dragging)
+        .cursor(if columns { Cursor::ResizeHorizontal } else { Cursor::ResizeVertical })
         .hit_slop(if t.touch { GRAB_TOUCH } else { GRAB })
         .focus_ring(Color::TRANSPARENT)
         .on_pointer(move |cx, p| {
