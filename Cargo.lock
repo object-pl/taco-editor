@@ -5038,8 +5038,8 @@ dependencies = [
 
 [[package]]
 name = "object-kit-apps"
-version = "0.2.0"
-source = "git+https://github.com/object-pl/object-kit-apps?tag=v0.2.0#f6ff835ac8e13f1a5363778f8ef5debbcb5b75d4"
+version = "0.3.0"
+source = "git+https://github.com/object-pl/object-kit-apps?tag=v0.3.0#7a61453aba77867f941f7b5a0552ba814b7e5428"
 dependencies = [
  "accesskit",
  "bytemuck",
@@ -5050,6 +5050,7 @@ dependencies = [
  "rustaco-core",
  "rustaco-input",
  "rustaco-view",
+ "serde_json",
  "swash",
  "taffy",
  "unicode-segmentation",
