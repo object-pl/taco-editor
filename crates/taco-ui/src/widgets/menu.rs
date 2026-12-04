@@ -408,6 +408,7 @@ fn submenu(
     let t = &cx.theme;
     let row_h = t.row_height();
     let count = item.submenu.len();
+    let any_checked = item.submenu.iter().any(|i| i.checked.is_some());
     let mut column = div().col().min_w(220.0).py(4.0);
     for (j, sub) in item.submenu.iter().enumerate() {
         let fg = if sub.enabled { t.text } else { t.text_muted }.faded(alpha);
@@ -423,7 +424,8 @@ fn submenu(
             .px(8.0)
             .bg(if active == Some(j) { t.selection.faded(alpha) } else { Color::TRANSPARENT })
             .hover_bg(t.hover)
-            .child(text(&sub.label, t.ui_text(), fg))
+            // A submenu of check boxes (View > Panels) shows the marks as the menu does.
+            .child(label_cell(t, sub, fg, alpha, any_checked))
             .on_hover_enter(move |cx| cx.update(&enter, |s, _| (s.sub_active, s.pending) = (j, None)))
             .on_click(move |cx, _| {
                 if enabled {
@@ -434,7 +436,11 @@ fn submenu(
         if let Some(k) = &sub.keys {
             row = row.child(text(k, t.small_mono(), t.text_muted.faded(alpha)));
         }
-        let mut access = Access::new(Role::MenuItem).label(&sub.label).position(j + 1, count);
+        let role = if sub.checked.is_some() { Role::MenuItemCheckBox } else { Role::MenuItem };
+        let mut access = Access::new(role).label(&sub.label).position(j + 1, count);
+        if let Some(on) = sub.checked {
+            access = access.toggled(on);
+        }
         if let Some(k) = &sub.keys {
             access = access.shortcut(k);
         }
