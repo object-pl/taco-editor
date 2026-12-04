@@ -2,7 +2,7 @@
 //!
 //! The layout is the shell of Phenome Volumetric (`@object/kit-editor`), in Rust: a grid of
 //! 4 px, 4 px of padding around the window and 4 px between all cards. A 40 px top bar with the
-//! Taco mark, the menus, the open document and the status line; a 44 px rail of 32 px icon
+//! Taco mark, the menus and the status line; a 44 px rail of 32 px icon
 //! buttons in its own card; cards for the side bar, the editor and the bottom panel with 32 px
 //! headers (icon, title in mono capitals, options, actions). Every card has a 1 px frame in the
 //! line colour, square corners and no shadow, and sits on the page colour. There is no status
@@ -122,11 +122,6 @@ impl App {
         let t = cx.theme.clone();
         let q = self.queue;
         let chrome = cx.chrome();
-        let slot_name = self.active_slot().map(|s| s.name.clone()).unwrap_or_default();
-        let document = match self.active_buffer_id(cx) {
-            Some(id) => format!("{slot_name} / {id}"),
-            None => slot_name,
-        };
         let open = self.menu.map(|(kind, _)| kind);
         let mut menus = div().row().items_center().gap(2.0);
         for kind in MENUS {
@@ -153,13 +148,7 @@ impl App {
         .h(crate::logo::MARK_H)
         .no_shrink()
         .access(Access::new(Role::Image).label("Taco"));
-        let start = div()
-            .row()
-            .items_center()
-            .gap(12.0)
-            .child(drag_region("mark", mark))
-            .child(menus)
-            .child(drag_region("document", text(document, t.code_text().line_height(16.0), t.text_muted)));
+        let start = div().row().items_center().gap(12.0).child(drag_region("mark", mark)).child(menus);
         // What happens (a task finished, a session changed state, an agent asks) and the other
         // status of the application is the line at the right end of the bar.
         let status = self.status_line(cx);

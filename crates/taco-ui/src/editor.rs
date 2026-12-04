@@ -117,7 +117,9 @@ impl RustacoEditor {
         p.gutter = rgba(paper);
         p.foreground = rgba(theme.text);
         p.selection = rgba(theme.selection.over(paper));
-        p.current_line = rgba(theme.hover.over(paper));
+        // Half of the hover step: the full step is the colour of the tab strip, and line 1 right
+        // under the strip would run into it.
+        p.current_line = rgba(paper.mix(theme.hover.over(paper), 0.5));
         p.caret = rgba(theme.text);
         p.line_number = rgba(muted);
         p.line_number_active = rgba(theme.text);

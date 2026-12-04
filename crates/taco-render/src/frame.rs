@@ -170,12 +170,17 @@ impl Frame {
 }
 
 /// Rounds a logical rectangle to whole physical pixels (at least one pixel in each direction),
-/// so borders stay crisp.
+/// so borders stay crisp. A line (under 2 logical px across) keeps its rounded thickness wherever
+/// it starts: rounding both of its edges would make a 1 px line at 125% one physical pixel thick
+/// in one panel and two in the next, depending on where the panel happens to sit.
 fn snap(r: &Rect, scale: f32) -> Rect {
-    let x0 = (r.x * scale).round();
-    let y0 = (r.y * scale).round();
-    let x1 = (r.right() * scale).round().max(x0 + 1.0);
-    let y1 = (r.bottom() * scale).round().max(y0 + 1.0);
+    let edges = |start: f32, len: f32| {
+        let a = (start * scale).round();
+        let b = if len < 2.0 { a + (len * scale).round() } else { ((start + len) * scale).round() };
+        (a, b.max(a + 1.0))
+    };
+    let (x0, x1) = edges(r.x, r.w);
+    let (y0, y1) = edges(r.y, r.h);
     Rect::new(x0, y0, x1 - x0, y1 - y0)
 }
 
@@ -255,6 +260,17 @@ mod tests {
         // The same image at the same size is not uploaded again.
         Frame::build(&s, &mut atlas, 1.5, (800, 600)).unwrap();
         assert!(atlas.take_uploads().is_empty());
+    }
+
+    #[test]
+    fn a_one_pixel_line_is_one_physical_pixel_at_125_percent_wherever_it_sits() {
+        for y in [10.0, 10.2, 10.4, 10.6, 577.3] {
+            let r = snap(&Rect::new(0.0, y, 100.0, 1.0), 1.25);
+            assert_eq!(r.h, 1.0, "at y = {y}");
+        }
+        // Wider areas still meet their neighbours: the edge between them is rounded once.
+        let (a, b) = (snap(&Rect::new(0.0, 0.0, 10.0, 10.3), 1.25), snap(&Rect::new(0.0, 10.3, 10.0, 10.0), 1.25));
+        assert_eq!(a.bottom(), b.y);
     }
 
     #[test]

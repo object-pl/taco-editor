@@ -43,7 +43,9 @@ pub fn icon_button(
         .on_click(move |cx, _| click(cx))
         .on_action("button::press", move |cx| press(cx))
         .access(access);
-    if on {
+    // A button that is on shows it by its fill and the icon colour; the 1 px frame only in the
+    // contrast themes, where a fill alone may not be enough.
+    if on && t.high_contrast {
         e = e.border(t.cue);
     }
     e
