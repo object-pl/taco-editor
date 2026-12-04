@@ -388,7 +388,7 @@ The panel shows a device in one of four states, and a paused node besides. They 
 
 Any message from a device makes it online again. A peer that fails is dialed again after 1 s, 2 s, 4 s and so on up to 5 min (`backoff`); a dial to one peer never waits for a dial to another, because every peer has its own connection lock and its own dial.
 
-Each state has its own icon and its own word, and the word is the accessible name of the row (a screen reader reads `epsilon, laptop, idle, last seen 3 min ago`): online is the wifi icon, idle the dots, connecting the link, offline the crossed wifi, paused the pause icon. The kit has no icons of its own for idle and connecting yet, so these two borrow the dots and the link of its set (`DeviceState::icon` in `taco-app::group_panel` is the one place to change when it has), and its tree draws a row icon in the text colour, so no state has a colour of its own yet. The roles meant for them are the muted text colour for idle and the cue colour for connecting.
+Each state has its own icon and its own word, and the word is the accessible name of the row (a screen reader reads `epsilon, id eeee5555, laptop, idle, last seen 3 min ago`): online is the wifi icon, idle the dots, connecting the link, offline the crossed wifi, paused the pause icon. The kit has no icons of its own for idle and connecting yet, so these two borrow the dots and the link of its set (`DeviceState::icon` in `taco-app::group_panel` is the one place to change when it has), and its tree draws a row icon in the text colour, so no state has a colour of its own yet. The roles meant for them are the muted text colour for idle and the cue colour for connecting.
 
 ### Connecting, where an action was started
 

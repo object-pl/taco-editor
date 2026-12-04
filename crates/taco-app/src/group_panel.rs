@@ -464,13 +464,8 @@ mod tests {
         d.online = true;
         d.idle = true;
         d.last_seen_secs = Some(185);
-<<<<<<< HEAD
         assert_eq!(device_label(&d), "alpha, id 0a1b2c3d, tablet, idle, last seen 3 min ago");
-        assert_eq!(state_icon(&d), Icon::Online, "reachable on demand");
-=======
-        assert_eq!(device_label(&d), "alpha, tablet, idle, last seen 3 min ago");
         assert_eq!(state_icon(&d), Icon::Dots, "reachable on demand, told apart from online");
->>>>>>> 0b57ad8 (Connecting state, tray foreground over the local link, state per row, immediate state update)
         // The next word from it makes it online again; a failed wake-up makes it offline.
         d.idle = false;
         assert_eq!(device_label(&d), "alpha, id 0a1b2c3d, tablet, online");
@@ -536,11 +531,11 @@ mod tests {
         // The next action dials it: the row says so, reachable or not.
         let dialing = DeviceView { connecting: true, ..sleeping.clone() };
         assert_eq!(DeviceState::of(&dialing), DeviceState::Connecting);
-        assert_eq!(device_label(&dialing), "alpha, tablet, connecting..., last seen 3 min ago");
+        assert_eq!(device_label(&dialing), "alpha, id 0a1b2c3d, tablet, connecting..., last seen 3 min ago");
         // The dial succeeds: online, as the next message from it makes it.
         let up = DeviceView { connecting: false, idle: false, ..dialing.clone() };
         assert_eq!(DeviceState::of(&up), DeviceState::Online);
-        assert_eq!(device_label(&up), "alpha, tablet, online");
+        assert_eq!(device_label(&up), "alpha, id 0a1b2c3d, tablet, online");
         // It fails: offline, with its reason as a line of its own.
         let failed = DeviceView {
             connecting: false,
@@ -550,14 +545,14 @@ mod tests {
             ..dialing
         };
         assert_eq!(DeviceState::of(&failed), DeviceState::Offline);
-        assert_eq!(device_label(&failed), "alpha, tablet, offline, last seen 3 min ago");
+        assert_eq!(device_label(&failed), "alpha, id 0a1b2c3d, tablet, offline, last seen 3 min ago");
         assert_eq!(detail_lines(&failed)[0], "Last attempt to connect failed: cannot connect to 0a1b2c3d: timed out");
     }
 
     #[test]
     fn a_device_being_dialed_that_was_never_heard_says_only_connecting() {
         let d = view_of("beta", |d| d.connecting = true);
-        assert_eq!(device_label(&d), "beta, tablet, connecting...");
+        assert_eq!(device_label(&d), "beta, id 0a1b2c3d, tablet, connecting...");
         // This device never connects to itself, whatever the flag says.
         let this = view_of("alpha", |d| {
             d.this = true;
@@ -589,6 +584,6 @@ mod tests {
     #[test]
     fn a_paused_device_that_is_being_dialed_keeps_the_word_paused() {
         let d = view_of("a", |d| (d.online, d.paused, d.connecting) = (true, true, true));
-        assert_eq!(device_label(&d), "a, tablet, connecting..., paused");
+        assert_eq!(device_label(&d), "a, id 0a1b2c3d, tablet, connecting..., paused");
     }
 }
