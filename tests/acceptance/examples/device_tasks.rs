@@ -90,8 +90,10 @@ fn main() {
     click(&mut d, "button", "Test explorer panel menu");
     click(&mut d, "menu item", "Restore panel");
 
-    // 3. Ctrl+C on the long test.
-    d.key("ctrl-shift-b").expect("open the tasks");
+    // 3. Ctrl+C on the long test. The key toggles the panel, which is open already when a task has run.
+    if d.tree().expect("the tree").find("button", "cargo test").is_none() {
+        d.key("ctrl-shift-b").expect("open the tasks");
+    }
     wait_for(&mut d, "the task buttons", 20, |t| t.find("button", "cargo test").is_some());
     click(&mut d, "button", "cargo test");
     wait_for(&mut d, "the long test to run", 300, |t| {
