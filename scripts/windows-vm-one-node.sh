@@ -42,7 +42,7 @@ if [ "$build" = 1 ]; then
     echo "== build"
     (cd "$repo" && RUSTFLAGS="${RUSTFLAGS:-} -C target-feature=+crt-static -C link-arg=/IGNORE:4099" \
         cargo xwin build --release --target x86_64-pc-windows-msvc \
-        -p taco-editor --bin taco -p taco-tray -p taco-node-runner --bin taco-node) || { echo "FAIL: build"; exit 1; }
+        -p taco-editor -p taco-tray -p taco-node-runner --bin taco --bin taco-tray --bin taco-node) || { echo "FAIL: build"; exit 1; }
 fi
 
 echo "== vm"
