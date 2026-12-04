@@ -102,6 +102,8 @@ pub struct HeadlessPlatform {
     pub folder_dialog: bool,
     /// Whether starting a program fails as it does on Android and in the browser, which have no PTY.
     pub no_pty: bool,
+    /// The folders the editor browses itself where the platform has no dialog (what Android gives).
+    pub folder_roots: Vec<PathBuf>,
     /// The dialogs the app opened; a test keeps a clone to answer them after the platform moved.
     pub folder_dialogs: Rc<FolderDialogs>,
 }
@@ -158,6 +160,14 @@ impl Platform for HeadlessPlatform {
 
     fn file_watcher(&mut self) -> Result<Box<dyn FileWatcher>, PlatformError> {
         Ok(Box::new(QueueWatcher { queue: self.fs.clone(), watched: Vec::new() }))
+    }
+
+    fn has_pty(&self) -> bool {
+        !self.no_pty
+    }
+
+    fn folder_roots(&self) -> Vec<PathBuf> {
+        self.folder_roots.clone()
     }
 
     fn spawn_pty(&mut self, spec: &PtySpec) -> Result<Box<dyn Pty>, PlatformError> {

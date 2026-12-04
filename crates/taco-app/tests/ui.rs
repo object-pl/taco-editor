@@ -2687,3 +2687,48 @@ fn the_view_menu_has_a_line_before_find_in_files_that_is_not_an_item() {
     let find = h.ui.rect_of(h.menu_row("Find in files")).unwrap();
     assert_eq!(find.y - theme.bottom(), 9.0, "4 px, a 1 px line, 4 px");
 }
+
+// ---- the folder browser of a platform without a folder dialog (Android) ----
+
+#[test]
+fn a_platform_with_folder_roots_browses_folders_in_a_palette_and_opens_one() {
+    let root = TempDir::new("browse-root");
+    let a = root.0.join("alpha");
+    let b = root.0.join("beta");
+    std::fs::create_dir_all(a.join("inner")).unwrap();
+    std::fs::create_dir_all(&b).unwrap();
+    std::fs::write(b.join("notes.md"), "# Notes\n").unwrap();
+    let (host, host_dir) = host_in("browse-folders", "");
+    let mut platform = HeadlessPlatform::default();
+    platform.folder_roots = vec![root.0.clone()];
+    let mut h = Harness::on(&[&a], host, Box::new(platform));
+    h.frames(2);
+
+    // The commands are offered although there is no dialog.
+    h.click(ids::menu_button("File"));
+    h.tree().expect(Role::MenuItem, "Open folder...");
+    h.key("escape");
+    h.app.run_command(&mut h.ui.cx, "folder.open");
+    h.frames(3);
+    let t = h.tree();
+    t.expect(Role::Dialog, "Open folder");
+    // It starts above the folder that is open: the siblings are listed, the way up is not (it is the root).
+    let labels: Vec<String> =
+        t.by_role(Role::ListBoxOption).iter().filter_map(|n| n.label().map(str::to_owned)).collect();
+    assert!(labels.iter().any(|l| l.starts_with("Open this folder")), "{labels:?}");
+    assert!(labels.iter().any(|l| l == "alpha/") && labels.iter().any(|l| l == "beta/"), "{labels:?}");
+    assert!(!labels.iter().any(|l| l == ".."), "{labels:?}");
+    // Into a folder, then up again.
+    h.app.handle(&mut h.ui.cx, taco_app::Msg::BrowseTo(a.clone()));
+    h.frames(2);
+    let labels: Vec<String> =
+        h.tree().by_role(Role::ListBoxOption).iter().filter_map(|n| n.label().map(str::to_owned)).collect();
+    assert!(labels.iter().any(|l| l == "inner/") && labels.iter().any(|l| l == ".."), "{labels:?}");
+    // Opening the folder shown makes it a workspace and a recent folder.
+    h.app.handle(&mut h.ui.cx, taco_app::Msg::OpenFolder(b.clone()));
+    h.frames(3);
+    assert_eq!(h.app.slots.len(), 2);
+    h.tree().expect(Role::TreeItem, "notes.md");
+    let recent = taco_app::recent::Recents::load(&host_dir.join("machine.toml"));
+    assert_eq!(recent.folders()[0], std::path::absolute(&b).unwrap());
+}
