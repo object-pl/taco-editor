@@ -1,5 +1,7 @@
+#![cfg(unix)]
 //! A shell on another node of the group: two nodes in one process over real endpoints on loopback,
 //! the client opens an interactive shell on the other and types into it. Names are invented.
+//! The tests run on Unix: they type POSIX shell commands, and PowerShell is the Windows shell.
 
 mod common;
 
@@ -10,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use taco_net::RelayChoice;
 use taco_node::caps::FormFactor;
-use taco_node::shell::{RemoteTerminal, ShellConnector as _, TerminalEvent};
+use taco_node::shell::{RemoteTerminal, TerminalEvent};
 use taco_node_runner::groupdir::GroupDir;
 use taco_node_runner::log::Logger;
 use taco_node_runner::node::Node;
