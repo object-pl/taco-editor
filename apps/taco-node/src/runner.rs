@@ -17,6 +17,7 @@ use taco_net::contract::{
     Awarded, ContractNet, ContractService, GossipCache, GroupLink, NODE_ALPN, PeerBook, TaskOutput, TaskReport,
 };
 use taco_net::lsp::LSP_ALPN;
+use taco_net::presence::Pace;
 use taco_net::shell::SHELL_ALPN;
 use taco_net::{Compressed, Logged, Membership, NetConfig, Node, Paths, PeerAddr, Reconnecting, RelayChoice};
 use taco_node::bid::NodeAgent;
@@ -116,7 +117,11 @@ pub struct RunConfig {
     pub paths: Paths,
     pub form_factor: FormFactor,
     pub machine: MachineSettings,
+    /// The gossip interval while something is going on (a task, a bid, a report); an idle node gossips
+    /// every `gossip_interval * 150` (5 min for the default 2 s) unless `gossip_idle` says otherwise, and a
+    /// node of an app in the background does not gossip.
     pub gossip_interval: Duration,
+    pub gossip_idle: Option<Duration>,
     pub session_remote: Option<String>,
     pub session_token: Option<String>,
     /// The remote that holds `refs/taco/<group>/peers`; the session remote when `None`.
@@ -151,7 +156,8 @@ impl RunConfig {
             paths: Paths::Auto,
             form_factor: FormFactor::Laptop,
             machine: MachineSettings::default(),
-            gossip_interval: Duration::from_secs(1),
+            gossip_interval: Duration::from_secs(2),
+            gossip_idle: None,
             session_remote: None,
             session_token: None,
             peers_remote: None,
@@ -419,7 +425,11 @@ pub async fn run_with(
     ));
     let cores = caps.cores;
     let agent = Arc::new(Mutex::new(NodeAgent::new(NodeState::new(&config.name, caps), machine)));
-    let cache = Arc::new(GossipCache::new(config.gossip_interval * 4));
+    let pace = Arc::new(match config.gossip_idle {
+        Some(idle) => Pace::new(config.gossip_interval).with_idle(idle),
+        None => Pace::new(config.gossip_interval),
+    });
+    let cache = Arc::new(GossipCache::for_sleeping_connections());
     let (awards_tx, mut awards_rx) = mpsc::unbounded_channel::<Awarded>();
     let (reports_tx, mut reports_rx) = mpsc::unbounded_channel::<TaskReport>();
     let (outputs_tx, mut outputs_rx) = mpsc::unbounded_channel::<TaskOutput>();
@@ -465,7 +475,8 @@ pub async fn run_with(
     let service = ContractService::new(agent.clone(), cache.clone(), awards_tx.clone(), reports_tx.clone())
         .with_outputs(outputs_tx)
         .with_cancels(cancels_tx)
-        .with_introductions(peers.clone(), group_link.clone());
+        .with_introductions(peers.clone(), group_link.clone())
+        .with_pace(pace.clone());
     let mut server = node
         .serve(membership.clone())
         .service(NODE_ALPN, Compressed(Logged::new("node", service)))
@@ -508,10 +519,12 @@ pub async fn run_with(
         Duration::from_millis(100),
     ));
     let net =
-        ContractNet::new(me, agent.clone(), wire, peers.clone(), cache.clone(), awards_tx, Duration::from_secs(3));
+        ContractNet::new(me, agent.clone(), wire, peers.clone(), cache.clone(), awards_tx, Duration::from_secs(3))
+            .with_pace(pace.clone());
     net.introduce_as(addr.clone(), group_link);
     let known_book = peers.clone();
-    let _gossip = net.spawn_gossip(config.gossip_interval);
+    pace.boost(taco_net::presence::BOOST);
+    let _gossip = net.spawn_paced_gossip();
     let (announce_tx, mut announce_rx) = mpsc::unbounded_channel::<AnnounceRequest>();
     let output_now: Arc<Mutex<OutputSink>> = Arc::new(Mutex::new(config.output.clone()));
     let running: Arc<Mutex<BTreeMap<TaskId, RunningTask>>> = Arc::default();

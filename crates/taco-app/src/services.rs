@@ -120,10 +120,16 @@ impl App {
         self.session_lifecycle(state);
         match state {
             Lifecycle::Paused => {
+                if let Some(group) = self.group_connector() {
+                    group.set_foreground(false);
+                }
                 let unsaved = self.live().map_or(0, |l| l.buffers.len());
                 self.say(format!("Paused, {unsaved} buffers open"));
             }
             Lifecycle::Resumed => {
+                if let Some(group) = self.group_connector() {
+                    group.set_foreground(true);
+                }
                 self.say("Resumed");
                 // A watcher can miss what happened while the app was in the background.
                 self.services.resync = true;

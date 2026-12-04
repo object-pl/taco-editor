@@ -31,7 +31,12 @@ pub struct DeviceView {
     /// The device the editor runs on.
     pub this: bool,
     pub form_factor: Option<String>,
+    /// Reachable: the connection is open or asleep. `false` is offline.
     pub online: bool,
+    /// Online, but the connection sleeps: nothing was exchanged for a while and the next action
+    /// dials the device again. The time of the last word is in `last_seen_secs`.
+    #[serde(default)]
+    pub idle: bool,
     /// Seconds since the device last answered gossip; `None` for this device and for one that has
     /// not answered since the node started.
     pub last_seen_secs: Option<u64>,
@@ -65,6 +70,7 @@ impl DeviceView {
             this: false,
             form_factor: None,
             online: false,
+            idle: false,
             last_seen_secs: None,
             asleep: false,
             paused: false,
@@ -127,6 +133,11 @@ pub trait GroupConnector: Send + Sync {
     fn leave(&self) -> Result<(), String> {
         Err("this device cannot leave its group from here".to_owned())
     }
+
+    /// The app came to the front (`true`) or went to the background (`false`). In the background the
+    /// node closes its idle connections and stops gossiping; coming back wakes them. Where the
+    /// connector has no node of its own to tell, nothing happens.
+    fn set_foreground(&self, _foreground: bool) {}
 }
 
 #[cfg(test)]

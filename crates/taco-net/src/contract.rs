@@ -12,9 +12,11 @@
 //!   version answers `Hello` with an error and is gossiped to as before.
 //!
 //! - `Gossip`: a node sends its own state (capabilities, load, warm caches) and gets the
-//!   other's back. Every node polls its peers on an interval, so the list of members is the
-//!   set of peers that answered within the time to live. A node that stops answering drops
-//!   out of the list, and `Scheduler::reap` announces its tasks again.
+//!   other's back. Every node polls its peers (the pace is in [`crate::presence`]: fast while
+//!   something happens, one round in minutes while idle, none in the background), so the list of
+//!   members is the set of peers that are online or asleep. A node that stops answering is
+//!   dialed again after a growing wait and drops out of the list after three failed dials, and
+//!   `Scheduler::reap` announces its tasks again.
 //! - `Announce`: step 1 of Contract Net. The answer is the node's offer or the reason it
 //!   dropped out in the filter phase.
 //! - `Award`: the task goes to the node that won.
@@ -46,6 +48,7 @@ use tokio::task::{JoinHandle, JoinSet};
 use crate::access::Membership;
 use crate::error::{NetError, Result};
 use crate::peers::PeerAddr;
+use crate::presence::{BOOST, CONNECTED_FOR, Health, OFFLINE_AFTER, Pace, Presence, judge};
 use crate::transport::{Handler, Transport};
 
 /// The ALPN of this service.
@@ -202,6 +205,8 @@ struct Entry {
     device: DeviceId,
     state: NodeState,
     seen: Instant,
+    /// The dials to the device failed in a row; cleared by the next word from it.
+    down: bool,
 }
 
 /// A device that answered gossip: what it said last and how long ago.
@@ -210,30 +215,68 @@ pub struct Heard {
     pub device: DeviceId,
     pub state: NodeState,
     pub age: Duration,
-    /// It answered within the time to live.
+    /// Online or asleep: work can be sent there.
     pub online: bool,
+    pub presence: Presence,
 }
 
-/// What this node has heard by gossip. An entry older than the time to live is not a member.
+/// What this node has heard by gossip. A device is online while it was heard from within
+/// `connected_for` (the connection can still be open), idle until `offline_after` (asleep,
+/// dialed on demand), and offline after that or when the dials to it failed in a row.
 pub struct GossipCache {
-    ttl: Duration,
+    connected_for: Duration,
+    offline_after: Duration,
     entries: Mutex<BTreeMap<NodeId, Entry>>,
 }
 
 impl GossipCache {
+    /// A cache without an idle state: a device is online for `ttl` after it was heard from, then offline.
     pub fn new(ttl: Duration) -> Self {
-        Self { ttl, entries: Mutex::new(BTreeMap::new()) }
+        Self::with_windows(ttl, ttl)
+    }
+
+    /// The cache of a node whose connections sleep: [`CONNECTED_FOR`] and [`OFFLINE_AFTER`].
+    pub fn for_sleeping_connections() -> Self {
+        Self::with_windows(CONNECTED_FOR, OFFLINE_AFTER)
+    }
+
+    pub fn with_windows(connected_for: Duration, offline_after: Duration) -> Self {
+        Self { connected_for, offline_after, entries: Mutex::new(BTreeMap::new()) }
     }
 
     fn lock(&self) -> MutexGuard<'_, BTreeMap<NodeId, Entry>> {
         self.entries.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    fn presence_of(&self, e: &Entry) -> Presence {
+        judge(e.seen.elapsed(), e.down, self.connected_for, self.offline_after)
+    }
+
     pub fn record(&self, device: DeviceId, state: NodeState) {
         let mut entries = self.lock();
         // A device keeps one entry: a rename replaces the old name.
         entries.retain(|_, e| e.device != device);
-        entries.insert(state.id.clone(), Entry { device, state, seen: Instant::now() });
+        entries.insert(state.id.clone(), Entry { device, state, seen: Instant::now(), down: false });
+    }
+
+    /// Any message from a device is a sign of life, even one that carries no state.
+    pub fn touch(&self, device: DeviceId) {
+        for e in self.lock().values_mut().filter(|e| e.device == device) {
+            e.seen = Instant::now();
+            e.down = false;
+        }
+    }
+
+    /// The dials to a device failed in a row: it is offline until it is heard from again.
+    pub fn mark_down(&self, device: DeviceId) {
+        for e in self.lock().values_mut().filter(|e| e.device == device) {
+            e.down = true;
+        }
+    }
+
+    /// How long ago the device was last heard from, if it ever was.
+    pub fn age_of(&self, device: &DeviceId) -> Option<Duration> {
+        self.lock().values().find(|e| &e.device == device).map(|e| e.seen.elapsed())
     }
 
     /// Remembers which device answers to a name, without a state (a bid names its sender).
@@ -243,28 +286,31 @@ impl GossipCache {
         }
     }
 
+    /// The states of the devices that are online or asleep.
     pub fn members(&self) -> Vec<NodeState> {
-        let ttl = self.ttl;
-        self.lock().values().filter(|e| e.seen.elapsed() <= ttl).map(|e| e.state.clone()).collect()
+        self.lock().values().filter(|e| self.presence_of(e).reachable()).map(|e| e.state.clone()).collect()
     }
 
     /// Every device that ever answered, with its last state and how long ago, so that a device that
-    /// went quiet is still listed (as offline) with what it last said.
+    /// went quiet is still listed (as idle or offline) with what it last said.
     pub fn entries(&self) -> Vec<Heard> {
-        let ttl = self.ttl;
         self.lock()
             .values()
-            .map(|e| Heard {
-                device: e.device,
-                state: e.state.clone(),
-                age: e.seen.elapsed(),
-                online: e.seen.elapsed() <= ttl,
+            .map(|e| {
+                let presence = self.presence_of(e);
+                Heard {
+                    device: e.device,
+                    state: e.state.clone(),
+                    age: e.seen.elapsed(),
+                    online: presence.reachable(),
+                    presence,
+                }
             })
             .collect()
     }
 
     pub fn device_of(&self, node: &NodeId) -> Option<DeviceId> {
-        self.lock().get(node).filter(|e| e.seen.elapsed() <= self.ttl).map(|e| e.device)
+        self.lock().get(node).filter(|e| self.presence_of(e).reachable()).map(|e| e.device)
     }
 }
 
@@ -347,6 +393,7 @@ pub struct ContractService {
     outputs: Option<mpsc::UnboundedSender<TaskOutput>>,
     cancels: Option<mpsc::UnboundedSender<TaskId>>,
     introductions: Option<(PeerBook, GroupLink)>,
+    pace: Option<Arc<Pace>>,
 }
 
 impl ContractService {
@@ -356,7 +403,7 @@ impl ContractService {
         awards: mpsc::UnboundedSender<Awarded>,
         reports: mpsc::UnboundedSender<TaskReport>,
     ) -> Self {
-        Self { agent, cache, awards, reports, outputs: None, cancels: None, introductions: None }
+        Self { agent, cache, awards, reports, outputs: None, cancels: None, introductions: None, pace: None }
     }
 
     /// Where output chunks of tasks this node announced go. Without it they are dropped.
@@ -371,6 +418,12 @@ impl ContractService {
         self
     }
 
+    /// The pace of this node: a request that is not gossip keeps it at its active rate for a while.
+    pub fn with_pace(mut self, pace: Arc<Pace>) -> Self {
+        self.pace = Some(pace);
+        self
+    }
+
     /// Lets this node answer a `Hello`: it learns the sender's address into `peers`, takes in the
     /// sender's device list through `group`, and answers with the peers it knows and its own list.
     /// Without it a `Hello` is answered with nothing.
@@ -380,13 +433,24 @@ impl ContractService {
     }
 }
 
+/// A request that is somebody doing something, as opposed to gossip and hello.
+fn is_work(request: &Request) -> bool {
+    !matches!(request, Request::Gossip(_) | Request::Hello(_))
+}
+
 fn lock_agent(agent: &Mutex<NodeAgent>) -> MutexGuard<'_, NodeAgent> {
     agent.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 impl Handler for ContractService {
     async fn handle(&self, from: DeviceId, request: Vec<u8>) -> Result<Vec<u8>> {
-        let response = match decode::<Request>(&request)? {
+        let request = decode::<Request>(&request)?;
+        // Whatever the message is, the device that sent it is there.
+        self.cache.touch(from);
+        if let (Some(pace), true) = (&self.pace, is_work(&request)) {
+            pace.boost(BOOST);
+        }
+        let response = match request {
             Request::Gossip(state) => {
                 self.cache.record(from, state);
                 Response::State(lock_agent(&self.agent).state.clone())
@@ -449,6 +513,8 @@ struct Inner<T> {
     call_timeout: Duration,
     introducer: RwLock<Option<Introducer>>,
     greeted: Mutex<HashMap<DeviceId, (Instant, u64)>>,
+    pace: Arc<Pace>,
+    health: Mutex<HashMap<DeviceId, Health>>,
 }
 
 /// What a node needs to say hello: where it can be reached and the group it keeps.
@@ -494,8 +560,28 @@ impl<T: Transport + 'static> ContractNet<T> {
             call_timeout,
             introducer: RwLock::new(None),
             greeted: Mutex::new(HashMap::new()),
+            pace: Arc::new(Pace::new(Duration::from_secs(2))),
+            health: Mutex::new(HashMap::new()),
         };
         Self { inner: Arc::new(inner) }
+    }
+
+    /// Uses `pace` (shared with the serving side and the app lifecycle) instead of the default.
+    /// Call before the net is cloned.
+    pub fn with_pace(mut self, pace: Arc<Pace>) -> Self {
+        Arc::get_mut(&mut self.inner).expect("with_pace is called before the net is cloned").pace = pace;
+        self
+    }
+
+    /// The pace of the gossip: boost it for a real action, tell it about the foreground of the app.
+    pub fn pace(&self) -> Arc<Pace> {
+        self.inner.pace.clone()
+    }
+
+    /// Closes the connections that carry nothing now (the app went to the background). Real
+    /// traffic dials them again.
+    pub fn sleep(&self) {
+        self.inner.transport.sleep();
     }
 
     /// How many peers this node has an address for (itself not counted).
@@ -561,6 +647,9 @@ impl<T: Transport + 'static> ContractNet<T> {
     }
 
     async fn call(&self, peer: &PeerAddr, request: &Request) -> Result<Response> {
+        if is_work(request) {
+            self.inner.pace.boost(BOOST);
+        }
         let bytes = encode(request)?;
         let answer = tokio::time::timeout(self.inner.call_timeout, self.inner.transport.call(peer, bytes))
             .await
@@ -568,39 +657,126 @@ impl<T: Transport + 'static> ContractNet<T> {
         decode(&answer)
     }
 
-    /// One round of gossip: sends this node's state to every peer and records the states that
-    /// come back. Peers that do not answer are simply not refreshed.
+    /// One dial to `peer`: hello when due, then this node's state, and the state that comes back
+    /// is recorded.
+    async fn gossip_once(&self, peer: &PeerAddr, state: &NodeState) -> Result<()> {
+        // A peer that cannot be reached for hello is not gossiped to this round either.
+        self.greet(peer).await?;
+        match self.call(peer, &Request::Gossip(state.clone())).await? {
+            Response::State(theirs) => {
+                self.inner.cache.record(peer.device, theirs);
+                Ok(())
+            }
+            _ => {
+                tracing::debug!(peer = %peer.device.short(), "unexpected answer to gossip");
+                Ok(())
+            }
+        }
+    }
+
+    fn health<R>(&self, device: DeviceId, f: impl FnOnce(&mut Health) -> R) -> R {
+        f(self.inner.health.lock().unwrap_or_else(|e| e.into_inner()).entry(device).or_default())
+    }
+
+    /// A failed dial: the peer is tried again after a growing wait, and counts as down after
+    /// [`crate::presence::DOWN_AFTER`] of them in a row. Returns whether it is down now.
+    fn dial_failed(&self, device: DeviceId, error: &NetError) -> bool {
+        tracing::debug!(peer = %device.short(), %error, "gossip failed");
+        let down = self.health(device, |h| h.failed(Instant::now()));
+        if down {
+            self.inner.cache.mark_down(device);
+        }
+        down
+    }
+
+    /// One round of gossip, now, to every peer, and all of them are waited for: sends this
+    /// node's state and records the states that come back. Peers that do not answer are not
+    /// refreshed.
     pub async fn gossip_round(&self) {
         let state = lock_agent(&self.inner.agent).state.clone();
         let mut calls = JoinSet::new();
         for peer in self.inner.peers.all().into_iter().filter(|p| p.device != self.inner.me) {
             let this = self.clone();
-            let request = Request::Gossip(state.clone());
+            let state = state.clone();
             calls.spawn(async move {
-                // A peer that cannot be reached for hello is not gossiped to this round either.
-                let answer = match this.greet(&peer).await {
-                    Ok(()) => this.call(&peer, &request).await,
-                    Err(e) => Err(e),
-                };
-                (peer, answer)
+                let outcome = this.gossip_once(&peer, &state).await;
+                (peer, outcome)
             });
         }
-        while let Some(Ok((peer, answer))) = calls.join_next().await {
-            match answer {
-                Ok(Response::State(theirs)) => self.inner.cache.record(peer.device, theirs),
-                Ok(_) => tracing::debug!(peer = %peer.device.short(), "unexpected answer to gossip"),
-                Err(e) => tracing::debug!(peer = %peer.device.short(), error = %e, "gossip failed"),
+        while let Some(Ok((peer, outcome))) = calls.join_next().await {
+            match outcome {
+                Ok(()) => self.health(peer.device, Health::succeeded),
+                Err(e) => {
+                    self.dial_failed(peer.device, &e);
+                }
             }
         }
     }
 
-    /// Gossips every `interval` until the handle is dropped.
+    /// One tick of the gossip loop: every peer that is due gets a dial of its own, which is not
+    /// waited for. A peer that does not answer therefore delays nobody, and one that failed
+    /// is not due again until its wait is over.
+    fn gossip_tick(&self) {
+        let now = Instant::now();
+        let state = lock_agent(&self.inner.agent).state.clone();
+        for peer in self.inner.peers.all().into_iter().filter(|p| p.device != self.inner.me) {
+            // A word from the peer (it dialed this node) is as good as an answer.
+            let heard = self.inner.cache.age_of(&peer.device);
+            let due = self.health(peer.device, |h| {
+                if h.failures > 0 && !h.inflight && heard.zip(h.failed_at).is_some_and(|(age, at)| age < at.elapsed()) {
+                    h.succeeded();
+                }
+                let due = h.due(now);
+                if due {
+                    h.inflight = true;
+                }
+                due
+            });
+            if !due {
+                continue;
+            }
+            let this = self.clone();
+            let state = state.clone();
+            self.inner.handle.spawn(async move { this.gossip_until_settled(peer, state).await });
+        }
+    }
+
+    /// Dials a peer; when that fails, again after the backoff, until it answers or counts as down.
+    /// Later dials of a down peer come from the ticks of the gossip loop, further and further apart.
+    async fn gossip_until_settled(&self, peer: PeerAddr, state: NodeState) {
+        loop {
+            match self.gossip_once(&peer, &state).await {
+                Ok(()) => {
+                    self.health(peer.device, Health::succeeded);
+                    return;
+                }
+                Err(e) => {
+                    if self.dial_failed(peer.device, &e) {
+                        return;
+                    }
+                    let wait = crate::presence::backoff(self.health(peer.device, |h| h.failures));
+                    self.health(peer.device, |h| h.inflight = true);
+                    tokio::time::sleep(wait).await;
+                }
+            }
+        }
+    }
+
+    /// Gossips every `interval` until the handle is dropped, in every round to every peer that
+    /// is not waiting out a failure. For a node that follows what is going on (idle, active, in
+    /// the background) use [`spawn_paced_gossip`](Self::spawn_paced_gossip).
     pub fn spawn_gossip(&self, interval: Duration) -> GossipHandle {
+        self.inner.pace.fix(interval);
+        self.spawn_paced_gossip()
+    }
+
+    /// Gossips at the rate of [`pace`](Self::pace) until the handle is dropped.
+    pub fn spawn_paced_gossip(&self) -> GossipHandle {
         let this = self.clone();
         GossipHandle(tokio::spawn(async move {
             loop {
-                this.gossip_round().await;
-                tokio::time::sleep(interval).await;
+                this.gossip_tick();
+                this.inner.pace.tick().await;
             }
         }))
     }
@@ -898,5 +1074,161 @@ mod tests {
         let plain = service_with(&PeerBook::default(), None);
         let reply = answer(&plain.handle(b, hello(addr(b, 1), Vec::new())).await.unwrap());
         assert!(reply.peers.is_empty() && reply.state.is_empty());
+    }
+
+    // ----- presence, backoff and calls that do not wait for each other ---------------------------
+
+    fn state_of(name: &str) -> NodeState {
+        let settings = MachineSettings::from_toml("").unwrap();
+        NodeState::new(name, Capabilities::gather_local(&settings, FormFactor::Desktop, &Mains))
+    }
+
+    /// A transport that answers gossip for the devices it knows, hangs for the ones in `hang`, and
+    /// counts the calls to each.
+    struct Scripted {
+        states: HashMap<DeviceId, NodeState>,
+        hang: Mutex<Vec<DeviceId>>,
+        calls: Mutex<HashMap<DeviceId, u32>>,
+    }
+
+    impl Scripted {
+        fn calls_to(&self, device: &DeviceId) -> u32 {
+            self.calls.lock().unwrap().get(device).copied().unwrap_or(0)
+        }
+    }
+
+    impl Transport for Scripted {
+        async fn call(&self, peer: &PeerAddr, request: Vec<u8>) -> Result<Vec<u8>> {
+            *self.calls.lock().unwrap().entry(peer.device).or_default() += 1;
+            if self.hang.lock().unwrap().contains(&peer.device) {
+                std::future::pending::<()>().await;
+            }
+            match decode::<Request>(&request)? {
+                Request::Gossip(_) => encode(&Response::State(self.states[&peer.device].clone())),
+                _ => encode(&Response::Peers(Peers::default())),
+            }
+        }
+    }
+
+    struct Net {
+        net: ContractNet<Arc<Scripted>>,
+        script: Arc<Scripted>,
+        cache: Arc<GossipCache>,
+        good: DeviceId,
+        hung: DeviceId,
+    }
+
+    fn net(call_timeout: Duration) -> Net {
+        let (me, good, hung) = (DeviceKey::generate().id(), DeviceKey::generate().id(), DeviceKey::generate().id());
+        let script = Arc::new(Scripted {
+            states: HashMap::from([(good, state_of("good")), (hung, state_of("hung"))]),
+            hang: Mutex::new(vec![hung]),
+            calls: Mutex::default(),
+        });
+        let settings = MachineSettings::from_toml("").unwrap();
+        let caps = Capabilities::gather_local(&settings, FormFactor::Desktop, &Mains);
+        let agent = Arc::new(Mutex::new(NodeAgent::new(NodeState::new("me", caps), settings)));
+        let cache = Arc::new(GossipCache::for_sleeping_connections());
+        let (awards, _) = mpsc::unbounded_channel();
+        let net = ContractNet::new(
+            me,
+            agent,
+            script.clone(),
+            PeerBook::new(vec![addr(good, 1), addr(hung, 2)]),
+            cache.clone(),
+            awards,
+            call_timeout,
+        );
+        Net { net, script, cache, good, hung }
+    }
+
+    /// The root cause of the flapping laptop: one round waited for every peer, so a peer that did
+    /// not answer (a sleeping tablet, three seconds of call timeout) made the round, and the gossip
+    /// to everybody else, as long as the time to live. Now every peer has its dial.
+    #[tokio::test]
+    async fn a_peer_that_does_not_answer_does_not_slow_the_gossip_to_the_others() {
+        let n = net(Duration::from_millis(300));
+        let _gossip = n.net.spawn_gossip(Duration::from_millis(50));
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        let good = n.script.calls_to(&n.good);
+        assert!(good >= 15, "the reachable peer is gossiped to at the interval: {good} calls in 1.5 s");
+        let heard = n.cache.age_of(&n.good).expect("the reachable peer was heard");
+        assert!(heard < Duration::from_millis(200), "{heard:?}");
+        assert!(n.cache.entries().iter().all(|h| h.presence == Presence::Online));
+    }
+
+    #[tokio::test]
+    async fn a_peer_that_does_not_answer_is_tried_again_after_a_growing_wait() {
+        let n = net(Duration::from_millis(100));
+        let _gossip = n.net.spawn_gossip(Duration::from_millis(20));
+        tokio::time::sleep(Duration::from_millis(2500)).await;
+        // Without backoff this is one dial per 20 ms tick, as soon as the previous one timed out
+        // (about 20 in 2.5 s). With it: at 0 s, after 1 s and after 3 s (1 s and 2 s waits).
+        let hung = n.script.calls_to(&n.hung);
+        assert!((2..=3).contains(&hung), "{hung} dials in 2.5 s");
+    }
+
+    #[tokio::test]
+    async fn a_peer_is_offline_after_three_failed_dials_in_a_row_and_not_after_one() {
+        let n = net(Duration::from_millis(100));
+        // Heard once, then it stops answering.
+        n.cache.record(n.hung, state_of("hung"));
+        let _gossip = n.net.spawn_gossip(Duration::from_millis(20));
+        let presence = || n.cache.entries().into_iter().find(|h| h.device == n.hung).unwrap().presence;
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        assert_eq!(presence(), Presence::Online, "one failed dial, the second is waiting out its second");
+        // Dials at 0 s, 1.1 s and 3.2 s; the third failure comes at about 3.3 s.
+        tokio::time::sleep(Duration::from_millis(3500)).await;
+        assert_eq!(presence(), Presence::Offline);
+        assert!(!n.net.members().iter().any(|s| s.id.0 == "hung"));
+        // A word from the device is enough to bring it back.
+        n.cache.touch(n.hung);
+        assert_eq!(presence(), Presence::Online);
+    }
+
+    #[test]
+    fn a_device_goes_from_online_to_idle_to_offline_by_the_time_since_its_last_word() {
+        let cache = GossipCache::with_windows(Duration::from_millis(60), Duration::from_millis(200));
+        let device = DeviceKey::generate().id();
+        let state = state_of("tablet");
+        cache.record(device, state.clone());
+        let presence = || cache.entries()[0].presence;
+        assert_eq!(presence(), Presence::Online);
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(presence(), Presence::Idle);
+        assert!(cache.entries()[0].online, "idle is reachable on demand");
+        assert_eq!(cache.members().len(), 1);
+        assert_eq!(cache.device_of(&state.id), Some(device));
+        cache.touch(device);
+        assert_eq!(presence(), Presence::Online, "any message wakes the entry");
+        std::thread::sleep(Duration::from_millis(260));
+        assert_eq!(presence(), Presence::Offline);
+        assert!(cache.members().is_empty() && cache.device_of(&state.id).is_none());
+        assert!(!cache.entries()[0].online);
+    }
+
+    #[test]
+    fn a_failed_wake_up_makes_a_device_offline_at_once_and_its_next_word_online() {
+        let cache = GossipCache::for_sleeping_connections();
+        let device = DeviceKey::generate().id();
+        cache.record(device, state_of("tablet"));
+        cache.mark_down(device);
+        assert_eq!(cache.entries()[0].presence, Presence::Offline);
+        cache.record(device, state_of("tablet"));
+        assert_eq!(cache.entries()[0].presence, Presence::Online);
+    }
+
+    #[tokio::test]
+    async fn work_keeps_the_node_at_its_active_pace_and_gossip_does_not() {
+        use crate::presence::Pace;
+        let book = PeerBook::default();
+        let pace = Arc::new(Pace::new(Duration::from_secs(2)));
+        let service = service_with(&book, None).with_pace(pace.clone());
+        let b = DeviceKey::generate().id();
+        assert_eq!(pace.interval(), Some(Duration::from_secs(300)));
+        service.handle(b, encode(&Request::Gossip(state_of("b"))).unwrap()).await.unwrap();
+        assert_eq!(pace.interval(), Some(Duration::from_secs(300)), "gossip is not work");
+        service.handle(b, encode(&Request::Cancel(TaskId(1))).unwrap()).await.unwrap();
+        assert_eq!(pace.interval(), Some(Duration::from_secs(2)), "a cancel is");
     }
 }

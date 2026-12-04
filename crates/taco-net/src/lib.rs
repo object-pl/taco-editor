@@ -25,6 +25,7 @@ pub mod messages;
 pub mod mirror;
 pub mod node;
 pub mod peers;
+pub mod presence;
 pub mod shell;
 pub mod strategy;
 pub mod transport;
