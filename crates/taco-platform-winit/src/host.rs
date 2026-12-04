@@ -349,7 +349,6 @@ impl<P: Platform> ApplicationHandler<UserEvent> for Host<P> {
             Ok((renderer, surface)) => {
                 log::info!("rendering with {}", renderer.backend);
                 eprintln!("rendering with {}", renderer.backend);
-                window.set_title(&format!("{} ({})", self.options.title, renderer.backend));
                 self.gpu = Some((renderer, surface));
             }
             Err(e) => {
