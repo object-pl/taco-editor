@@ -43,6 +43,32 @@ impl Document for Revocation {
     const CONTEXT: &'static str = "taco/revocation/1";
 }
 
+/// A device's own statement of what it is called. Only the device itself signs it, so a device
+/// can rename itself and nobody else. It does not touch membership: that stays with the signed
+/// device list and the revocations.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NameRecord {
+    pub group: GroupId,
+    pub device: DeviceId,
+    pub name: String,
+    pub at: u64,
+}
+
+impl Document for NameRecord {
+    const CONTEXT: &'static str = "taco/device-name/1";
+}
+
+/// The longest device name, in characters.
+pub const MAX_NAME_CHARS: usize = 64;
+
+/// A name as the group keeps it: no control characters, trimmed, at most [`MAX_NAME_CHARS`].
+/// Empty if nothing is left.
+pub fn clean_name(name: &str) -> String {
+    let no_control: String = name.chars().filter(|c| !c.is_control()).collect();
+    let cut: String = no_control.trim().chars().take(MAX_NAME_CHARS).collect();
+    cut.trim().to_owned()
+}
+
 /// A message one device signs for another. The signer is the sender.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Message {
@@ -60,6 +86,17 @@ pub struct GroupState {
     group: GroupId,
     list: Signed<DeviceList>,
     revocations: Vec<Signed<Revocation>>,
+    /// Name records, at most one per device (the newest), sorted by device. Last in the encoding:
+    /// a node of an earlier version reads the bytes without them and ignores the rest.
+    names: Vec<Signed<NameRecord>>,
+}
+
+/// The encoding before name records existed.
+#[derive(Deserialize)]
+struct LegacyState {
+    group: GroupId,
+    list: Signed<DeviceList>,
+    revocations: Vec<Signed<Revocation>>,
 }
 
 impl GroupState {
@@ -71,7 +108,7 @@ impl GroupState {
             version: 1,
             devices: vec![DeviceEntry { id: first.id(), name: name.to_owned(), added_at: now }],
         };
-        Ok(Self { group, list: Signed::sign(group_key, &list)?, revocations: Vec::new() })
+        Ok(Self { group, list: Signed::sign(group_key, &list)?, revocations: Vec::new(), names: Vec::new() })
     }
 
     pub fn group(&self) -> GroupId {
@@ -129,7 +166,55 @@ impl GroupState {
     pub fn members(&self) -> Result<Vec<DeviceEntry>> {
         let list = self.list()?;
         let revoked: HashSet<DeviceId> = self.effective_revocations(&list).into_iter().map(|r| r.device).collect();
-        Ok(list.devices.into_iter().filter(|d| !revoked.contains(&d.id)).collect())
+        Ok(list
+            .devices
+            .into_iter()
+            .filter(|d| !revoked.contains(&d.id))
+            .map(|mut d| {
+                if let Some(name) = self.own_name(&d.id) {
+                    d.name = name;
+                }
+                d
+            })
+            .collect())
+    }
+
+    /// The name a device gave itself, if it did and the record is valid.
+    fn own_name(&self, id: &DeviceId) -> Option<String> {
+        let record = self.names.iter().find(|s| s.signer() == id.as_bytes())?.verify().ok()?;
+        (record.group == self.group && &record.device == id).then_some(record.name)
+    }
+
+    /// The name of a member as the group shows it: its own record, else the list's entry.
+    pub fn name_of(&self, id: &DeviceId) -> Option<String> {
+        self.members().ok()?.into_iter().find(|d| &d.id == id).map(|d| d.name)
+    }
+
+    /// Records the new name of this device, signed by its key. Only an admitted device may do it,
+    /// and only for itself. Returns false when the name is the one already shown.
+    pub fn rename_self(&mut self, key: &DeviceKey, name: &str, now: u64) -> Result<bool> {
+        let name = clean_name(name);
+        if name.is_empty() {
+            return Err(IdentityError::Malformed("device name"));
+        }
+        let me = key.id();
+        if !self.admits(&me) {
+            return Err(IdentityError::NotMember);
+        }
+        if self.name_of(&me).as_deref() == Some(name.as_str()) {
+            return Ok(false);
+        }
+        let held = self.names.iter().find(|s| s.signer() == me.as_bytes()).and_then(|s| s.verify().ok());
+        let at = now.max(held.map_or(0, |r| r.at + 1));
+        let record = NameRecord { group: self.group, device: me, name, at };
+        self.put_name(Signed::sign(key, &record)?);
+        Ok(true)
+    }
+
+    fn put_name(&mut self, signed: Signed<NameRecord>) {
+        self.names.retain(|s| s.signer() != signed.signer());
+        self.names.push(signed);
+        self.names.sort_by_key(|s| *s.signer());
     }
 
     /// Adds a device and signs the new list with the group key.
@@ -190,6 +275,28 @@ impl GroupState {
                 merged.revocations.push(signed.clone());
             }
         }
+        // Name records: one counts when its signer is the device it names, that device is in the
+        // merged list, the name is clean, and it is newer than the one held. Others are skipped.
+        let merged_list = merged.list()?;
+        for signed in &other.names {
+            let record = signed.verify()?;
+            if record.group != self.group {
+                return Err(IdentityError::WrongGroup);
+            }
+            let valid = record.device.as_bytes() == signed.signer()
+                && merged_list.devices.iter().any(|d| d.id == record.device)
+                && !record.name.is_empty()
+                && clean_name(&record.name) == record.name;
+            let newer = merged
+                .names
+                .iter()
+                .find(|s| s.signer() == signed.signer())
+                .and_then(|s| s.verify().ok())
+                .is_none_or(|held| record.at > held.at);
+            if valid && newer {
+                merged.put_name(signed.clone());
+            }
+        }
         *self = merged;
         Ok(())
     }
@@ -220,8 +327,21 @@ impl GroupState {
 
     /// Decodes and verifies. A state whose list or revocations do not verify is refused.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
-        let state: Self = postcard::from_bytes(bytes).map_err(|_| IdentityError::Malformed("group state"))?;
+        let state: Self = match postcard::from_bytes(bytes) {
+            Ok(state) => state,
+            Err(_) => {
+                let old: LegacyState =
+                    postcard::from_bytes(bytes).map_err(|_| IdentityError::Malformed("group state"))?;
+                Self { group: old.group, list: old.list, revocations: old.revocations, names: Vec::new() }
+            }
+        };
         state.list()?;
+        for signed in &state.names {
+            let record = signed.verify()?;
+            if record.group != state.group {
+                return Err(IdentityError::WrongGroup);
+            }
+        }
         for signed in &state.revocations {
             let rev = signed.verify()?;
             if rev.group != state.group {
@@ -346,5 +466,102 @@ mod tests {
 
         s.state.revoke(&s.a, s.b.id(), 500).unwrap();
         assert!(matches!(s.state.open_message(&signed), Err(IdentityError::Revoked)));
+    }
+}
+
+#[cfg(test)]
+mod name_tests {
+    use super::*;
+
+    fn trio() -> (GroupKey, DeviceKey, DeviceKey, GroupState) {
+        let gk = GroupKey::generate();
+        let a = DeviceKey::generate();
+        let b = DeviceKey::generate();
+        let mut state = GroupState::create(&gk, &a, "desk-a", 100).unwrap();
+        state.add_device(&gk, b.id(), "tablet", 200).unwrap();
+        (gk, a, b, state)
+    }
+
+    #[test]
+    fn a_device_renames_itself_and_the_name_travels_with_a_merge() {
+        let (_gk, a, b, mut at_b) = trio();
+        let mut at_a = at_b.clone();
+        assert!(at_b.rename_self(&b, "  Fake Tab S9 ", 300).unwrap());
+        assert!(!at_b.rename_self(&b, "Fake Tab S9", 301).unwrap(), "same name, nothing to announce");
+        assert_eq!(at_a.name_of(&b.id()).as_deref(), Some("tablet"));
+        at_a.merge(&at_b).unwrap();
+        assert_eq!(at_a.name_of(&b.id()).as_deref(), Some("Fake Tab S9"));
+        assert_eq!(at_a.name_of(&a.id()).as_deref(), Some("desk-a"));
+        assert_eq!(at_a.list().unwrap().version, 2, "the signed list is untouched");
+    }
+
+    #[test]
+    fn the_newest_record_wins_in_any_order() {
+        let (_gk, _a, b, base) = trio();
+        let mut one = base.clone();
+        one.rename_self(&b, "first", 300).unwrap();
+        let mut two = one.clone();
+        two.rename_self(&b, "second", 250).unwrap();
+        let mut x = base.clone();
+        x.merge(&two).unwrap();
+        x.merge(&one).unwrap();
+        let mut y = base.clone();
+        y.merge(&one).unwrap();
+        y.merge(&two).unwrap();
+        assert_eq!(x.name_of(&b.id()).as_deref(), Some("second"));
+        assert_eq!(x.to_bytes().unwrap(), y.to_bytes().unwrap());
+    }
+
+    #[test]
+    fn a_device_cannot_rename_another() {
+        let (_gk, a, b, base) = trio();
+        let forged = NameRecord { group: base.group(), device: a.id(), name: "mine now".into(), at: 999 };
+        let mut theirs = base.clone();
+        theirs.put_name(Signed::sign(&b, &forged).unwrap());
+        let mut at_a = base.clone();
+        at_a.merge(&theirs).unwrap();
+        assert_eq!(at_a.name_of(&a.id()).as_deref(), Some("desk-a"));
+        assert_eq!(at_a.name_of(&b.id()).as_deref(), Some("tablet"));
+    }
+
+    #[test]
+    fn a_stranger_and_a_revoked_name_do_not_count() {
+        let (_gk, _a, _b, base) = trio();
+        let stranger = DeviceKey::generate();
+        let record = NameRecord { group: base.group(), device: stranger.id(), name: "x".into(), at: 5 };
+        let mut theirs = base.clone();
+        theirs.put_name(Signed::sign(&stranger, &record).unwrap());
+        let mut mine = base.clone();
+        mine.merge(&theirs).unwrap();
+        assert!(mine.name_of(&stranger.id()).is_none());
+        let mut s2 = base.clone();
+        assert!(matches!(s2.rename_self(&stranger, "x", 1), Err(IdentityError::NotMember)));
+    }
+
+    #[test]
+    fn names_are_cleaned_and_bounded() {
+        assert_eq!(clean_name("  a\u{7}b  "), "ab");
+        assert_eq!(clean_name(&"x".repeat(200)).chars().count(), MAX_NAME_CHARS);
+        let (_gk, _a, b, mut s) = trio();
+        assert!(s.rename_self(&b, "   ", 1).is_err());
+    }
+
+    #[test]
+    fn a_state_without_names_still_loads_and_names_survive_the_encoding() {
+        let (_gk, _a, b, mut s) = trio();
+        let legacy = {
+            #[derive(Serialize)]
+            struct Old<'a> {
+                group: GroupId,
+                list: &'a Signed<DeviceList>,
+                revocations: &'a Vec<Signed<Revocation>>,
+            }
+            postcard::to_stdvec(&Old { group: s.group, list: &s.list, revocations: &s.revocations }).unwrap()
+        };
+        let loaded = GroupState::from_bytes(&legacy).unwrap();
+        assert_eq!(loaded.members().unwrap().len(), 2);
+        s.rename_self(&b, "kept", 5).unwrap();
+        let again = GroupState::from_bytes(&s.to_bytes().unwrap()).unwrap();
+        assert_eq!(again.name_of(&b.id()).as_deref(), Some("kept"));
     }
 }

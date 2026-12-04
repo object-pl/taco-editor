@@ -21,7 +21,7 @@ pub mod qr;
 pub mod signed;
 
 pub use error::IdentityError;
-pub use group::{DeviceEntry, DeviceList, GroupState, Message, Revocation};
+pub use group::{DeviceEntry, DeviceList, GroupState, MAX_NAME_CHARS, Message, NameRecord, Revocation, clean_name};
 pub use keys::{DeviceId, DeviceKey, GroupId, GroupKey};
 pub use pairing::{Introduction, JoinGrant, JoinRequest, MAX_INTRODUCTIONS, Pairing, PairingOffer};
 pub use qr::{QrMatrix, Scanned, scan_luma};

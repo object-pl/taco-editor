@@ -10,6 +10,7 @@ publish.workspace = true
 # The crate is empty on other systems, so the workspace builds everywhere.
 [target.'cfg(target_os = "android")'.dependencies]
 taco-identity = { path = "../taco-identity" }
+taco-pair = { path = "../taco-pair" }
 taco-platform = { path = "../taco-platform" }
 taco-platform-winit = { path = "../taco-platform-winit" }
 taco-ui = { path = "../taco-ui" }

@@ -2,6 +2,7 @@
 //!
 //! - [`identity`]: the group directory on disk (`device.key`, `group.key`, `group.state`) and the
 //!   identity loaded from it.
+//! - [`naming`]: what this device is called in the group.
 //! - [`migrate`]: takes the group of the old `identity` folder over into the group directory of the node.
 //! - [`pair`]: the introducer's listener ([`pair::PairHost`]) and the joining device's request
 //!   ([`pair::join`]).
@@ -11,6 +12,7 @@
 
 pub mod identity;
 pub mod migrate;
+pub mod naming;
 pub mod pair;
 
 /// The QR code of a pairing code, for a window to draw ([`pair::PairHost::qr`]).

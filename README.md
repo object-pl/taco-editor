@@ -349,7 +349,7 @@ Each device is a row of a tree that opens into lines:
 
 | Line | Content |
 |---|---|
-| the row | name, `(this device)`, form factor, `online` or `offline, last seen 2 min ago` or `offline, not seen yet`, `paused`, `asleep`, the number of running tasks |
+| the row | name, `(this device)`, `id` and the first eight characters of the device id, form factor, `online` or `offline, last seen 2 min ago` or `offline, not seen yet`, `paused`, `asleep`, the number of running tasks |
 | Takes / Refuses | the work kinds (`build`, `test`, `format`, `agent`, `lsp`, `shell`) the device accepts and the ones it excludes with `[[exclude]]` in its `machine.toml`; a kind excluded for one project is listed as `build (not for demo)` |
 | Paused | the owner paused the node in the tray: it declines every announcement and finishes its tasks |
 | Hardware | system, architecture, cores, memory, mains or battery power |
@@ -361,7 +361,17 @@ State is never told by colour alone. An online device has the "wifi" icon and th
 
 What a device takes travels in the labels of its gossip (`no:build`, `no:lsp`, `paused`), so the format of gossip did not change and an older node in the group is still understood. Only exclusions that hold for every project are announced; the exclusions for one project are known only for this device. The gossip also carries only how many tasks run on another device, not which.
 
-A device that has no node (a browser, or a desktop where the node package is not installed) has no list: the panel says so and has buttons for `Device: Pair a device (QR code)` and `Device: Join a group`. In a group the panel ends with "Leave this group". A node that runs in no group yet shows the same buttons, and notes (a group that was not taken over, a tray that does not answer) appear above the list. A group with this device alone shows the pairing button under the list.
+A device that has no node (a browser, or a desktop where the node package is not installed) has no list: the panel says so and has buttons for `Device: Pair a device (QR code)` and `Device: Join a group`. In a group the panel ends with "Rename this device" and "Leave this group". A node that runs in no group yet shows the same buttons, and notes (a group that was not taken over, a tray that does not answer) appear above the list. A group with this device alone shows the pairing button under the list.
+
+### Device names
+
+A device is called what its system calls it, in this order: the name the owner chose (`[device] name` in the `machine.toml` of the node), on Android the device name of the system (`Settings.Global` `device_name`, shown in Settings, About tablet, Device name), then `Settings.Secure` `bluetooth_name`, then make and model (`Build.MANUFACTURER`, `Build.MODEL`, as `Samsung SM-X200`), on a desktop the computer name in lower case (`COMPUTERNAME`, so `laptop-mz2`), and last the form factor (`tablet`, `device`). The choice is `taco_pair::naming`; the Android reader is `taco-platform-android` and sits behind the trait `SystemNames`, so the order is tested without a device. The name is used when the device creates or joins a group and by the node as its name in gossip.
+
+Where the name is kept. The group list (`group.state`) is signed with the group key and holds the name a device had when it was added. A device that is renamed later, or that was added under a generic name by an earlier version, does not need the group key to correct it: it signs a name record (`NameRecord`, context `taco/device-name/1`: group, device, name, time) with its own device key and keeps it in `group.state` next to the revocations. The record rides inside the `GroupState` that the hello of PR #66 already exchanges, so every node that hears it merges it and saves the state, and a node that later hears the list of another node passes it on. A record counts only when it verifies, its signer is the device it names, that device is in the signed list, the name is clean (no control characters, 1 to 64 characters) and it is newer than the one held. The newest record of a device wins, in any order of merging, so the nodes end with identical bytes. Membership does not move: the device list, its version and the revocations are exactly what the group key and the members signed, and a record never adds, removes or revokes anyone. A device cannot rename another because it cannot sign for it; a record signed by a stranger is dropped. The record is appended last in the encoding, so a node of an earlier version still reads the state and ignores the names (it shows the old name until it is updated), and a state saved by an earlier version loads as before.
+
+At start the node compares its own name with the one the group shows for it and signs a record when they differ. That is how the two tablets that joined as `tablet` take their system names without pairing again, as soon as they run this version.
+
+"Rename this device" (the Group panel, or `Device: Rename this device` in the palette, on every platform) asks the node of the device: it writes `[device] name = "..."` to its `machine.toml` (the rest of the file stays) and announces the new name at once. A desktop editor asks the tray over the local link (`Op::Rename`), the tablet's own node does it directly.
 
 ### Idle connections sleep
 

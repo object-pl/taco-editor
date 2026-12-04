@@ -95,6 +95,7 @@ pub const COMMANDS: &[Command] = &[
     c!("device.pair", "Device: Pair a device (QR code)", None),
     c!("device.join", "Device: Join a group (scan or type the pairing code)", None),
     c!("group.leave", "Group: Leave this group", None),
+    c!("device.rename", "Device: Rename this device", None),
     c!("theme.choose", "Theme: Choose theme", None),
     c!("theme.toggle_contrast", "Theme: Toggle high contrast", Some("ctrl-alt-h")),
     c!("theme.toggle_motion", "Theme: Toggle reduced motion", Some("ctrl-alt-m")),

@@ -223,7 +223,7 @@ fn clipboard_get() -> Option<String> {
 }
 
 fn device_name() -> String {
-    std::env::var("COMPUTERNAME").unwrap_or_else(|_| "first".to_owned()).to_lowercase()
+    taco_pair::naming::device_name()
 }
 
 /// "Pair a device": shows the QR code and the code for another device in a window of its own, on a

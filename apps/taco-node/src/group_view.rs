@@ -41,6 +41,10 @@ impl GroupConnector for NodeGroupConnector {
             h.agents_wire.sleep();
         }
     }
+
+    fn rename(&self, name: &str) -> Result<(), String> {
+        (self.handles.rename)(name).map(|_| ())
+    }
 }
 
 fn power_word(p: PowerState) -> &'static str {
@@ -105,7 +109,11 @@ pub fn group_view(h: &NodeHandles) -> GroupView {
         let agent = h.agent.lock().unwrap_or_else(|e| e.into_inner());
         (agent.state.clone(), agent.settings.clone(), agent.paused)
     };
-    let mut this = DeviceView::named(&h.name);
+    let members = h.membership.snapshot().members().unwrap_or_default();
+    // The group's record of a device's name (its own, signed by it) is newer than the name in its gossip,
+    // which it announced when its node started.
+    let this_name = members.iter().find(|m| m.id == h.device).map_or(h.name.clone(), |m| m.name.clone());
+    let mut this = DeviceView::named(&this_name);
     this.this = true;
     this.id = h.device.short();
     this.online = true;
@@ -134,12 +142,11 @@ pub fn group_view(h: &NodeHandles) -> GroupView {
         .collect();
 
     let heard = h.cache.entries();
-    let members = h.membership.snapshot().members().unwrap_or_default();
     let mut others: Vec<DeviceView> = members
         .iter()
         .filter(|m| m.id != h.device)
         .map(|m| match heard.iter().find(|e| e.device == m.id) {
-            Some(e) => from_heard(&e.state.id.0, e),
+            Some(e) => from_heard(&m.name, e),
             None => {
                 let mut d = DeviceView::named(&m.name);
                 d.id = m.id.short();

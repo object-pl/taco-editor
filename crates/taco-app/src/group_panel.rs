@@ -75,6 +75,10 @@ fn state_icon(d: &DeviceView) -> Icon {
 /// The text of a device's row; this is also what a screen reader says for it.
 pub(crate) fn device_label(d: &DeviceView) -> String {
     let mut parts = vec![if d.this { format!("{} (this device)", d.name) } else { d.name.clone() }];
+    // The short id tells two devices with one name apart.
+    if !d.id.is_empty() {
+        parts.push(format!("id {}", d.id));
+    }
     if let Some(f) = &d.form_factor {
         parts.push(f.clone());
     }
@@ -310,7 +314,10 @@ impl App {
         let leave = button(cx, Id::new("group-leave"), "Leave this group", ButtonKind::Ghost, move |cx| {
             send(cx, q, Msg::Command("group.leave"))
         });
-        col.child(list).child(div().row().px(12.0).py(8.0).no_shrink().child(leave))
+        let rename = button(cx, Id::new("group-rename"), "Rename this device", ButtonKind::Secondary, move |cx| {
+            send(cx, q, Msg::Command("device.rename"))
+        });
+        col.child(list).child(div().row().gap(8.0).px(12.0).py(8.0).no_shrink().child(rename).child(leave))
     }
 
     /// How many devices the group has now, `None` while this device is in none (or the panel has not
@@ -355,14 +362,14 @@ mod tests {
         let mut d = device("alpha");
         d.form_factor = Some("laptop".into());
         d.online = true;
-        assert_eq!(device_label(&d), "alpha, laptop, online");
+        assert_eq!(device_label(&d), "alpha, id 0a1b2c3d, laptop, online");
         d.paused = true;
         d.running_count = 2;
-        assert_eq!(device_label(&d), "alpha, laptop, online, paused, 2 running");
+        assert_eq!(device_label(&d), "alpha, id 0a1b2c3d, laptop, online, paused, 2 running");
         assert_eq!(state_icon(&d), Icon::Paused);
         d.online = false;
         d.last_seen_secs = Some(130);
-        assert_eq!(device_label(&d), "alpha, laptop, offline, last seen 2 min ago");
+        assert_eq!(device_label(&d), "alpha, id 0a1b2c3d, laptop, offline, last seen 2 min ago");
         assert_eq!(state_icon(&d), Icon::Offline);
         d.last_seen_secs = None;
         assert!(device_label(&d).ends_with("offline, not seen yet"));
@@ -375,14 +382,14 @@ mod tests {
         d.online = true;
         d.idle = true;
         d.last_seen_secs = Some(185);
-        assert_eq!(device_label(&d), "alpha, tablet, idle, last seen 3 min ago");
+        assert_eq!(device_label(&d), "alpha, id 0a1b2c3d, tablet, idle, last seen 3 min ago");
         assert_eq!(state_icon(&d), Icon::Online, "reachable on demand");
         // The next word from it makes it online again; a failed wake-up makes it offline.
         d.idle = false;
-        assert_eq!(device_label(&d), "alpha, tablet, online");
+        assert_eq!(device_label(&d), "alpha, id 0a1b2c3d, tablet, online");
         d.online = false;
         d.idle = false;
-        assert_eq!(device_label(&d), "alpha, tablet, offline, last seen 3 min ago");
+        assert_eq!(device_label(&d), "alpha, id 0a1b2c3d, tablet, offline, last seen 3 min ago");
     }
 
     #[test]

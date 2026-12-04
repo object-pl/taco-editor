@@ -23,6 +23,7 @@ mod fontscale;
 mod ime;
 mod insets;
 mod intent;
+mod names;
 pub mod scan;
 
 use taco_platform::{App, Clipboard, FileWatcher, Insets, Platform, PlatformError, Pty, PtySpec};
@@ -33,6 +34,13 @@ use taco_platform_winit::{NotifyWatcher, Options};
 /// --es folder /path`.
 pub fn intent_extra(app: &AndroidApp, name: &str) -> Option<String> {
     intent::string_extra(app, name)
+}
+
+/// Hands the system's names for this device (device name, Bluetooth name, make and model) to
+/// `taco_pair::naming`, which chooses the name of this device in the group. Call it before the group
+/// is created, joined or the node starts.
+pub fn install_device_names(app: &AndroidApp) {
+    taco_pair::naming::install(Box::new(names::read(app)));
 }
 
 /// Sends `log` to logcat. Idempotent; `run` calls it too, call it earlier to log from `android_main`

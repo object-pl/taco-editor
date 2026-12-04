@@ -345,6 +345,9 @@ fn report_of(finished: Option<Finished>, elapsed: Duration) -> RunReport {
     }
 }
 
+/// Renames this device in the group; true when the name changed.
+pub type RenameFn = Arc<dyn Fn(&str) -> Result<bool, String> + Send + Sync>;
+
 /// What a running node offers to the code that hosts it (the tray, a test): its state, the
 /// tasks it runs, the language servers, and the transports to reach other nodes.
 pub struct NodeHandles {
@@ -355,6 +358,8 @@ pub struct NodeHandles {
     pub cache: Arc<GossipCache>,
     /// The devices of the group and their names.
     pub membership: Membership,
+    /// Renames this device in the group (and in `machine.toml`); true when the name changed.
+    pub rename: RenameFn,
     pub peers: PeerBook,
     pub net: ContractNet<Wire>,
     /// The calling transport of the language server service.
@@ -472,6 +477,45 @@ pub async fn run_with(
             }
         })
     };
+    // The name of this device in the group: its own signed record (taco_identity::NameRecord), applied
+    // here and carried to the others by the hello. A device can only rename itself.
+    let announce_name: RenameFn = {
+        let membership = membership.clone();
+        let live = shared_state.clone();
+        let dir = GroupDir::new(config.group_dir.path());
+        let key = taco_identity::DeviceKey::from_secret_bytes(device_secret);
+        let log = log.clone();
+        Arc::new(move |name: &str| {
+            let changed = membership
+                .update(|s| s.rename_self(&key, name, taco_pair::identity::unix_now()))
+                .map_err(|e| e.to_string())?;
+            if changed {
+                let state = membership.snapshot();
+                let _ = live.write().unwrap_or_else(|e| e.into_inner()).merge(&state);
+                dir.save_state(&state).map_err(|e| e.to_string())?;
+                log.say(format!("this device is called `{}` in the group now", taco_identity::clean_name(name)));
+            }
+            Ok(changed)
+        })
+    };
+    if let Err(e) = announce_name(&config.name) {
+        log.say(format!("device name: {e}"));
+    }
+    // "Rename this device": announced, and kept in machine.toml so the next start uses it too.
+    let rename: RenameFn = {
+        let announce = announce_name.clone();
+        let machine_path = config.group_dir.machine_settings_path();
+        Arc::new(move |name: &str| {
+            let name = taco_identity::clean_name(name);
+            if name.is_empty() {
+                return Err("the name is empty".to_owned());
+            }
+            let text = std::fs::read_to_string(&machine_path).unwrap_or_default();
+            std::fs::write(&machine_path, MachineSettings::with_device_name(&text, &name))
+                .map_err(|e| format!("{}: {e}", machine_path.display()))?;
+            announce(&name)
+        })
+    };
     let service = ContractService::new(agent.clone(), cache.clone(), awards_tx.clone(), reports_tx.clone())
         .with_outputs(outputs_tx)
         .with_cancels(cancels_tx)
@@ -536,6 +580,7 @@ pub async fn run_with(
             agent: agent.clone(),
             cache: cache.clone(),
             membership: membership.clone(),
+            rename,
             peers,
             net: net.clone(),
             lsp_wire,

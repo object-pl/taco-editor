@@ -101,6 +101,15 @@ pub struct AgentSettings {
     pub kinds: BTreeMap<String, AgentKindSettings>,
 }
 
+/// The name of this device in the group (`[device]` in `machine.toml`). Unset means the name the
+/// system gives it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DeviceSettings {
+    #[serde(default)]
+    pub name: Option<String>,
+}
+
 /// Settings the owner gives a machine, read from a TOML file.
 ///
 /// ```toml
@@ -135,11 +144,39 @@ pub struct MachineSettings {
     pub agents: AgentSettings,
     #[serde(default)]
     pub shell: ShellSettings,
+    #[serde(default)]
+    pub device: DeviceSettings,
 }
 
 impl MachineSettings {
     pub fn from_toml(text: &str) -> Result<Self, PolicyError> {
         toml::from_str(text).map_err(|e| PolicyError(e.to_string()))
+    }
+
+    /// The text of a `machine.toml` with `[device] name` set to `name`; the rest stays as it was.
+    /// Comments inside an earlier `[device]` table are not kept.
+    pub fn with_device_name(text: &str, name: &str) -> String {
+        let mut kept: Vec<&str> = Vec::new();
+        let mut in_device = false;
+        for line in text.lines() {
+            let head = line.trim();
+            if head.starts_with('[') {
+                in_device = head == "[device]";
+            }
+            if !in_device {
+                kept.push(line);
+            }
+        }
+        while kept.last().is_some_and(|l| l.trim().is_empty()) {
+            kept.pop();
+        }
+        let escaped = name.replace('\\', "\\\\").replace('"', "\\\"");
+        let mut out = kept.join("\n");
+        if !out.is_empty() {
+            out.push_str("\n\n");
+        }
+        out.push_str(&format!("[device]\nname = \"{escaped}\"\n"));
+        out
     }
 }
 
@@ -183,6 +220,21 @@ impl Machine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_device_name_is_set_in_a_file_and_the_rest_stays() {
+        let text = "labels = [\"office\"]\n# keep\n[device]\nname = \"old\"\n[rules]\nonly_on_mains = true\n";
+        let out = MachineSettings::with_device_name(text, "Fake \"Tab\"");
+        let s = MachineSettings::from_toml(&out).unwrap();
+        assert_eq!(s.device.name.as_deref(), Some("Fake \"Tab\""));
+        assert!(s.rules.only_on_mains);
+        assert!(out.contains("# keep"));
+        assert_eq!(out.matches("[device]").count(), 1);
+        let fresh = MachineSettings::with_device_name("", "x");
+        assert_eq!(MachineSettings::from_toml(&fresh).unwrap().device.name.as_deref(), Some("x"));
+        let again = MachineSettings::with_device_name(&out, "y");
+        assert_eq!(MachineSettings::from_toml(&again).unwrap().device.name.as_deref(), Some("y"));
+    }
 
     #[test]
     fn settings_parse_labels_rules_and_both_kinds_of_exclusion() {

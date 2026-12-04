@@ -2347,10 +2347,10 @@ fn the_group_panel_lists_this_device_first_and_says_the_state_in_words() {
     let labels = item_labels(&h);
     let devices: Vec<&String> = labels.iter().filter(|l| l.contains(", online") || l.contains(", offline")).collect();
     assert_eq!(devices.len(), 4, "{labels:?}");
-    assert_eq!(devices[0], "alpha (this device), laptop, online");
-    assert!(labels.contains(&"beta, desktop, online, 1 running".to_owned()), "{labels:?}");
-    assert!(labels.contains(&"delta, tablet, online, paused".to_owned()), "{labels:?}");
-    assert!(labels.contains(&"gamma, server, offline, last seen 2 min ago".to_owned()), "{labels:?}");
+    assert_eq!(devices[0], "alpha (this device), id aaaa1111, laptop, online");
+    assert!(labels.contains(&"beta, id bbbb2222, desktop, online, 1 running".to_owned()), "{labels:?}");
+    assert!(labels.contains(&"delta, id dddd4444, tablet, online, paused".to_owned()), "{labels:?}");
+    assert!(labels.contains(&"gamma, id cccc3333, server, offline, last seen 2 min ago".to_owned()), "{labels:?}");
     // The online devices are open, the one that is offline is not.
     assert!(labels.contains(&"Takes: build, test, format, lsp".to_owned()), "{labels:?}");
     assert!(labels.contains(&"Refuses: agent, shell".to_owned()), "{labels:?}");
@@ -2359,8 +2359,11 @@ fn the_group_panel_lists_this_device_first_and_says_the_state_in_words() {
     assert!(labels.contains(&"Warm projects: demo".to_owned()), "{labels:?}");
     assert!(labels.contains(&"Language server: rust-analyzer for demo".to_owned()), "{labels:?}");
     assert!(labels.contains(&"Paused: declines every task, finishes the ones it runs".to_owned()), "{labels:?}");
-    assert_eq!(t.expect(Role::TreeItem, "gamma, server, offline, last seen 2 min ago").is_expanded(), Some(false));
-    assert_eq!(t.expect(Role::TreeItem, "alpha (this device), laptop, online").is_expanded(), Some(true));
+    assert_eq!(
+        t.expect(Role::TreeItem, "gamma, id cccc3333, server, offline, last seen 2 min ago").is_expanded(),
+        Some(false)
+    );
+    assert_eq!(t.expect(Role::TreeItem, "alpha (this device), id aaaa1111, laptop, online").is_expanded(), Some(true));
     assert!(h.ui.audit_accessibility().is_empty(), "{:?}", h.ui.audit_accessibility());
 
     // Right opens the offline device and the same keys as the explorer move in the tree.

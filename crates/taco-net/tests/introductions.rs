@@ -209,3 +209,54 @@ async fn a_hello_gives_no_address_for_a_revoked_device() {
     assert!(b.book.get(&g.c.key.id()).is_none(), "a does not name a device the group no longer admits");
     let _ = PeerAddr::new(g.c.key.id());
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_device_that_renames_itself_is_renamed_on_every_node_without_the_group_key() {
+    let gk = GroupKey::generate();
+    let (a_key, b_key, c_key) = (DeviceKey::generate(), DeviceKey::generate(), DeviceKey::generate());
+    let mut state = GroupState::create(&gk, &a_key, "desk-a", 1).unwrap();
+    state.add_device(&gk, b_key.id(), "tablet", 2).unwrap();
+    state.add_device(&gk, c_key.id(), "tablet", 3).unwrap();
+    let b_id = b_key.id();
+    let c_id = c_key.id();
+    let mut a = peer("a", a_key, state.clone(), true).await;
+    let mut b = peer("b", b_key, state.clone(), true).await;
+    let mut c = peer("c", c_key, state, true).await;
+    for (x, others) in [(&a, [&b, &c]), (&b, [&a, &c]), (&c, [&a, &b])] {
+        let mut addrs = Vec::new();
+        for o in others {
+            addrs.push(o.node.addr().await);
+        }
+        x.book.replace(addrs);
+    }
+    a.start_gossip();
+    b.start_gossip();
+    c.start_gossip();
+    wait_for("the nodes do not hear each other", || a.net.members().len() == 3 && c.net.members().len() == 3).await;
+
+    // b says its own name; nobody holds the group key but the signed list is not touched.
+    let b_secret = DeviceKey::from_secret_bytes(b.key.secret_bytes());
+    assert!(b.membership.update(|s| s.rename_self(&b_secret, "Fake Tab S9", 100)).unwrap());
+    wait_for("a does not show the new name", || {
+        a.membership.snapshot().name_of(&b_id).as_deref() == Some("Fake Tab S9")
+    })
+    .await;
+    wait_for("c does not show the new name", || {
+        c.membership.snapshot().name_of(&b_id).as_deref() == Some("Fake Tab S9")
+    })
+    .await;
+    assert_eq!(a.membership.snapshot().list().unwrap().version, 3, "membership stays as the group signed it");
+    assert!(!a.saved.lock().unwrap().is_empty(), "a saved the state with the name");
+    assert_eq!(c.membership.snapshot().name_of(&c_id).as_deref(), Some("tablet"), "the other tablet keeps its own");
+
+    // c renames itself later: both names are in the group, each from its own device.
+    let c_secret = DeviceKey::from_secret_bytes(c.key.secret_bytes());
+    assert!(c.membership.update(|s| s.rename_self(&c_secret, "Fake Tab A9", 200)).unwrap());
+    wait_for("b does not show c's name", || b.membership.snapshot().name_of(&c_id).as_deref() == Some("Fake Tab A9"))
+        .await;
+    wait_for("a shows both names", || {
+        let s = a.membership.snapshot();
+        s.name_of(&c_id).as_deref() == Some("Fake Tab A9") && s.name_of(&b_id).as_deref() == Some("Fake Tab S9")
+    })
+    .await;
+}

@@ -807,3 +807,83 @@ fn a_failed_leave_keeps_the_dialog_with_the_reason_and_the_group() {
     assert!(l.pending.is_none(), "the person can try again or cancel");
     h.ui.accessibility().expect(Role::Button, "Cancel");
 }
+
+/// A connector that keeps the name it was given, as the node does through its signed record.
+struct Renaming {
+    name: Arc<Mutex<String>>,
+    refuse: bool,
+}
+
+impl taco_node::group::GroupConnector for Renaming {
+    fn view(&self) -> taco_node::group::GroupView {
+        let mut me = taco_node::group::DeviceView::named(&self.name.lock().unwrap());
+        me.this = true;
+        me.id = "2e26c48b".into();
+        me.online = true;
+        let mut other = taco_node::group::DeviceView::named("fake-desk");
+        other.id = "42669a2f".into();
+        taco_node::group::GroupView { group: "feedbeef".into(), devices: vec![me, other], notes: Vec::new() }
+    }
+
+    fn rename(&self, name: &str) -> Result<(), String> {
+        if self.refuse {
+            return Err("machine.toml is read-only".into());
+        }
+        *self.name.lock().unwrap() = name.to_owned();
+        Ok(())
+    }
+}
+
+fn open_renaming(tag: &str, refuse: bool) -> (Harness, TempDir, Arc<Mutex<String>>) {
+    let name = Arc::new(Mutex::new("tablet".to_owned()));
+    let device = plain_device(tag);
+    let (mut h, folder) = open_plain(&device);
+    h.app.set_group_connector(Arc::new(Renaming { name: name.clone(), refuse }));
+    h.key("ctrl-alt-g");
+    h.wait("the group panel to read the group", 5, |h| h.ui.rect_of(Id::new("group-rename")).is_some());
+    (h, folder, name)
+}
+
+#[test]
+fn the_group_panel_shows_name_and_short_id_and_renames_this_device() {
+    let (mut h, _folder, name) = open_renaming("rename-device", false);
+    // Two devices with the generic name would look alike; the id tells them apart.
+    h.ui.accessibility().expect(Role::TreeItem, "tablet (this device), id 2e26c48b, online");
+    h.ui.accessibility().expect(Role::TreeItem, "fake-desk, id 42669a2f, offline, not seen yet");
+
+    h.click(Id::new("group-rename"));
+    let Some(Dialog::Rename(r)) = &h.app.dialog else { panic!("no rename dialog") };
+    let input = r.input;
+    assert_eq!(h.ui.cx.read(&input, |i| i.text.clone()), "tablet", "the field starts with the current name");
+    h.ui.cx.update(&input, |i, _| *i = InputState::new("  Fake Tab S9 "));
+    h.frames(2);
+    h.click(Id::new("rename-submit"));
+    h.wait("the rename to finish", 10, |h| h.app.dialog.is_none());
+    assert_eq!(*name.lock().unwrap(), "Fake Tab S9", "the name is cleaned before it is sent");
+    assert!(h.status().contains("Fake Tab S9"), "{}", h.status());
+    h.wait("the panel to show the new name", 10, |h| {
+        h.ui.accessibility().find(Role::TreeItem, "Fake Tab S9 (this device), id 2e26c48b, online").is_some()
+    });
+}
+
+#[test]
+fn an_empty_name_is_not_sent_and_a_refusal_keeps_the_dialog() {
+    let (mut h, _folder, name) = open_renaming("rename-refused", true);
+    h.command("device.rename");
+    let Some(Dialog::Rename(r)) = &h.app.dialog else { panic!("no rename dialog") };
+    let input = r.input;
+    h.ui.cx.update(&input, |i, _| *i = InputState::new("   "));
+    h.frames(2);
+    h.click(Id::new("rename-submit"));
+    let Some(Dialog::Rename(r)) = &h.app.dialog else { panic!("the dialog closed") };
+    assert_eq!(r.error.as_deref(), Some("Type a name first"));
+    assert!(r.pending.is_none());
+
+    h.ui.cx.update(&input, |i, _| *i = InputState::new("Fake Tab"));
+    h.frames(2);
+    h.click(Id::new("rename-submit"));
+    h.wait("the refusal", 10, |h| matches!(&h.app.dialog, Some(Dialog::Rename(r)) if r.error.is_some()));
+    let Some(Dialog::Rename(r)) = &h.app.dialog else { unreachable!() };
+    assert_eq!(r.error.as_deref(), Some("Renaming failed: machine.toml is read-only"));
+    assert_eq!(*name.lock().unwrap(), "tablet", "nothing changed");
+}
