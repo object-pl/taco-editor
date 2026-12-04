@@ -2717,13 +2717,13 @@ fn a_platform_with_folder_roots_browses_folders_in_a_palette_and_opens_one() {
         t.by_role(Role::ListBoxOption).iter().filter_map(|n| n.label().map(str::to_owned)).collect();
     assert!(labels.iter().any(|l| l.starts_with("Open this folder")), "{labels:?}");
     assert!(labels.iter().any(|l| l == "alpha/") && labels.iter().any(|l| l == "beta/"), "{labels:?}");
-    assert!(!labels.iter().any(|l| l == ".."), "{labels:?}");
+    assert!(!labels.iter().any(|l| l.starts_with("..")), "{labels:?}");
     // Into a folder, then up again.
     h.app.handle(&mut h.ui.cx, taco_app::Msg::BrowseTo(a.clone()));
     h.frames(2);
     let labels: Vec<String> =
         h.tree().by_role(Role::ListBoxOption).iter().filter_map(|n| n.label().map(str::to_owned)).collect();
-    assert!(labels.iter().any(|l| l == "inner/") && labels.iter().any(|l| l == ".."), "{labels:?}");
+    assert!(labels.iter().any(|l| l == "inner/") && labels.iter().any(|l| l.starts_with("..")), "{labels:?}");
     // Opening the folder shown makes it a workspace and a recent folder.
     h.app.handle(&mut h.ui.cx, taco_app::Msg::OpenFolder(b.clone()));
     h.frames(3);
