@@ -114,9 +114,6 @@ pub struct GroupLink {
     pub group: Arc<dyn taco_node::group::GroupConnector>,
     /// Shells on the other nodes.
     pub shell: Arc<dyn taco_node::shell::ShellConnector>,
-    /// The group directory of the node: the device key and the signed device list the editor signs
-    /// its decisions with, when it has no identity folder of its own.
-    pub identity: std::path::PathBuf,
 }
 
 /// Starts the node of this app and returns its connectors, if there is a group to join.
@@ -181,7 +178,6 @@ pub fn connect(host: &HostPaths) -> Option<GroupLink> {
             let shell = node.shell_connector();
             let node = Arc::new(node);
             Some(GroupLink {
-                identity: dir,
                 lsp: Arc::new(Lsp { _link: Link { _node: node.clone() }, connector: lsp }),
                 agents: Arc::new(Agents { _link: Link { _node: node.clone() }, connector: agents }),
                 tasks: Arc::new(Tasks { _link: Link { _node: node.clone() }, launcher }),
