@@ -52,7 +52,7 @@ pub fn code_text(code: &str, copied: bool, minutes: u64) -> String {
     }
     text.push_str(
         "On the other device choose Join a group (in the editor: Device: Join a group; in the tray menu: \
-         Join a group, with the code on the clipboard). Keep this box open until that device has joined.",
+         Join a group, after copying the code). Keep this box open until that device has joined.",
     );
     text
 }
