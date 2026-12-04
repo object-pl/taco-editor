@@ -674,19 +674,8 @@ impl App {
                 "settings.open_machine",
                 "settings.open_group",
             ],
-            MenuKind::View => &[
-                "view.split_right",
-                "view.split_down",
-                "view.next_editor",
-                "view.previous_editor",
-                "view.move_editor",
-                "view.close_editor",
-                "view.reset_layout",
-                "search.open",
-                "theme.choose",
-                "theme.toggle_contrast",
-                "theme.toggle_motion",
-            ],
+            // Panels, Editor and Theme are submenus made in `menu_items`; these two stay items.
+            MenuKind::View => &["search.open", "view.reset_layout"],
             MenuKind::Go => &["file.open", "palette.open", "workspace.switch", "tab.next", "tab.previous"],
         };
         let items = self.menu_items(cx, kind, ids_of);
@@ -705,8 +694,10 @@ impl App {
     }
 
     /// The items of a menu: its commands, with the commands of other categories in submenus. The File
-    /// menu starts with the folder commands and the recent folders; the View menu starts with the
-    /// panels, each with a check mark while it is shown (a click shows or hides it).
+    /// menu starts with the folder commands and the recent folders. The View menu is short: a Panels
+    /// submenu (each panel with a check mark while it is shown; a click shows or hides it), an Editor
+    /// submenu (splitting and moving between editor panels), a Theme submenu, then Find in files and
+    /// Reset layout.
     fn menu_items(&self, cx: &Cx, kind: MenuKind, ids: &[&'static str]) -> Vec<MenuItem> {
         let q = self.queue;
         let home = match kind {
@@ -717,7 +708,37 @@ impl App {
         let mut items = Vec::new();
         match kind {
             MenuKind::File => items.extend(self.folder_menu_items()),
-            MenuKind::View => items.extend(Panel::ALL.map(|p| {
+            MenuKind::View => {
+                items.push(MenuItem::submenu("Panels", self.panel_menu_items(cx)));
+                // Inside the Editor submenu the word "editor" in the titles says nothing new.
+                let editor = [
+                    ("view.split_right", "Split right"),
+                    ("view.split_down", "Split down"),
+                    ("view.next_editor", "Focus next"),
+                    ("view.previous_editor", "Focus previous"),
+                    ("view.move_editor", "Move file to next panel"),
+                    ("view.close_editor", "Close panel"),
+                ]
+                .map(|(id, label)| MenuItem { label: label.to_owned(), ..command_item(q, id) });
+                items.push(MenuItem::submenu("Editor", editor.to_vec()));
+                items.extend(grouped_items(q, home, &["theme.choose", "theme.toggle_contrast", "theme.toggle_motion"]));
+            }
+            MenuKind::Go => {}
+        }
+        // A one-item group would be a submenu of one: in the View menu Find in files is an item.
+        if kind == MenuKind::View {
+            items.extend(ids.iter().map(|id| command_item(q, id)));
+        } else {
+            items.extend(grouped_items(q, home, ids));
+        }
+        items
+    }
+
+    /// One check box per panel for the Panels submenu of the View menu.
+    fn panel_menu_items(&self, cx: &Cx) -> Vec<MenuItem> {
+        let q = self.queue;
+        Panel::ALL
+            .map(|p| {
                 let keys = match p {
                     Panel::Explorer => Some("view.sidebar"),
                     Panel::Terminal => Some("view.terminal"),
@@ -731,11 +752,8 @@ impl App {
                 let keys = keys.and_then(commands::find).and_then(|c| c.keys).map(display_keys);
                 MenuItem::new(p.title(), keys.as_deref(), move |cx| send(cx, q, Msg::TogglePanel(p)))
                     .checked(if p == Panel::Editor { self.editors_open(cx) } else { self.panel_open(cx, p) })
-            })),
-            MenuKind::Go => {}
-        }
-        items.extend(grouped_items(q, home, ids));
-        items
+            })
+            .to_vec()
     }
 
     fn palette_popup(&self, cx: &mut Cx) -> Element {

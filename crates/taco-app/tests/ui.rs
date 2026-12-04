@@ -1059,20 +1059,22 @@ fn menus_name_actions_without_the_category_and_group_other_categories_in_submenu
     t.expect(Role::MenuItem, "Reset layout");
     assert!(t.find(Role::MenuItem, "View: Reset layout").is_none());
     // The others are in submenus named after their category.
-    for category in ["Search", "Theme"] {
+    for category in ["Panels", "Editor", "Theme"] {
         let item = t.expect(Role::MenuItem, category);
         assert!(item.has_popup(), "{category}");
         assert_eq!(item.is_expanded(), Some(false), "{category}");
     }
-    assert!(t.find(Role::MenuItem, "Find in files").is_none(), "{}", t.dump());
+    // A category with one command is an item, not a submenu of one.
+    assert!(t.find(Role::MenuItem, "Find in files").is_some_and(|i| !i.has_popup()), "{}", t.dump());
+    assert!(t.find(Role::MenuItem, "Theme").is_none(), "{}", t.dump());
     assert!(t.find(Role::MenuItem, "Toggle high contrast").is_none());
     assert!(t.find(Role::MenuItem, "Reset layout").is_some_and(|i| !i.has_popup()));
     // The shortcut of a command is on its item in the submenu, once it is open.
-    h.click(h.menu_row("Search"));
+    h.click(h.menu_row("Theme"));
     let t = h.tree();
-    assert_eq!(t.expect(Role::MenuItem, "Search").is_expanded(), Some(true));
-    t.expect(Role::Menu, "Search");
-    t.expect(Role::MenuItem, "Find in files");
+    assert_eq!(t.expect(Role::MenuItem, "Theme").is_expanded(), Some(true));
+    t.expect(Role::Menu, "Theme");
+    t.expect(Role::MenuItem, "Choose theme");
     // The palette keeps the whole title.
     h.key("escape");
     h.key("escape");
@@ -1088,12 +1090,12 @@ fn hovering_an_item_opens_its_submenu_after_a_delay_and_a_click_runs_an_item_of_
     let dir = project("submenu-hover");
     let mut h = Harness::new(&dir);
     h.click(ids::menu_button("View"));
-    let search = h.menu_row("Search");
+    let theme = h.menu_row("Theme");
     // One frame is 50 ms: not long enough.
-    h.move_to(search, 2);
-    assert_eq!(h.tree().expect(Role::MenuItem, "Search").is_expanded(), Some(false));
+    h.move_to(theme, 2);
+    assert_eq!(h.tree().expect(Role::MenuItem, "Theme").is_expanded(), Some(false));
     h.frames(6);
-    assert_eq!(h.tree().expect(Role::MenuItem, "Search").is_expanded(), Some(true), "{}", h.tree().dump());
+    assert_eq!(h.tree().expect(Role::MenuItem, "Theme").is_expanded(), Some(true), "{}", h.tree().dump());
     let t = h.tree();
     t.validate().unwrap_or_else(|e| {
         panic!(
@@ -1103,13 +1105,13 @@ fn hovering_an_item_opens_its_submenu_after_a_delay_and_a_click_runs_an_item_of_
         )
     });
     assert!(t.audit().is_empty(), "{:?}", t.audit());
-    let sub = h.tree().expect(Role::MenuItem, "Find in files").bounds().expect("bounds");
+    let sub = h.tree().expect(Role::MenuItem, "Choose theme").bounds().expect("bounds");
     // The submenu is to the right of the item.
-    let parent = h.ui.rect_of(search).unwrap();
+    let parent = h.ui.rect_of(theme).unwrap();
     assert!(sub.x0 as f32 >= parent.x + parent.w - 1.0, "{sub:?} {parent:?}");
     // Going to another item of the menu that has no submenu closes it after the delay.
     h.move_to(h.menu_row("Reset layout"), 8);
-    assert_eq!(h.tree().expect(Role::MenuItem, "Search").is_expanded(), Some(false));
+    assert_eq!(h.tree().expect(Role::MenuItem, "Theme").is_expanded(), Some(false));
 }
 
 #[test]
@@ -1117,14 +1119,14 @@ fn a_pointer_that_crosses_other_items_on_its_way_to_a_submenu_does_not_close_it(
     let dir = project("submenu-diagonal");
     let mut h = Harness::new(&dir);
     h.click(ids::menu_button("View"));
-    let search = h.menu_row("Search");
-    h.move_to(search, 8);
-    assert_eq!(h.tree().expect(Role::MenuItem, "Search").is_expanded(), Some(true));
+    let theme = h.menu_row("Theme");
+    h.move_to(theme, 8);
+    assert_eq!(h.tree().expect(Role::MenuItem, "Theme").is_expanded(), Some(true));
     // Down to the next item, which has no submenu, and at once into the submenu.
-    let search_pos = h.tree().expect(Role::MenuItem, "Search").position_in_set().unwrap();
-    let other = ids::menu().with(search_pos);
+    let theme_pos = h.tree().expect(Role::MenuItem, "Theme").position_in_set().unwrap();
+    let other = ids::menu().with(theme_pos);
     h.move_to(other, 1);
-    let sub_item = h.tree().expect(Role::MenuItem, "Find in files").bounds().expect("bounds");
+    let sub_item = h.tree().expect(Role::MenuItem, "Choose theme").bounds().expect("bounds");
     h.ui.pointer_move(
         ((sub_item.x0 + sub_item.x1) / 2.0) as f32,
         ((sub_item.y0 + sub_item.y1) / 2.0) as f32,
@@ -1133,9 +1135,9 @@ fn a_pointer_that_crosses_other_items_on_its_way_to_a_submenu_does_not_close_it(
     );
     h.frames(10);
     let t = h.tree();
-    assert_eq!(t.expect(Role::MenuItem, "Search").is_expanded(), Some(true), "{}", t.dump());
-    t.expect(Role::MenuItem, "Find in files");
-    // A click in it runs the command: the find field of the explorer gets the focus.
+    assert_eq!(t.expect(Role::MenuItem, "Theme").is_expanded(), Some(true), "{}", t.dump());
+    t.expect(Role::MenuItem, "Choose theme");
+    // A click in it runs the command: the theme palette opens with its field focused.
     h.ui.pointer_down(
         ((sub_item.x0 + sub_item.x1) / 2.0) as f32,
         ((sub_item.y0 + sub_item.y1) / 2.0) as f32,
@@ -1152,7 +1154,7 @@ fn a_pointer_that_crosses_other_items_on_its_way_to_a_submenu_does_not_close_it(
     );
     h.frames(4);
     assert_eq!(h.open_menu(), None, "{}", h.tree().dump());
-    assert!(h.tree().expect(Role::TextInput, "Search in files").is_focused());
+    assert!(h.tree().expect(Role::TextInput, "Choose theme").is_focused(), "{}", h.tree().dump());
 }
 
 #[test]
@@ -1160,25 +1162,25 @@ fn right_and_enter_open_a_submenu_and_left_and_escape_close_it() {
     let dir = project("submenu-keys");
     let mut h = Harness::new(&dir);
     h.click(ids::menu_button("View"));
-    // Down to "Search".
-    let want = h.tree().expect(Role::MenuItem, "Search").position_in_set().unwrap() - 1;
+    // Down to "Theme".
+    let want = h.tree().expect(Role::MenuItem, "Theme").position_in_set().unwrap() - 1;
     for _ in 0..want {
         h.key("down");
     }
     h.key("right");
     let t = h.tree();
-    assert_eq!(t.expect(Role::MenuItem, "Search").is_expanded(), Some(true), "{}", t.dump());
+    assert_eq!(t.expect(Role::MenuItem, "Theme").is_expanded(), Some(true), "{}", t.dump());
     // The menu is still the View menu: Right did not go to the next menu.
     assert_eq!(h.open_menu().as_deref(), Some("View"));
     // Left closes the submenu and keeps the menu.
     h.key("left");
-    assert_eq!(h.tree().expect(Role::MenuItem, "Search").is_expanded(), Some(false));
+    assert_eq!(h.tree().expect(Role::MenuItem, "Theme").is_expanded(), Some(false));
     assert_eq!(h.open_menu().as_deref(), Some("View"));
     // Enter opens it again; Escape closes the submenu first and the menu second.
     h.key("enter");
-    assert_eq!(h.tree().expect(Role::MenuItem, "Search").is_expanded(), Some(true));
+    assert_eq!(h.tree().expect(Role::MenuItem, "Theme").is_expanded(), Some(true));
     h.key("escape");
-    assert_eq!(h.tree().expect(Role::MenuItem, "Search").is_expanded(), Some(false));
+    assert_eq!(h.tree().expect(Role::MenuItem, "Theme").is_expanded(), Some(false));
     assert_eq!(h.open_menu().as_deref(), Some("View"));
     h.key("escape");
     assert_eq!(h.open_menu(), None);
@@ -1190,9 +1192,14 @@ fn right_and_enter_open_a_submenu_and_left_and_escape_close_it() {
     h.key("right");
     h.key("enter");
     assert_eq!(h.open_menu(), None, "{}", h.tree().dump());
-    assert!(h.tree().expect(Role::TextInput, "Search in files").is_focused());
+    assert!(h.tree().expect(Role::TextInput, "Choose theme").is_focused(), "{}", h.tree().dump());
     // On an item without a submenu Right still goes to the next menu.
+    h.key("escape");
     h.click(ids::menu_button("View"));
+    let plain = h.tree().expect(Role::MenuItem, "Reset layout").position_in_set().unwrap() - 1;
+    for _ in 0..plain {
+        h.key("down");
+    }
     h.key("right");
     assert_eq!(h.open_menu().as_deref(), Some("Go"));
 }
@@ -2174,8 +2181,10 @@ fn the_rail_button_hides_and_shows_every_editor_and_the_view_menu_lists_the_comm
     assert!(h.has_panel(Panel::Editor) && h.has_panel_id("editor-2"));
     assert_eq!(h.pane_files("editor-2"), ["README.md"], "what they hold lives on");
     h.click(Id::new("menu-button").with("View"));
+    h.click(h.menu_row("Editor"));
     let t = h.tree();
-    for item in ["Split editor right", "Split editor down", "Focus next editor", "Move editor to next panel"] {
+    for item in ["Split right", "Split down", "Focus next", "Focus previous", "Move file to next panel", "Close panel"]
+    {
         t.expect(Role::MenuItem, item);
     }
 }
