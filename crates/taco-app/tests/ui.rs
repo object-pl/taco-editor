@@ -2732,3 +2732,106 @@ fn a_platform_with_folder_roots_browses_folders_in_a_palette_and_opens_one() {
     let recent = taco_app::recent::Recents::load(&host_dir.join("machine.toml"));
     assert_eq!(recent.folders()[0], std::path::absolute(&b).unwrap());
 }
+
+// ---- theme files ----
+
+const NIGHT_OWL: &str =
+    r##"{ "id": "night-owl", "name": "Night Owl", "base": "dark", "tokens": { "color-accent": "#7fb4f0" } }"##;
+
+/// A host whose configuration folder holds theme files, and the folder `themes` they are in.
+fn host_with_themes(files: &[(&str, &str)]) -> (HostPaths, PathBuf) {
+    let host = quiet_host();
+    let themes = host.machine.as_ref().unwrap().parent().unwrap().join("themes");
+    std::fs::create_dir_all(&themes).unwrap();
+    for (name, text) in files {
+        std::fs::write(themes.join(name), text).unwrap();
+    }
+    (host, themes)
+}
+
+fn chooser_labels(h: &mut Harness) -> Vec<String> {
+    h.app.run_command(&mut h.ui.cx, "theme.choose");
+    h.frames(2);
+    let t = h.tree();
+    t.by_role(Role::ListBoxOption).iter().filter_map(|o| o.label()).map(str::to_owned).collect()
+}
+
+#[test]
+fn a_theme_file_is_listed_with_the_built_in_themes_and_applies_when_chosen() {
+    let dir = project("usertheme");
+    let (host, _) = host_with_themes(&[("night-owl.json", NIGHT_OWL)]);
+    let machine = host.machine.clone().unwrap();
+    let mut h = Harness::with(&[&dir.0], host);
+    let names = chooser_labels(&mut h);
+    assert_eq!(names.len(), 9, "{names:?}");
+    assert!(names[8].starts_with("Night Owl") && names[8].contains("themes/night-owl.json"), "{names:?}");
+    h.type_text("night owl");
+    h.key("enter");
+    h.frames(3);
+    assert_eq!(h.ui.cx.theme.id, "night-owl");
+    assert!(h.ui.cx.theme.dark);
+    assert_eq!(h.ui.cx.theme.accent, taco_ui::render::Color::hex(0x7fb4f0));
+    assert!(std::fs::read_to_string(machine).unwrap().contains("theme = \"night-owl\""));
+}
+
+#[test]
+fn machine_toml_can_name_a_theme_file() {
+    let dir = project("usertheme-toml");
+    let (host, _) = host_with_themes(&[("night-owl.json", NIGHT_OWL)]);
+    std::fs::write(host.machine.as_ref().unwrap(), "theme = \"night-owl\"\nauto_save = false\n[lsp]\nrust = \"off\"\n")
+        .unwrap();
+    let h = Harness::with(&[&dir.0], host);
+    assert_eq!(h.ui.cx.theme.id, "night-owl");
+    assert!(h.app.settings_problems.is_empty(), "{:?}", h.app.settings_problems);
+    assert_eq!(h.app.settings.theme, "night-owl");
+}
+
+#[test]
+fn a_theme_id_without_a_file_is_reported_and_dark_is_used() {
+    let dir = project("usertheme-ghost");
+    let host = quiet_host();
+    std::fs::write(host.machine.as_ref().unwrap(), "theme = \"ghost\"\nauto_save = false\n[lsp]\nrust = \"off\"\n")
+        .unwrap();
+    let h = Harness::with(&[&dir.0], host);
+    assert_eq!(h.ui.cx.theme.id, "dark");
+    assert!(h.app.settings_problems.iter().any(|p| p.contains("ghost")), "{:?}", h.app.settings_problems);
+    assert!(status(&h).contains("settings problem"), "{}", status(&h));
+}
+
+#[test]
+fn a_broken_theme_file_is_one_status_line_with_its_name_and_the_rest_still_works() {
+    let dir = project("usertheme-broken");
+    let (host, _) = host_with_themes(&[("a-oops.json", "{ not json"), ("night-owl.json", NIGHT_OWL)]);
+    let mut h = Harness::with(&[&dir.0], host);
+    let line =
+        h.app.active_slot().unwrap().status.entries().find(|e| e.text.contains("a-oops.json")).map(|e| e.text.clone());
+    let line = line.expect("a line names the file");
+    assert!(line.starts_with("Theme file a-oops.json: ") && !line.contains('\n'), "{line}");
+    assert_eq!(h.app.settings_problems.len(), 1, "{:?}", h.app.settings_problems);
+    let names = chooser_labels(&mut h);
+    assert_eq!(names.len(), 9, "the good file is listed, the broken one is not: {names:?}");
+}
+
+#[test]
+fn a_theme_file_that_changes_is_read_again_and_the_theme_on_screen_follows() {
+    let dir = project("usertheme-watch");
+    let (host, themes) = host_with_themes(&[("night-owl.json", NIGHT_OWL)]);
+    std::fs::write(host.machine.as_ref().unwrap(), "theme = \"night-owl\"\nauto_save = false\n[lsp]\nrust = \"off\"\n")
+        .unwrap();
+    let mut h = Harness::with(&[&dir.0], host);
+    assert_eq!(h.ui.cx.theme.accent, taco_ui::render::Color::hex(0x7fb4f0));
+    // An edit, about a second of frames later.
+    std::fs::write(themes.join("night-owl.json"), format!("{NIGHT_OWL}\n").replace("#7fb4f0", "#f0b47f")).unwrap();
+    h.frames(30);
+    assert_eq!(h.ui.cx.theme.accent, taco_ui::render::Color::hex(0xf0b47f), "the new colour is on screen");
+    // A typo keeps the last good theme and says so once.
+    std::fs::write(themes.join("night-owl.json"), "{ \"id\": \"night-owl\", ").unwrap();
+    h.frames(30);
+    assert_eq!(h.ui.cx.theme.id, "night-owl");
+    assert_eq!(h.ui.cx.theme.accent, taco_ui::render::Color::hex(0xf0b47f));
+    assert_eq!(h.app.settings_problems.len(), 1, "{:?}", h.app.settings_problems);
+    // A new file appears in the chooser without a restart.
+    std::fs::write(themes.join("second.json"), r##"{ "id": "second", "base": "light" }"##).unwrap();
+    h.frames(30);
+    assert_eq!(chooser_labels(&mut h).len(), 10);
+}

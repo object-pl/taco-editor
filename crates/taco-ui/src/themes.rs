@@ -1,212 +1,36 @@
 //! The eight themes of Taco, in the order of the menu: Light, Dark, Ember, Tidewater, Contrast Night,
 //! Dune, Parchment, Contrast Day.
 //!
-//! Light and Dark are not written here. They are the Phenome roles of `@object/themes` (navy cue, saffron
-//! action, the neutral paper of the kit) from `object_kit_apps::tokens`, on the page of the Object product
-//! (teal 950), which Taco has always used under them. The other six are the table of Phenome Volumetric
-//! and have no counterpart in `@object/themes`; their values are Taco's own, kept here as roles of the
-//! kit's `Theme` and run through the kit's `audit` in the tests below.
+//! None of the values is written here. They are the named app themes of `@object/themes`
+//! (`app-palettes.json`), which the kit `object-kit-apps` generates as `tokens::PALETTES` and
+//! `tokens::PALETTE_IDS` and which Phenome Volumetric uses as well. Light and Dark are the Phenome roles
+//! of the tokens (navy cue, saffron action, the neutral paper of the kit) on the page of the Object
+//! product (teal 950), which Taco has always used under them. The other six are the kit's palettes,
+//! run through the kit's `audit` in the tests below.
+//!
+//! A theme a person writes is a JSON file of the same format (`@object/themes`,
+//! `app-palettes.schema.json`); [`ThemeExt::from_json`] reads one, with Light or Dark of Taco as what
+//! the file leaves out.
 //!
 //! The owner reads red and green alike. No role is a green or a red: the cue is blue, yellow or violet, the
 //! note is orange, brown or saffron, and a note always comes with an icon or a word.
 
-use object_kit_apps::Theme;
 use object_kit_apps::tokens::{self, Mode, Product, Roles};
+use object_kit_apps::{PaletteError, PaletteTheme, Theme};
 
 /// The id of the theme of the default settings.
 pub const DEFAULT_THEME: &str = "dark";
 
-/// A theme of Taco whose values are not tokens of `@object/themes`.
-struct Own {
-    id: &'static str,
-    name: &'static str,
-    dark: bool,
-    high_contrast: bool,
-    roles: Roles,
-}
-
-const OWN: [Own; 6] = [
-    // A warm dark: brown-black paper, cream ink, amber action.
-    Own {
-        id: "ember",
-        name: "Ember",
-        dark: true,
-        high_contrast: false,
-        roles: Roles {
-            page: 0x14100d,
-            on_page: 0xf3e8dc,
-            paper: 0x231d19,
-            section: 0x2f2722,
-            section_hover: 0x40352d,
-            hover: 0x2f2722,
-            selected: 0x4f4034,
-            line: 0x4a3f37,
-            line_focus: 0x9a8878,
-            ink: 0xf3e8dc,
-            muted: 0xc6b6a5,
-            disabled: 0xa89887,
-            cue: 0xf2bf7a,
-            note: 0xf4a95e,
-            tabs: 0x2d2520,
-            tab_active: 0x231d19,
-            accent: 0xe8a34a,
-            accent_hover: 0xf2bf7a,
-            accent_active: 0xcf8a32,
-            on_accent: 0x1e1e1e,
-        },
-    },
-    // A cool blue-grey dark: slate paper, pale ink, light blue action.
-    Own {
-        id: "tidewater",
-        name: "Tidewater",
-        dark: true,
-        high_contrast: false,
-        roles: Roles {
-            page: 0x10161e,
-            on_page: 0xe8eff6,
-            paper: 0x1b2430,
-            section: 0x243142,
-            section_hover: 0x2f4057,
-            hover: 0x243142,
-            selected: 0x35506f,
-            line: 0x3a4b61,
-            line_focus: 0x8199b4,
-            ink: 0xe8eff6,
-            muted: 0xb4c3d3,
-            disabled: 0x9aabbd,
-            cue: 0x8ec2f5,
-            note: 0xf2b27a,
-            tabs: 0x243142,
-            tab_active: 0x1b2430,
-            accent: 0x7fb4f0,
-            accent_hover: 0xa4cbf6,
-            accent_active: 0x5f9ee2,
-            on_accent: 0x1e1e1e,
-        },
-    },
-    // A high-contrast dark: black paper, white ink, yellow action.
-    Own {
-        id: "contrast-night",
-        name: "Contrast Night",
-        dark: true,
-        high_contrast: true,
-        roles: Roles {
-            page: 0x1a1a1a,
-            on_page: 0xffffff,
-            paper: 0x000000,
-            section: 0x101010,
-            section_hover: 0x262626,
-            hover: 0x1c1c1c,
-            selected: 0x1f3d73,
-            line: 0x8c8c8c,
-            line_focus: 0xffffff,
-            ink: 0xffffff,
-            muted: 0xe0e0e0,
-            disabled: 0xb0b0b0,
-            cue: 0xffd60a,
-            note: 0xffb454,
-            tabs: 0x141414,
-            tab_active: 0x000000,
-            accent: 0xffd60a,
-            accent_hover: 0xffe65c,
-            accent_active: 0xe0bb00,
-            on_accent: 0x000000,
-        },
-    },
-    // A low-glare light: pale sand paper, deep teal ink, light blue action.
-    Own {
-        id: "dune",
-        name: "Dune",
-        dark: false,
-        high_contrast: false,
-        roles: Roles {
-            page: 0x1f3a40,
-            on_page: 0xffffff,
-            paper: 0xf2efdc,
-            section: 0xe8e4cc,
-            section_hover: 0xdad5b6,
-            hover: 0xe8e4cc,
-            selected: 0xc5dbe0,
-            line: 0xcbc6a6,
-            line_focus: 0x7b775f,
-            ink: 0x1c3438,
-            muted: 0x4d5e62,
-            disabled: 0x6b6f63,
-            cue: 0x176a85,
-            note: 0x8a4a07,
-            tabs: 0xe8e4cc,
-            tab_active: 0xf2efdc,
-            accent: 0x5fb0cf,
-            accent_hover: 0x8cc8de,
-            accent_active: 0x4296b6,
-            on_accent: 0x1e1e1e,
-        },
-    },
-    // A sepia light: cream paper, brown ink, muted gold action.
-    Own {
-        id: "parchment",
-        name: "Parchment",
-        dark: false,
-        high_contrast: false,
-        roles: Roles {
-            page: 0x3a291b,
-            on_page: 0xf3e7cf,
-            paper: 0xf3e7cf,
-            section: 0xeadcc0,
-            section_hover: 0xdccaa4,
-            hover: 0xeadcc0,
-            selected: 0xd4c8e0,
-            line: 0xd0bf9c,
-            line_focus: 0x85745a,
-            ink: 0x3a291b,
-            muted: 0x5c4a38,
-            disabled: 0x74644f,
-            cue: 0x5b3f8c,
-            note: 0x8a4300,
-            tabs: 0xe9dabd,
-            tab_active: 0xf3e7cf,
-            accent: 0xd9a441,
-            accent_hover: 0xe6bf72,
-            accent_active: 0xbf8a28,
-            on_accent: 0x1e1e1e,
-        },
-    },
-    // A high-contrast light: white paper, black ink, light blue action under a black label.
-    Own {
-        id: "contrast-day",
-        name: "Contrast Day",
-        dark: false,
-        high_contrast: true,
-        roles: Roles {
-            page: 0x000000,
-            on_page: 0xffffff,
-            paper: 0xffffff,
-            section: 0xf2f2f2,
-            section_hover: 0xdedede,
-            hover: 0xececec,
-            selected: 0xbcd8ff,
-            line: 0x6e6e6e,
-            line_focus: 0x000000,
-            ink: 0x000000,
-            muted: 0x2e2e2e,
-            disabled: 0x5c5c5c,
-            cue: 0x0a3fa8,
-            note: 0x7a3a00,
-            tabs: 0xefefef,
-            tab_active: 0xffffff,
-            accent: 0x8fc1ff,
-            accent_hover: 0xb3d5ff,
-            accent_active: 0x6aa8f5,
-            on_accent: 0x000000,
-        },
-    },
-];
-
-/// Light or Dark: the Phenome roles of the tokens on the page of the Object product.
-fn neutral(id: &'static str, name: &'static str, mode: Mode) -> Theme {
+/// The roles of Light or Dark: the Phenome roles of the tokens on the page of the Object product.
+fn neutral_roles(mode: Mode) -> Roles {
     let mut roles = *tokens::roles(Product::Phenome, mode);
     roles.page = tokens::roles(Product::Object, mode).page;
-    Theme::from_roles(id, name, mode == Mode::Dark, false, &roles)
+    roles
+}
+
+/// Light or Dark.
+fn neutral(id: &'static str, name: &'static str, mode: Mode) -> Theme {
+    Theme::from_roles(id, name, mode == Mode::Dark, false, &neutral_roles(mode))
 }
 
 /// The themes of Taco, as associated functions of the kit's [`Theme`]: `Theme::all()`,
@@ -230,19 +54,19 @@ pub trait ThemeExt: Sized {
     /// The theme a person returns to from a contrast theme when nothing else is remembered: Dark or
     /// Light, by the base.
     fn plain_twin(&self) -> Self;
+    /// A theme from the text of a theme file: the JSON of a palette of `@object/themes`. A role the file
+    /// leaves out is the one of Light or Dark, by the file's `base`. Contrast problems come back as
+    /// warnings next to the theme; a file that cannot be read is an error.
+    fn from_json(json: &str) -> Result<PaletteTheme, PaletteError>;
 }
 
 impl ThemeExt for Theme {
     fn ids() -> Vec<&'static str> {
-        let mut ids = vec!["light", "dark"];
-        ids.extend(OWN.iter().map(|o| o.id));
-        ids
+        tokens::PALETTE_IDS.to_vec()
     }
 
     fn all() -> Vec<Theme> {
-        let mut all = vec![neutral("light", "Light", Mode::Light), neutral("dark", "Dark", Mode::Dark)];
-        all.extend(OWN.iter().map(|o| Theme::from_roles(o.id, o.name, o.dark, o.high_contrast, &o.roles)));
-        all
+        tokens::PALETTE_IDS.iter().filter_map(|id| Theme::by_id(id)).collect()
     }
 
     fn by_id(id: &str) -> Option<Theme> {
@@ -250,10 +74,7 @@ impl ThemeExt for Theme {
         match id {
             "light" => Some(neutral("light", "Light", Mode::Light)),
             "dark" => Some(neutral("dark", "Dark", Mode::Dark)),
-            _ => OWN
-                .iter()
-                .find(|o| o.id == id)
-                .map(|o| Theme::from_roles(o.id, o.name, o.dark, o.high_contrast, &o.roles)),
+            _ => tokens::palette(id).map(Theme::from),
         }
     }
 
@@ -271,6 +92,10 @@ impl ThemeExt for Theme {
 
     fn plain_twin(&self) -> Theme {
         Theme::by_id(if self.dark { "dark" } else { "light" }).expect("the table has both")
+    }
+
+    fn from_json(json: &str) -> Result<PaletteTheme, PaletteError> {
+        Theme::from_palette_json(json, &neutral_roles(Mode::Light), &neutral_roles(Mode::Dark))
     }
 }
 
@@ -411,5 +236,52 @@ mod tests {
         for t in Theme::all() {
             assert!((t.accent.luminance() - t.paper.luminance()).abs() >= 0.05, "{}", t.id);
         }
+    }
+
+    #[test]
+    fn every_id_of_the_menu_resolves_and_is_listed_once() {
+        for id in Theme::ids() {
+            assert_eq!(Theme::by_id(id).unwrap().id, id);
+        }
+        assert_eq!(Theme::ids().len(), 8);
+    }
+
+    #[test]
+    fn the_six_named_themes_are_the_palettes_of_the_kit() {
+        for p in &tokens::PALETTES {
+            let t = Theme::by_id(p.id).unwrap();
+            assert_eq!((t.name, t.dark, t.high_contrast), (p.name, p.dark, p.high_contrast));
+            assert_eq!(t.paper, Color::hex(p.roles.paper), "{}", p.id);
+            assert_eq!(t.canvas, Color::hex(p.roles.page), "{}", p.id);
+        }
+    }
+
+    #[test]
+    fn a_theme_file_falls_back_to_light_or_dark_of_taco() {
+        let dark =
+            Theme::from_json(r##"{ "id": "mine", "base": "dark", "tokens": { "color-accent": "#7fb4f0" } }"##).unwrap();
+        assert!(dark.warnings.is_empty(), "{:?}", dark.warnings);
+        let (taco, user) = (Theme::dark(), dark.theme);
+        assert_eq!((user.id, user.dark), ("mine", true));
+        assert_eq!(user.accent, Color::hex(0x7fb4f0));
+        assert_eq!(
+            (user.paper, user.canvas, user.text),
+            (taco.paper, taco.canvas, taco.text),
+            "the rest is Dark, on the Object page"
+        );
+        let light = Theme::from_json(r##"{ "id": "day", "base": "light" }"##).unwrap().theme;
+        assert_eq!(
+            (light.paper, light.canvas),
+            (Theme::by_id("light").unwrap().paper, Theme::by_id("light").unwrap().canvas)
+        );
+    }
+
+    #[test]
+    fn a_theme_file_with_low_contrast_is_shown_with_warnings_and_a_broken_one_is_an_error() {
+        let dim =
+            Theme::from_json(r##"{ "id": "dim", "base": "dark", "tokens": { "text-dark": "#2a2a2a" } }"##).unwrap();
+        assert!(!dim.warnings.is_empty());
+        assert!(Theme::from_json("{ \"id\": ").is_err());
+        assert!(Theme::from_json(r#"{ "id": "x", "base": "blue" }"#).is_err());
     }
 }
