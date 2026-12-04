@@ -698,6 +698,12 @@ fn escape_closes_a_menu_and_left_and_right_move_between_menus() {
     h.click(ids::menu_button("File"));
     h.key("arrowright");
     assert_eq!(h.open_menu().as_deref(), Some("View"));
+    // The View menu starts with submenus, where Right opens the submenu; from its last item,
+    // Reset layout, Right goes on to the next menu.
+    let last = h.tree().expect(Role::MenuItem, "Reset layout").position_in_set().unwrap() - 1;
+    for _ in 0..last {
+        h.key("down");
+    }
     h.key("arrowright");
     assert_eq!(h.open_menu().as_deref(), Some("Go"));
     h.key("arrowright");
@@ -1066,7 +1072,7 @@ fn menus_name_actions_without_the_category_and_group_other_categories_in_submenu
     }
     // A category with one command is an item, not a submenu of one.
     assert!(t.find(Role::MenuItem, "Find in files").is_some_and(|i| !i.has_popup()), "{}", t.dump());
-    assert!(t.find(Role::MenuItem, "Theme").is_none(), "{}", t.dump());
+    assert!(t.find(Role::MenuItem, "Search").is_none(), "{}", t.dump());
     assert!(t.find(Role::MenuItem, "Toggle high contrast").is_none());
     assert!(t.find(Role::MenuItem, "Reset layout").is_some_and(|i| !i.has_popup()));
     // The shortcut of a command is on its item in the submenu, once it is open.
