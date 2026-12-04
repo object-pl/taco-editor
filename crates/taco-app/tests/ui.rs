@@ -161,6 +161,7 @@ fn the_shell_is_in_the_accessibility_tree() {
         (Role::Button, "File"),
         (Role::Button, "View"),
         (Role::Button, "Go"),
+        (Role::Button, "Settings"),
         (Role::Status, "Status"),
     ] {
         t.expect(role, label);
@@ -707,9 +708,11 @@ fn escape_closes_a_menu_and_left_and_right_move_between_menus() {
     h.key("arrowright");
     assert_eq!(h.open_menu().as_deref(), Some("Go"));
     h.key("arrowright");
+    assert_eq!(h.open_menu().as_deref(), Some("Settings"));
+    h.key("arrowright");
     assert_eq!(h.open_menu().as_deref(), Some("File"), "the menus wrap around");
     h.key("arrowleft");
-    assert_eq!(h.open_menu().as_deref(), Some("Go"));
+    assert_eq!(h.open_menu().as_deref(), Some("Settings"));
     h.key("escape");
     assert_eq!(h.open_menu(), None);
 }
@@ -2834,4 +2837,20 @@ fn a_theme_file_that_changes_is_read_again_and_the_theme_on_screen_follows() {
     std::fs::write(themes.join("second.json"), r##"{ "id": "second", "base": "light" }"##).unwrap();
     h.frames(30);
     assert_eq!(chooser_labels(&mut h).len(), 10);
+}
+
+#[test]
+fn settings_is_a_menu_of_its_own_and_the_file_menu_has_no_settings_items() {
+    let dir = project("menu-settings");
+    let mut h = Harness::new(&dir);
+    h.click(ids::menu_button("File"));
+    h.tree().expect(Role::MenuItem, "Save");
+    assert!(h.tree().find(Role::MenuItem, "Settings").is_none(), "{}", h.tree().dump());
+    assert!(h.tree().find(Role::MenuItem, "Open project settings").is_none());
+    h.click(ids::menu_button("File"));
+    h.click(ids::menu_button("Settings"));
+    assert_eq!(h.open_menu().as_deref(), Some("Settings"));
+    for label in ["Open project settings", "Open machine settings", "Open group settings", "Reload settings files"] {
+        h.tree().expect(Role::MenuItem, label);
+    }
 }

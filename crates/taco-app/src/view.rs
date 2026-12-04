@@ -665,18 +665,13 @@ impl App {
     fn menu_popup(&self, cx: &mut Cx, kind: MenuKind, anchor: Rect) -> Element {
         let q = self.queue;
         let ids_of: &[&'static str] = match kind {
-            MenuKind::File => &[
-                "file.save",
-                "file.save_all",
-                "file.close",
-                "diff.saved",
-                "settings.open_project",
-                "settings.open_machine",
-                "settings.open_group",
-            ],
+            MenuKind::File => &["file.save", "file.save_all", "file.close", "diff.saved"],
             // Panels, Editor and Theme are submenus made in `menu_items`; these two stay items.
             MenuKind::View => &["search.open", "view.reset_layout"],
             MenuKind::Go => &["file.open", "palette.open", "workspace.switch", "tab.next", "tab.previous"],
+            MenuKind::Settings => {
+                &["settings.open_project", "settings.open_machine", "settings.open_group", "settings.reload"]
+            }
         };
         let items = self.menu_items(cx, kind, ids_of);
         let dismiss: Rc<dyn Fn(&mut Cx)> = Rc::new(move |cx| send(cx, q, Msg::CloseMenu));
@@ -704,6 +699,7 @@ impl App {
             MenuKind::File => Some("File"),
             MenuKind::View => Some("View"),
             MenuKind::Go => None,
+            MenuKind::Settings => Some("Settings"),
         };
         let mut items = Vec::new();
         match kind {
@@ -723,13 +719,19 @@ impl App {
                 items.push(MenuItem::submenu("Editor", editor.to_vec()));
                 items.extend(grouped_items(q, home, &["theme.choose", "theme.toggle_contrast", "theme.toggle_motion"]));
             }
-            MenuKind::Go => {}
+            MenuKind::Go | MenuKind::Settings => {}
         }
         // A one-item group would be a submenu of one: in the View menu Find in files is an item.
         if kind == MenuKind::View {
             // A line between the submenus and the commands.
             items.push(MenuItem::separator());
             items.extend(ids.iter().map(|id| command_item(q, id)));
+        } else if kind == MenuKind::Settings {
+            // The three files to open, then the command that rereads them.
+            let (files, reload) = ids.split_at(ids.len() - 1);
+            items.extend(grouped_items(q, home, files));
+            items.push(MenuItem::separator());
+            items.extend(grouped_items(q, home, reload));
         } else {
             items.extend(grouped_items(q, home, ids));
         }
@@ -833,8 +835,8 @@ impl App {
     }
 }
 
-/// The three menus of the top bar, left to right.
-const MENUS: [MenuKind; 3] = [MenuKind::File, MenuKind::View, MenuKind::Go];
+/// The four menus of the top bar, left to right.
+const MENUS: [MenuKind; 4] = [MenuKind::File, MenuKind::View, MenuKind::Go, MenuKind::Settings];
 
 /// A part of the top bar that moves the window when pressed and maximizes it on a double click,
 /// in a window without a system title bar.

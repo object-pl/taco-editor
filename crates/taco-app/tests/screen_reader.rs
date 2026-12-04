@@ -488,7 +488,9 @@ fn every_surface_has_names_states_and_a_consistent_tree() {
         // The palette and its list close with Escape; for the rest it does no harm.
         h.key("escape");
     }
-    for kind in [taco_app::MenuKind::File, taco_app::MenuKind::View, taco_app::MenuKind::Go] {
+    for kind in
+        [taco_app::MenuKind::File, taco_app::MenuKind::View, taco_app::MenuKind::Go, taco_app::MenuKind::Settings]
+    {
         let rect = h.ui.rect_of(ids::menu_button(kind.name())).unwrap_or_default();
         h.app.handle(&mut h.ui.cx, Msg::ShowMenu(kind, rect));
         h.frames(4);
