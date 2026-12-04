@@ -176,7 +176,7 @@ pub struct PairDialog {
     pub joined: Option<Joined>,
     /// A device that joins looks like an earlier member (same machine, new key); it waits for the
     /// answer of the buttons "Replace" and "Add as new device".
-    pub question: Option<Box<ReplaceQuestion>>,
+    pub question: Option<ReplaceQuestion>,
     /// The code as a picture, made once when the dialog opens.
     pub qr: Option<taco_render::Image>,
     /// The code was copied to the clipboard.
@@ -196,7 +196,8 @@ pub enum Dialog {
     Notice(String),
     /// The state of the session in words.
     Info,
-    Pair(PairDialog),
+    /// Boxed: it holds the listener and the code, far more than the other dialogs.
+    Pair(Box<PairDialog>),
     Join(JoinDialog),
     Leave(LeaveDialog),
     Rename(RenameDialog),
@@ -1007,13 +1008,13 @@ impl App {
             // This dialog is watched, so it can ask about a device that is an earlier member again.
             h.ask_to_replace(true);
         }
-        self.dialog = Some(Dialog::Pair(PairDialog {
+        self.dialog = Some(Dialog::Pair(Box::new(PairDialog {
             qr: host.as_ref().ok().and_then(|h| h.qr()).and_then(pair::qr_image),
             host,
             joined: None,
             question: None,
             copied: false,
-        }));
+        })));
         cx.notify();
         // A device that was waiting for a group can start its session now.
         self.ensure_session();
@@ -1185,7 +1186,7 @@ impl App {
                     && p.joined.is_none()
                     && let Some(q) = h.question()
                 {
-                    p.question = Some(Box::new(q));
+                    p.question = Some(q);
                     // Enter answers the question the way the dialog suggests: replace.
                     cx.request_focus(Id::new("pair-replace"));
                     cx.notify();
