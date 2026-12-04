@@ -12,7 +12,7 @@ pub use gallery::{AppState, Gallery, ids};
 
 use taco_platform::UiShell;
 use taco_ui::widgets::default_keymap;
-use taco_ui::{Cx, Keymap, Theme, Ui};
+use taco_ui::{Cx, Keymap, Theme, ThemeExt, Ui};
 
 /// The widget bindings plus the app's own.
 pub fn keymap() -> Keymap {

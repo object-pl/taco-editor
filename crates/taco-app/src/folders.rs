@@ -312,7 +312,7 @@ mod tests {
 
     #[test]
     fn the_folder_commands_are_offered_only_where_the_platform_has_a_dialog() {
-        let mut cx = Cx::new(taco_ui::Theme::dark());
+        let mut cx = Cx::new(<taco_ui::Theme as taco_ui::ThemeExt>::dark());
         let mut state = FolderState::new(&mut cx);
         assert!(!state.offers("folder.open") && !state.offers("folder.recent"));
         assert!(state.offers("file.save"));

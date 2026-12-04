@@ -156,6 +156,7 @@ impl FileSyntax {
 #[cfg(all(test, feature = "grammars"))]
 mod tests {
     use super::*;
+    use taco_ui::ThemeExt;
 
     #[test]
     fn languages_are_found_by_name_and_extension() {
@@ -223,6 +224,7 @@ mod tests {
 #[cfg(test)]
 mod colour_tests {
     use super::*;
+    use taco_ui::ThemeExt;
 
     fn rgba(c: taco_render::Color) -> u32 {
         u32::from_be_bytes([c.r, c.g, c.b, 255])

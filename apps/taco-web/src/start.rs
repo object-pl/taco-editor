@@ -16,7 +16,7 @@ use taco_net::{
 use taco_node::Workspace;
 use taco_platform::UiShell;
 use taco_platform_web::{WebHandle, WebOptions, WebPlatform};
-use taco_ui::{Cx, Theme, Ui};
+use taco_ui::{Cx, Theme, ThemeExt, Ui};
 use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::*;
 use web_sys::HtmlCanvasElement;

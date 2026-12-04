@@ -1,6 +1,6 @@
 [package]
 name = "taco-render"
-description = "Taco rendering: a scene of batched primitives, a glyph atlas, text through parley, a wgpu backend"
+description = "Taco rendering: the renderer of object-kit-apps under its old name"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -8,14 +8,4 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
-wgpu = { version = "30", default-features = false, features = ["wgsl", "dx12", "vulkan", "gles"] }
-bytemuck = { version = "1", features = ["derive"] }
-parley = "0.13"
-swash = "0.2"
-pollster = "1"
-log = "0.4"
-png = "0.18"
-
-# The browser draws on WebGPU where it exists and on WebGL2 elsewhere (spec 3.1).
-[target.'cfg(target_arch = "wasm32")'.dependencies]
-wgpu = { version = "30", default-features = false, features = ["wgsl", "webgl", "webgpu"] }
+object-kit-apps.workspace = true

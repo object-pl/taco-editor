@@ -7,7 +7,7 @@ what is known not to work. The rules behind it are in `docs/spec.md`, section 5.
 
 ## What is exposed
 
-Every widget describes itself with an `Access` (`crates/taco-ui/src/a11y.rs`). `Ui::accessibility_update`
+Every widget describes itself with an `Access` (`src/a11y.rs` of object-kit-apps). `Ui::accessibility_update`
 turns the laid out UI into an AccessKit `TreeUpdate`; `taco-platform-winit` hands it to AccessKit's Windows
 adapter (UI Automation) or Android adapter (`AccessibilityNodeInfo`), `taco-platform-web` to the ARIA mirror.
 A widget with an action and no node fails `Ui::audit_accessibility`, and `A11yTree::audit` fails a control

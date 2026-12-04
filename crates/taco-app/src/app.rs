@@ -20,7 +20,7 @@ use std::time::Duration;
 use taco_node::Workspace;
 use taco_render::Rect;
 use taco_ui::widgets::{DockState, InputState, ListState, MenuState, TreeState};
-use taco_ui::{Cx, Entity, Id, RustacoEditor, Theme};
+use taco_ui::{Cx, Entity, Id, RustacoEditor, Theme, ThemeExt};
 use toml::Value;
 
 use crate::commands::{self, Command};

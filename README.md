@@ -20,8 +20,8 @@ Both read the signed feed of this repository. Until the first `v*` tag exists th
 | `taco-session` | implemented | `SessionStore` port with two git adapters, snapshots, lease, `Coordinator`, `GroupCrypto` (the real `IdentityCrypto` on `taco-identity`, and a test fake) |
 | `taco-node` | implemented | `Workspace` (the remote proxy in `taco-net` is its second implementation), capabilities, bidding and scheduler (Contract Net), "why here", the history of how long a project's tasks took (the cold-cache estimate); `Transport` has an in-process hub and `taco_net::ContractNet` |
 | `taco-exec` | implemented | task model (`WorkKind`, `Task` on a snapshot with its source), PTY runner with a handle that interrupts it from another thread, test events, diagnostics, artifacts |
-| `taco-render` | implemented | scene of batched primitives, glyph atlas, text through parley, wgpu renderer (window or offscreen) |
-| `taco-ui` | implemented | entities, keymaps and actions along the focus path, taffy layout, widgets, AccessKit tree, themes |
+| `taco-render` | shim | re-exports `object_kit_apps::render`: scene of batched primitives, glyph atlas, text through parley, wgpu renderer (window or offscreen) |
+| `taco-ui` | shim | re-exports `object-kit-apps` (entities, keymaps and actions along the focus path, taffy layout, widgets, AccessKit tree) and holds the eight themes of Taco |
 | `apps/gallery` | app | every widget in an editor-like layout; runs on the platform crates (Windows, Android) |
 | `taco-platform-winit` | implemented | winit host shared by Windows and Android: window, wgpu surface, event conversion, AccessKit adapter, `notify` file watcher |
 | `taco-platform-windows` | implemented | clipboard (arboard), ConPTY (through `taco-exec`), UI Automation through AccessKit; also builds on Linux for development |
@@ -316,6 +316,8 @@ Fonts on Android: the spike asks `fontdb` for a monospace face among the system 
 MIT. `deny.toml` allows permissive licenses only (MIT, Apache-2.0, BSD-2/3, ISC, Zlib, Unicode-3.0 and a few similar); `cargo deny check` passes. GPUI (Apache-2.0) may be read for ideas, and no code is copied from Zed's GPL crates.
 
 ## Phase 2: taco-render, taco-ui and the gallery
+
+Since 2026-12-04 the code described below lives in `object-kit-apps` (https://github.com/object-pl/object-kit-apps, MIT), the Rust counterpart of the React kit `@object/kit-editor`, which Taco depends on as a git dependency pinned to a release tag (`Cargo.toml`, `[workspace.dependencies]`). `taco-render` and `taco-ui` are shims that re-export it under the old paths; `taco-ui` also holds the eight themes of Taco (Light and Dark come from the generated tokens of the kit, the other six are Taco's own). The tests moved with the code.
 
 `taco-render` draws a `Scene` (quads, borders, glyph runs, clip rectangles, layers) through wgpu. A `Frame` groups the primitives into batches (one pipeline and one scissor rectangle each), glyphs are rasterized by swash into an RGBA atlas on first use (colour emoji included), and text is shaped by parley with the system's font fallback (decision D1 of the roadmap). `Renderer::render_to_image` draws without a window.
 

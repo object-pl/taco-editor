@@ -21,7 +21,7 @@ fn main() {
     };
     frame(&mut ui, &mut gallery, &mut now);
     if flag("hc") {
-        gallery.apply_theme(&mut ui.cx, taco_ui::Theme::high_contrast());
+        gallery.apply_theme(&mut ui.cx, <taco_ui::Theme as taco_ui::ThemeExt>::high_contrast());
     }
     if flag("reduced") {
         ui.cx.set_reduced_motion(true);

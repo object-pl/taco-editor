@@ -26,8 +26,8 @@ use taco_platform::Lifecycle;
 use taco_render::Rect;
 use taco_session::session_doc::{FoldRange, Pos, Scroll, Selection as UiSelection, UiTab};
 use taco_session::{BusyInfo, LeaseState, LifecycleEvent, RestoredSession, Status, StatusEvent, UiState};
-use taco_ui::widgets::{ButtonKind, InputHooks, InputState, button, input, popup};
-use taco_ui::{Access, Cx, Element, Entity, Id, Role, Side, canvas, div, text};
+use taco_ui::widgets::{ButtonKind, InputHooks, InputState, button, input};
+use taco_ui::{Access, Cx, Element, Entity, Id, Role, canvas, div, text};
 
 use crate::app::{App, Buffer, BufferKind, Msg, send};
 use crate::identity::{GroupDir, device_name};
@@ -1212,15 +1212,10 @@ impl App {
                 ));
             }
         }
-        let content = div()
-            .col()
-            .child(div().px(16.0).pt(12.0).child(text(title, t.label_text().weight(600), t.text_muted)))
-            .child(body)
-            .child(div().row().gap(8.0).px(16.0).pb(16.0).children(buttons));
-        let root = cx.rect_of(Id::new("app")).unwrap_or(Rect::new(0.0, 0.0, 1280.0, 800.0));
-        let anchor = Rect::new(root.x + (root.w - DIALOG_WIDTH) / 2.0, root.y + 80.0, DIALOG_WIDTH, 0.0);
+        // The kit's dialog: a header with the title and a close button, centred in the window.
+        let content = div().col().child(body).child(div().row().gap(8.0).px(16.0).pb(16.0).children(buttons));
         let dismiss: Rc<dyn Fn(&mut Cx)> = Rc::new(move |cx| send(cx, q, Msg::Session(SessionAction::Close)));
-        Some(popup(cx, Id::new("session-dialog"), title, anchor, Side::Below, f64::NEG_INFINITY, dismiss, content))
+        Some(taco_ui::widgets::dialog(cx, Id::new("session-dialog"), title, dismiss, content))
     }
 }
 
