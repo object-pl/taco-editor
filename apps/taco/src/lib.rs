@@ -91,30 +91,27 @@ pub fn config_dir() -> Option<PathBuf> {
 /// it is not running and talks to it over the local link (`tray_link`). The tablet has no tray and
 /// hosts the node in the app (`node_link`).
 type Linked = (taco_app::HostPaths, taco_app::Connectors);
-
 fn linked(host: taco_app::HostPaths) -> Linked {
     let note = adopt_old_identity(&host);
-    let mut connectors = taco_app::Connectors::default();
     #[cfg(target_os = "android")]
-    {
+    let mut connectors = {
         let link = node_link::connect(&host);
-        connectors = taco_app::Connectors {
+        taco_app::Connectors {
             lsp: Some(link.lsp),
             agents: Some(link.agents),
             tasks: Some(link.tasks),
             group: Some(link.group),
             shell: Some(link.shell),
             group_note: None,
-        };
-    }
+        }
+    };
     #[cfg(not(target_os = "android"))]
-    let note = match &host.identity {
+    let (mut connectors, note) = match &host.identity {
         Some(dir) => {
             let (found, why) = tray_link::connect(dir);
-            connectors = found;
-            why.or(note)
+            (found, why.or(note))
         }
-        None => note,
+        None => (taco_app::Connectors::default(), note),
     };
     connectors.group_note = note;
     (host, connectors)
