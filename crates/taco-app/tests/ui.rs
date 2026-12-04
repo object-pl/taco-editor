@@ -2302,7 +2302,7 @@ fn fake_group() -> GroupView {
     delta.accepts = accepts(&["build", "test", "format", "agent", "lsp", "shell"]);
     delta.cores = Some(8);
 
-    GroupView { group: "0123abcd".into(), devices: vec![alpha, beta, delta, gamma] }
+    GroupView { group: "0123abcd".into(), devices: vec![alpha, beta, delta, gamma], notes: Vec::new() }
 }
 
 fn item_labels(h: &Harness) -> Vec<String> {
@@ -2374,7 +2374,7 @@ fn without_a_group_node_the_panel_says_so_and_offers_the_next_step() {
     h.key("ctrl-alt-g");
     let t = h.tree();
     assert!(
-        t.by_role(Role::Label).iter().any(|n| n.label().is_some_and(|l| l.contains("no group node"))),
+        t.by_role(Role::Label).iter().any(|n| n.label().is_some_and(|l| l.contains("no Taco node"))),
         "{}",
         t.dump()
     );
@@ -2384,6 +2384,25 @@ fn without_a_group_node_the_panel_says_so_and_offers_the_next_step() {
     h.click(Id::new("group").with("device.pair"));
     // The button runs the command of the palette; this host has no identity folder, and says so.
     assert!(status(&h).contains("No identity folder"), "{}", status(&h));
+}
+
+#[test]
+fn a_node_that_is_in_no_group_yet_says_so_and_shows_the_notes() {
+    let dir = project("group-empty");
+    let mut h = Harness::new(&dir);
+    let view = GroupView { notes: vec!["The node runs and waits for a group.".into()], ..GroupView::default() };
+    h.app.set_group_connector(std::sync::Arc::new(FakeGroup(view)));
+    h.app.set_group_note(Some("Both folders hold a group; the node's is used.".into()));
+    h.key("ctrl-alt-g");
+    let t = h.tree();
+    let has = |part: &str| t.by_role(Role::Label).iter().any(|n| n.label().is_some_and(|l| l.contains(part)));
+    assert!(has("not in a group yet"), "{}", t.dump());
+    assert!(has("waits for a group"), "{}", t.dump());
+    assert!(has("the node's is used"), "{}", t.dump());
+    assert!(!has("no Taco node"), "{}", t.dump());
+    assert!(t.find(Role::Button, "Pair a device").is_some());
+    assert!(t.find(Role::Button, "Join a group").is_some());
+    assert!(h.ui.audit_accessibility().is_empty(), "{:?}", h.ui.audit_accessibility());
 }
 
 #[test]

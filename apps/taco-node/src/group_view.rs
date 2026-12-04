@@ -141,5 +141,5 @@ pub fn group_view(h: &NodeHandles) -> GroupView {
     others.sort_by(|a, b| a.name.cmp(&b.name));
     let mut devices = vec![this];
     devices.extend(others);
-    GroupView { group: h.group.chars().take(8).collect(), devices }
+    GroupView { group: h.group.chars().take(8).collect(), devices, notes: Vec::new() }
 }

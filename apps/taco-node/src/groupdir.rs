@@ -122,7 +122,7 @@ impl GroupDir {
         };
         let bytes = fs::read(self.file("group.state")).map_err(|e| {
             if e.kind() == io::ErrorKind::NotFound {
-                bad("group.state is missing: enroll this device on the introducer and copy group.state here")
+                bad("this device is not in a group yet: pair it with a device of the group (Pair a device and Join a group in the editor or the tray)")
             } else {
                 e
             }

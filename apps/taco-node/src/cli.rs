@@ -55,6 +55,8 @@ run options:
                           fetch the snapshot; default the session remote). The output streams here
                           live; Ctrl+C cancels the task on the node that runs it.
   --exit-when-done        leave when the announced task has ended
+  --wait-for-group        a device that is in no group yet waits for one (paired from the editor or the tray) instead of
+                          ending; what an editor starts when it needs the node
   --lsp-program NAME      language server clients may start on this node (repeatable), added to
                           `[lsp] programs` of machine.toml; with neither, only rust-analyzer. Bare names
                           resolved on the PATH; clients cannot give paths or arguments. The node serves
@@ -86,7 +88,7 @@ pub fn parse(args: Vec<String>) -> Result<Args, String> {
     let mut switches = Vec::new();
     while let Some(arg) = iter.next() {
         let name = arg.strip_prefix("--").ok_or_else(|| format!("unexpected argument `{arg}`"))?;
-        if name == "exit-when-done" {
+        if name == "exit-when-done" || name == "wait-for-group" {
             switches.push(name.to_owned());
         } else {
             let value = iter.next().ok_or_else(|| format!("`--{name}` needs a value"))?;
@@ -238,6 +240,10 @@ pub fn run_config(args: &Args) -> Result<RunConfig, String> {
 pub fn run_headless(args: &Args) -> Result<(), String> {
     let io = |e: std::io::Error| e.to_string();
     let config = run_config(args)?;
+    // Without a task to announce the node serves the editor of this device on the local link, as the tray does.
+    if config.announce.is_none() && !config.exit_when_done {
+        return serve_headless(config, args.switches.iter().any(|s| s == "wait-for-group"));
+    }
     let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().map_err(io)?;
     runtime
         .block_on(crate::runner::run(config, async {
@@ -250,4 +256,73 @@ pub fn run_headless(args: &Args) -> Result<(), String> {
             }
             _ => Ok(()),
         })
+}
+
+/// What the editor is told while the node does not run for lack of a group.
+const NO_GROUP: &str = "this device is not in a group yet";
+
+/// The node for the editor of this device, without a window: the local link of [`crate::ipc`] is
+/// open from the start; the node starts once the device is in a group, at once or, with `wait`, after
+/// the editor paired it. Runs until Ctrl+C.
+fn serve_headless(config: crate::runner::RunConfig, wait: bool) -> Result<(), String> {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use crate::ipc::{Hub, IpcServer, Services};
+    use crate::node::Node;
+
+    let io = |e: std::io::Error| e.to_string();
+    let dir = config.group_dir.path().to_owned();
+    let in_a_group = || dir.join("device.key").is_file() && dir.join("group.state").is_file();
+    if !wait && !in_a_group() {
+        // Load reports why: no device key, or not in a group.
+        return config.group_dir.load().map(|_| ()).map_err(io);
+    }
+    let hub = Hub::new(NO_GROUP);
+    let server = IpcServer::start(&dir, hub.clone()).map_err(io)?;
+    let stop = Arc::new(AtomicBool::new(false));
+    {
+        let stop = stop.clone();
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(io)?;
+        std::thread::Builder::new()
+            .name("taco-signal".into())
+            .spawn(move || {
+                runtime.block_on(async {
+                    let _ = tokio::signal::ctrl_c().await;
+                });
+                stop.store(true, Ordering::SeqCst);
+            })
+            .map_err(io)?;
+    }
+    let mut config = Some(config);
+    let mut node: Option<Node> = None;
+    let mut result = Ok(());
+    while !stop.load(Ordering::SeqCst) {
+        if node.is_none()
+            && in_a_group()
+            && let Some(config) = config.take()
+        {
+            match Node::start(config) {
+                Ok(n) => {
+                    hub.serve(Services::of(&n));
+                    node = Some(n);
+                }
+                Err(e) => {
+                    result = Err(e.to_string());
+                    break;
+                }
+            }
+        }
+        if node.as_ref().is_some_and(Node::is_finished) {
+            result = Err("the node stopped".to_owned());
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
+    hub.withdraw("the node is stopping");
+    drop(server);
+    if let Some(node) = node {
+        node.stop().map_err(io)?;
+    }
+    result
 }
