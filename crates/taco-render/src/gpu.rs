@@ -96,7 +96,7 @@ impl Growing {
 pub struct Renderer {
     device: wgpu::Device,
     queue: wgpu::Queue,
-    /// The adapter in use, for logs and window titles.
+    /// The adapter in use, for logs (it is not put into the window title).
     pub backend: String,
     pub atlas: GlyphAtlas,
     atlas_texture: wgpu::Texture,
