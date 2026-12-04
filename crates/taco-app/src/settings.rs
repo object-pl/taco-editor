@@ -145,7 +145,7 @@ impl Settings {
         let mut problems = Vec::new();
         let mut bad = |key: &str, want: &str| problems.push(format!("setting `{key}` must be {want}"));
         if let Some(v) = get(table, "theme") {
-            match v.as_str().and_then(taco_ui::Theme::by_id) {
+            match v.as_str().and_then(<taco_ui::Theme as taco_ui::ThemeExt>::by_id) {
                 Some(t) => s.theme = t.id.to_owned(),
                 None => bad(
                     "theme",

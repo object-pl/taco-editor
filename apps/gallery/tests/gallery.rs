@@ -2,7 +2,7 @@
 //! asserts for phase 2. No window and no GPU is involved.
 
 use taco_gallery::{Gallery, ids, new_gallery};
-use taco_ui::{A11yTree, Button, Id, Keystroke, Modifiers, Role, TextInput, Theme, Ui};
+use taco_ui::{A11yTree, Button, Id, Keystroke, Modifiers, Role, TextInput, Theme, ThemeExt, Ui};
 
 struct Harness {
     ui: Ui,

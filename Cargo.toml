@@ -41,9 +41,10 @@ rust-version = "1.91"
 publish = false
 
 [workspace.dependencies]
+# The Object kit for apps (MIT, public), mirrored from the Object monorepo; pinned to a release tag.
+object-kit-apps = { git = "https://github.com/object-pl/object-kit-apps", tag = "v0.2.0" }
 rustaco-core = { version = "1", git = "https://github.com/object-pl/rustaco", branch = "taco-phase1" }
 rustaco-view = { version = "1", git = "https://github.com/object-pl/rustaco", branch = "taco-phase1" }
-rustaco-input = { version = "0.1", git = "https://github.com/object-pl/rustaco", branch = "taco-phase1" }
 rustaco-syntax = { version = "1", git = "https://github.com/object-pl/rustaco", branch = "taco-phase1", default-features = false }
 rustaco-lsp = { version = "1", git = "https://github.com/object-pl/rustaco", branch = "taco-phase1" }
 age = { version = "0.12", default-features = false }

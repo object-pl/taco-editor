@@ -5037,6 +5037,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "object-kit-apps"
+version = "0.2.0"
+source = "git+https://github.com/object-pl/object-kit-apps?tag=v0.2.0#f6ff835ac8e13f1a5363778f8ef5debbcb5b75d4"
+dependencies = [
+ "accesskit",
+ "bytemuck",
+ "log",
+ "parley",
+ "png",
+ "pollster",
+ "rustaco-core",
+ "rustaco-input",
+ "rustaco-view",
+ "swash",
+ "taffy",
+ "unicode-segmentation",
+ "unicode-width",
+ "wgpu",
+]
+
+[[package]]
 name = "oid-registry"
 version = "0.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7283,13 +7304,7 @@ dependencies = [
 name = "taco-render"
 version = "0.0.0"
 dependencies = [
- "bytemuck",
- "log",
- "parley",
- "png",
- "pollster",
- "swash",
- "wgpu",
+ "object-kit-apps",
 ]
 
 [[package]]
@@ -7349,14 +7364,7 @@ dependencies = [
 name = "taco-ui"
 version = "0.0.0"
 dependencies = [
- "accesskit",
- "rustaco-core",
- "rustaco-input",
- "rustaco-view",
- "taco-render",
- "taffy",
- "unicode-segmentation",
- "unicode-width",
+ "object-kit-apps",
 ]
 
 [[package]]

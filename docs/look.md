@@ -15,7 +15,7 @@ Dark is the default. The setting is `theme = "<id>"` in `machine.toml`, `group.t
 - `Ctrl+Alt+H` (`Theme: Toggle high contrast`) switches to the matching contrast theme: Contrast Night for a dark base,
   Contrast Day for a light one. Pressed again it returns to the theme that was set before, or to Dark or Light when none
   is remembered.
-- The values are in `crates/taco-ui/src/theme.rs`. Light and Dark are the neutral paper of the kit (`#f0f0f0` and `#1e1e1e`)
+- The values are in `crates/taco-ui/src/themes.rs` and, for Light and Dark, in the generated tokens of object-kit-apps (`src/tokens.rs`, from `@object/themes`). Light and Dark are the neutral paper of the kit (`#f0f0f0` and `#1e1e1e`)
   with the Phenome binding of the roles (navy cue, saffron action). The other six are the table of Volumetric.
 
 ### Roles
@@ -195,7 +195,7 @@ When every panel is hidden the work area says so.
 **Layout.** The tree has panel nodes and split nodes (row or column); every child has a weight and the children of a split share
 its room in proportion. Hiding a panel keeps its weight; a split with one shown child gives way to the child. Moving or
 hiding a panel gives its room to its neighbour, so the others keep their size, and a split inside a split of the same
-direction is merged into it. The model is `crates/taco-ui/src/dock.rs`, tested without a window.
+direction is merged into it. The model is `src/dock.rs` of object-kit-apps, tested without a window.
 
 **Moving.** A press on the header that is not on a control (the icon, the title, the free space and the counter are the handle; the
 options and the buttons are not) and that moves 4 px starts a drag. A 220 x 120 px card with the panel's icon and title follows the

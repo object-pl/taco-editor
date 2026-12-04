@@ -11,7 +11,7 @@ use taco_ui::widgets::{
     TabsState, TreeCallbacks, TreeState, button, editor_slot, input, list, menu, panel, split, status_bar, tabs,
     toggle, tree,
 };
-use taco_ui::{Cx, Element, Entity, Id, RustacoEditor, Side, Theme, div, text};
+use taco_ui::{Cx, Element, Entity, Id, RustacoEditor, Side, Theme, ThemeExt, div, text};
 
 use crate::files;
 

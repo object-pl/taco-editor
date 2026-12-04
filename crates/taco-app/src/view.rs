@@ -16,7 +16,7 @@ use std::rc::Rc;
 use taco_render::{Color, Rect};
 use taco_ui::widgets::{
     ButtonKind, DockPanel, GAP, InputHooks, InputLook, MenuEdges, MenuItem, PanelHeader, RowContent, TabsLook,
-    TreeCallbacks, button, dock_rounded, editor_slot_with, icon_button, input, input_with, list, menu_with, popup,
+    TreeCallbacks, button, dialog, dock_rounded, editor_slot_with, icon_button, input, input_with, list, menu_with,
     status_region, tabs_in, tree,
 };
 use taco_ui::{Access, Button, Cx, Element, Id, PointerPhase, Role, Side, WindowRequest, canvas, div, text};
@@ -727,6 +727,8 @@ impl App {
         }
         // A one-item group would be a submenu of one: in the View menu Find in files is an item.
         if kind == MenuKind::View {
+            // A line between the submenus and the commands.
+            items.push(MenuItem::separator());
             items.extend(ids.iter().map(|id| command_item(q, id)));
         } else {
             items.extend(grouped_items(q, home, ids));
@@ -813,7 +815,8 @@ impl App {
             },
             Some(Rc::new(move |cx, i| send(cx, q, Msg::PaletteRun(Some(i))))),
         );
-        let height = (n.clamp(1, 10) as f32) * t.row_height();
+        // A fixed height for ten rows, so the dialog does not move while the list shrinks as the query narrows.
+        let height = 10.0 * t.row_height();
         let content = div()
             .col()
             .w(PALETTE_WIDTH)
@@ -824,10 +827,8 @@ impl App {
             } else {
                 div().h(height).child(results.grow(1.0))
             });
-        let root = cx.rect_of(Id::new("app")).unwrap_or(Rect::new(0.0, 0.0, 1280.0, 800.0));
-        let anchor = Rect::new(root.x + (root.w - PALETTE_WIDTH) / 2.0, root.y + 44.0, PALETTE_WIDTH, 0.0);
         let dismiss: Rc<dyn Fn(&mut Cx)> = Rc::new(move |cx| send(cx, q, Msg::PaletteClose));
-        popup(cx, ids::palette(), title, anchor, Side::Below, f64::NEG_INFINITY, dismiss, content)
+        dialog(cx, ids::palette(), title, dismiss, content)
     }
 }
 

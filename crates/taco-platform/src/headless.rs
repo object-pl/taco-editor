@@ -298,7 +298,7 @@ mod tests {
     use std::path::PathBuf;
 
     use taco_ui::widgets::{ButtonKind, button};
-    use taco_ui::{Button, Cx, Id, Modifiers, Role, Theme, Ui, WindowRequest, div};
+    use taco_ui::{Button, Cx, Id, Modifiers, Role, Theme, ThemeExt, Ui, WindowRequest, div};
 
     use super::*;
     use crate::{App, Context, Event, FsEventKind, ImeTarget, Lifecycle, UiShell};

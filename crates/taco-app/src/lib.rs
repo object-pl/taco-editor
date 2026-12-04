@@ -62,7 +62,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use taco_platform::UiShell;
-use taco_ui::{Cx, Theme, Ui};
+use taco_ui::{Cx, Theme, ThemeExt, Ui};
 
 /// A UI with the application in it. `touch` makes rows and controls larger for fingers. The theme
 /// starts as dark; the settings layers may change it as the application starts.

@@ -11,7 +11,7 @@ use taco_automation::{ActionKind, Client, Config, Target};
 use taco_platform::headless::{HeadlessPlatform, HeadlessWindow};
 use taco_platform::{App, Context, UiShell};
 use taco_ui::widgets::{ButtonKind, button};
-use taco_ui::{Cx, Id, Theme, Ui, div};
+use taco_ui::{Cx, Id, Theme, ThemeExt, Ui, div};
 
 fn shell(pressed: Rc<Cell<u32>>) -> UiShell {
     let ui = Ui::new(Cx::new(Theme::dark()), taco_ui::Keymap::default(), "Test");

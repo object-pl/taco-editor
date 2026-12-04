@@ -34,7 +34,7 @@ allow-wildcard-paths = true
 unknown-registry = "deny"
 unknown-git = "deny"
 # Rustaco 1.x additions for Taco (painter, input, accessibility), on a branch until published.
-allow-git = ["https://github.com/object-pl/rustaco"]
+allow-git = ["https://github.com/object-pl/rustaco", "https://github.com/object-pl/object-kit-apps"]
 
 [advisories]
 yanked = "deny"

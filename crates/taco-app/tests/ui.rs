@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use taco_app::{App, HostPaths, Panel, WorkspaceSpec, ids, new_app};
+use taco_app::{App, Dialog, HostPaths, Panel, WorkspaceSpec, ids, new_app};
 use taco_platform::Platform;
 use taco_platform::headless::HeadlessPlatform;
 use taco_ui::dock::DockSide;
@@ -1045,7 +1045,11 @@ impl Harness {
     fn menu_row(&self, label: &str) -> Id {
         let t = self.tree();
         let item = t.expect(Role::MenuItem, label);
-        ids::menu().with(item.position_in_set().expect("a position in the menu") - 1)
+        // Rows are numbered by their index in the items; the View menu has a line (not an item) after its three
+        // submenus, so the rows after it are one further than their position in the menu.
+        let position = item.position_in_set().expect("a position in the menu") - 1;
+        let view = t.find(Role::Menu, "View").is_some();
+        ids::menu().with(if view && position >= 3 { position + 1 } else { position })
     }
 
     fn move_to(&mut self, id: Id, frames: usize) {
@@ -1130,7 +1134,8 @@ fn a_pointer_that_crosses_other_items_on_its_way_to_a_submenu_does_not_close_it(
     assert_eq!(h.tree().expect(Role::MenuItem, "Theme").is_expanded(), Some(true));
     // Down to the next item, which has no submenu, and at once into the submenu.
     let theme_pos = h.tree().expect(Role::MenuItem, "Theme").position_in_set().unwrap();
-    let other = ids::menu().with(theme_pos);
+    // The row after Theme is the line; the one after that is Find in files.
+    let other = ids::menu().with(theme_pos + 1);
     h.move_to(other, 1);
     let sub_item = h.tree().expect(Role::MenuItem, "Choose theme").bounds().expect("bounds");
     h.ui.pointer_move(
@@ -2611,4 +2616,74 @@ fn without_a_candidate_the_command_says_why() {
         "{s}"
     );
     assert!(seen.lock().unwrap().opened.is_empty());
+}
+
+// ---- dialogs ----
+
+#[test]
+fn a_dialog_is_centred_has_a_header_with_a_close_button_and_closes_with_escape() {
+    let dir = project("dialog-card");
+    let mut h = Harness::new(&dir);
+    h.app.dialog = Some(Dialog::Notice("The session was cut off.".into()));
+    h.frames(2);
+    let t = h.tree();
+    t.expect(Role::Dialog, "Session");
+    t.expect(Role::Button, "Close");
+    for (w, hh) in [(1280.0, 800.0), (900.0, 640.0)] {
+        h.ui.set_viewport(w, hh, 1.0);
+        h.frames(2);
+        let r = h.ui.rect_of(Id::new("session-dialog")).expect("the dialog is on screen");
+        assert!(((r.x + r.w / 2.0) - w / 2.0).abs() <= 1.0, "{w} x {hh}: {r:?}");
+        assert!(((r.y + r.h / 2.0) - hh / 2.0).abs() <= 1.0, "{w} x {hh}: {r:?}");
+    }
+    assert!(h.ui.audit_accessibility().is_empty(), "{:?}", h.ui.audit_accessibility());
+    h.key("escape");
+    h.frames(2);
+    assert!(h.app.dialog.is_none(), "Escape closes the dialog");
+}
+
+#[test]
+fn the_close_button_of_a_dialog_closes_it() {
+    let dir = project("dialog-close");
+    let mut h = Harness::new(&dir);
+    h.app.dialog = Some(Dialog::Notice("Something happened.".into()));
+    h.frames(2);
+    h.click(Id::new("session-dialog").with("close"));
+    h.frames(2);
+    assert!(h.app.dialog.is_none());
+}
+
+#[test]
+fn the_palette_is_a_dialog_with_a_header_and_a_close_button_in_the_middle_of_the_window() {
+    let dir = project("dialog-palette");
+    let mut h = Harness::new(&dir);
+    h.key("ctrl-shift-p");
+    let t = h.tree();
+    t.expect(Role::Dialog, "Command palette");
+    t.expect(Role::Button, "Close");
+    let r = h.ui.rect_of(ids::palette()).expect("the palette is on screen");
+    assert!(((r.x + r.w / 2.0) - 640.0).abs() <= 1.0 && ((r.y + r.h / 2.0) - 400.0).abs() <= 1.0, "{r:?}");
+    h.click(ids::palette().with("close"));
+    h.frames(2);
+    assert!(h.tree().find(Role::Dialog, "Command palette").is_none());
+}
+
+#[test]
+fn the_view_menu_has_a_line_before_find_in_files_that_is_not_an_item() {
+    let dir = project("view-separator");
+    let mut h = Harness::new(&dir);
+    h.click(ids::menu_button("View"));
+    let t = h.tree();
+    let menu = t.expect(Role::Menu, "View");
+    assert_eq!(
+        menu.size_of_set(),
+        Some(5),
+        "Panels, Editor, Theme, Find in files, Reset layout: the line is not counted"
+    );
+    assert_eq!(t.expect(Role::MenuItem, "Find in files").position_in_set(), Some(4));
+    assert_eq!(t.expect(Role::MenuItem, "Reset layout").position_in_set(), Some(5));
+    // The arrow keys go from the last submenu to Find in files, over the line.
+    let theme = h.ui.rect_of(h.menu_row("Theme")).unwrap();
+    let find = h.ui.rect_of(h.menu_row("Find in files")).unwrap();
+    assert_eq!(find.y - theme.bottom(), 9.0, "4 px, a 1 px line, 4 px");
 }
