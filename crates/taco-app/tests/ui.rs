@@ -2958,6 +2958,7 @@ fn slow_shell_harness(tag: &str) -> (Harness, std::sync::mpsc::Sender<Result<(),
 fn a_shell_on_a_device_that_slept_says_connecting_where_it_was_started_and_then_opens() {
     let (mut h, gate, seen) = slow_shell_harness("remote-connecting");
     palette_run(&mut h, "New terminal on");
+    h.key("enter");
     h.frames(4);
     assert!(status(&h).contains("Connecting to beta..."), "{}", status(&h));
     // The panel where the terminal will be says the same, and the dial ends with the terminal.
@@ -2975,6 +2976,7 @@ fn a_shell_on_a_device_that_slept_says_connecting_where_it_was_started_and_then_
 fn a_shell_whose_dial_fails_ends_with_one_clear_line() {
     let (mut h, gate, _seen) = slow_shell_harness("remote-dial-fails");
     palette_run(&mut h, "New terminal on");
+    h.key("enter");
     h.frames(4);
     assert!(status(&h).contains("Connecting to beta..."));
     gate.send(Err("cannot connect to bbbb2222: timed out".into())).unwrap();
