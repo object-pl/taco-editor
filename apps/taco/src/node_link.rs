@@ -13,94 +13,124 @@
 //! connection: it runs rust-analyzer itself, and its own node is the tray process, which owns the
 //! device key.
 
-use std::sync::Arc;
+use std::io;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
-use taco_agents::AgentsConnector;
+use taco_agents::{AgentRequest, AgentResponse, AgentsConnector};
 use taco_app::HostPaths;
+use taco_node::group::{GroupConnector, GroupView};
 use taco_node::launch::{LaunchHandle, LaunchSpec, TaskLauncher};
 use taco_node::lsp::{LspConnector, LspStream, LspTarget};
+use taco_node::shell::{RemoteTerminal, ShellConnector};
 use taco_node_runner::node::Node;
 
-/// The node of this app and the connectors that reach the group through it. Every connector
-/// keeps the node alive: dropping the last `Arc` stops it.
-struct Link {
-    _node: Arc<Node>,
+/// How often the app looks for a group that appeared after the start (pairing writes it).
+const WATCH: Duration = Duration::from_secs(1);
+
+/// The node of this app and the connectors it gives. The node starts when the folder `node/` has a
+/// group in it, at the start of the app or later, when pairing has written one; a thread looks every
+/// second. Until then every connector answers that there is no group yet. The node lives as long as
+/// one connector does.
+struct Lazy {
+    host: HostPaths,
+    started: Mutex<Option<Started>>,
 }
 
-struct Lsp {
-    _link: Link,
-    connector: Arc<dyn LspConnector>,
+struct Started {
+    _node: Node,
+    lsp: Arc<dyn LspConnector>,
+    agents: Arc<dyn AgentsConnector>,
+    tasks: Arc<dyn TaskLauncher>,
+    group: Arc<dyn GroupConnector>,
+    shell: Arc<dyn ShellConnector>,
 }
 
-impl LspConnector for Lsp {
-    fn connect(&self, target: &LspTarget) -> std::io::Result<LspStream> {
-        self.connector.connect(target)
+impl Lazy {
+    fn new(host: &HostPaths) -> Arc<Lazy> {
+        let lazy = Arc::new(Lazy { host: host.clone(), started: Mutex::new(None) });
+        lazy.try_start();
+        let weak = Arc::downgrade(&lazy);
+        std::thread::spawn(move || {
+            while let Some(lazy) = weak.upgrade() {
+                lazy.try_start();
+                drop(lazy);
+                std::thread::sleep(WATCH);
+            }
+        });
+        lazy
+    }
+
+    fn try_start(&self) {
+        if self.started.lock().unwrap_or_else(|e| e.into_inner()).is_some() {
+            return;
+        }
+        // Starting takes a moment and the window asks the connectors while it draws: not under the lock.
+        let Some(node) = start_node(&self.host) else { return };
+        log::info!("the node of this app runs");
+        *self.started.lock().unwrap_or_else(|e| e.into_inner()) = Some(Started {
+            lsp: node.lsp_connector(),
+            agents: node.agents_connector(),
+            tasks: node.launcher(),
+            group: node.group_connector(),
+            shell: node.shell_connector(),
+            _node: node,
+        });
+    }
+
+    fn with<T>(&self, f: impl FnOnce(&Started) -> T) -> Option<T> {
+        self.started.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(f)
     }
 }
 
-struct Agents {
-    _link: Link,
-    connector: Arc<dyn AgentsConnector>,
+const NO_GROUP: &str = "this device is not in a group yet";
+
+/// One of the connectors; the node is kept alive by the `Arc` of `Lazy`.
+struct Handle(Arc<Lazy>);
+
+impl LspConnector for Handle {
+    fn connect(&self, target: &LspTarget) -> io::Result<LspStream> {
+        self.0.with(|s| s.lsp.connect(target)).unwrap_or_else(|| Err(io::Error::other(NO_GROUP)))
+    }
 }
 
-impl AgentsConnector for Agents {
+impl AgentsConnector for Handle {
     fn nodes(&self) -> Vec<String> {
-        self.connector.nodes()
+        self.0.with(|s| s.agents.nodes()).unwrap_or_default()
     }
 
-    fn call(&self, node: &str, request: &taco_agents::AgentRequest) -> Result<taco_agents::AgentResponse, String> {
-        self.connector.call(node, request)
+    fn call(&self, node: &str, request: &AgentRequest) -> Result<AgentResponse, String> {
+        self.0.with(|s| s.agents.call(node, request)).unwrap_or_else(|| Err(NO_GROUP.to_owned()))
     }
 
     fn place(&self, repo: &str) -> Result<String, String> {
-        self.connector.place(repo)
+        self.0.with(|s| s.agents.place(repo)).unwrap_or_else(|| Err(NO_GROUP.to_owned()))
     }
 }
 
-struct Shell {
-    _link: Link,
-    connector: Arc<dyn taco_node::shell::ShellConnector>,
-}
-
-impl taco_node::shell::ShellConnector for Shell {
-    fn open(
-        &self,
-        node: &str,
-        project: &str,
-        rows: u16,
-        cols: u16,
-    ) -> std::io::Result<Box<dyn taco_node::shell::RemoteTerminal>> {
-        self.connector.open(node, project, rows, cols)
+impl ShellConnector for Handle {
+    fn open(&self, node: &str, project: &str, rows: u16, cols: u16) -> io::Result<Box<dyn RemoteTerminal>> {
+        self.0.with(|s| s.shell.open(node, project, rows, cols)).unwrap_or_else(|| Err(io::Error::other(NO_GROUP)))
     }
 }
 
-struct Group {
-    _link: Link,
-    connector: Arc<dyn taco_node::group::GroupConnector>,
-}
-
-impl taco_node::group::GroupConnector for Group {
-    fn view(&self) -> taco_node::group::GroupView {
-        self.connector.view()
+impl GroupConnector for Handle {
+    fn view(&self) -> GroupView {
+        self.0.with(|s| s.group.view()).unwrap_or_default()
     }
 }
 
-struct Tasks {
-    _link: Link,
-    launcher: Arc<dyn TaskLauncher>,
-}
-
-impl TaskLauncher for Tasks {
+impl TaskLauncher for Handle {
     fn place(&self) -> String {
-        self.launcher.place()
+        self.0.with(|s| s.tasks.place()).unwrap_or_else(|| "the group".to_owned())
     }
 
     fn needs_snapshot(&self) -> bool {
-        self.launcher.needs_snapshot()
+        self.0.with(|s| s.tasks.needs_snapshot()).unwrap_or(true)
     }
 
-    fn launch(&self, spec: LaunchSpec) -> std::io::Result<LaunchHandle> {
-        self.launcher.launch(spec)
+    fn launch(&self, spec: LaunchSpec) -> io::Result<LaunchHandle> {
+        self.0.with(|s| s.tasks.launch(spec)).unwrap_or_else(|| Err(io::Error::other(NO_GROUP)))
     }
 }
 
@@ -111,13 +141,27 @@ pub struct GroupLink {
     /// Runs tasks on the group.
     pub tasks: Arc<dyn TaskLauncher>,
     /// The devices of the group, for the group panel.
-    pub group: Arc<dyn taco_node::group::GroupConnector>,
+    pub group: Arc<dyn GroupConnector>,
     /// Shells on the other nodes.
-    pub shell: Arc<dyn taco_node::shell::ShellConnector>,
+    pub shell: Arc<dyn ShellConnector>,
 }
 
-/// Starts the node of this app and returns its connectors, if there is a group to join.
-pub fn connect(host: &HostPaths) -> Option<GroupLink> {
+/// The connectors of this app. The node behind them starts as soon as there is a group to join.
+pub fn connect(host: &HostPaths) -> GroupLink {
+    let lazy = Lazy::new(host);
+    GroupLink {
+        lsp: Arc::new(Handle(lazy.clone())),
+        agents: Arc::new(Handle(lazy.clone())),
+        tasks: Arc::new(Handle(lazy.clone())),
+        group: Arc::new(Handle(lazy.clone())),
+        shell: Arc::new(Handle(lazy)),
+    }
+}
+
+/// Starts the node of this app if its folder has a group.
+static FAILED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn start_node(host: &HostPaths) -> Option<Node> {
     use taco_net::RelayChoice;
     use taco_node::caps::FormFactor;
     use taco_node_runner::groupdir::GroupDir;
@@ -170,23 +214,12 @@ pub fn connect(host: &HostPaths) -> Option<GroupLink> {
     }
     config.output = Arc::new(|_| {});
     match Node::start(config) {
-        Ok(node) => {
-            let lsp = node.lsp_connector();
-            let agents = node.agents_connector();
-            let launcher = node.launcher();
-            let group = node.group_connector();
-            let shell = node.shell_connector();
-            let node = Arc::new(node);
-            Some(GroupLink {
-                lsp: Arc::new(Lsp { _link: Link { _node: node.clone() }, connector: lsp }),
-                agents: Arc::new(Agents { _link: Link { _node: node.clone() }, connector: agents }),
-                tasks: Arc::new(Tasks { _link: Link { _node: node.clone() }, launcher }),
-                group: Arc::new(Group { _link: Link { _node: node.clone() }, connector: group }),
-                shell: Arc::new(Shell { _link: Link { _node: node }, connector: shell }),
-            })
-        }
+        Ok(node) => Some(node),
         Err(e) => {
-            log::error!("the node of this app did not start: {e}");
+            // The app looks again every second: say it once.
+            if !FAILED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                log::error!("the node of this app did not start: {e}");
+            }
             None
         }
     }

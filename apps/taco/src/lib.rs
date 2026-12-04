@@ -96,7 +96,8 @@ fn linked(host: taco_app::HostPaths) -> Linked {
     let note = adopt_old_identity(&host);
     let mut connectors = taco_app::Connectors::default();
     #[cfg(target_os = "android")]
-    if let Some(link) = node_link::connect(&host) {
+    {
+        let link = node_link::connect(&host);
         connectors = taco_app::Connectors {
             lsp: Some(link.lsp),
             agents: Some(link.agents),
