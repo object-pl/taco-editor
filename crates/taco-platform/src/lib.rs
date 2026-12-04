@@ -89,6 +89,12 @@ pub trait Platform {
         Err(PlatformError::unsupported("the folder dialog", self.name()))
     }
 
+    /// Folders the editor may browse itself when the platform has no folder dialog (Android: the
+    /// app's files folder and shared storage). Empty where there is a dialog or nothing to browse.
+    fn folder_roots(&self) -> Vec<PathBuf> {
+        Vec::new()
+    }
+
     /// Starts a program in a pseudo-terminal. An error on platforms that cannot run programs.
     fn spawn_pty(&mut self, spec: &PtySpec) -> Result<Box<dyn Pty>, PlatformError>;
 
