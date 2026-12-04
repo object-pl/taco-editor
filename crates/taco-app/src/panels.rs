@@ -102,6 +102,25 @@ impl Panel {
     }
 }
 
+/// The most editor panels a window has: the first and the ones made by splitting.
+pub const MOST_EDITORS: usize = 6;
+
+/// The id of the panel of the n-th editor (1 is the first): `editor`, `editor-2`, `editor-3`...
+/// The first is the `Panel::Editor` of the rail; the others are made by "Split editor right" and
+/// "Split editor down", live in the layout like any panel and go when the person closes them.
+pub fn editor_panel_id(n: usize) -> String {
+    if n <= 1 { Panel::Editor.id().to_owned() } else { format!("editor-{n}") }
+}
+
+/// The number of the editor with this panel id, 1 for the first; none for any other panel.
+pub fn editor_number(id: &str) -> Option<usize> {
+    if id == Panel::Editor.id() {
+        return Some(1);
+    }
+    let n: usize = id.strip_prefix("editor-")?.parse().ok()?;
+    (2..=MOST_EDITORS).contains(&n).then_some(n)
+}
+
 /// The layout a window starts with, and the one "View: Reset layout" brings back: the explorer in
 /// a column at the left, the editor above a row of the other panels, which are hidden. The
 /// weights are px of a window of about 1280 x 720; only their proportions count.
@@ -200,7 +219,9 @@ pub fn layout_from_json(text: &str) -> Layout {
         .map(|a| a.iter().filter_map(|s| s.as_str().map(str::to_owned)).collect())
         .unwrap_or_default();
     match root {
-        Some(root) => Layout::reconciled(Layout { root: Some(root), open }, &defaults),
+        Some(root) => Layout::reconciled_keeping(Layout { root: Some(root), open }, &defaults, |id| {
+            editor_number(id).is_some_and(|n| n >= 2)
+        }),
         None => defaults,
     }
 }
@@ -258,8 +279,8 @@ impl App {
     pub(crate) fn hide_panel(&mut self, cx: &mut Cx, p: Panel) {
         let inside = cx.focus_within(p.element());
         cx.update(&self.dock, |d, _| d.hide(p.id()));
-        if inside && let Some(path) = self.active_buffer_id(cx) {
-            cx.request_focus(crate::app::ids::editor(&path));
+        if inside && let Some(element) = self.active_editor_element(cx) {
+            cx.request_focus(element);
         }
     }
 
@@ -269,8 +290,8 @@ impl App {
             Panel::Terminal => cx.request_focus(crate::app::ids::terminal()),
             Panel::Explorer => cx.request_focus(crate::app::ids::tree()),
             Panel::Editor => {
-                if let Some(path) = self.active_buffer_id(cx) {
-                    cx.request_focus(crate::app::ids::editor(&path));
+                if let Some(pane) = self.active_pane_id().map(str::to_owned) {
+                    self.focus_pane(cx, &pane);
                 }
             }
             _ => cx.request_focus_in(p.element()),

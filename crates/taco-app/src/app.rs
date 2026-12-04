@@ -19,11 +19,12 @@ use std::time::Duration;
 
 use taco_node::Workspace;
 use taco_render::Rect;
-use taco_ui::widgets::{DockState, InputState, ListState, MenuState, Tab, TabsState, TreeState};
+use taco_ui::widgets::{DockState, InputState, ListState, MenuState, TreeState};
 use taco_ui::{Cx, Entity, Id, RustacoEditor, Theme};
 use toml::Value;
 
 use crate::commands::{self, Command};
+use crate::editors::Pane;
 use crate::features::{EditorExt, ExtMsg};
 use crate::fs::{LocalWorkspace, Scan, scan};
 use crate::identity::Identity;
@@ -48,8 +49,17 @@ pub mod ids {
     pub fn editor(path: &str) -> Id {
         Id::new("editor").with(path)
     }
+    /// The text area of file `path` in the editor panel `pane`. The first editor keeps the id it
+    /// always had; another has its own, since two panels can show the same file.
+    pub fn editor_in(pane: &str, path: &str) -> Id {
+        if pane == "editor" { editor(path) } else { editor(path).with(pane) }
+    }
     pub fn tabs() -> Id {
         Id::new("editor-tabs")
+    }
+    /// The tab strip of the editor panel `pane`.
+    pub fn tabs_in(pane: &str) -> Id {
+        if pane == "editor" { tabs() } else { tabs().with(pane) }
     }
     pub fn tree() -> Id {
         Id::new("explorer-tree")
@@ -115,7 +125,10 @@ impl MenuKind {
 #[derive(Clone, Debug)]
 pub enum Msg {
     Open(String),
+    /// Close this tab of the active editor.
     Close(String),
+    /// Close this tab of this editor panel (its close button).
+    CloseIn(String, String),
     Command(&'static str),
     /// Choose the theme with this id (the machine setting `theme`).
     SetTheme(&'static str),
@@ -201,7 +214,12 @@ pub struct Live {
     pub scan: Scan,
     pub buffers: Vec<Buffer>,
     pub tree: Entity<TreeState>,
-    pub tabs: Entity<TabsState>,
+    /// The editor panels with their tabs, the first one first (see `editors`).
+    pub panes: Vec<Pane>,
+    /// The id of the pane the keys act on.
+    pub active_pane: String,
+    /// A pane that was asked to take the focus, and how many frames to wait for it.
+    pub(crate) pending_focus: Option<(String, u8)>,
     pub search_input: Entity<InputState>,
     pub search_list: Entity<ListState>,
     pub problems_list: Entity<ListState>,
@@ -219,7 +237,9 @@ impl Live {
             scan,
             buffers: Vec::new(),
             tree: cx.new_entity(TreeState::default()),
-            tabs: cx.new_entity(TabsState::default()),
+            panes: vec![Pane::new(cx, "editor")],
+            active_pane: "editor".to_owned(),
+            pending_focus: None,
             search_input: cx.new_entity(InputState::new("")),
             search_list: cx.new_entity(ListState::default()),
             problems_list: cx.new_entity(ListState::default()),
@@ -237,7 +257,12 @@ impl Live {
             cx.remove(b.editor);
         }
         cx.remove(self.tree);
-        cx.remove(self.tabs);
+        for pane in &self.panes {
+            for (_, view) in &pane.views {
+                cx.remove(*view);
+            }
+            cx.remove(pane.tabs);
+        }
         cx.remove(self.search_input);
         cx.remove(self.search_list);
         cx.remove(self.problems_list);
@@ -621,34 +646,19 @@ impl App {
 
     // ---- buffers ----
 
+    /// The file the keys act on: the open file of the active editor panel.
     pub fn active_buffer_id(&self, cx: &Cx) -> Option<String> {
         let live = self.live()?;
-        let active = cx.read(&live.tabs, |t| t.active.clone());
-        if live.buffer(&active).is_some() { Some(active) } else { live.buffers.first().map(|b| b.id.clone()) }
+        live.pane_buffer(cx, &live.active().id)
     }
 
     /// The editor of the active buffer when it has keyboard focus.
     pub fn focused_editor(&self, cx: &Cx) -> Option<Entity<RustacoEditor>> {
         let id = self.active_buffer_id(cx)?;
-        if !cx.is_focused(ids::editor(&id)) {
+        if !cx.is_focused(self.active_editor_element(cx)?) {
             return None;
         }
         self.live()?.buffer(&id).map(|b| b.editor)
-    }
-
-    pub fn tabs(&self, cx: &Cx) -> Vec<Tab> {
-        let Some(live) = self.live() else { return Vec::new() };
-        let mut items: Vec<Tab> = live
-            .buffers
-            .iter()
-            .map(|b| {
-                let label = if b.conflict { format!("{} (changed on disk)", b.label) } else { b.label.clone() };
-                let t = Tab::new(&b.id, &label);
-                if cx.read(&b.editor, |e| e.doc.model().version()) != b.saved { t.modified() } else { t }
-            })
-            .collect();
-        items.extend(self.diff_tab_items(cx));
-        items
     }
 
     pub(crate) fn make_buffer(&self, cx: &mut Cx, id: &str, label: &str, kind: BufferKind, text: &str) -> Buffer {
@@ -729,51 +739,48 @@ impl App {
         self.activate_tab(cx, &id);
     }
 
-    pub(crate) fn activate_tab(&mut self, cx: &mut Cx, id: &str) {
-        if self.live().is_none() {
-            return;
-        }
-        // Leaving a tab saves it (auto save), so the file on disk is what the next tab's work sees.
-        if self.active_buffer_id(cx).is_some_and(|current| current != id) {
-            self.auto_save_flush(cx);
-        }
-        let Some(live) = self.live() else { return };
-        let tabs = live.tabs;
-        cx.update(&tabs, |t, _| t.active = id.to_owned());
-        cx.request_focus(ids::editor(id));
-        self.close_armed = None;
+    /// Closes tab `id` of the active editor.
+    fn close_buffer(&mut self, cx: &mut Cx, id: &str) {
+        let Some(pane) = self.active_pane_id().map(str::to_owned) else { return };
+        self.close_tab(cx, &pane, id);
     }
 
-    fn close_buffer(&mut self, cx: &mut Cx, id: &str) {
+    /// Closes tab `id` of editor panel `pane`. A file that another editor panel shows stays open
+    /// there and nothing is asked; the last tab of an extra editor closes the panel.
+    pub(crate) fn close_tab(&mut self, cx: &mut Cx, pane: &str, id: &str) {
         if self.close_diff(cx, id) {
             return;
         }
         let Some(live) = self.live() else { return };
         let Some(buffer) = live.buffer(id) else { return };
-        let dirty = cx.read(&buffer.editor, |e| e.doc.model().version()) != buffer.saved;
-        if dirty && self.close_armed.as_deref() != Some(id) {
-            self.close_armed = Some(id.to_owned());
-            self.say(format!("{id} has unsaved changes: save with Ctrl+S, or close it again to discard them"));
-            return;
+        let shown_elsewhere = live.panes.iter().any(|p| p.id != pane && p.has(id));
+        let was_active = live.active().id == pane && live.pane_buffer(cx, pane).as_deref() == Some(id);
+        if shown_elsewhere {
+            self.remove_tab(cx, pane, id);
+        } else {
+            let dirty = cx.read(&buffer.editor, |e| e.doc.model().version()) != buffer.saved;
+            if dirty && self.close_armed.as_deref() != Some(id) {
+                self.close_armed = Some(id.to_owned());
+                self.say(format!("{id} has unsaved changes: save with Ctrl+S, or close it again to discard them"));
+                return;
+            }
+            self.close_armed = None;
+            let live = self.live_mut().expect("live");
+            let at = live.buffers.iter().position(|b| b.id == id).expect("the buffer exists");
+            let removed = live.buffers.remove(at);
+            cx.remove(removed.editor);
+            self.remove_tab(cx, pane, id);
+            self.lsp_did_close(id);
+            self.autosave.forget(id);
         }
-        self.close_armed = None;
-        let live = self.live_mut().expect("live");
-        let at = live.buffers.iter().position(|b| b.id == id).expect("the buffer exists");
-        let removed = live.buffers.remove(at);
-        cx.remove(removed.editor);
-        let next = live.buffers.get(at.min(live.buffers.len().saturating_sub(1))).map(|b| b.id.clone());
-        let tabs = live.tabs;
-        let was_active = cx.read(&tabs, |t| t.active == id);
         if was_active {
-            cx.update(&tabs, |t, _| t.active = next.clone().unwrap_or_default());
             // The keys need somewhere to go: the next tab, or the explorer when none is left.
-            match &next {
-                Some(n) => cx.request_focus(ids::editor(n)),
+            let pane = self.active_pane_id().map(str::to_owned);
+            match pane.and_then(|p| self.buffer_in(cx, &p).map(|b| (p, b))) {
+                Some((p, b)) => cx.request_focus(ids::editor_in(&p, &b)),
                 None => cx.request_focus(ids::tree()),
             }
         }
-        self.lsp_did_close(id);
-        self.autosave.forget(id);
         self.say(format!("Closed {id}"));
     }
 
@@ -1006,8 +1013,8 @@ impl App {
             if cx.update(&self.dock, |d, _| d.escape()) {
                 return;
             }
-            if let Some(path) = self.active_buffer_id(cx) {
-                cx.request_focus(ids::editor(&path));
+            if let Some(element) = self.active_editor_element(cx) {
+                cx.request_focus(element);
             }
             return;
         }
@@ -1054,19 +1061,26 @@ impl App {
         let (order, maximized) = cx.read(&self.dock, |d| {
             (d.layout.visible_tree().map(|t| t.panel_ids()).unwrap_or_default(), d.maximized().map(str::to_owned))
         });
-        let mut regions: Vec<(Panel, Target)> = Vec::new();
+        let mut regions: Vec<(String, Target)> = Vec::new();
         for id in order {
-            let Some(p) = Panel::from_id(&id) else { continue };
+            let editor = crate::panels::editor_number(&id).is_some();
+            if !editor && Panel::from_id(&id).is_none() {
+                continue;
+            }
             if maximized.as_ref().is_some_and(|m| *m != id) {
                 continue;
             }
-            let target = match (p, self.active_buffer_id(cx)) {
-                (Panel::Explorer, _) => Target::Element(ids::tree()),
-                (Panel::Terminal, _) => Target::Element(ids::terminal()),
-                (Panel::Editor, Some(path)) => Target::Element(ids::editor(&path)),
-                _ => Target::Inside(p.element()),
+            let element = taco_ui::widgets::dock_panel_id(App::dock_id(), &id);
+            let target = match Panel::from_id(&id) {
+                Some(Panel::Explorer) => Target::Element(ids::tree()),
+                Some(Panel::Terminal) => Target::Element(ids::terminal()),
+                _ if editor => match self.buffer_in(cx, &id) {
+                    Some(path) => Target::Element(ids::editor_in(&id, &path)),
+                    None => Target::Inside(element),
+                },
+                _ => Target::Inside(element),
             };
-            regions.push((p, target));
+            regions.push((id, target));
         }
         if regions.len() < 2 {
             return;
@@ -1074,8 +1088,9 @@ impl App {
         // Where the focus is now; anything outside the panels counts as the editor.
         let here = regions
             .iter()
-            .position(|(p, _)| cx.focus_within(p.element()))
-            .or_else(|| regions.iter().position(|(p, _)| *p == Panel::Editor));
+            .position(|(id, _)| cx.focus_within(taco_ui::widgets::dock_panel_id(App::dock_id(), id)))
+            .or_else(|| regions.iter().position(|(id, _)| Some(id.as_str()) == self.active_pane_id()))
+            .or_else(|| regions.iter().position(|(id, _)| id == "editor"));
         let n = regions.len() as isize;
         let next = match here {
             Some(i) => (i as isize + step).rem_euclid(n) as usize,
@@ -1111,6 +1126,11 @@ impl App {
     /// A command that shows or hides a panel (the key, the menu, the palette): the panels that need
     /// their lists read first do that when they are shown.
     pub(crate) fn toggle_panel_command(&mut self, cx: &mut Cx, p: Panel) {
+        // The Editor button of the rail shows or hides every editor panel together.
+        if p == Panel::Editor {
+            self.toggle_editors(cx);
+            return;
+        }
         if self.panel_open(cx, p) {
             self.hide_panel(cx, p);
             return;
@@ -1147,13 +1167,14 @@ impl App {
 
     fn step_tab(&mut self, cx: &mut Cx, delta: isize) {
         let Some(live) = self.live() else { return };
-        if live.buffers.is_empty() {
+        let files: Vec<&String> = live.active().files.iter().filter(|f| live.buffer(f).is_some()).collect();
+        if files.is_empty() {
             return;
         }
         let Some(active) = self.active_buffer_id(cx) else { return };
-        let n = live.buffers.len() as isize;
-        let at = live.buffers.iter().position(|b| b.id == active).unwrap_or(0) as isize;
-        let next = live.buffers[(at + delta).rem_euclid(n) as usize].id.clone();
+        let n = files.len() as isize;
+        let at = files.iter().position(|f| **f == active).unwrap_or(0) as isize;
+        let next = files[(at + delta).rem_euclid(n) as usize].clone();
         self.activate_tab(cx, &next);
     }
 
@@ -1202,6 +1223,15 @@ impl App {
             "view.tasks" => self.toggle_panel_command(cx, Panel::Tasks),
             "view.tests" => self.toggle_panel_command(cx, Panel::Tests),
             "view.reset_layout" => self.reset_layout(cx),
+            "view.split_right" => self.split_editor(cx, taco_ui::dock::DockSide::Right),
+            "view.split_down" => self.split_editor(cx, taco_ui::dock::DockSide::Bottom),
+            "view.next_editor" => self.focus_editor_step(cx, 1),
+            "view.previous_editor" => self.focus_editor_step(cx, -1),
+            "view.editor_1" => self.focus_editor_number(cx, 1),
+            "view.editor_2" => self.focus_editor_number(cx, 2),
+            "view.editor_3" => self.focus_editor_number(cx, 3),
+            "view.move_editor" => self.move_editor(cx),
+            "view.close_editor" => self.close_editor_panel(cx),
             "task.stop" => self.handle_tasks(cx, crate::tasks::TaskMsg::Stop),
             "task.build" => self.handle_tasks(cx, crate::tasks::TaskMsg::Run(0)),
             "tests.run_all" => self.handle_tasks(cx, crate::tasks::TaskMsg::TestsRunAll),
@@ -1261,6 +1291,7 @@ impl App {
         match msg {
             Msg::Open(path) => self.open_file(cx, &path),
             Msg::Close(id) => self.close_buffer(cx, &id),
+            Msg::CloseIn(pane, id) => self.close_tab(cx, &pane, &id),
             Msg::Command(id) => self.run_command(cx, id),
             Msg::SetTheme(id) => self.set_setting(cx, Layer::Machine, "theme", Value::String(id.into())),
             Msg::PaletteOpen(mode) => self.open_palette(cx, mode),
@@ -1296,8 +1327,8 @@ impl App {
                 if cx.update(&self.dock, |d, _| d.escape()) {
                     return;
                 }
-                if let Some(path) = self.active_buffer_id(cx) {
-                    cx.request_focus(ids::editor(&path));
+                if let Some(element) = self.active_editor_element(cx) {
+                    cx.request_focus(element);
                 }
             }
             Msg::CloseMenu => {
@@ -1332,11 +1363,16 @@ impl App {
         self.auto_save_tick(cx);
         // What the dock did (a panel maximized or restored) is announced; the layout is kept on disk.
         if let Some(event) = cx.update(&self.dock, |d, _| d.event.take()) {
-            let title = |id: &str| Panel::from_id(id).map_or(id.to_owned(), |p| p.title().to_owned());
-            self.say(match event {
-                taco_ui::widgets::DockEvent::Maximized(id) => format!("{} maximized", title(&id)),
-                taco_ui::widgets::DockEvent::Restored(id) => format!("{} restored", title(&id)),
-            });
+            let title =
+                |id: &str| Panel::from_id(id).map_or_else(|| crate::editors::pane_title(id), |p| p.title().to_owned());
+            match event {
+                taco_ui::widgets::DockEvent::Maximized(id) => self.say(format!("{} maximized", title(&id))),
+                taco_ui::widgets::DockEvent::Restored(id) => self.say(format!("{} restored", title(&id))),
+                taco_ui::widgets::DockEvent::CloseRequested(id) => {
+                    self.remove_editor_panel(cx, &id);
+                    self.say(format!("Closed {}", title(&id)));
+                }
+            }
         }
         self.save_layout_if_changed(cx);
         let active = self.active_buffer_id(cx);

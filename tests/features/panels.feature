@@ -50,3 +50,13 @@ Feature: Panels
     And the menu item check box "Terminal" is toggled off
     When I click the menu item check box "Terminal"
     Then the region "Terminal" is shown
+
+  @headless @windows
+  Scenario: The editor is split from the View menu and the new editor is closed from its menu
+    When I click the button "View"
+    And I click the menu item "Split editor right"
+    Then the region "Editor 2" is shown
+    And the region "Editor" is shown
+    When I click the button "Editor 2 panel menu"
+    And I click the menu item "Close panel"
+    Then the region "Editor 2" is not shown

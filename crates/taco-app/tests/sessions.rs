@@ -356,7 +356,7 @@ impl Harness {
     }
 
     fn tab_ids(&self) -> Vec<String> {
-        self.app.live().map(|l| l.buffers.iter().map(|b| b.id.clone()).collect()).unwrap_or_default()
+        self.app.live().map(|l| l.panes[0].files.clone()).unwrap_or_default()
     }
 
     fn unpushed(&self) -> bool {

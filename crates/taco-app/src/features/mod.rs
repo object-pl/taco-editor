@@ -24,7 +24,7 @@ use rustaco_lsp::JsonValue;
 use taco_ui::widgets::EditorHooks;
 use taco_ui::{Cx, DiagnosticSeverity, Element, Entity, Id, Keystroke, PointerPhase};
 
-use crate::app::{App, Msg, Queue, ids, send};
+use crate::app::{App, Msg, Queue, send};
 use crate::lsp::Answer;
 
 pub(crate) use completion::Completion;
@@ -213,6 +213,7 @@ impl App {
             on_hover_leave: Some(leave),
             on_long_press: Some(long_press),
             active_descendant: selected.map(completion_option_id),
+            mirror: None,
         }
     }
 
@@ -376,7 +377,7 @@ impl App {
         let Some(path) = self.active_buffer_id(cx) else { return };
         let Some(live) = self.live() else { return };
         let (ext, Some(buffer)) = (live.ext, live.buffer(&path)) else { return };
-        if !cx.is_focused(ids::editor(&path)) {
+        if !self.active_editor_element(cx).is_some_and(|e| cx.is_focused(e)) {
             return;
         }
         let (version, caret, found) = cx.read(&buffer.editor, |e| {
@@ -405,7 +406,7 @@ impl App {
         let (ext, Some(buffer)) = (live.ext, live.buffer(&path)) else { return };
         let (version, caret) =
             cx.read(&buffer.editor, |e| (e.doc.model().version(), e.doc.selections().primary().head));
-        let focused = cx.is_focused(ids::editor(&path));
+        let focused = self.active_editor_element(cx).is_some_and(|e| cx.is_focused(e));
         let seen = cx.read(&ext, |s| s.watch.clone());
         let unchanged = seen.as_ref().is_some_and(|w| w.path == path && w.version == version && w.caret == caret);
         if unchanged {

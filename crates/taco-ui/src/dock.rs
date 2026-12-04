@@ -272,6 +272,25 @@ impl Layout {
         }
     }
 
+    /// Adds a new panel `id` beside panel `target`, on `side` of it, taking half of its room, and
+    /// shows it. Does nothing when the tree has `id` already or lacks `target`.
+    pub fn add_panel(&mut self, id: &str, target: &str, side: DockSide) {
+        let Some(root) = &self.root else { return };
+        if root.has_panel(id) || !root.has_panel(target) {
+            return;
+        }
+        self.root = normalize(Some(insert_beside(root.clone(), target, id, side)));
+        self.show(id);
+    }
+
+    /// Takes panel `id` out of the tree for good (not a hide); its room goes to its neighbour.
+    pub fn remove_panel(&mut self, id: &str) {
+        if let Some(root) = self.root.take() {
+            self.root = normalize(remove_from(root, id));
+        }
+        self.open.retain(|o| o != id);
+    }
+
     pub fn apply_drop(&mut self, id: &str, target: &DropTarget) {
         match target {
             DropTarget::Edge(side) => self.dock_panel(id, *side),
@@ -311,7 +330,15 @@ impl Layout {
     /// keep their place, weight and state, so a new version of the program does not undo a
     /// person's layout. Without a usable tree the defaults are returned.
     pub fn reconciled(stored: Layout, defaults: &Layout) -> Layout {
-        let want = defaults.panel_ids();
+        Layout::reconciled_keeping(stored, defaults, |_| false)
+    }
+
+    /// [`Layout::reconciled`] that also keeps the panels of `stored` that `keep` accepts, though
+    /// `defaults` does not have them: the instances of a panel the person made (a second editor).
+    pub fn reconciled_keeping(stored: Layout, defaults: &Layout, keep: impl Fn(&str) -> bool) -> Layout {
+        let mut want = defaults.panel_ids();
+        let extra: Vec<String> = stored.panel_ids().into_iter().filter(|id| keep(id) && !want.contains(id)).collect();
+        want.extend(extra);
         let mut layout = stored;
         let usable = layout.root.as_ref().is_some_and(|root| {
             let mut all = Vec::new();
@@ -836,6 +863,39 @@ mod tests {
         assert!(!fitted.is_open("refs"));
         // Nothing usable stored: the defaults.
         assert_eq!(Layout::reconciled(Layout::default(), &defaults), defaults);
+    }
+
+    #[test]
+    fn a_panel_is_added_beside_another_and_removed_again() {
+        let mut l = sample();
+        l.add_panel("editor-2", "editor", DockSide::Right);
+        assert!(l.is_open("editor-2"));
+        assert_eq!(l.visible_tree().unwrap().panel_ids(), ["files", "editor", "editor-2"]);
+        // The two share the room the editor had.
+        let Some(Node::Split { children, .. }) = &l.root else { panic!() };
+        let Node::Split { children: mid, .. } = &children[1] else { panic!() };
+        let Node::Split { dir, children: pair, .. } = &mid[0] else { panic!("{mid:?}") };
+        assert_eq!(*dir, Dir::Row);
+        assert_eq!(pair[0].weight(), pair[1].weight());
+        // A second add of the same id, or beside a panel that is not there, does nothing.
+        let before = l.clone();
+        l.add_panel("editor-2", "editor", DockSide::Left);
+        l.add_panel("editor-3", "nowhere", DockSide::Left);
+        assert_eq!(l, before);
+        l.remove_panel("editor-2");
+        assert!(!l.panel_ids().contains(&"editor-2".to_owned()) && !l.is_open("editor-2"));
+        assert_eq!(l.root, sample().root, "the editor has its old room back");
+    }
+
+    #[test]
+    fn a_stored_layout_keeps_the_panels_the_program_accepts_without_the_defaults_having_them() {
+        let mut stored = sample();
+        stored.add_panel("editor-2", "editor", DockSide::Bottom);
+        stored.add_panel("other", "editor", DockSide::Left);
+        let got = Layout::reconciled_keeping(stored.clone(), &sample(), |id| id.starts_with("editor-"));
+        assert!(got.panel_ids().contains(&"editor-2".to_owned()) && got.is_open("editor-2"));
+        assert!(!got.panel_ids().contains(&"other".to_owned()), "what is not accepted goes");
+        assert!(!Layout::reconciled(stored, &sample()).panel_ids().contains(&"editor-2".to_owned()));
     }
 
     #[test]

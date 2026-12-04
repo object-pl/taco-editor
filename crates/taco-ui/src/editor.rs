@@ -56,6 +56,19 @@ impl DiagnosticSeverity {
     }
 }
 
+/// What one view of a document owns: where the carets are, how far it is scrolled and how big it
+/// was drawn. Two views of the same document (the same file in two editor panels) share the text,
+/// the undo history and the marks, and each has its own [`ViewState`]; the editor holds the state
+/// of one of them at a time and the application swaps the others in (see `ViewSlot`).
+#[derive(Clone, Debug)]
+pub struct ViewState {
+    pub selections: rustaco_core::Selections,
+    pub scroll_top: f64,
+    pub scroll_left: f32,
+    pub width: f32,
+    pub height: f32,
+}
+
 pub struct RustacoEditor {
     pub doc: Document,
     pub view: View,
@@ -168,6 +181,32 @@ impl RustacoEditor {
     /// Per-line styling for the next frames (syntax highlighting); `None` draws plain text.
     pub fn set_styler(&mut self, styler: Option<Box<dyn Styler>>) {
         self.styler = styler;
+    }
+
+    /// The state of the view that is in the editor now.
+    pub fn view_state(&self) -> ViewState {
+        ViewState {
+            selections: self.doc.selections().clone(),
+            scroll_top: self.view.scroll_top(),
+            scroll_left: self.view.scroll_left(),
+            width: self.view.width,
+            height: self.view.height,
+        }
+    }
+
+    /// Puts `state` in the editor and returns the state that was there. Carets beyond the end of
+    /// the text (it changed since the state was taken) are put at the end.
+    pub fn swap_view_state(&mut self, state: ViewState) -> ViewState {
+        let before = self.view_state();
+        let len = self.doc.len_chars();
+        let mut selections = state.selections;
+        if selections.iter().any(|s| s.anchor > len || s.head > len) {
+            selections = rustaco_core::Selections::single(rustaco_core::Selection::cursor(len));
+        }
+        self.doc.set_selections(selections);
+        self.view.resize(state.width, state.height);
+        self.view.scroll_to(self.doc.rope(), state.scroll_top, state.scroll_left);
+        before
     }
 
     pub fn set_viewport(&mut self, width: f32, height: f32) {

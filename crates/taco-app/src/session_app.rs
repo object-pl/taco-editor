@@ -433,7 +433,23 @@ impl App {
     /// The tabs, carets, scroll and panels as the session stores them.
     pub fn ui_state(&self, cx: &Cx) -> UiState {
         let Some(live) = self.live() else { return UiState::default() };
-        let files: Vec<&Buffer> = live.buffers.iter().filter(|b| b.kind == BufferKind::File).collect();
+        // The files in the order of the editor panels, each once; a file in two panels has one
+        // entry (its carets are the ones of the panel the keys act on).
+        let mut files: Vec<&Buffer> = Vec::new();
+        for pane in &live.panes {
+            for id in &pane.files {
+                if let Some(b) = live.buffer(id).filter(|b| b.kind == BufferKind::File)
+                    && !files.iter().any(|f| f.id == b.id)
+                {
+                    files.push(b);
+                }
+            }
+        }
+        for b in live.buffers.iter().filter(|b| b.kind == BufferKind::File) {
+            if !files.iter().any(|f| f.id == b.id) {
+                files.push(b);
+            }
+        }
         let tabs = files
             .iter()
             .map(|b| {
@@ -471,7 +487,28 @@ impl App {
             .filter(|p| !matches!(p, Panel::References | Panel::Changes) && self.panel_open(cx, *p))
             .map(Panel::id)
             .collect();
-        let layout = serde_json::json!({ "open_panels": open });
+        // The editor panels and what is open in each. A session from before editor panels has no
+        // "editors" and comes back as one.
+        let editors: Vec<serde_json::Value> = live
+            .panes
+            .iter()
+            .map(|p| {
+                let tabs: Vec<&str> =
+                    p.files.iter().filter(|f| files.iter().any(|b| b.id == **f)).map(String::as_str).collect();
+                let open = live.pane_buffer(cx, &p.id).filter(|b| tabs.contains(&b.as_str()));
+                let mut e = serde_json::json!({ "id": p.id, "tabs": tabs, "active": open });
+                if let Some((of, side)) = &p.split {
+                    e["of"] = serde_json::json!(of);
+                    e["side"] = serde_json::json!(crate::editors::side_name(*side));
+                }
+                e
+            })
+            .collect();
+        let layout = serde_json::json!({
+            "open_panels": open,
+            "editors": editors,
+            "active_editor": live.active().id,
+        });
         UiState { tabs, active_tab, layout }
     }
 
@@ -572,6 +609,12 @@ impl App {
         summary
     }
 
+    /// What an open does with the UI state of a session: tabs, editor panels, carets, scroll and panels.
+    /// Public so a host or a test can apply a state it holds.
+    pub fn apply_ui_state(&mut self, cx: &mut Cx, ui: &UiState) -> usize {
+        self.apply_ui(cx, ui)
+    }
+
     /// Opens the tabs of `ui` in order and puts carets, selections and scroll back. Returns how
     /// many tabs came back; a file that is gone is left out.
     fn apply_ui(&mut self, cx: &mut Cx, ui: &UiState) -> usize {
@@ -587,23 +630,15 @@ impl App {
             order.push(tab.path.clone());
             restored += 1;
         }
-        // The buffers of the session's tabs first, in its order; whatever else is open after them.
-        if let Some(live) = self.live_mut() {
-            let mut rest = std::mem::take(&mut live.buffers);
-            let mut sorted = Vec::with_capacity(rest.len());
-            for id in &order {
-                if let Some(i) = rest.iter().position(|b| &b.id == id) {
-                    sorted.push(rest.remove(i));
-                }
-            }
-            sorted.extend(rest);
-            live.buffers = sorted;
-        }
-        let active = ui.active_tab.and_then(|i| ui.tabs.get(i)).map(|t| t.path.clone());
-        if let Some(path) = active.filter(|p| self.live().is_some_and(|l| l.buffer(p).is_some())) {
-            self.activate_tab(cx, &path);
-        }
         let layout = ui.layout.as_object();
+        let active = ui.active_tab.and_then(|i| ui.tabs.get(i)).map(|t| t.path.clone());
+        self.apply_editors(
+            cx,
+            &order,
+            active,
+            layout.and_then(|l| l.get("editors")),
+            layout.and_then(|l| l.get("active_editor")),
+        );
         if let Some(open) = layout.and_then(|l| l.get("open_panels")).and_then(|v| v.as_array()) {
             let open: Vec<&str> = open.iter().filter_map(|v| v.as_str()).collect();
             for p in Panel::ALL {
@@ -616,6 +651,130 @@ impl App {
             cx.update(&self.dock, |d, _| if open { d.show("explorer") } else { d.hide("explorer") });
         }
         restored
+    }
+
+    /// Puts the tabs of the session in the editor panels: the panels it names (made beside the
+    /// panel they were split from when this device's layout lacks them), each with its tabs in
+    /// order. A session without panels is one editor with all its tabs. The carets of a file come
+    /// from the session's entry for it and are the same in every panel that shows it.
+    fn apply_editors(
+        &mut self,
+        cx: &mut Cx,
+        order: &[String],
+        active: Option<String>,
+        editors: Option<&serde_json::Value>,
+        active_editor: Option<&serde_json::Value>,
+    ) {
+        use taco_ui::dock::DockSide;
+        struct Spec {
+            id: String,
+            of: Option<String>,
+            side: DockSide,
+            tabs: Vec<String>,
+            open: Option<String>,
+        }
+        let mut specs: Vec<Spec> = Vec::new();
+        for e in editors.and_then(|e| e.as_array()).into_iter().flatten() {
+            let Some(id) = e.get("id").and_then(|v| v.as_str()).filter(|id| crate::panels::editor_number(id).is_some())
+            else {
+                continue;
+            };
+            if specs.iter().any(|s| s.id == id) {
+                continue;
+            }
+            specs.push(Spec {
+                id: id.to_owned(),
+                of: e.get("of").and_then(|v| v.as_str()).map(str::to_owned),
+                side: e
+                    .get("side")
+                    .and_then(|v| v.as_str())
+                    .and_then(crate::editors::side_from)
+                    .unwrap_or(DockSide::Right),
+                tabs: e
+                    .get("tabs")
+                    .and_then(|v| v.as_array())
+                    .map(|a| a.iter().filter_map(|t| t.as_str().map(str::to_owned)).collect())
+                    .unwrap_or_default(),
+                open: e.get("active").and_then(|v| v.as_str()).map(str::to_owned),
+            });
+        }
+        if !specs.iter().any(|s| s.id == "editor") {
+            // Without the first editor in it the session is the old format: everything is in it.
+            specs.clear();
+            specs.push(Spec {
+                id: "editor".into(),
+                of: None,
+                side: DockSide::Right,
+                tabs: order.to_vec(),
+                open: active.clone(),
+            });
+        }
+        specs.sort_by_key(|s| crate::panels::editor_number(&s.id));
+        specs.truncate(crate::panels::MOST_EDITORS);
+        // The panels this device's layout lacks.
+        for s in specs.iter().filter(|s| s.id != "editor") {
+            let known = cx.read(&self.dock, |d| d.layout.panel_ids());
+            if known.contains(&s.id) {
+                continue;
+            }
+            let of = s.of.clone().filter(|o| known.contains(o)).unwrap_or_else(|| "editor".to_owned());
+            cx.update(&self.dock, |d, _| d.add_panel(&s.id, &of, s.side));
+        }
+        self.sync_panes(cx);
+        let Some(live) = self.live_mut() else { return };
+        let exists = |live: &crate::app::Live, id: &String| live.buffer(id).is_some();
+        let claimed: Vec<String> =
+            specs.iter().flat_map(|s| s.tabs.iter().cloned()).filter(|t| exists(live, t)).collect();
+        let mut tabs_to_set: Vec<(taco_ui::Entity<taco_ui::widgets::TabsState>, String)> = Vec::new();
+        for pane in &mut live.panes {
+            match specs.iter().find(|s| s.id == pane.id) {
+                Some(s) => {
+                    // What the pane keeps that is not a file (a diff) stays after its files.
+                    let others: Vec<String> =
+                        pane.files.iter().filter(|f| !order.contains(f) && !claimed.contains(f)).cloned().collect();
+                    pane.files = s.tabs.iter().filter(|t| live.buffers.iter().any(|b| &b.id == *t)).cloned().collect();
+                    pane.files.extend(others.into_iter().filter(|f| !live.buffers.iter().any(|b| &b.id == f)));
+                    let open =
+                        s.open.clone().filter(|o| pane.files.contains(o)).or_else(|| pane.files.first().cloned());
+                    tabs_to_set.push((pane.tabs, open.unwrap_or_default()));
+                }
+                None => pane.files.retain(|f| !claimed.contains(f)),
+            }
+        }
+        for (tabs, open) in tabs_to_set {
+            cx.update(&tabs, |t, _| t.active = open);
+        }
+        // A panel of this device that the session does not have and nothing is left in goes.
+        let empty: Vec<String> = self
+            .live()
+            .map(|l| l.panes.iter().filter(|p| p.id != "editor" && p.files.is_empty()).map(|p| p.id.clone()).collect())
+            .unwrap_or_default();
+        for id in empty {
+            if !specs.iter().any(|s| s.id == id) {
+                cx.update(&self.dock, |d, _| d.remove_panel(&id));
+            }
+        }
+        self.sync_panes(cx);
+        // Every view of a file starts at the carets and scroll the session stored for it.
+        let views: Vec<(taco_ui::Entity<taco_ui::RustacoEditor>, Vec<taco_ui::Entity<taco_ui::widgets::ViewSlot>>)> =
+            self.live()
+                .map(|l| {
+                    l.buffers
+                        .iter()
+                        .map(|b| (b.editor, l.panes.iter().filter_map(|p| p.view(&b.id)).collect::<Vec<_>>()))
+                        .collect()
+                })
+                .unwrap_or_default();
+        for (editor, slots) in views {
+            let state = cx.read(&editor, |e| e.view_state());
+            for v in slots {
+                cx.update(&v, |m, _| m.state = state.clone());
+            }
+        }
+        let wanted = active_editor.and_then(|v| v.as_str()).map(str::to_owned);
+        let pane =
+            wanted.filter(|w| self.live().is_some_and(|l| l.pane(w).is_some())).unwrap_or_else(|| "editor".to_owned());
+        self.activate_pane(cx, &pane);
     }
 
     // ---- commands ----
