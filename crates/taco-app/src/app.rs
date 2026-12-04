@@ -102,6 +102,8 @@ pub enum PaletteMode {
     Themes,
     /// The folders opened last (File: Open recent).
     Recent,
+    /// The devices of the group that take a shell (Terminal: New terminal on...).
+    Machines,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -163,6 +165,8 @@ pub enum Msg {
     Tasks(crate::tasks::TaskMsg),
     /// A button of the agents panel or of the review of an agent's branch.
     Agents(crate::agents_panel::AgentsMsg),
+    /// Open a shell on this node of the group (an item of the palette of devices).
+    RemoteTerminal(String),
 }
 
 /// The message queue, an entity so closures can carry its handle.
@@ -377,6 +381,8 @@ pub struct App {
     pub(crate) agents: crate::agents_panel::AgentsPanel,
     /// The group panel: the devices of the group.
     pub(crate) group: crate::group_panel::GroupPanel,
+    /// Shells on other nodes of the group.
+    pub(crate) remote: crate::remote_terminal::RemoteTerminals,
     /// Which buffers have edits waiting to be saved by themselves (see `autosave`).
     pub(crate) autosave: crate::autosave::AutoSave,
     /// The folders opened last, kept in `state.toml` next to the machine settings.
@@ -436,6 +442,7 @@ impl App {
             tasks: crate::tasks::TasksState::new(cx),
             agents: Default::default(),
             group: Default::default(),
+            remote: Default::default(),
             autosave: Default::default(),
             recents: Default::default(),
             folders: crate::folders::FolderState::new(cx),
@@ -886,6 +893,7 @@ impl App {
                 })
                 .collect(),
             PaletteMode::Recent => self.recent_items(&query),
+            PaletteMode::Machines => self.machine_items(&query),
             PaletteMode::Files => {
                 let Some(live) = self.live() else { return Vec::new() };
                 rank(&query, live.scan.files.iter().map(String::as_str))
@@ -935,7 +943,7 @@ impl App {
         }
     }
 
-    fn open_palette(&mut self, cx: &mut Cx, mode: PaletteMode) {
+    pub(crate) fn open_palette(&mut self, cx: &mut Cx, mode: PaletteMode) {
         self.menu = None;
         if self.palette.is_none() {
             self.restore_focus = cx.focused_id();
@@ -1245,6 +1253,7 @@ impl App {
             "tests.run_caret" => self.handle_tasks(cx, crate::tasks::TaskMsg::TestsRunAtCaret),
             "tests.refresh" => self.handle_tasks(cx, crate::tasks::TaskMsg::TestsRefresh),
             "terminal.new" => self.restart_terminal(cx),
+            "terminal.remote" => self.remote_terminal_command(cx),
             "tab.next" => self.step_tab(cx, 1),
             "tab.previous" => self.step_tab(cx, -1),
             "editor.fold" => self.with_active_editor(cx, |e| {
@@ -1299,6 +1308,7 @@ impl App {
             Msg::Close(id) => self.close_buffer(cx, &id),
             Msg::CloseIn(pane, id) => self.close_tab(cx, &pane, &id),
             Msg::Command(id) => self.run_command(cx, id),
+            Msg::RemoteTerminal(node) => self.open_remote_terminal(cx, node),
             Msg::SetTheme(id) => self.set_setting(cx, Layer::Machine, "theme", Value::String(id.into())),
             Msg::PaletteOpen(mode) => self.open_palette(cx, mode),
             Msg::PaletteClose => self.close_palette(cx),

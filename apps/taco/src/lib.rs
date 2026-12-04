@@ -94,6 +94,7 @@ fn linked(mut host: taco_app::HostPaths) -> Linked {
         agents: Some(link.agents),
         tasks: Some(link.tasks),
         group: Some(link.group),
+        shell: Some(link.shell),
     };
     (host, connectors)
 }

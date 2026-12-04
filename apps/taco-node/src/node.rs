@@ -151,6 +151,11 @@ impl Node {
         }
     }
 
+    /// The editor's way to a shell on another node of the group.
+    pub fn shell_connector(&self) -> Arc<dyn taco_node::shell::ShellConnector> {
+        Arc::new(crate::shell_client::NodeShellConnector::new(self.handles.clone()))
+    }
+
     /// The editor's way to what the group looks like: its devices, what each takes and runs.
     pub fn group_connector(&self) -> Arc<dyn taco_node::group::GroupConnector> {
         Arc::new(crate::group_view::NodeGroupConnector::new(self.handles.clone()))

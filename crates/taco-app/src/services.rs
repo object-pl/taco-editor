@@ -85,6 +85,7 @@ impl App {
         self.pump_tasks(cx);
         self.pump_agents(cx);
         self.pump_group(cx);
+        self.pump_remote_terminal(cx);
     }
 
     /// The platform's lifecycle changed. For now this is a line in the status stream; a session
@@ -127,7 +128,11 @@ impl App {
                 // The panel asked for focus before the terminal existed.
                 cx.request_focus(crate::app::ids::terminal());
             }
-            Err(e) => self.say(format!("Could not start {program}: {e}")),
+            Err(e) => {
+                // A device with no PTY (a tablet, the browser) offers a shell on another node instead.
+                self.remote.no_pty = Some(e.to_string());
+                self.say(format!("Could not start {program}: {e}"));
+            }
         }
         cx.notify();
     }

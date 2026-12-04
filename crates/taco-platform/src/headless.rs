@@ -100,6 +100,8 @@ pub struct HeadlessPlatform {
     pub spawned: Vec<(String, u16, u16)>,
     /// Whether this platform has a folder dialog; tests switch it on.
     pub folder_dialog: bool,
+    /// Whether starting a program fails as it does on Android and in the browser, which have no PTY.
+    pub no_pty: bool,
     /// The dialogs the app opened; a test keeps a clone to answer them after the platform moved.
     pub folder_dialogs: Rc<FolderDialogs>,
 }
@@ -159,6 +161,9 @@ impl Platform for HeadlessPlatform {
     }
 
     fn spawn_pty(&mut self, spec: &PtySpec) -> Result<Box<dyn Pty>, PlatformError> {
+        if self.no_pty {
+            return Err(PlatformError::unsupported("a PTY", "this platform"));
+        }
         self.pty_size.set((spec.rows, spec.cols));
         self.spawned.push((spec.program.clone(), spec.rows, spec.cols));
         Ok(Box::new(EchoPty { events: VecDeque::new(), ended: false, size: self.pty_size.clone() }))

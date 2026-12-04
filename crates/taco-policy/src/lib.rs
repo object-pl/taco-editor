@@ -24,5 +24,6 @@ pub use chain::{
 };
 pub use machine::{
     AgentKindSettings, AgentSettings, Exclusion, Machine, MachineRules, MachineSettings, NodeId, PowerState,
+    ShellSettings,
 };
 pub use project::{ExecutionPolicy, PolicyError, ProjectPolicy};

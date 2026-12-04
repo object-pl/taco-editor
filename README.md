@@ -310,7 +310,7 @@ Each device is a row of a tree that opens into lines:
 | Line | Content |
 |---|---|
 | the row | name, `(this device)`, form factor, `online` or `offline, last seen 2 min ago` or `offline, not seen yet`, `paused`, `asleep`, the number of running tasks |
-| Takes / Refuses | the work kinds (`build`, `test`, `format`, `agent`, `lsp`) the device accepts and the ones it excludes with `[[exclude]]` in its `machine.toml`; a kind excluded for one project is listed as `build (not for demo)` |
+| Takes / Refuses | the work kinds (`build`, `test`, `format`, `agent`, `lsp`, `shell`) the device accepts and the ones it excludes with `[[exclude]]` in its `machine.toml`; a kind excluded for one project is listed as `build (not for demo)` |
 | Paused | the owner paused the node in the tray: it declines every announcement and finishes its tasks |
 | Hardware | system, architecture, cores, memory, mains or battery power |
 | Runs | for this device each task with its command and run time, for another device how many tasks run |
@@ -322,6 +322,21 @@ State is never told by colour alone. An online device has the "wifi" icon and th
 What a device takes travels in the labels of its gossip (`no:build`, `no:lsp`, `paused`), so the format of gossip did not change and an older node in the group is still understood. Only exclusions that hold for every project are announced; the exclusions for one project are known only for this device. The gossip also carries only how many tasks run on another device, not which.
 
 A device that hosts no node (a browser, or an editor without a group) has no list: the panel says so, names the tray command "Create a group on this device" and has buttons for `Device: Pair a device (QR code)` and `Device: Join a group`. A group with this device alone shows the pairing button under the list.
+
+## A shell on another device
+
+A device that has no PTY (the tablet, the browser) cannot run a terminal itself, and a desktop may want one on a stronger or a different machine. `Terminal: New terminal on...` (palette, View > Terminal, and the button in the empty Terminal panel of a device with no PTY) lists the devices of the group that are online, not paused and do not refuse shells, and opens an interactive shell on the one chosen. The Terminal panel then shows it like a local terminal: keys, pasted text (`Ctrl+Shift+V`), resize, `Ctrl+C` (the byte 3 through the remote PTY) and the exit code, and its title is "Terminal on <device>". Restarting the terminal or closing the editor ends the shell on the node.
+
+How it works: the node offers the service `taco/shell/1` (`apps/taco-node/src/shell_host.rs`) next to `taco/lsp/1`, over the same encrypted and compressed node-to-node transport; only devices that are admitted to the group reach it. The exchange is request and response like the language server service (`Open`, `Send` and `Poll` with byte offsets, `Resize`, `Close`), so a lost answer loses nothing and a short interruption of the link does not end the shell; a link that stays down for 45 seconds ends it with a line in the terminal. The client names no program and no folder.
+
+- **Where the shell starts.** In the node's warm worktree of the project (`<group dir>/work/<project>`) when it has one, otherwise in the home folder of the user the node runs as. The shell is the `[shell] program` of `machine.toml`, else `$SHELL`, else `sh`, and PowerShell on Windows. It starts with `TERM=xterm-256color`.
+- **Refusing.** The owner of a node refuses shells with `[[exclude]] kind = "shell"` in `machine.toml`. With a `project = "name"` the node refuses a shell opened for that project only. A paused node (tray) takes no new shell either. The refusal is the error of the open, with its reason, and a line in the node log (`shell: refused for <device>`). The editor's own node excludes shells (and every other kind), so a tablet never hosts one. The tray's "Exclusions" template mentions the kind. The exclusion for every project is announced in the gossip like the others, so the group panel lists `shell` under "Refuses" and the picker leaves the device out.
+- **Limits.** Eight shells per node, a shell whose client has not called for 90 seconds is ended, and the output a slow client has not fetched is kept up to 4 MB. What is typed and what the shell writes is never logged; the log has one line when a shell opens and one when it closes.
+- **Trust.** Admission to the group is the only check: a device in the group can open a shell as the user the node runs as. A node whose owner does not want that excludes the kind.
+
+The browser build has no node connection of its own yet, so it shows the message and cannot open a shell; that needs the browser's session transport to carry the service.
+
+Tests: `cargo test -p taco-node-runner --test shell` (two nodes in one process: typing and output, size, `Ctrl+C`, exit code, the starting folder, refusal by exclusion, by project and by pause, closing) and the headless UI tests in `crates/taco-app/tests/ui.rs` (`new_terminal_on_...`, `keys_paste_resize_and_ctrl_c_...`, `a_device_without_a_pty_...`).
 
 ## Tasks and the test explorer
 
@@ -394,7 +409,7 @@ What the editor takes from the platform (`taco-platform`):
 
 - Clipboard: Ctrl+C, Ctrl+X and Ctrl+V in the text area and in every input use the system clipboard; the terminal pastes with Ctrl+Shift+V or Shift+Insert.
 - Files: the folders of the tree are watched. A file or folder created, removed or renamed outside updates the tree. An open file without unsaved changes is reloaded when it changes on disk. An open file with unsaved changes keeps its text, its tab says "changed on disk", the first Ctrl+S refuses and the second overwrites; "File: Reload from disk" takes the disk's text. Folders hidden by `files.exclude` (`target`, `.git`) are not watched. When the app comes back from the background it compares the tree and the open files with the disk once more.
-- Terminal: the shell runs on the platform PTY (ConPTY on Windows, a Unix PTY on Linux) and the PTY follows the size of the panel. Android has no PTY.
+- Terminal: the shell runs on the platform PTY (ConPTY on Windows, a Unix PTY on Linux) and the PTY follows the size of the panel. Android has no PTY: its Terminal panel offers `Terminal: New terminal on...`, a shell on another device of the group (see "A shell on another device").
 - Lifecycle: pausing (focus lost, Android's `onPause`) takes a session snapshot and appears as a line in the status stream; resuming rescans the tree.
 - Insets and the soft keyboard: from `taco-platform-android`; the keyboard keeps its copy of the focused text area in step with the document.
 

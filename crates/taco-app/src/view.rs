@@ -431,15 +431,19 @@ impl App {
             Panel::Explorer => self.explorer(cx),
             Panel::Editor => self.editor_parts(cx, "editor"),
             Panel::Terminal => {
-                let body = match self.live().and_then(|l| l.terminal.as_ref()) {
-                    Some(session) => terminal_view(cx, session, self.cell),
-                    None => div().col().p(12.0).child(text(
-                        "No terminal is running. Use Terminal: Restart terminal from the command palette.",
-                        t.ui_text(),
-                        t.text_muted,
-                    )),
-                };
                 // The terminal needs Escape for the programs in it; F6 leaves it.
+                let session = self.live().and_then(|l| l.terminal.as_ref());
+                let machine = session.and_then(|s| s.borrow().machine.clone());
+                let header = match machine {
+                    Some(m) => {
+                        PanelHeader::new(&format!("Terminal on {m}")).icon(icon_sized(p.icon(), t.text, SIZE_SMALL))
+                    }
+                    None => header,
+                };
+                let body = match session {
+                    Some(session) => terminal_view(cx, session, self.cell),
+                    None => self.terminal_missing(cx),
+                };
                 (header, body)
             }
             Panel::Problems => {
@@ -744,6 +748,7 @@ impl App {
             PaletteMode::Workspaces => ("Switch workspace", "Type a workspace name"),
             PaletteMode::Themes => ("Choose theme", "Type a theme name"),
             PaletteMode::Recent => ("Open recent folder", "Type a folder name"),
+            PaletteMode::Machines => ("New terminal on", "Type a device name"),
         };
         let hooks = InputHooks {
             on_submit: Some(Rc::new(move |cx, _| send(cx, q, Msg::PaletteRun(None)))),

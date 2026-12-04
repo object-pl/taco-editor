@@ -11,6 +11,8 @@
 //!   editor's connector to them.
 //! - [`agent_service`] and [`agents_client`]: agents hosted on this node for the group (`taco/agents/1`),
 //!   and the editor's connector to the hosts on all nodes.
+//! - [`shell_host`] and [`shell_client`]: interactive shells on this node for other devices (`taco/shell/1`),
+//!   and the editor's connector to the shells on other nodes.
 //! - [`group_view`]: the devices of the group as the editor's group panel shows them.
 //! - [`web`]: the working tree, pairing and the static bundle for the browser client.
 //! - [`log`] and [`cli`]: log destinations and the arguments of `run`.
@@ -30,5 +32,7 @@ pub mod node;
 pub mod peerlist;
 pub mod runner;
 pub mod session_host;
+pub mod shell_client;
+pub mod shell_host;
 pub mod web;
 pub mod worktree;

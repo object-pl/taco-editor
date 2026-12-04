@@ -2319,3 +2319,183 @@ fn a_group_of_one_offers_pairing() {
     assert!(t.find(Role::Button, "Pair a device").is_some(), "{}", t.dump());
     assert!(h.ui.audit_accessibility().is_empty(), "{:?}", h.ui.audit_accessibility());
 }
+
+// ---- a terminal on another device ----
+
+use std::sync::{Arc, Mutex};
+use taco_node::shell::{RemoteTerminal, ShellConnector, TerminalEvent};
+
+/// What the fake node saw of the terminal the editor opened on it.
+#[derive(Default)]
+struct Seen {
+    opened: Vec<(String, String)>,
+    typed: Vec<u8>,
+    sizes: Vec<(u16, u16)>,
+    killed: bool,
+    /// Output the node has for the editor, and whether the shell has ended.
+    output: Vec<TerminalEvent>,
+}
+
+struct FakeShells(Arc<Mutex<Seen>>);
+
+struct FakeTerminal(Arc<Mutex<Seen>>);
+
+impl ShellConnector for FakeShells {
+    fn open(&self, node: &str, project: &str, _rows: u16, _cols: u16) -> std::io::Result<Box<dyn RemoteTerminal>> {
+        let mut seen = self.0.lock().unwrap();
+        seen.opened.push((node.to_owned(), project.to_owned()));
+        seen.output.push(TerminalEvent::Output(b"welcome to beta\r\n".to_vec()));
+        Ok(Box::new(FakeTerminal(self.0.clone())))
+    }
+}
+
+impl RemoteTerminal for FakeTerminal {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<()> {
+        let mut seen = self.0.lock().unwrap();
+        seen.typed.extend_from_slice(bytes);
+        // The fake shell echoes, as a PTY does.
+        seen.output.push(TerminalEvent::Output(bytes.to_vec()));
+        Ok(())
+    }
+
+    fn resize(&mut self, rows: u16, cols: u16) -> std::io::Result<()> {
+        self.0.lock().unwrap().sizes.push((rows, cols));
+        Ok(())
+    }
+
+    fn poll(&mut self, _timeout: Duration) -> Option<TerminalEvent> {
+        let mut seen = self.0.lock().unwrap();
+        (!seen.output.is_empty()).then(|| seen.output.remove(0))
+    }
+
+    fn kill(&mut self) -> std::io::Result<()> {
+        self.0.lock().unwrap().killed = true;
+        Ok(())
+    }
+
+    fn started(&self) -> String {
+        "sh on beta".to_owned()
+    }
+}
+
+fn palette_run(h: &mut Harness, query: &str) {
+    h.key("ctrl-shift-p");
+    h.type_text(query);
+    h.key("enter");
+}
+
+fn with_group_and_shells(h: &mut Harness) -> Arc<Mutex<Seen>> {
+    let seen = Arc::new(Mutex::new(Seen::default()));
+    h.app.set_group_connector(Arc::new(FakeGroup(fake_group())));
+    h.app.set_shell_connector(Arc::new(FakeShells(seen.clone())));
+    h.frames(4);
+    seen
+}
+
+#[test]
+fn new_terminal_on_offers_only_devices_that_take_a_shell_and_opens_one() {
+    let dir = project("remote-shell");
+    let mut h = Harness::new(&dir);
+    let seen = with_group_and_shells(&mut h);
+    palette_run(&mut h, "New terminal on");
+    // The devices: beta takes shells; this device, the one that is offline and the one that is paused do not.
+    let t = h.tree();
+    t.expect(Role::Dialog, "New terminal on");
+    let options: Vec<String> =
+        t.by_role(Role::ListBoxOption).iter().filter_map(|n| n.label().map(str::to_owned)).collect();
+    assert_eq!(options.len(), 1, "{options:?}");
+    assert!(options[0].starts_with("beta"), "{options:?}");
+    h.key("enter");
+    h.until("the terminal on beta", |h| h.tree().find(Role::Terminal, "Terminal").is_some());
+    h.frames(4);
+    // The panel says which machine it is, in its title and for a screen reader.
+    let t = h.tree();
+    assert!(t.find(Role::Terminal, "Terminal").is_some_and(|n| n.value().unwrap_or("").contains("welcome to beta")));
+    assert!(t.dump().contains("Terminal on beta"), "{}", t.dump());
+    assert_eq!(seen.lock().unwrap().opened.len(), 1);
+    assert_eq!(seen.lock().unwrap().opened[0].0, "beta");
+    assert!(!seen.lock().unwrap().opened[0].1.is_empty(), "the project is named");
+    assert!(h.ui.audit_accessibility().is_empty(), "{:?}", h.ui.audit_accessibility());
+}
+
+#[test]
+fn keys_paste_resize_and_ctrl_c_go_to_the_remote_shell() {
+    let dir = project("remote-keys");
+    let mut h = Harness::new(&dir);
+    let seen = with_group_and_shells(&mut h);
+    palette_run(&mut h, "New terminal on");
+    h.key("enter");
+    h.until("the terminal", |h| h.tree().find(Role::Terminal, "Terminal").is_some());
+    assert!(h.tree().expect(Role::Terminal, "Terminal").is_focused());
+    h.type_text("ls");
+    h.key("enter");
+    h.key("ctrl-c");
+    h.key("up");
+    assert_eq!(seen.lock().unwrap().typed, b"ls\r\x03\x1b[A".to_vec());
+    // What the shell wrote shows in the terminal.
+    let value = h.tree().expect(Role::Terminal, "Terminal").value().unwrap_or("").to_owned();
+    assert!(value.contains("welcome to beta") && value.contains("ls"), "{value}");
+    // The PTY follows the size of the panel, as a local one does.
+    assert!(!seen.lock().unwrap().sizes.is_empty(), "the node was told the size");
+    // Ending the shell shows its exit code, and closing the panel's terminal kills it on the node.
+    seen.lock().unwrap().output.push(TerminalEvent::Exit(3));
+    h.frames(4);
+    let value = h.tree().expect(Role::Terminal, "Terminal").value().unwrap_or("").to_owned();
+    assert!(value.contains("[process exited with code 3]"), "{value}");
+}
+
+#[test]
+fn restarting_the_terminal_ends_the_shell_on_the_node() {
+    let dir = project("remote-kill");
+    let mut h = Harness::new(&dir);
+    let seen = with_group_and_shells(&mut h);
+    palette_run(&mut h, "New terminal on");
+    h.key("enter");
+    h.until("the terminal", |h| h.tree().find(Role::Terminal, "Terminal").is_some());
+    assert!(!seen.lock().unwrap().killed);
+    palette_run(&mut h, "Restart terminal");
+    h.until("the shell is ended", |_| seen.lock().unwrap().killed);
+}
+
+#[test]
+fn a_device_without_a_pty_offers_the_remote_shell_where_the_terminal_would_be() {
+    let dir = project("no-pty");
+    let mut platform = HeadlessPlatform::default();
+    platform.no_pty = true;
+    let mut h = Harness::on(&[&dir.0], quiet_host(), Box::new(platform));
+    let _seen = with_group_and_shells(&mut h);
+    h.key("ctrl-j");
+    h.frames(4);
+    let t = h.tree();
+    assert!(
+        t.by_role(Role::Label)
+            .iter()
+            .any(|n| n.label().is_some_and(|l| l.contains("no local terminal") && l.contains("New terminal on"))),
+        "{}",
+        t.dump()
+    );
+    assert!(t.find(Role::Button, "New terminal on...").is_some());
+    assert!(h.ui.audit_accessibility().is_empty(), "{:?}", h.ui.audit_accessibility());
+    h.click(Id::new("terminal-remote"));
+    h.until("the palette of devices", |h| h.tree().find(Role::Dialog, "New terminal on").is_some());
+}
+
+#[test]
+fn without_a_candidate_the_command_says_why() {
+    let dir = project("remote-none");
+    let mut h = Harness::new(&dir);
+    let seen = Arc::new(Mutex::new(Seen::default()));
+    // Only devices that are offline, paused or refuse shells.
+    let mut view = fake_group();
+    view.devices.remove(1);
+    h.app.set_group_connector(Arc::new(FakeGroup(view)));
+    h.app.set_shell_connector(Arc::new(FakeShells(seen.clone())));
+    h.frames(4);
+    palette_run(&mut h, "New terminal on");
+    let s = status(&h);
+    assert!(
+        s.contains("No device takes a shell now") && s.contains("gamma is offline") && s.contains("delta is paused"),
+        "{s}"
+    );
+    assert!(seen.lock().unwrap().opened.is_empty());
+}

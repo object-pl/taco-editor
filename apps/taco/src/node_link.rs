@@ -57,6 +57,23 @@ impl AgentsConnector for Agents {
     }
 }
 
+struct Shell {
+    _link: Link,
+    connector: Arc<dyn taco_node::shell::ShellConnector>,
+}
+
+impl taco_node::shell::ShellConnector for Shell {
+    fn open(
+        &self,
+        node: &str,
+        project: &str,
+        rows: u16,
+        cols: u16,
+    ) -> std::io::Result<Box<dyn taco_node::shell::RemoteTerminal>> {
+        self.connector.open(node, project, rows, cols)
+    }
+}
+
 struct Group {
     _link: Link,
     connector: Arc<dyn taco_node::group::GroupConnector>,
@@ -95,6 +112,8 @@ pub struct GroupLink {
     pub tasks: Arc<dyn TaskLauncher>,
     /// The devices of the group, for the group panel.
     pub group: Arc<dyn taco_node::group::GroupConnector>,
+    /// Shells on the other nodes.
+    pub shell: Arc<dyn taco_node::shell::ShellConnector>,
     /// The group directory of the node: the device key and the signed device list the editor signs
     /// its decisions with, when it has no identity folder of its own.
     pub identity: std::path::PathBuf,
@@ -115,7 +134,7 @@ pub fn connect(host: &HostPaths) -> Option<GroupLink> {
     }
     let mut config = RunConfig::new(GroupDir::new(&dir), &device_name());
     config.form_factor = if cfg!(target_os = "android") { FormFactor::Tablet } else { FormFactor::Laptop };
-    // Nothing runs here for the others: no tasks, no agents, no language servers.
+    // Nothing runs here for the others: no tasks, no agents, no language servers, no shells.
     config.machine = MachineSettings::from_toml(
         "[[exclude]]\nkind = \"build\"\n[[exclude]]\nkind = \"test\"\n[[exclude]]\nkind = \"format\"\n\
          [[exclude]]\nkind = \"agent\"\n[[exclude]]\nkind = \"lsp\"\n",
@@ -159,13 +178,15 @@ pub fn connect(host: &HostPaths) -> Option<GroupLink> {
             let agents = node.agents_connector();
             let launcher = node.launcher();
             let group = node.group_connector();
+            let shell = node.shell_connector();
             let node = Arc::new(node);
             Some(GroupLink {
                 identity: dir,
                 lsp: Arc::new(Lsp { _link: Link { _node: node.clone() }, connector: lsp }),
                 agents: Arc::new(Agents { _link: Link { _node: node.clone() }, connector: agents }),
                 tasks: Arc::new(Tasks { _link: Link { _node: node.clone() }, launcher }),
-                group: Arc::new(Group { _link: Link { _node: node }, connector: group }),
+                group: Arc::new(Group { _link: Link { _node: node.clone() }, connector: group }),
+                shell: Arc::new(Shell { _link: Link { _node: node }, connector: shell }),
             })
         }
         Err(e) => {

@@ -65,6 +65,7 @@ pub const COMMANDS: &[Command] = &[
     c!("agents.review", "Agents: Review the selected agent's branch", None),
     c!("view.group", "View: Show group", Some("ctrl-alt-g")),
     c!("terminal.new", "Terminal: Restart terminal", None),
+    c!("terminal.remote", "Terminal: New terminal on...", None),
     c!("tab.next", "Tab: Next tab", Some("ctrl-pagedown")),
     c!("tab.previous", "Tab: Previous tab", Some("ctrl-pageup")),
     c!("editor.fold", "Editor: Fold at caret", Some("ctrl-shift-[")),

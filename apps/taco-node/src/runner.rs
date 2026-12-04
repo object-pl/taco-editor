@@ -17,6 +17,7 @@ use taco_net::contract::{
     Awarded, ContractNet, ContractService, GossipCache, NODE_ALPN, PeerBook, TaskOutput, TaskReport,
 };
 use taco_net::lsp::LSP_ALPN;
+use taco_net::shell::SHELL_ALPN;
 use taco_net::{Compressed, Logged, Membership, NetConfig, Node, Paths, PeerAddr, Reconnecting, RelayChoice};
 use taco_node::bid::NodeAgent;
 use taco_node::caps::{Capabilities, FormFactor, NodeState, SystemPower};
@@ -36,6 +37,7 @@ use crate::log::Logger;
 use crate::lsp_host::{LspHost, LspHostConfig};
 use crate::peerlist::PeerRemote;
 use crate::session_host::{SessionConfig, SessionHandle, SessionHost, project_git_dir};
+use crate::shell_host::ShellHost;
 use crate::worktree::{WarmWorktrees, remote_ref};
 
 /// Receives the raw terminal bytes of the task this node announced, as they arrive.
@@ -352,6 +354,10 @@ pub struct NodeHandles {
     /// The calling transport of the language server service.
     pub lsp_wire: Arc<Wire>,
     pub lsp_host: Arc<LspHost>,
+    /// The calling transport of the shell service.
+    pub shell_wire: Arc<Wire>,
+    /// The shells this node hosts for other devices.
+    pub shell_host: Arc<ShellHost>,
     /// The agents this node hosts, when `[agents]` of machine.toml lists any.
     pub agent_host: Option<Arc<AgentHost>>,
     /// The calling transport of the agents service.
@@ -429,6 +435,7 @@ pub async fn run_with(
     let mut lsp_config = config.lsp.clone();
     lsp_config.programs.extend(config.machine.lsp.programs.iter().cloned());
     let lsp_host = LspHost::new(worktrees.clone(), lsp_config, log.clone());
+    let shell_host = ShellHost::new(agent.clone(), worktrees.clone(), log.clone());
     let agent_host: Option<Arc<AgentHost>> = {
         let group = membership.clone();
         host_config(&config.name, &config.machine, &config.group_dir.work_dir(), Arc::new(move || group.snapshot()))
@@ -440,7 +447,8 @@ pub async fn run_with(
     let mut server = node
         .serve(membership.clone())
         .service(NODE_ALPN, Compressed(Logged::new("node", service)))
-        .service(LSP_ALPN, Compressed(Logged::new("lsp", lsp_host.clone())));
+        .service(LSP_ALPN, Compressed(Logged::new("lsp", lsp_host.clone())))
+        .service(SHELL_ALPN, Compressed(Logged::new("shell", shell_host.clone())));
     if let Some(host) = &agent_host {
         log.say("hosting agents for the group (taco/agents/1)");
         server = server.service(AGENTS_ALPN, Compressed(Logged::new("agents", AgentService(host.clone()))));
@@ -464,6 +472,11 @@ pub async fn run_with(
     );
     let lsp_wire: Arc<Wire> = Arc::new(Reconnecting::new(
         Compressed(Logged::new("lsp", node.transport(LSP_ALPN, config.paths))),
+        2,
+        Duration::from_millis(100),
+    ));
+    let shell_wire: Arc<Wire> = Arc::new(Reconnecting::new(
+        Compressed(Logged::new("shell", node.transport(SHELL_ALPN, config.paths))),
         2,
         Duration::from_millis(100),
     ));
@@ -491,6 +504,8 @@ pub async fn run_with(
             net: net.clone(),
             lsp_wire,
             lsp_host: lsp_host.clone(),
+            shell_wire,
+            shell_host: shell_host.clone(),
             agent_host: agent_host.clone(),
             agents_wire,
             running: running.clone(),
@@ -779,6 +794,7 @@ pub async fn run_with(
 
     reload.abort();
     lsp_host.stop_all();
+    shell_host.stop_all();
     if let Some(host) = &agent_host {
         host.shutdown();
     }
