@@ -266,7 +266,7 @@ fn a_language_server_stream_runs_through_the_link_both_ways() {
     assert_eq!(stream.node, "desk");
     stream.writer.write_all(b"content-length: 2\r\n\r\nhi").unwrap();
     stream.writer.flush().unwrap();
-    let mut got = vec![0u8; 22];
+    let mut got = vec![0u8; 23];
     stream.reader.read_exact(&mut got).unwrap();
     assert_eq!(got, b"CONTENT-LENGTH: 2\r\n\r\nHI");
     let seen = f.lsp.targets.lock().unwrap().clone();

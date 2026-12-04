@@ -587,55 +587,75 @@ fn serve_launch(mut stream: TcpStream, services: &Services, dto: LaunchDto) -> i
     Ok(())
 }
 
+/// What the reading side of a shell connection tells the thread that owns the terminal.
+enum ShellCommand {
+    Write(Vec<u8>),
+    Resize(u16, u16),
+    Kill,
+}
+
 fn serve_shell(mut stream: TcpStream, term: Box<dyn RemoteTerminal>) -> io::Result<()> {
     respond_ok(&mut stream, json!({ "started": term.started() }))?;
-    let term = Arc::new(Mutex::new(term));
     let mut out = stream.try_clone()?;
-    let ended = Arc::new(AtomicBool::new(false));
-    let pump = {
-        let (term, ended) = (term.clone(), ended.clone());
-        std::thread::spawn(move || {
-            while !ended.load(Ordering::SeqCst) {
-                let event = term.lock().unwrap_or_else(|e| e.into_inner()).poll(Duration::from_millis(30));
-                match event {
-                    None => {}
-                    Some(TerminalEvent::Output(bytes)) => {
-                        if write_frame(&mut out, BYTES, &bytes).is_err() {
-                            break;
-                        }
+    let (commands, inbox) = mpsc::channel::<ShellCommand>();
+    // One thread owns the terminal: it does what the editor asked and reads what the shell wrote, so
+    // neither waits for a lock the other keeps.
+    let owner = std::thread::spawn(move || {
+        let mut term = term;
+        'owner: loop {
+            loop {
+                match inbox.try_recv() {
+                    Ok(ShellCommand::Write(bytes)) => {
+                        let _ = term.write(&bytes);
                     }
-                    Some(TerminalEvent::Exit(code)) => {
-                        let _ = write_json(&mut out, EVENT, &ShellEvent::Exit { code });
+                    Ok(ShellCommand::Resize(rows, cols)) => {
+                        let _ = term.resize(rows, cols);
+                    }
+                    Ok(ShellCommand::Kill) => {
+                        let _ = term.kill();
+                    }
+                    Err(mpsc::TryRecvError::Empty) => break,
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        // The editor went away: the shell does not outlive the link.
+                        let _ = term.kill();
+                        break 'owner;
+                    }
+                }
+            }
+            match term.poll(Duration::from_millis(30)) {
+                None => {}
+                Some(TerminalEvent::Output(bytes)) => {
+                    if write_frame(&mut out, BYTES, &bytes).is_err() {
+                        let _ = term.kill();
                         break;
                     }
                 }
+                Some(TerminalEvent::Exit(code)) => {
+                    let _ = write_json(&mut out, EVENT, &ShellEvent::Exit { code });
+                    break;
+                }
             }
-            let _ = out.shutdown(Shutdown::Both);
-        })
-    };
+        }
+        let _ = out.shutdown(Shutdown::Both);
+    });
     loop {
-        match read_frame(&mut stream) {
-            Ok((BYTES, bytes)) => {
-                let _ = term.lock().unwrap_or_else(|e| e.into_inner()).write(&bytes);
-            }
+        let command = match read_frame(&mut stream) {
+            Ok((BYTES, bytes)) => ShellCommand::Write(bytes),
             Ok((EVENT, payload)) => match from_json::<ClientEvent>(&payload) {
-                Ok(ClientEvent::Resize { rows, cols }) => {
-                    let _ = term.lock().unwrap_or_else(|e| e.into_inner()).resize(rows, cols);
-                }
-                Ok(ClientEvent::Kill) => {
-                    let _ = term.lock().unwrap_or_else(|e| e.into_inner()).kill();
-                }
-                _ => {}
+                Ok(ClientEvent::Resize { rows, cols }) => ShellCommand::Resize(rows, cols),
+                Ok(ClientEvent::Kill) => ShellCommand::Kill,
+                _ => continue,
             },
-            Ok(_) => {}
+            Ok(_) => continue,
             Err(_) => break,
+        };
+        if commands.send(command).is_err() {
+            break;
         }
     }
-    // The editor went away or the shell ended: the shell does not outlive the link.
-    ended.store(true, Ordering::SeqCst);
-    let _ = term.lock().unwrap_or_else(|e| e.into_inner()).kill();
+    drop(commands);
+    let _ = owner.join();
     let _ = stream.shutdown(Shutdown::Both);
-    let _ = pump.join();
     Ok(())
 }
 
