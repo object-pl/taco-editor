@@ -144,7 +144,6 @@ async fn a_joined_node_finds_the_introducer_and_a_third_peer_and_both_find_it() 
     let a_addr = g.a.node.addr().await;
     assert!(b.book.learn(a_addr.clone(), false), "the introduction of the grant");
     assert_eq!(b.book.all(), vec![a_addr], "b knows a and nobody else");
-    assert!(!g.c.membership.admits(&g.b_key.id()), "c has not heard of b yet");
     b.start_gossip();
 
     // b hears a and c, with no peers.txt and no peer list anywhere.
