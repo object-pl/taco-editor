@@ -579,3 +579,231 @@ fn a_second_device_pairs_by_its_code_and_both_can_open_the_session() {
     assert_eq!(b.text_of("src/main.rs").lines().next(), Some("// from A before pairing"));
     let _ = ids::tabs();
 }
+
+// ---- scanning the pairing code, copying it, leaving the group ----
+
+/// A device whose configuration has no session remote: pairing and leaving need none.
+fn plain_device(tag: &str) -> Device {
+    let config = TempDir::new(tag);
+    std::fs::write(config.0.join("machine.toml"), "auto_save = false\n[lsp]\nrust = \"off\"\n").unwrap();
+    Device { config }
+}
+
+fn open_plain(device: &Device) -> (Harness, TempDir) {
+    let folder = TempDir::new("plain-project");
+    std::fs::write(folder.0.join("README.md"), "# Demo\n").unwrap();
+    (Harness::open(&folder.0, device.host()), folder)
+}
+
+/// A device that has a group and shows a pairing code on loopback, for the scanning device to join.
+fn introducer(tag: &str) -> (Device, taco_app::pair::PairHost) {
+    let device = plain_device(tag);
+    device.identity().create_group("intro").unwrap();
+    let identity = device.identity().load().unwrap();
+    let host = taco_app::pair::PairHost::start(&identity, std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST), 0, 300)
+        .unwrap();
+    (device, host)
+}
+
+fn join_error(h: &Harness) -> Option<String> {
+    match &h.app.dialog {
+        Some(Dialog::Join(j)) => j.error.clone(),
+        _ => None,
+    }
+}
+
+#[test]
+fn the_join_dialog_offers_the_scanner_only_where_the_platform_has_one() {
+    let device = plain_device("scan-offer");
+    let (mut without, _f1) = open_plain(&device);
+    without.command("device.join");
+    assert!(without.ui.rect_of(Id::new("join-submit")).is_some());
+    assert!(without.ui.rect_of(Id::new("join-scan")).is_none(), "no camera view on this platform");
+
+    let (mut with, _f2) = open_plain(&device);
+    with.platform = HeadlessPlatform::default().with_qr_scanner();
+    with.command("device.join");
+    with.ui.accessibility().expect(Role::Button, "Scan QR code");
+    assert!(with.ui.rect_of(Id::new("join-submit")).is_some(), "the typed path stays");
+}
+
+#[test]
+fn a_scanned_pairing_code_joins_like_a_typed_one() {
+    let (intro, host) = introducer("scan-intro");
+    let device = plain_device("scan-joiner");
+    let (mut b, _folder) = open_plain(&device);
+    b.platform = HeadlessPlatform::default().with_qr_scanner();
+    let scans = b.platform.qr_scans.clone();
+    b.command("device.join");
+    b.click(Id::new("join-scan"));
+    assert_eq!(scans.opened.get(), 1, "the camera screen was opened once");
+    assert!(scans.is_open());
+    // A second press while the screen is open does not open another.
+    b.click(Id::new("join-scan"));
+    assert_eq!(scans.opened.get(), 1);
+    assert!(scans.answer(taco_platform::QrScan::Code(host.code().to_owned())));
+    b.wait("the scanned code to join the group", 20, |h| h.app.dialog.is_none());
+    assert_eq!(device.identity().load().unwrap().members().len(), 2);
+    assert_eq!(intro.identity().load().unwrap().members().len(), 2);
+    assert!(b.status().contains("Joined the group"), "{}", b.status());
+}
+
+#[test]
+fn the_scanner_ends_with_one_clear_line_for_each_thing_that_goes_wrong() {
+    use taco_platform::QrScan;
+    let device = plain_device("scan-errors");
+    let (mut b, _folder) = open_plain(&device);
+    b.platform = HeadlessPlatform::default().with_qr_scanner();
+    let scans = b.platform.qr_scans.clone();
+    b.command("device.join");
+
+    let cases = [
+        (QrScan::PermissionDenied, "Camera access is denied"),
+        (QrScan::NoCamera, "This device has no camera"),
+        (QrScan::Failed("camera in use".into()), "The camera did not work: camera in use"),
+    ];
+    for (answer, line) in cases {
+        b.click(Id::new("join-scan"));
+        assert!(scans.answer(answer));
+        b.frames(3);
+        let error = join_error(&b).expect("a line is shown");
+        assert!(error.contains(line), "{error}");
+        assert!(error.to_lowercase().contains("type the code"), "{error}");
+        assert!(matches!(b.app.dialog, Some(Dialog::Join(_))), "the dialog stays for the typed path");
+    }
+
+    // Going back from the camera is not an error, and clears an earlier line.
+    b.click(Id::new("join-scan"));
+    assert!(scans.answer(QrScan::Cancelled));
+    b.frames(3);
+    assert_eq!(join_error(&b), None);
+
+    // A code that is not a pairing code: the join says so, and nothing is created.
+    b.click(Id::new("join-scan"));
+    assert!(scans.answer(QrScan::Code("taco-pair:1:not-a-code".into())));
+    b.wait("the join to refuse the code", 10, |h| join_error(h).is_some());
+    assert!(!device.identity().has_group());
+    assert!(matches!(b.app.dialog, Some(Dialog::Join(_))));
+}
+
+#[test]
+fn the_pairing_dialog_copies_the_code_next_to_the_qr_code() {
+    let device = plain_device("copy-code");
+    let (mut a, _folder) = open_plain(&device);
+    a.command("device.pair");
+    a.ui.accessibility().expect(Role::Image, "Pairing QR code");
+    let code = dialog_code(&a);
+    a.ui.accessibility().expect(Role::Button, "Copy code");
+    a.click(Id::new("pair-copy"));
+    assert_eq!(a.ui.cx.clipboard(), code);
+    a.ui.accessibility().expect(Role::Button, "Copied");
+}
+
+/// A group connector over a real identity folder, as the node's connectors are: leaving removes the
+/// membership files.
+struct FolderGroup {
+    dir: GroupDir,
+    devices: usize,
+}
+
+impl taco_node::group::GroupConnector for FolderGroup {
+    fn view(&self) -> taco_node::group::GroupView {
+        if !self.dir.has_group() {
+            return taco_node::group::GroupView::default();
+        }
+        let mut devices = Vec::new();
+        for i in 0..self.devices {
+            let mut d = taco_node::group::DeviceView::named(&format!("dev-{i}"));
+            d.id = format!("{i:08x}");
+            d.this = i == 0;
+            d.online = true;
+            devices.push(d);
+        }
+        taco_node::group::GroupView { group: "feedbeef".into(), devices, notes: Vec::new() }
+    }
+
+    fn leave(&self) -> Result<(), String> {
+        self.dir.leave().map_err(|e| e.to_string())
+    }
+}
+
+fn open_with_group(device: &Device, devices: usize) -> (Harness, TempDir) {
+    let (mut h, folder) = open_plain(device);
+    h.app.set_group_connector(Arc::new(FolderGroup { dir: device.identity(), devices }));
+    h.key("ctrl-alt-g");
+    h.wait("the group panel to read the group", 5, |h| h.ui.rect_of(Id::new("group-leave")).is_some());
+    (h, folder)
+}
+
+#[test]
+fn leaving_the_group_asks_first_then_forgets_the_group_and_offers_create_and_join_again() {
+    let device = plain_device("leave-group");
+    device.identity().create_group("this-one").unwrap();
+    let id = device.identity().load().unwrap().device_id();
+    let (mut h, _folder) = open_with_group(&device, 3);
+
+    // The button opens a confirmation that names what stays; cancelling changes nothing.
+    h.click(Id::new("group-leave"));
+    let Some(Dialog::Leave(l)) = &h.app.dialog else { panic!("no leave dialog") };
+    assert_eq!(l.others, 2);
+    h.ui.accessibility().expect(Role::Button, "Leave this group");
+    h.click(Id::new("session-close"));
+    assert!(h.app.dialog.is_none());
+    assert!(device.identity().has_group(), "cancelling leaves the group alone");
+
+    // Confirming removes the membership, closes the dialog and the panel offers Pair and Join.
+    h.command("group.leave");
+    h.click(Id::new("leave-confirm"));
+    h.wait("the device to leave", 10, |h| h.app.dialog.is_none());
+    assert!(!device.identity().has_group());
+    assert!(device.identity().has_device(), "the device key stays");
+    assert!(h.status().contains("Left the group"), "{}", h.status());
+    h.wait("the panel to offer a group again", 5, |h| h.ui.rect_of(Id::new("group").with("device.pair")).is_some());
+    h.ui.accessibility().expect(Role::Button, "Join a group");
+
+    // Leaving again says there is nothing to leave; the same device creates a new group.
+    h.command("group.leave");
+    assert!(h.app.dialog.is_none());
+    assert!(h.status().contains("not in a group"), "{}", h.status());
+    h.command("device.pair");
+    assert!(matches!(h.app.dialog, Some(Dialog::Pair(_))));
+    assert_eq!(device.identity().load().unwrap().device_id(), id, "the same device, a new group");
+}
+
+#[test]
+fn a_device_that_is_alone_in_its_group_is_told_that_leaving_deletes_it() {
+    let device = plain_device("leave-alone");
+    device.identity().create_group("only").unwrap();
+    let (mut h, _folder) = open_with_group(&device, 1);
+    h.command("group.leave");
+    let Some(Dialog::Leave(l)) = &h.app.dialog else { panic!("no leave dialog") };
+    assert_eq!(l.others, 0, "nobody else holds the group");
+}
+
+#[test]
+fn a_failed_leave_keeps_the_dialog_with_the_reason_and_the_group() {
+    struct Refusing;
+    impl taco_node::group::GroupConnector for Refusing {
+        fn view(&self) -> taco_node::group::GroupView {
+            let mut d = taco_node::group::DeviceView::named("me");
+            d.this = true;
+            d.id = "0a0b0c0d".into();
+            taco_node::group::GroupView { group: "feedbeef".into(), devices: vec![d], notes: Vec::new() }
+        }
+        fn leave(&self) -> Result<(), String> {
+            Err("group.state was not removed".into())
+        }
+    }
+    let device = plain_device("leave-fails");
+    let (mut h, _folder) = open_plain(&device);
+    h.app.set_group_connector(Arc::new(Refusing));
+    h.key("ctrl-alt-g");
+    h.wait("the panel", 5, |h| h.ui.rect_of(Id::new("group-leave")).is_some());
+    h.click(Id::new("group-leave"));
+    h.click(Id::new("leave-confirm"));
+    h.wait("the failure", 10, |h| matches!(&h.app.dialog, Some(Dialog::Leave(l)) if l.error.is_some()));
+    let Some(Dialog::Leave(l)) = &h.app.dialog else { unreachable!() };
+    assert_eq!(l.error.as_deref(), Some("Leaving failed: group.state was not removed"));
+    assert!(l.pending.is_none(), "the person can try again or cancel");
+    h.ui.accessibility().expect(Role::Button, "Cancel");
+}

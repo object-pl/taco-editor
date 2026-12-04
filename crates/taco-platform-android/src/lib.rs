@@ -13,6 +13,8 @@
 //!   the window loses focus, which on a phone or tablet is the same moment within a few
 //!   milliseconds, and `Lifecycle::Suspended` when the surface goes.
 //! - Text events of GameActivity: lost by winit, so [`ime`] reads the keyboard's text buffer.
+//! - The camera: a small Java activity (`ScanActivity`) shows the preview and hands the frames to
+//!   Rust, which reads the QR code, see [`scan`].
 
 #![cfg(target_os = "android")]
 
@@ -21,6 +23,7 @@ mod fontscale;
 mod ime;
 mod insets;
 mod intent;
+pub mod scan;
 
 use taco_platform::{App, Clipboard, FileWatcher, Insets, Platform, PlatformError, Pty, PtySpec};
 pub use taco_platform_winit::winit::platform::android::activity::AndroidApp;
@@ -111,6 +114,14 @@ impl Platform for AndroidPlatform {
                 Insets::default()
             }
         }
+    }
+
+    fn can_scan_qr(&self) -> bool {
+        true
+    }
+
+    fn scan_qr(&mut self) -> Result<std::sync::mpsc::Receiver<taco_platform::QrScan>, PlatformError> {
+        scan::start(&self.app)
     }
 
     fn sync_ime(&mut self, client: &mut dyn taco_platform::ImeClient) {

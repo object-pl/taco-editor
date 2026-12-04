@@ -313,6 +313,14 @@ fn serve_headless(config: crate::runner::RunConfig, wait: bool) -> Result<(), St
                 }
             }
         }
+        if let Some(request) = hub.take_leave() {
+            let answer = crate::node::leave_group(&dir, node.take());
+            hub.withdraw(NO_GROUP);
+            // `config` went into the node that ran; a device that joins a group later is started by
+            // starting the process again.
+            request.answer(answer);
+            continue;
+        }
         if node.as_ref().is_some_and(Node::is_finished) {
             result = Err("the node stopped".to_owned());
             break;

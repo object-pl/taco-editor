@@ -18,6 +18,8 @@
 mod autostart;
 mod icon;
 mod pairing;
+#[cfg(windows)]
+mod pairwin;
 mod paths;
 mod view;
 #[cfg(windows)]

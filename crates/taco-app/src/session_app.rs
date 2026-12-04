@@ -22,7 +22,7 @@ use std::time::Duration;
 
 use web_time::Instant;
 
-use taco_platform::Lifecycle;
+use taco_platform::{Lifecycle, Platform, QrScan};
 use taco_render::Rect;
 use taco_session::session_doc::{FoldRange, Pos, Scroll, Selection as UiSelection, UiTab};
 use taco_session::{BusyInfo, LeaseState, LifecycleEvent, RestoredSession, Status, StatusEvent, UiState};
@@ -142,6 +142,19 @@ pub enum SessionAction {
     Retry,
     Close,
     JoinSubmit,
+    /// Open the camera to read the pairing code from a QR code.
+    ScanQr,
+    /// Put the pairing code on the clipboard.
+    CopyCode,
+    /// Leave the group (the confirmation of the dialog).
+    LeaveConfirm,
+}
+
+pub struct LeaveDialog {
+    /// The devices that stay in the group; zero when this device is alone in it.
+    pub others: usize,
+    pub pending: Option<Receiver<Result<(), String>>>,
+    pub error: Option<String>,
 }
 
 pub struct PairDialog {
@@ -149,6 +162,8 @@ pub struct PairDialog {
     pub joined: Option<Joined>,
     /// The code as a picture, made once when the dialog opens.
     pub qr: Option<taco_render::Image>,
+    /// The code was copied to the clipboard.
+    pub copied: bool,
 }
 
 pub struct JoinDialog {
@@ -166,6 +181,7 @@ pub enum Dialog {
     Info,
     Pair(PairDialog),
     Join(JoinDialog),
+    Leave(LeaveDialog),
 }
 
 fn unix_now() -> u64 {
@@ -817,6 +833,7 @@ impl App {
             }
             "device.pair" => self.open_pair_dialog(cx),
             "device.join" => self.open_join_dialog(cx),
+            "group.leave" => self.open_leave_dialog(cx),
             _ => return false,
         }
         true
@@ -858,6 +875,25 @@ impl App {
             }
             SessionAction::Close => self.close_dialog(cx),
             SessionAction::JoinSubmit => self.submit_join(cx),
+            SessionAction::ScanQr => {
+                if self.services.scanning.is_none() {
+                    self.services.want_scan = true;
+                    if let Some(Dialog::Join(j)) = &mut self.dialog {
+                        j.error = None;
+                    }
+                    cx.notify();
+                }
+            }
+            SessionAction::LeaveConfirm => self.confirm_leave(cx),
+            SessionAction::CopyCode => {
+                if let Some(Dialog::Pair(p)) = &mut self.dialog
+                    && let Ok(h) = &p.host
+                {
+                    cx.set_clipboard(h.code().to_owned());
+                    p.copied = true;
+                    cx.notify();
+                }
+            }
         }
     }
 
@@ -907,6 +943,7 @@ impl App {
             qr: host.as_ref().ok().and_then(|h| h.qr()).and_then(pair::qr_image),
             host,
             joined: None,
+            copied: false,
         }));
         cx.notify();
         // A device that was waiting for a group can start its session now.
@@ -945,8 +982,109 @@ impl App {
         cx.notify();
     }
 
+    // ---- leaving the group ----
+
+    fn open_leave_dialog(&mut self, cx: &mut Cx) {
+        if self.group_connector().is_none() {
+            self.say("This device has no Taco node, so it has no group to leave");
+            return;
+        }
+        let Some(size) = self.group_size() else {
+            self.say("This device is not in a group");
+            return;
+        };
+        self.dialog = Some(Dialog::Leave(LeaveDialog { others: size - 1, pending: None, error: None }));
+        cx.notify();
+    }
+
+    /// Stops the node and removes the membership files, on a thread of its own (the node takes a
+    /// moment to stop); `pump_pairing` reads the answer.
+    fn confirm_leave(&mut self, cx: &mut Cx) {
+        let Some(connector) = self.group_connector() else { return };
+        let Some(Dialog::Leave(l)) = &mut self.dialog else { return };
+        if l.pending.is_some() {
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        l.pending = Some(rx);
+        l.error = None;
+        std::thread::spawn(move || {
+            let _ = tx.send(connector.leave());
+        });
+        cx.notify();
+    }
+
+    /// The device is out of its group: nothing of the old one is kept running or shown.
+    fn left_group(&mut self, cx: &mut Cx) {
+        self.dialog = None;
+        for slot in &mut self.slots {
+            slot.session = None;
+        }
+        self.identity = None;
+        self.forget_group();
+        self.say("Left the group. This device keeps its key; Pair a device creates a group, Join a group joins one");
+        cx.notify();
+    }
+
+    /// Every frame, with the platform: opens the camera scanner when asked and reads its answer. A
+    /// code that was read is typed into the field and joined like a typed one.
+    pub(crate) fn scan_service(&mut self, cx: &mut Cx, platform: &mut dyn Platform) {
+        let can = platform.can_scan_qr();
+        if can != self.services.can_scan {
+            self.services.can_scan = can;
+            cx.notify();
+        }
+        if std::mem::take(&mut self.services.want_scan) && self.services.scanning.is_none() {
+            match platform.scan_qr() {
+                Ok(rx) => self.services.scanning = Some(rx),
+                Err(e) => self.join_error(cx, format!("The camera cannot be opened: {e}. Type the code instead.")),
+            }
+        }
+        let Some(rx) = &self.services.scanning else { return };
+        let answer = match rx.try_recv() {
+            Ok(answer) => answer,
+            Err(mpsc::TryRecvError::Empty) => {
+                let at = cx.now() + 0.25;
+                cx.request_frame_at(at);
+                return;
+            }
+            Err(mpsc::TryRecvError::Disconnected) => QrScan::Failed("the scanner stopped without an answer".into()),
+        };
+        self.services.scanning = None;
+        match answer {
+            QrScan::Code(code) => {
+                if let Some(Dialog::Join(j)) = &self.dialog {
+                    let input = j.input;
+                    cx.update(&input, |i, _| *i = InputState::new(&code));
+                    self.submit_join(cx);
+                }
+            }
+            QrScan::Cancelled => cx.notify(),
+            QrScan::NoCamera => self.join_error(cx, "This device has no camera. Type the code instead.".into()),
+            QrScan::PermissionDenied => self.join_error(
+                cx,
+                "Camera access is denied. Allow it for Taco in the Android settings, or type the code.".into(),
+            ),
+            QrScan::Failed(why) => {
+                self.join_error(cx, format!("The camera did not work: {why}. Type the code instead."))
+            }
+        }
+    }
+
+    /// One line under the code field; in the status bar when the dialog is gone.
+    fn join_error(&mut self, cx: &mut Cx, line: String) {
+        match &mut self.dialog {
+            Some(Dialog::Join(j)) => {
+                j.error = Some(line);
+                cx.notify();
+            }
+            _ => self.say(line),
+        }
+    }
+
     fn pump_pairing(&mut self, cx: &mut Cx) {
         let mut joined_here = false;
+        let mut left_here = false;
         match &mut self.dialog {
             Some(Dialog::Pair(p)) => {
                 if let Ok(h) = &p.host
@@ -961,6 +1099,27 @@ impl App {
                     if now <= h.expires_at() {
                         let at = cx.now() + 1.0;
                         cx.request_frame_at(at);
+                    }
+                }
+            }
+            Some(Dialog::Leave(l)) => {
+                if let Some(rx) = &l.pending {
+                    match rx.try_recv() {
+                        Ok(Ok(())) => left_here = true,
+                        Ok(Err(e)) => {
+                            l.pending = None;
+                            l.error = Some(format!("Leaving failed: {e}"));
+                            cx.notify();
+                        }
+                        Err(mpsc::TryRecvError::Empty) => {
+                            let at = cx.now() + 0.1;
+                            cx.request_frame_at(at);
+                        }
+                        Err(mpsc::TryRecvError::Disconnected) => {
+                            l.pending = None;
+                            l.error = Some("Leaving stopped without an answer".into());
+                            cx.notify();
+                        }
                     }
                 }
             }
@@ -994,6 +1153,9 @@ impl App {
         if joined_here {
             self.identity = None;
             self.ensure_session();
+        }
+        if left_here {
+            self.left_group(cx);
         }
     }
 
@@ -1144,8 +1306,8 @@ impl App {
                         } else {
                             let left = host.expires_at().saturating_sub(unix_now());
                             body = body.child(muted(format!(
-                                "On the other device run \"Join a group\" and type this code. It works once and \
-                                     expires in {} min {} s.",
+                                "On the other device run \"Join a group\" and scan the QR code or type the code. It \
+                                     works once and expires in {} min {} s.",
                                 left / 60,
                                 left % 60
                             )));
@@ -1176,13 +1338,66 @@ impl App {
                     }
                     Err(e) => body = body.child(line(format!("Cannot start pairing: {e}"))),
                 }
+                if p.host.is_ok() && p.joined.is_none() {
+                    let label = if p.copied { "Copied" } else { "Copy code" };
+                    buttons.push(button(
+                        cx,
+                        Id::new("pair-copy"),
+                        label,
+                        ButtonKind::Secondary,
+                        act(SessionAction::CopyCode),
+                    ));
+                }
                 let close = Id::new("session-close");
                 buttons.push(button(cx, close, "Close", ButtonKind::Primary, act(SessionAction::Close)));
+            }
+            Dialog::Leave(l) => {
+                title = "Leave this group";
+                let what = if l.others == 0 {
+                    "This device is the only one in the group. Leaving deletes the group: the group key is removed \
+                     from this device and no other device holds it. The device key stays."
+                        .to_owned()
+                } else {
+                    format!(
+                        "The node of this device stops and the device forgets the group key and the device list. \
+                         The device key stays. The {} other {} keep the group and show this device as offline \
+                         until one of them removes it.",
+                        l.others,
+                        if l.others == 1 { "device" } else { "devices" }
+                    )
+                };
+                body = body.child(muted(what));
+                if l.pending.is_some() {
+                    body = body.child(muted("Leaving...".into()));
+                } else {
+                    buttons.push(button(
+                        cx,
+                        Id::new("leave-confirm"),
+                        "Leave this group",
+                        ButtonKind::Primary,
+                        act(SessionAction::LeaveConfirm),
+                    ));
+                    buttons.push(button(
+                        cx,
+                        Id::new("session-close"),
+                        "Cancel",
+                        ButtonKind::Ghost,
+                        act(SessionAction::Close),
+                    ));
+                }
+                if let Some(e) = &l.error {
+                    body = body.child(text(e, t.ui_text(), t.note));
+                }
             }
             Dialog::Join(j) => {
                 title = "Join a group";
                 body = body.child(muted(
-                    "Type or paste the pairing code shown by \"Pair a device\" on the other device.".into(),
+                    (if self.services.can_scan {
+                        "Scan the QR code shown by \"Pair a device\" on the other device, or type or paste the code."
+                    } else {
+                        "Type or paste the pairing code shown by \"Pair a device\" on the other device."
+                    })
+                    .into(),
                 ));
                 let hooks = InputHooks {
                     on_submit: Some(Rc::new(move |cx, _| send(cx, q, Msg::Session(SessionAction::JoinSubmit)))),
@@ -1203,6 +1418,15 @@ impl App {
                     ButtonKind::Primary,
                     act(SessionAction::JoinSubmit),
                 ));
+                if self.services.can_scan {
+                    buttons.push(button(
+                        cx,
+                        Id::new("join-scan"),
+                        "Scan QR code",
+                        ButtonKind::Secondary,
+                        act(SessionAction::ScanQr),
+                    ));
+                }
                 buttons.push(button(
                     cx,
                     Id::new("session-close"),

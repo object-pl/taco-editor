@@ -9,6 +9,8 @@
 
 use std::path::PathBuf;
 
+#[cfg(target_os = "android")]
+mod android_scan;
 #[cfg(not(target_os = "android"))]
 mod logfile;
 #[cfg(target_os = "android")]

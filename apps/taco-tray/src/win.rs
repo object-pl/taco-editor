@@ -10,9 +10,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use taco_node_runner::cli::{self, Args};
-use taco_node_runner::ipc::{Hub, IpcServer, Services};
+use taco_node_runner::ipc::{Hub, IpcServer, LeaveRequest, Services};
 use taco_node_runner::log::Logger;
-use taco_node_runner::node::Node;
+use taco_node_runner::node::{Node, leave_group};
 use taco_pair::identity::GroupDir as PairDir;
 use taco_pair::pair;
 use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem};
@@ -42,7 +42,7 @@ use crate::view::{self, MenuModel};
 const RUN_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 const RUN_VALUE: &str = "TacoNode";
 
-fn wide(text: &str) -> Vec<u16> {
+pub(crate) fn wide(text: &str) -> Vec<u16> {
     OsStr::new(text).encode_wide().chain(std::iter::once(0)).collect()
 }
 
@@ -174,7 +174,7 @@ fn ask_box(title: &str, text: &str) -> bool {
 }
 
 /// Puts `text` on the clipboard as Unicode text. Returns whether it worked.
-fn clipboard_set(text: &str) -> bool {
+pub(crate) fn clipboard_set(text: &str) -> bool {
     let data = wide(text);
     let bytes = data.len() * 2;
     unsafe {
@@ -226,11 +226,12 @@ fn device_name() -> String {
     std::env::var("COMPUTERNAME").unwrap_or_else(|_| "first".to_owned()).to_lowercase()
 }
 
-/// "Pair a device": shows a code for another device, on a thread of its own so that the tray keeps
-/// running while the box is open. The listener lives as long as the box and the code.
+/// "Pair a device": shows the QR code and the code for another device in a window of its own, on a
+/// thread of its own so that the tray keeps
+/// running while the window is open. The listener lives as long as the window and the code.
 fn show_pairing(dir: PathBuf, log: Logger, active: Arc<AtomicBool>) {
     if active.swap(true, Ordering::SeqCst) {
-        info_box("Taco: pair a device", "A pairing code is shown already. Close its box first.");
+        info_box("Taco: pair a device", "A pairing code is shown already. Close its window first.");
         return;
     }
     let spawned = std::thread::Builder::new().name("taco-pairing".into()).spawn(move || {
@@ -245,26 +246,9 @@ fn show_pairing(dir: PathBuf, log: Logger, active: Arc<AtomicBool>) {
                 }
                 let text = pairing::code_text(host.code(), clipboard_set(host.code()), pair::CODE_TTL_SECS / 60);
                 log.say("tray: pairing code shown (never logged); it works once for 5 minutes");
-                let closed = Arc::new(AtomicBool::new(false));
-                let watcher = {
-                    let (closed, log) = (closed.clone(), log.clone());
-                    std::thread::spawn(move || {
-                        let mut joined = None;
-                        while !closed.load(Ordering::SeqCst) && joined.is_none() {
-                            joined = host.joined();
-                            std::thread::sleep(Duration::from_millis(300));
-                        }
-                        if let Some(j) = &joined {
-                            log.say(format!("tray: device {} joined the group as `{}`", j.device.short(), j.name));
-                        }
-                        joined
-                    })
-                };
-                info_box("Taco: pair a device", &text);
-                closed.store(true, Ordering::SeqCst);
-                if let Ok(Some(j)) = watcher.join() {
-                    info_box("Taco: pair a device", &format!("The device \"{}\" joined the group.", j.name));
-                }
+                // The window runs its own message loop and returns when it is closed; the listener
+                // stops with it (the host is dropped there).
+                crate::pairwin::show(host, &text, &log);
             }
         }
         active.store(false, Ordering::SeqCst);
@@ -411,6 +395,7 @@ pub fn main() -> ExitCode {
     let login = CheckMenuItem::new("Start at login", true, autostart::is_on(&login_store, &login_command), None);
     let pair_item = MenuItem::new("Pair a device (shows a code)", true, None);
     let join_item = MenuItem::new("Join a group (code from the clipboard)", true, None);
+    let leave_item = MenuItem::new("Leave this group", true, None);
     let exclusions = MenuItem::new("Exclusions (open machine.toml)", true, None);
     let open_dir = MenuItem::new("Open the group folder", true, None);
     let open_log = MenuItem::new("Open log", true, None);
@@ -422,6 +407,7 @@ pub fn main() -> ExitCode {
     let _ = menu.append_items(&[
         &pair_item,
         &join_item,
+        &leave_item,
         &pause,
         &login,
         &exclusions,
@@ -456,6 +442,7 @@ pub fn main() -> ExitCode {
         action: action.id().clone(),
         pair: pair_item.id().clone(),
         join: join_item.id().clone(),
+        leave: leave_item.id().clone(),
         pause: pause.id().clone(),
         login: login.id().clone(),
         exclusions: exclusions.id().clone(),
@@ -470,6 +457,9 @@ pub fn main() -> ExitCode {
     let mut want_start;
     'outer: loop {
         want_start = false;
+        // Someone wants this device out of its group: the person in the menu (`Some(None)`) or the
+        // editor over the local link (`Some(Some(request))`, which waits for the answer).
+        let mut leave_now: Option<Option<LeaveRequest>> = None;
         let mut msg: MSG = unsafe { std::mem::zeroed() };
         while unsafe { PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_REMOVE) } != 0 {
             if msg.message == WM_QUIT {
@@ -500,6 +490,12 @@ pub fn main() -> ExitCode {
                 show_pairing(group_dir.clone(), log.clone(), pairing_active.clone());
             } else if id == &ids.join {
                 join_from_clipboard(group_dir.clone(), log.clone());
+            } else if id == &ids.leave {
+                if matches!(node, Err(None)) {
+                    info_box("Taco: leave the group", "This device is not in a group.");
+                } else if ask_box("Taco: leave the group", &pairing::leave_text()) {
+                    leave_now = Some(None);
+                }
             } else if id == &ids.pause {
                 if let Ok(n) = &node {
                     n.set_paused(pause.is_checked());
@@ -526,6 +522,39 @@ pub fn main() -> ExitCode {
                 }
             } else if id == &ids.log {
                 open_with_notepad(&log_path);
+            }
+        }
+        if leave_now.is_none() {
+            leave_now = hub.take_leave().map(Some);
+        }
+        if let Some(request) = leave_now {
+            let old = std::mem::replace(&mut node, Err(None));
+            let answer = leave_group(&group_dir, old.ok());
+            match &answer {
+                Ok(()) => log.say("tray: this device left its group (the device key stays)"),
+                Err(e) => {
+                    log.say(format!("tray: leaving the group failed: {e}"));
+                    if request.is_none() {
+                        message("Taco node", &format!("Leaving the group failed: {e}"));
+                    }
+                    // The membership files are still there: the node runs again.
+                    node = start();
+                    say_start(&node);
+                }
+            }
+            sync_hub(&hub, &node);
+            if node.is_err() {
+                action.set_text(action_text(&node));
+                let _ = tray.menu.insert(&action, tray.info.len() + 1);
+            }
+            pause.set_checked(false);
+            pause.set_enabled(node.is_ok());
+            // What the removal did to `group.state` is not a group that appeared.
+            state_stamp = state_stamp_of(&group_dir);
+            stopped_said = false;
+            last_refresh = Instant::now() - Duration::from_secs(10);
+            if let Some(request) = request {
+                request.answer(answer);
             }
         }
         // A group that appeared on disk (the editor paired this device, or this one joined) starts the node.
@@ -597,6 +626,7 @@ struct Ids {
     action: MenuId,
     pair: MenuId,
     join: MenuId,
+    leave: MenuId,
     pause: MenuId,
     login: MenuId,
     exclusions: MenuId,

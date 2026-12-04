@@ -2,6 +2,10 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <!-- The session remote (smart HTTP), pairing on the local network and the automation endpoint of test builds. -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- The camera reads the QR code of "Pair a device" (ScanActivity); asked at run time, only when "Scan QR code" is used. -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
+    <uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />
     <application
         android:label="Taco"
         android:icon="@mipmap/ic_launcher"
@@ -18,5 +22,10 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <activity
+            android:name=".ScanActivity"
+            android:exported="false"
+            android:theme="@android:style/Theme.DeviceDefault.NoActionBar"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|keyboard|navigation|uiMode" />
     </application>
 </manifest>

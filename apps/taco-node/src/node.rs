@@ -214,3 +214,14 @@ impl Drop for Node {
         let _ = self.shutdown();
     }
 }
+
+/// What a host does when the editor asks this device to leave its group: stops the node it runs
+/// (a node that ends with an error has stopped all the same) and removes the files that make the
+/// device a member. The device key stays (`taco_pair::identity::GroupDir::leave`). The host starts
+/// no node afterwards: without `group.state` there is none to start.
+pub fn leave_group(group_dir: &std::path::Path, node: Option<Node>) -> Result<(), String> {
+    if let Some(node) = node {
+        let _ = node.stop();
+    }
+    taco_pair::identity::GroupDir::new(group_dir).leave().map_err(|e| e.to_string())
+}

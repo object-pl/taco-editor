@@ -57,6 +57,8 @@ iroh = "1.5"
 lz4_flex = "0.14"
 postcard = { version = "1", features = ["use-std"] }
 qrcode = { version = "0.15", default-features = false }
+# Reads a QR code from a camera frame (the tablet scans the code that a desktop shows).
+rqrr = { version = "0.10", default-features = false }
 rand = "0.8"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

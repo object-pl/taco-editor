@@ -58,6 +58,8 @@ const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 /// Longest wait for the answer of a node to an agents request.
 const CALL_TIMEOUT: Duration = Duration::from_secs(120);
+/// Longest wait for a host to leave the group (it stops the node first).
+const LEAVE_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_CONNECTIONS: usize = 64;
 
 fn bad(message: impl Into<String>) -> io::Error {
@@ -113,6 +115,8 @@ fn hex(bytes: &[u8]) -> String {
 enum Op {
     Ping,
     GroupView,
+    /// Take this device out of its group: the host stops the node and removes the membership files.
+    Leave,
     AgentsNodes,
     /// The request follows as a bytes frame; the answer is a response and a bytes frame.
     AgentsCall {
@@ -264,6 +268,18 @@ impl Services {
 struct HubState {
     services: Option<Services>,
     reason: String,
+    /// Requests of the editor to leave the group, until the host has taken them.
+    leaving: Vec<Sender<Result<(), String>>>,
+}
+
+/// A request to leave the group, as the host that owns the node sees it. The host stops the node,
+/// removes the membership files (`taco_pair::identity::GroupDir::leave`) and answers.
+pub struct LeaveRequest(Sender<Result<(), String>>);
+
+impl LeaveRequest {
+    pub fn answer(self, result: Result<(), String>) {
+        let _ = self.0.send(result);
+    }
 }
 
 /// Where the server finds the services. The host sets them when its node starts and takes them
@@ -291,6 +307,19 @@ impl Hub {
         let mut s = self.0.write().unwrap_or_else(|e| e.into_inner());
         s.services = None;
         s.reason = reason.to_owned();
+    }
+
+    /// The oldest request of the editor to leave the group, if there is one. The host calls this in
+    /// its loop; whoever asked waits for [`LeaveRequest::answer`].
+    pub fn take_leave(&self) -> Option<LeaveRequest> {
+        let mut s = self.0.write().unwrap_or_else(|e| e.into_inner());
+        (!s.leaving.is_empty()).then(|| LeaveRequest(s.leaving.remove(0)))
+    }
+
+    fn ask_leave(&self) -> Receiver<Result<(), String>> {
+        let (tx, rx) = mpsc::channel();
+        self.0.write().unwrap_or_else(|e| e.into_inner()).leaving.push(tx);
+        rx
     }
 
     fn services(&self) -> Result<Services, String> {
@@ -435,6 +464,11 @@ fn serve_connection(mut stream: TcpStream, hub: &Hub, secret: &str) -> io::Resul
             };
             respond_ok(&mut stream, serde_json::to_value(view).map_err(|e| bad(e.to_string()))?)
         }
+        Op::Leave => match hub.ask_leave().recv_timeout(LEAVE_TIMEOUT) {
+            Ok(Ok(())) => respond_ok(&mut stream, json!({})),
+            Ok(Err(e)) => respond_err(&mut stream, &e),
+            Err(_) => respond_err(&mut stream, "the node of this device did not answer in time"),
+        },
         Op::AgentsNodes => {
             let nodes = hub.services().map(|s| s.agents.nodes()).unwrap_or_default();
             respond_ok(&mut stream, json!(nodes))
@@ -1072,6 +1106,18 @@ impl GroupConnector for IpcGroup {
             });
         }
         cache.view.clone()
+    }
+
+    fn leave(&self) -> Result<(), String> {
+        let result = self
+            .client
+            .open(&Op::Leave, None, Some(LEAVE_TIMEOUT + Duration::from_secs(5)))
+            .map(|_| ())
+            .map_err(|e| e.to_string());
+        // The next look at the group must not show the old one.
+        let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+        cache.at = None;
+        result
     }
 }
 

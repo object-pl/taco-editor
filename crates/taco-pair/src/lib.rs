@@ -12,3 +12,6 @@
 pub mod identity;
 pub mod migrate;
 pub mod pair;
+
+/// The QR code of a pairing code, for a window to draw ([`pair::PairHost::qr`]).
+pub use taco_identity::QrMatrix;

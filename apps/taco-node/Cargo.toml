@@ -33,6 +33,7 @@ taco-exec = { path = "../../crates/taco-exec", version = "0.0.0" }
 taco-identity = { path = "../../crates/taco-identity", version = "0.0.0" }
 taco-net = { path = "../../crates/taco-net", version = "0.0.0" }
 taco-node = { path = "../../crates/taco-node", version = "0.0.0" }
+taco-pair = { path = "../../crates/taco-pair", version = "0.0.0" }
 taco-policy = { path = "../../crates/taco-policy", version = "0.0.0" }
 taco-session = { path = "../../crates/taco-session", version = "0.0.0" }
 serde = { workspace = true }
@@ -42,7 +43,6 @@ tokio = { workspace = true, features = ["signal"] }
 
 [dev-dependencies]
 rustaco-lsp.workspace = true
-taco-pair = { path = "../../crates/taco-pair", version = "0.0.0" }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Registry"] }

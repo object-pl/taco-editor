@@ -35,10 +35,13 @@ const WATCH: Duration = Duration::from_secs(1);
 struct Lazy {
     host: HostPaths,
     started: Mutex<Option<Started>>,
+    /// Held while the node starts and while the device leaves its group, so that the watcher never
+    /// starts a node between the stop and the removal of the files.
+    lifecycle: Mutex<()>,
 }
 
 struct Started {
-    _node: Node,
+    node: Node,
     lsp: Arc<dyn LspConnector>,
     agents: Arc<dyn AgentsConnector>,
     tasks: Arc<dyn TaskLauncher>,
@@ -48,7 +51,7 @@ struct Started {
 
 impl Lazy {
     fn new(host: &HostPaths) -> Arc<Lazy> {
-        let lazy = Arc::new(Lazy { host: host.clone(), started: Mutex::new(None) });
+        let lazy = Arc::new(Lazy { host: host.clone(), started: Mutex::new(None), lifecycle: Mutex::new(()) });
         lazy.try_start();
         let weak = Arc::downgrade(&lazy);
         std::thread::spawn(move || {
@@ -62,6 +65,7 @@ impl Lazy {
     }
 
     fn try_start(&self) {
+        let _lifecycle = self.lifecycle.lock().unwrap_or_else(|e| e.into_inner());
         if self.started.lock().unwrap_or_else(|e| e.into_inner()).is_some() {
             return;
         }
@@ -74,8 +78,23 @@ impl Lazy {
             tasks: node.launcher(),
             group: node.group_connector(),
             shell: node.shell_connector(),
-            _node: node,
+            node,
         });
+    }
+
+    /// Stops the node of this app and removes the membership files of its folder. The connectors
+    /// answer "not in a group" from then on, and no node starts again: there is no `group.state`.
+    fn leave(&self) -> Result<(), String> {
+        let _lifecycle = self.lifecycle.lock().unwrap_or_else(|e| e.into_inner());
+        let node = self.started.lock().unwrap_or_else(|e| e.into_inner()).take().map(|s| s.node);
+        let dir = self.host.machine.as_ref().and_then(|m| m.parent()).map(|p| p.join("node"));
+        let Some(dir) = dir else { return Err("this device has no folder for its group".to_owned()) };
+        let result = taco_node_runner::node::leave_group(&dir, node);
+        match &result {
+            Ok(()) => log::info!("this device left its group (the device key stays)"),
+            Err(e) => log::error!("leaving the group failed: {e}"),
+        }
+        result
     }
 
     fn with<T>(&self, f: impl FnOnce(&Started) -> T) -> Option<T> {
@@ -119,6 +138,10 @@ impl ShellConnector for Handle {
 impl GroupConnector for Handle {
     fn view(&self) -> GroupView {
         self.0.with(|s| s.group.view()).unwrap_or_default()
+    }
+
+    fn leave(&self) -> Result<(), String> {
+        self.0.leave()
     }
 }
 

@@ -47,6 +47,12 @@ pub(crate) struct Services {
     /// Watching failed for this workspace; the reason was said once.
     watch_failed: Option<usize>,
     pub(crate) want_terminal: bool,
+    /// The platform can open the camera to scan a pairing code.
+    pub(crate) can_scan: bool,
+    /// "Scan QR code" was pressed; the scanner opens at the next frame, where the platform is at hand.
+    pub(crate) want_scan: bool,
+    /// The scanner that is open, and the answer it will give.
+    pub(crate) scanning: Option<std::sync::mpsc::Receiver<taco_platform::QrScan>>,
     /// Look at everything again at the next frame: the app came back from the background.
     pub(crate) resync: bool,
 }
@@ -86,6 +92,7 @@ impl App {
         }
         self.apply_fs_events(cx);
         self.pump_session(cx);
+        self.scan_service(cx, platform);
         self.pump_tasks(cx);
         self.pump_agents(cx);
         self.pump_group(cx);
