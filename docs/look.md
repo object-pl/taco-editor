@@ -167,9 +167,9 @@ search on moves the focus to the open file, as in every panel. Down in the field
 
 ### Menus
 
-The menu bar has File, View and Go. An item shows the name of the action without the category: the command "View: Toggle
+The menu bar has File, View, Go and Settings. An item shows the name of the action without the category: the command "View: Toggle
 side bar" is "Toggle side bar" in the View menu. A command of another category goes into a submenu named after the category,
-made at the first command of that category: View > Theme > Toggle high contrast, File > Settings > Open project settings.
+made at the first command of that category: View > Theme > Toggle high contrast. The Settings menu has Open project settings, Open machine settings, Open group settings, a separator and Reload settings files; File has no settings items.
 A command without a category ("Go to file...") is a plain item.
 
 The View menu is kept short, five items: Panels (a submenu with a check box for every panel and its key), Editor (a submenu:

@@ -113,6 +113,7 @@ pub enum MenuKind {
     File,
     View,
     Go,
+    Settings,
 }
 
 impl MenuKind {
@@ -121,6 +122,7 @@ impl MenuKind {
             MenuKind::File => "File",
             MenuKind::View => "View",
             MenuKind::Go => "Go",
+            MenuKind::Settings => "Settings",
         }
     }
 }
