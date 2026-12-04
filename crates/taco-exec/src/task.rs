@@ -23,11 +23,13 @@ pub enum WorkKind {
     Format,
     Agent,
     Lsp,
+    /// An interactive shell that another device of the group opens on this machine.
+    Shell,
 }
 
 impl WorkKind {
     /// Every kind, in the order the group panel lists them.
-    pub const ALL: [WorkKind; 5] = [Self::Build, Self::Test, Self::Format, Self::Agent, Self::Lsp];
+    pub const ALL: [WorkKind; 6] = [Self::Build, Self::Test, Self::Format, Self::Agent, Self::Lsp, Self::Shell];
 
     pub fn as_str(self) -> &'static str {
         match self {
@@ -36,6 +38,7 @@ impl WorkKind {
             Self::Format => "format",
             Self::Agent => "agent",
             Self::Lsp => "lsp",
+            Self::Shell => "shell",
         }
     }
 
@@ -62,6 +65,7 @@ impl FromStr for WorkKind {
             "format" => Ok(Self::Format),
             "agent" => Ok(Self::Agent),
             "lsp" => Ok(Self::Lsp),
+            "shell" => Ok(Self::Shell),
             other => Err(format!("unknown work kind `{other}`")),
         }
     }

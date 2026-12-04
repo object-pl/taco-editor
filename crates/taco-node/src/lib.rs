@@ -18,6 +18,7 @@ pub mod launch;
 pub mod lsp;
 pub mod sched;
 pub mod score;
+pub mod shell;
 pub mod transport;
 
 use std::io;

@@ -33,6 +33,7 @@ mod lsp;
 pub mod pair;
 mod panels;
 pub mod recent;
+mod remote_terminal;
 pub mod search;
 mod services;
 pub mod session;
@@ -100,6 +101,8 @@ pub struct Connectors {
     pub tasks: Option<std::sync::Arc<dyn taco_node::launch::TaskLauncher>>,
     /// The devices of the group for the group panel (`App::set_group_connector`).
     pub group: Option<std::sync::Arc<dyn taco_node::group::GroupConnector>>,
+    /// Shells on other nodes of the group (`App::set_shell_connector`).
+    pub shell: Option<std::sync::Arc<dyn taco_node::shell::ShellConnector>>,
 }
 
 /// Like [`new_shell_with_lsp`], with the way to the agents of the group (`App::set_agents_connector`)
@@ -112,7 +115,7 @@ pub fn new_shell_with_connectors(
     agents: Option<std::sync::Arc<dyn taco_agents::AgentsConnector>>,
     tasks: Option<std::sync::Arc<dyn taco_node::launch::TaskLauncher>>,
 ) -> UiShell {
-    new_shell_with(touch, specs, host, Connectors { lsp, agents, tasks, group: None })
+    new_shell_with(touch, specs, host, Connectors { lsp, agents, tasks, group: None, shell: None })
 }
 
 /// The application as an app for a platform host, with every connector the host has.
@@ -130,6 +133,9 @@ pub fn new_shell_with(touch: bool, specs: Vec<WorkspaceSpec>, host: HostPaths, c
     }
     if let Some(connector) = connectors.group {
         app.set_group_connector(connector);
+    }
+    if let Some(connector) = connectors.shell {
+        app.set_shell_connector(connector);
     }
     let app = Rc::new(RefCell::new(app));
     let ui = Ui::new(cx, commands::keymap(), "Taco");

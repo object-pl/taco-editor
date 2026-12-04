@@ -129,8 +129,9 @@ pub fn terminal_view(cx: &mut Cx, session: &Rc<RefCell<TerminalSession>>, cell: 
     let t = cx.theme.clone();
     let (text, title) = {
         let s = session.borrow();
+        let where_ = s.machine.as_ref().map(|m| format!("on {m}: ")).unwrap_or_default();
         let exited = s.exit.map(|c| format!("\n[process exited with code {c}]")).unwrap_or_default();
-        (format!("{}{exited}", s.term.text()), s.term.title().to_owned())
+        (format!("{}{exited}", s.term.text()), format!("{where_}{}", s.term.title()))
     };
     let painter = Rc::clone(session);
     let surface = canvas(move |rect, scene, cx| paint(scene, cx, rect, &painter, cell)).w_full().h_full();

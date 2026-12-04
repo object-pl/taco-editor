@@ -64,6 +64,16 @@ pub struct LspSettings {
     pub programs: Vec<String>,
 }
 
+/// The shells other devices open on this machine (`[shell]` in `machine.toml`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ShellSettings {
+    /// The program of the shell. Empty means the shell of the user: `$SHELL`, else `sh` (PowerShell on
+    /// Windows). A device never names a program.
+    #[serde(default)]
+    pub program: Option<String>,
+}
+
 /// One agent a device may start on this machine: the program and its arguments, as the owner
 /// wrote them. A device names the kind and never sends a program or an argument.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -104,6 +114,8 @@ pub struct AgentSettings {
 /// programs = ["rust-analyzer"]   # language servers clients may start here
 /// [agents.repos]
 /// demo = "/home/me/demo"      # repositories agents may work in
+/// [shell]
+/// program = "zsh"              # what other devices get as a shell here (default: $SHELL)
 /// [agents.kinds.claude]
 /// program = "node"             # what a device may start by name
 /// args = ["/opt/acp/claude-agent-acp.js"]
@@ -121,6 +133,8 @@ pub struct MachineSettings {
     pub lsp: LspSettings,
     #[serde(default)]
     pub agents: AgentSettings,
+    #[serde(default)]
+    pub shell: ShellSettings,
 }
 
 impl MachineSettings {

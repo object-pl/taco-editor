@@ -29,7 +29,7 @@ const POLL_HIDDEN: f64 = 5.0;
 #[derive(Default)]
 pub(crate) struct GroupPanel {
     connector: Option<Arc<dyn GroupConnector>>,
-    view: Option<GroupView>,
+    pub(crate) view: Option<GroupView>,
     pub(crate) next_poll: f64,
     tree: Option<Entity<TreeState>>,
     /// Devices whose rows were opened once; a device the person closed stays closed.

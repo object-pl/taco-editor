@@ -36,7 +36,12 @@ pub const MACHINE_TEMPLATE: &str = "\
 # kind = \"build\"
 # project = \"demo\"
 #
-# kinds: build, test, format, agent, lsp. Leave out `project` to exclude the kind everywhere.
+# kinds: build, test, format, agent, lsp, shell. Leave out `project` to exclude the kind everywhere.
+# `shell` is an interactive shell that another device of the group opens on this machine (the
+# editor of a tablet or the browser): to refuse them, write
+#
+# [[exclude]]
+# kind = \"shell\"
 ";
 
 #[cfg(test)]

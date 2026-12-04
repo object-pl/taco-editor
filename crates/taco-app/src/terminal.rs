@@ -12,6 +12,8 @@ pub struct TerminalSession {
     pty: Box<dyn Pty>,
     /// Set when the program ended.
     pub exit: Option<i32>,
+    /// The device the shell runs on when it is not this one.
+    pub machine: Option<String>,
 }
 
 impl TerminalSession {
@@ -30,7 +32,7 @@ impl TerminalSession {
 
     /// A session on a PTY that is already running with `cols` by `rows` cells.
     pub fn on(pty: Box<dyn Pty>, cols: u16, rows: u16) -> TerminalSession {
-        TerminalSession { term: Terminal::new(cols as usize, rows as usize), pty, exit: None }
+        TerminalSession { term: Terminal::new(cols as usize, rows as usize), pty, exit: None, machine: None }
     }
 
     /// Takes the output that has arrived and feeds it to the model. True when anything changed.
@@ -76,6 +78,31 @@ impl Drop for TerminalSession {
         if self.exit.is_none() {
             let _ = self.pty.kill();
         }
+    }
+}
+
+/// A shell on another node of the group as a PTY of this device: what is typed goes to the node and
+/// what the shell writes comes back, so the terminal panel needs no other code for it.
+pub struct RemotePty(pub Box<dyn taco_node::shell::RemoteTerminal>);
+
+impl Pty for RemotePty {
+    fn write(&mut self, bytes: &[u8]) -> Result<(), PlatformError> {
+        self.0.write(bytes).map_err(PlatformError::from)
+    }
+
+    fn poll(&mut self, timeout: Duration) -> Option<PtyEvent> {
+        Some(match self.0.poll(timeout)? {
+            taco_node::shell::TerminalEvent::Output(bytes) => PtyEvent::Output(bytes),
+            taco_node::shell::TerminalEvent::Exit(code) => PtyEvent::Exit(code),
+        })
+    }
+
+    fn resize(&mut self, rows: u16, cols: u16) -> Result<(), PlatformError> {
+        self.0.resize(rows, cols).map_err(PlatformError::from)
+    }
+
+    fn kill(&mut self) -> Result<(), PlatformError> {
+        self.0.kill().map_err(PlatformError::from)
     }
 }
 
