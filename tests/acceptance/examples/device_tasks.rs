@@ -69,6 +69,10 @@ fn main() {
 
     // 2. the failed test, listed with its line.
     d.key("ctrl-alt-t").expect("open the tests");
+    // The tablet's work area is 1200 px high: with the tasks next to it the list has room for two rows, so
+    // the panel is maximized, as a person would do.
+    click(&mut d, "button", "Test explorer panel menu");
+    click(&mut d, "menu item", "Maximize panel");
     let t = wait_for(&mut d, "the failed test in the list", 30, |t| {
         t.by_role("tree item").iter().any(|n| n.label.as_deref().is_some_and(|l| l.contains("FAILED")))
     });
@@ -83,6 +87,8 @@ fn main() {
         wait_for(&mut d, "the details of the failure", 20, |t| value(t, "group", "Test details").contains("failed at"));
     println!("details: {}", value(&t, "group", "Test details").lines().take(2).collect::<Vec<_>>().join(" | "));
     shot(&mut d, &dir, "3-failed-test-source-line");
+    click(&mut d, "button", "Test explorer panel menu");
+    click(&mut d, "menu item", "Restore panel");
 
     // 3. Ctrl+C on the long test.
     d.key("ctrl-shift-b").expect("open the tasks");
