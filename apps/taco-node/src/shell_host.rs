@@ -94,7 +94,7 @@ fn shell_program(setting: Option<&str>) -> String {
 }
 
 fn home_dir() -> Option<PathBuf> {
-    ["HOME", "USERPROFILE"].iter().find_map(|k| std::env::var_os(k)).map(PathBuf::from).filter(|p| p.is_dir())
+    ["HOME", "USERPROFILE"].into_iter().find_map(std::env::var_os).map(PathBuf::from).filter(|p| p.is_dir())
 }
 
 impl ShellHost {
