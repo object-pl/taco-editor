@@ -19,7 +19,7 @@ use crate::dock::{
     DRAG_START, Dir, DockSide, Dot, DropTarget, Layout, MIN_X, MIN_Y, Node, SplitterMove, drop_dots, drop_target_at,
     preview_box, resize_pair,
 };
-use crate::element::{Element, Id, Side, div, text};
+use crate::element::{Cursor, Element, Id, Side, div, text};
 use crate::icons::{Icon, SIZE_SMALL, icon, icon_sized};
 use crate::input::{Keystroke, Pointer, PointerPhase};
 use crate::widgets::icon_button::icon_button;
@@ -510,6 +510,7 @@ fn splitter(
         .key_context(if along_x { "SplitterColumns" } else { "SplitterRows" })
         .no_shrink()
         .center_line(t.on_canvas, dragging)
+        .cursor(if along_x { Cursor::ResizeHorizontal } else { Cursor::ResizeVertical })
         .hit_slop(if t.touch { 10.0 } else { 3.0 })
         .focus_ring(Color::TRANSPARENT)
         .on_pointer(move |cx, p| {

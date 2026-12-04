@@ -133,9 +133,6 @@ pub fn panel_with(cx: &Cx, id: Id, header: PanelHeader, body: Element) -> Elemen
         .col()
         .bg(t.paper)
         .border(t.line)
-        // The content sits inside the 1 px frame, so an outline at its edge (the open tab of a
-        // focused strip) does not fall on the frame.
-        .p(1.0)
         .child(header.build(cx, id.with("header")))
         .child(body.grow(1.0))
         .clip()
