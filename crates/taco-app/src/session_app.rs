@@ -176,7 +176,7 @@ pub struct PairDialog {
     pub joined: Option<Joined>,
     /// A device that joins looks like an earlier member (same machine, new key); it waits for the
     /// answer of the buttons "Replace" and "Add as new device".
-    pub question: Option<ReplaceQuestion>,
+    pub question: Option<Box<ReplaceQuestion>>,
     /// The code as a picture, made once when the dialog opens.
     pub qr: Option<taco_render::Image>,
     /// The code was copied to the clipboard.
@@ -1185,7 +1185,7 @@ impl App {
                     && p.joined.is_none()
                     && let Some(q) = h.question()
                 {
-                    p.question = Some(q);
+                    p.question = Some(Box::new(q));
                     // Enter answers the question the way the dialog suggests: replace.
                     cx.request_focus(Id::new("pair-replace"));
                     cx.notify();
