@@ -226,7 +226,10 @@ pub struct Heard {
 pub struct GossipCache {
     connected_for: Duration,
     offline_after: Duration,
-    entries: Mutex<BTreeMap<NodeId, Entry>>,
+    entries: Mutex<BTreeMap<DeviceId, Entry>>,
+    /// The device that answered the last bid of a node name: two devices may share a name, and an award
+    /// must go to the one that bid.
+    bidders: Mutex<HashMap<NodeId, DeviceId>>,
 }
 
 impl GossipCache {
@@ -241,10 +244,10 @@ impl GossipCache {
     }
 
     pub fn with_windows(connected_for: Duration, offline_after: Duration) -> Self {
-        Self { connected_for, offline_after, entries: Mutex::new(BTreeMap::new()) }
+        Self { connected_for, offline_after, entries: Mutex::new(BTreeMap::new()), bidders: Mutex::default() }
     }
 
-    fn lock(&self) -> MutexGuard<'_, BTreeMap<NodeId, Entry>> {
+    fn lock(&self) -> MutexGuard<'_, BTreeMap<DeviceId, Entry>> {
         self.entries.lock().unwrap_or_else(|e| e.into_inner())
     }
 
@@ -254,14 +257,14 @@ impl GossipCache {
 
     pub fn record(&self, device: DeviceId, state: NodeState) {
         let mut entries = self.lock();
-        // A device keeps one entry: a rename replaces the old name.
-        entries.retain(|_, e| e.device != device);
-        entries.insert(state.id.clone(), Entry { device, state, seen: Instant::now(), down: false });
+        // One entry for each device, keyed by its id (the public key): the name is only what is shown, so a
+        // rename replaces the old name and two devices with one name keep an entry each.
+        entries.insert(device, Entry { device, state, seen: Instant::now(), down: false });
     }
 
     /// Any message from a device is a sign of life, even one that carries no state.
     pub fn touch(&self, device: DeviceId) {
-        for e in self.lock().values_mut().filter(|e| e.device == device) {
+        if let Some(e) = self.lock().get_mut(&device) {
             e.seen = Instant::now();
             e.down = false;
         }
@@ -269,21 +272,19 @@ impl GossipCache {
 
     /// The dials to a device failed in a row: it is offline until it is heard from again.
     pub fn mark_down(&self, device: DeviceId) {
-        for e in self.lock().values_mut().filter(|e| e.device == device) {
+        if let Some(e) = self.lock().get_mut(&device) {
             e.down = true;
         }
     }
 
     /// How long ago the device was last heard from, if it ever was.
     pub fn age_of(&self, device: &DeviceId) -> Option<Duration> {
-        self.lock().values().find(|e| &e.device == device).map(|e| e.seen.elapsed())
+        self.lock().get(device).map(|e| e.seen.elapsed())
     }
 
-    /// Remembers which device answers to a name, without a state (a bid names its sender).
+    /// Remembers which device answers to a name (a bid names its sender).
     fn learn_name(&self, device: DeviceId, node: &NodeId) {
-        if let Some(e) = self.lock().get_mut(node) {
-            e.device = device;
-        }
+        self.bidders.lock().unwrap_or_else(|e| e.into_inner()).insert(node.clone(), device);
     }
 
     /// The states of the devices that are online or asleep.
@@ -311,11 +312,19 @@ impl GossipCache {
 
     /// How the device is shown now, `None` when it never answered.
     pub fn presence_of_device(&self, device: &DeviceId) -> Option<Presence> {
-        self.lock().values().find(|e| &e.device == device).map(|e| self.presence_of(e))
+        self.lock().get(device).map(|e| self.presence_of(e))
     }
 
+    /// The device behind a node name: the one that last bid under it, else a reachable device announcing
+    /// the name. Two devices that share a name are told apart by the bid.
     pub fn device_of(&self, node: &NodeId) -> Option<DeviceId> {
-        self.lock().get(node).filter(|e| self.presence_of(e).reachable()).map(|e| e.device)
+        let entries = self.lock();
+        let reachable = |e: &Entry| self.presence_of(e).reachable();
+        let bidder = self.bidders.lock().unwrap_or_else(|e| e.into_inner()).get(node).copied();
+        if let Some(e) = bidder.and_then(|d| entries.get(&d)).filter(|e| &e.state.id == node && reachable(e)) {
+            return Some(e.device);
+        }
+        entries.values().find(|e| &e.state.id == node && reachable(e)).map(|e| e.device)
     }
 }
 
@@ -1357,5 +1366,50 @@ mod tests {
         assert_eq!(n.cache.entries()[0].presence, Presence::Offline);
         n.net.call(&addr(n.good, 1), &Request::Cancel(TaskId(1))).await.unwrap();
         assert_eq!(n.cache.entries()[0].presence, Presence::Online);
+    }
+
+    #[test]
+    fn two_devices_with_one_name_keep_an_entry_each() {
+        let cache = GossipCache::for_sleeping_connections();
+        let (first, second) = (DeviceKey::generate().id(), DeviceKey::generate().id());
+        let mut busy = state_of("tablet");
+        busy.running = 3;
+        cache.record(first, state_of("tablet"));
+        cache.record(second, busy);
+        let entries = cache.entries();
+        assert_eq!(entries.len(), 2, "the second did not overwrite the first");
+        assert_eq!(entries.iter().find(|h| h.device == first).unwrap().state.running, 0);
+        assert_eq!(entries.iter().find(|h| h.device == second).unwrap().state.running, 3);
+        assert_eq!(cache.members().len(), 2);
+        // Presence is a thing of the device, not of the name.
+        cache.mark_down(first);
+        assert_eq!(cache.presence_of_device(&first), Some(Presence::Offline));
+        assert_eq!(cache.presence_of_device(&second), Some(Presence::Online));
+        assert_eq!(cache.members().len(), 1);
+        cache.touch(first);
+        assert_eq!(cache.presence_of_device(&first), Some(Presence::Online));
+        assert!(cache.age_of(&first).is_some() && cache.age_of(&second).is_some());
+        // A rename replaces the name of the device and adds no entry.
+        cache.record(first, state_of("tablet-2"));
+        assert_eq!(cache.entries().len(), 2);
+        assert!(cache.entries().iter().any(|h| h.device == first && h.state.id.0 == "tablet-2"));
+    }
+
+    #[test]
+    fn an_award_goes_to_the_device_that_bid_when_two_share_a_name() {
+        let cache = GossipCache::for_sleeping_connections();
+        let (first, second) = (DeviceKey::generate().id(), DeviceKey::generate().id());
+        cache.record(first, state_of("tablet"));
+        cache.record(second, state_of("tablet"));
+        let node = state_of("tablet").id;
+        cache.learn_name(second, &node);
+        assert_eq!(cache.device_of(&node), Some(second));
+        cache.learn_name(first, &node);
+        assert_eq!(cache.device_of(&node), Some(first));
+        // The bidder went offline: any other reachable device with that name will do.
+        cache.mark_down(first);
+        assert_eq!(cache.device_of(&node), Some(second));
+        cache.mark_down(second);
+        assert_eq!(cache.device_of(&node), None);
     }
 }
