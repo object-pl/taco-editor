@@ -16,8 +16,10 @@
 //! - [`group_view`]: the devices of the group as the editor's group panel shows them.
 //! - [`web`]: the working tree, pairing and the static bundle for the browser client.
 //! - [`log`] and [`cli`]: log destinations and the arguments of `run`.
+//! - [`activity`] and [`suspend`]: what keeps the network of an app in the background open, and when it closes.
 //! - [`runner`]: the endpoint, gossip, bidding, task execution and the optional announcement.
 
+pub mod activity;
 pub mod agent_service;
 pub mod agents_client;
 pub mod attention;
@@ -37,5 +39,6 @@ pub mod session_host;
 pub mod shell_client;
 pub mod shell_host;
 pub mod start;
+pub mod suspend;
 pub mod web;
 pub mod worktree;

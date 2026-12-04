@@ -257,6 +257,31 @@ impl Drop for DialGuard {
     }
 }
 
+/// The devices that closed a connection with the reason `background` (their app went to the
+/// background and closed the endpoint, see [`crate::node::Node::close_for_background`]), and when.
+/// A device in it is shown as idle until it is heard from again or [`OFFLINE_AFTER`] has passed,
+/// whatever the failed dials say: it is asleep, not gone.
+#[derive(Default)]
+pub struct Away {
+    at: Mutex<HashMap<DeviceId, Instant>>,
+}
+
+impl Away {
+    pub fn new() -> Arc<Away> {
+        Arc::new(Away::default())
+    }
+
+    /// `device` said it went to the background, now.
+    pub fn mark(&self, device: DeviceId) {
+        self.at.lock().unwrap_or_else(|e| e.into_inner()).insert(device, Instant::now());
+    }
+
+    /// Whether `device` said so after `heard`, the last time anything else was heard from it.
+    pub fn since(&self, device: &DeviceId, heard: Instant) -> bool {
+        self.at.lock().unwrap_or_else(|e| e.into_inner()).get(device).is_some_and(|at| *at >= heard)
+    }
+}
+
 /// What a node knows about the last dials to one peer.
 #[derive(Debug, Default)]
 pub(crate) struct Health {

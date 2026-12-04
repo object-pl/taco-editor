@@ -48,6 +48,12 @@ pub struct NodeStatus {
     pub language_servers: Vec<LspSessionInfo>,
 }
 
+/// How long the news "this device went to the background" may take before the network closes anyway.
+const CLOSE_ANNOUNCE_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// How long closing the network may take: iroh waits for the peers to acknowledge the closed connections (3 s at most).
+const CLOSE_WAIT: std::time::Duration = std::time::Duration::from_secs(8);
+
 pub struct Node {
     handles: Arc<NodeHandles>,
     stop: Option<tokio::sync::oneshot::Sender<()>>,
@@ -184,6 +190,60 @@ impl Node {
     /// the chosen node, the output streamed back.
     pub fn launcher(&self) -> Arc<dyn TaskLauncher> {
         Arc::new(NodeLauncher::new(self.handles.clone()))
+    }
+
+    /// What is going on for a person on this node, in words, `None` when nothing is: a task that runs
+    /// here, a shell or a language server in use (here or opened on another node), a task announced
+    /// here, an agent call. The network of an app in the background stays open while it lasts
+    /// (`crate::suspend`).
+    pub fn busy(&self) -> Option<String> {
+        let h = &self.handles;
+        let mut what = Vec::new();
+        let running = h.running.lock().unwrap_or_else(|e| e.into_inner()).len();
+        if running > 0 {
+            what.push(format!("{running} task(s) running here"));
+        }
+        let shells = h.shell_host.count();
+        if shells > 0 {
+            what.push(format!("{shells} shell(s) hosted here"));
+        }
+        let servers = h.lsp_host.sessions().iter().filter(|s| s.attached).count();
+        if servers > 0 {
+            what.push(format!("{servers} language server(s) in use here"));
+        }
+        what.extend(h.activity.describe());
+        (!what.is_empty()).then(|| what.join(", "))
+    }
+
+    /// Closes the network of the node because its app is in the background, and stops the node.
+    /// The peers are told first (`background` goes out in the state to the devices that are
+    /// connected), then every connection is closed with the reason `background`, so that they show
+    /// this device as idle ("away") at once and not as offline after their timeouts, and then the
+    /// endpoint closes, which ends the relay link. A new node with the same device key brings the
+    /// device back (`Node::start`). Whatever was still going on ends with an error that says the network was
+    /// closed for the background.
+    pub fn close_for_background(self) -> std::io::Result<()> {
+        let h = self.handles.clone();
+        let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+        let task = h.clone();
+        h.runtime.spawn(async move {
+            // The label is what peers that are not connected read from the last state they heard.
+            {
+                let mut agent = task.agent.lock().unwrap_or_else(|e| e.into_inner());
+                agent.state.caps.labels.insert(taco_node::caps::BACKGROUND_LABEL.to_owned());
+            }
+            let told = task.net.announce_state(false);
+            let _ = tokio::time::timeout(CLOSE_ANNOUNCE_WAIT, told).await;
+            task.network.close_for_background().await;
+            let _ = done_tx.send(());
+        });
+        // The close frames are waited for by iroh; a node that is stuck does not hold the app.
+        if done_rx.recv_timeout(CLOSE_WAIT).is_err() {
+            h.log.say("closing the network took too long: the node is stopped anyway");
+        } else {
+            h.log.say("the app is in the background: the network is closed, the peers were told");
+        }
+        self.stop()
     }
 
     /// Whether the node's thread has ended (it failed or was stopped).

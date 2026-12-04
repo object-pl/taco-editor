@@ -4,6 +4,13 @@ use taco_identity::IdentityError;
 /// the group.
 pub const CLOSE_REFUSED: u32 = 403;
 
+/// Application close code (with [`BACKGROUND_REASON`]) of a node that closes its endpoint because
+/// its app went to the background: the device is asleep, not gone.
+pub const CLOSE_BACKGROUND: u32 = 410;
+
+/// The reason text sent with [`CLOSE_BACKGROUND`].
+pub const BACKGROUND_REASON: &[u8] = b"background";
+
 #[derive(Debug, thiserror::Error)]
 pub enum NetError {
     #[error("cannot start the endpoint: {0}")]

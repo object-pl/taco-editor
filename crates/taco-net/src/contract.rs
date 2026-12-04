@@ -48,7 +48,7 @@ use tokio::task::{JoinHandle, JoinSet};
 use crate::access::Membership;
 use crate::error::{NetError, Result};
 use crate::peers::PeerAddr;
-use crate::presence::{BOOST, CONNECTED_FOR, Health, OFFLINE_AFTER, Pace, Presence, judge};
+use crate::presence::{Away, BOOST, CONNECTED_FOR, Health, OFFLINE_AFTER, Pace, Presence, judge};
 use crate::transport::{Handler, Transport};
 
 /// The ALPN of this service.
@@ -218,6 +218,9 @@ pub struct Heard {
     /// Online or asleep: work can be sent there.
     pub online: bool,
     pub presence: Presence,
+    /// The device said it went to the background (and closed its network): idle, and a failed dial
+    /// to it is no failure.
+    pub away: bool,
 }
 
 /// What this node has heard by gossip. A device is online while it was heard from within
@@ -230,6 +233,8 @@ pub struct GossipCache {
     /// The device that answered the last bid of a node name: two devices may share a name, and an award
     /// must go to the one that bid.
     bidders: Mutex<HashMap<NodeId, DeviceId>>,
+    /// The devices that closed a connection with the reason `background`.
+    away: Arc<Away>,
 }
 
 impl GossipCache {
@@ -244,14 +249,38 @@ impl GossipCache {
     }
 
     pub fn with_windows(connected_for: Duration, offline_after: Duration) -> Self {
-        Self { connected_for, offline_after, entries: Mutex::new(BTreeMap::new()), bidders: Mutex::default() }
+        Self {
+            connected_for,
+            offline_after,
+            entries: Mutex::new(BTreeMap::new()),
+            bidders: Mutex::default(),
+            away: Away::new(),
+        }
+    }
+
+    /// Takes the devices that closed a connection with the reason `background` from `away` (the one
+    /// of the node's endpoint, `taco_net::Node::away`).
+    pub fn with_away(mut self, away: Arc<Away>) -> Self {
+        self.away = away;
+        self
     }
 
     fn lock(&self) -> MutexGuard<'_, BTreeMap<DeviceId, Entry>> {
         self.entries.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// Whether the device went to the background: it closed a connection saying so after it was last heard
+    /// from, or its last state said `background` and the dials to it fail now. Not for longer than
+    /// the offline window.
+    fn is_away(&self, e: &Entry) -> bool {
+        e.seen.elapsed() <= self.offline_after
+            && (self.away.since(&e.device, e.seen) || (e.down && e.state.caps.background()))
+    }
+
     fn presence_of(&self, e: &Entry) -> Presence {
+        if self.is_away(e) {
+            return Presence::Idle;
+        }
         judge(e.seen.elapsed(), e.down, self.connected_for, self.offline_after)
     }
 
@@ -305,6 +334,7 @@ impl GossipCache {
                     age: e.seen.elapsed(),
                     online: presence.reachable(),
                     presence,
+                    away: self.is_away(e),
                 }
             })
             .collect()
@@ -1366,6 +1396,47 @@ mod tests {
         assert_eq!(n.cache.entries()[0].presence, Presence::Offline);
         n.net.call(&addr(n.good, 1), &Request::Cancel(TaskId(1))).await.unwrap();
         assert_eq!(n.cache.entries()[0].presence, Presence::Online);
+    }
+
+    #[test]
+    fn a_device_that_closed_for_the_background_is_idle_and_not_offline_until_heard_again() {
+        let away = Away::new();
+        let cache = GossipCache::for_sleeping_connections().with_away(away.clone());
+        let tablet = DeviceKey::generate().id();
+        cache.record(tablet, state_of("tablet"));
+        assert_eq!(cache.presence_of_device(&tablet), Some(Presence::Online));
+        std::thread::sleep(Duration::from_millis(5));
+        // It closed its connection saying `background`, and every dial to it fails from now on.
+        away.mark(tablet);
+        cache.mark_down(tablet);
+        assert_eq!(cache.presence_of_device(&tablet), Some(Presence::Idle), "asleep, not gone");
+        let heard = cache.entries().remove(0);
+        assert!(heard.online && heard.away, "idle is reachable on demand: {heard:?}");
+        // Any word from it ends that: online again, and a later failure counts as one.
+        std::thread::sleep(Duration::from_millis(5));
+        cache.touch(tablet);
+        assert_eq!(cache.presence_of_device(&tablet), Some(Presence::Online));
+        assert!(!cache.entries().remove(0).away);
+        cache.mark_down(tablet);
+        assert_eq!(cache.presence_of_device(&tablet), Some(Presence::Offline));
+    }
+
+    #[test]
+    fn a_device_that_said_background_and_then_stopped_answering_is_idle_until_the_offline_window_ends() {
+        let cache = GossipCache::with_windows(Duration::from_millis(10), Duration::from_millis(400));
+        let tablet = DeviceKey::generate().id();
+        let mut state = state_of("tablet");
+        state.caps.labels.insert(taco_node::caps::BACKGROUND_LABEL.to_owned());
+        cache.record(tablet, state);
+        cache.mark_down(tablet);
+        assert_eq!(cache.presence_of_device(&tablet), Some(Presence::Idle));
+        std::thread::sleep(Duration::from_millis(450));
+        assert_eq!(cache.presence_of_device(&tablet), Some(Presence::Offline), "the long threshold still applies");
+        // A device that did not say so is offline as soon as its dials fail.
+        let other = DeviceKey::generate().id();
+        cache.record(other, state_of("laptop"));
+        cache.mark_down(other);
+        assert_eq!(cache.presence_of_device(&other), Some(Presence::Offline));
     }
 
     #[test]

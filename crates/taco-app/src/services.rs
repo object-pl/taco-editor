@@ -126,7 +126,10 @@ impl App {
         match state {
             Lifecycle::Paused => {
                 self.services.paused_at.get_or_insert_with(std::time::Instant::now);
+                let pairing = self.pairing_in_progress();
                 if let Some(group) = self.group_connector() {
+                    // A node that closes its network in the background waits while a pairing is open.
+                    group.set_busy(pairing);
                     group.set_foreground(false);
                 }
                 let unsaved = self.live().map_or(0, |l| l.buffers.len());
@@ -134,6 +137,7 @@ impl App {
             }
             Lifecycle::Resumed => {
                 if let Some(group) = self.group_connector() {
+                    group.set_busy(None);
                     group.set_foreground(true);
                 }
                 // A watcher can miss what happened while the app was in the background. A glance at
@@ -147,6 +151,17 @@ impl App {
             }
             Lifecycle::Suspended => {}
             Lifecycle::LowMemory => self.say("The system is short of memory"),
+        }
+    }
+
+    /// What the pairing dialogs are doing, in words, when the network should stay open for it: a code is
+    /// shown and nobody has joined yet, or a group is being joined.
+    fn pairing_in_progress(&self) -> Option<String> {
+        use crate::session_app::Dialog;
+        match self.dialog.as_ref()? {
+            Dialog::Pair(p) if p.host.is_ok() && p.joined.is_none() => Some("a pairing code is shown".to_owned()),
+            Dialog::Join(j) if j.pending.is_some() => Some("a group is being joined".to_owned()),
+            _ => None,
         }
     }
 

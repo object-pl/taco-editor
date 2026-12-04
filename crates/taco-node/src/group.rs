@@ -148,6 +148,11 @@ pub trait GroupConnector: Send + Sync {
     /// connector has no node of its own to tell, nothing happens.
     fn set_foreground(&self, _foreground: bool) {}
 
+    /// Something outside the node needs the network (a pairing dialog is open): `Some(why)` until it is
+    /// over. A node that closes its network in the background (Android) leaves it open while this is set,
+    /// up to its limit. Where the connector has no node of its own to tell, nothing happens.
+    fn set_busy(&self, _reason: Option<String>) {}
+
     /// Gives this device a new name in the group: the node signs it with the device key and the other
     /// devices take it over. Where the connector cannot do it the answer says so.
     fn rename(&self, _name: &str) -> Result<(), String> {
