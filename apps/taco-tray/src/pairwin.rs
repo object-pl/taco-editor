@@ -311,8 +311,13 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, 
                     ));
                     let replaced = joined
                         .replaced
-                        .map(|old| format!("
-It replaced \"{}\"; the key of that entry is revoked.", old.name))
+                        .map(|old| {
+                            format!(
+                                "
+It replaced \"{}\"; the key of that entry is revoked.",
+                                old.name
+                            )
+                        })
                         .unwrap_or_default();
                     set_text(
                         state.text,
