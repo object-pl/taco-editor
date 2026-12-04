@@ -12,6 +12,7 @@
 
 pub mod bid;
 pub mod caps;
+pub mod group;
 pub mod history;
 pub mod launch;
 pub mod lsp;

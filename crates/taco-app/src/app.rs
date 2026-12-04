@@ -375,6 +375,8 @@ pub struct App {
     pub(crate) tasks: crate::tasks::TasksState,
     /// The agents panel: the nodes' agents, the approval inbox, the review of a branch.
     pub(crate) agents: crate::agents_panel::AgentsPanel,
+    /// The group panel: the devices of the group.
+    pub(crate) group: crate::group_panel::GroupPanel,
     /// Which buffers have edits waiting to be saved by themselves (see `autosave`).
     pub(crate) autosave: crate::autosave::AutoSave,
     /// The folders opened last, kept in `state.toml` next to the machine settings.
@@ -433,6 +435,7 @@ impl App {
             dialog: None,
             tasks: crate::tasks::TasksState::new(cx),
             agents: Default::default(),
+            group: Default::default(),
             autosave: Default::default(),
             recents: Default::default(),
             folders: crate::folders::FolderState::new(cx),
@@ -1137,6 +1140,8 @@ impl App {
         }
         match p {
             Panel::Tasks => self.tasks_load(false),
+            // The panel shows what the node knows now.
+            Panel::Group => self.group.next_poll = 0.0,
             Panel::Tests => {
                 self.tasks_load(false);
                 if self.tasks.model.is_empty() {
@@ -1222,6 +1227,7 @@ impl App {
             "view.problems" => self.toggle_panel_command(cx, Panel::Problems),
             "view.tasks" => self.toggle_panel_command(cx, Panel::Tasks),
             "view.tests" => self.toggle_panel_command(cx, Panel::Tests),
+            "view.group" => self.toggle_panel_command(cx, Panel::Group),
             "view.reset_layout" => self.reset_layout(cx),
             "view.split_right" => self.split_editor(cx, taco_ui::dock::DockSide::Right),
             "view.split_down" => self.split_editor(cx, taco_ui::dock::DockSide::Bottom),

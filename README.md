@@ -301,6 +301,28 @@ cargo test -j1 -p taco-gallery
 
 Gallery on Android (APK, from `apps/gallery/android` after `cargo ndk -t arm64-v8a -o apps/gallery/android/app/src/main/jniLibs build -p taco-gallery --release`): `./gradlew assembleDebug`. Keys of the gallery: Ctrl+Alt+H toggles high contrast, Ctrl+Alt+M reduced motion.
 
+## The group panel
+
+`View: Show group` (`Ctrl+Alt+G`, the rail button "Group", View > Group) lists every device of the group: this device first, then the others by name. The editor reads the list from the node it hosts (`Node::group_connector()`), which fills it from its gossip cache, the signed device list of the group and its own settings, so the panel never waits for the network. It is refreshed once a second while it is shown. The header and the label of the rail button say how many devices answer ("2 of 3 online").
+
+Each device is a row of a tree that opens into lines:
+
+| Line | Content |
+|---|---|
+| the row | name, `(this device)`, form factor, `online` or `offline, last seen 2 min ago` or `offline, not seen yet`, `paused`, `asleep`, the number of running tasks |
+| Takes / Refuses | the work kinds (`build`, `test`, `format`, `agent`, `lsp`) the device accepts and the ones it excludes with `[[exclude]]` in its `machine.toml`; a kind excluded for one project is listed as `build (not for demo)` |
+| Paused | the owner paused the node in the tray: it declines every announcement and finishes its tasks |
+| Hardware | system, architecture, cores, memory, mains or battery power |
+| Runs | for this device each task with its command and run time, for another device how many tasks run |
+| Warm projects | projects with a warm worktree on the device |
+| Language server | the servers this device runs for the others (known for this device only) |
+
+State is never told by colour alone. An online device has the "wifi" icon and the word "online", an offline one the crossed icon and "offline" with the time since it last answered, a paused one the pause icon and "paused". The offline device keeps the capabilities it last announced. Devices that answer are opened at the first sight; the person closes and opens rows with Left and Right, as in the explorer.
+
+What a device takes travels in the labels of its gossip (`no:build`, `no:lsp`, `paused`), so the format of gossip did not change and an older node in the group is still understood. Only exclusions that hold for every project are announced; the exclusions for one project are known only for this device. The gossip also carries only how many tasks run on another device, not which.
+
+A device that hosts no node (a browser, or an editor without a group) has no list: the panel says so, names the tray command "Create a group on this device" and has buttons for `Device: Pair a device (QR code)` and `Device: Join a group`. A group with this device alone shows the pairing button under the list.
+
 ## Tasks and the test explorer
 
 Two panels at the bottom of the editor (Ctrl+Shift+B for Tasks, Ctrl+Alt+T for Tests, also the buttons in the panel header). The tasks are `cargo build`, `cargo check`, `cargo test` and `cargo run` for a project with a `Cargo.toml`, and whatever `.taco/tasks.toml` adds:
@@ -333,7 +355,7 @@ cargo test -j1 -p taco-app -p taco-term
 
 Keys: Ctrl+P go to file, Ctrl+Shift+P commands, Ctrl+Shift+F find in files (the field at the bottom of the explorer), Ctrl+S save (auto save writes after a second), Ctrl+K Ctrl+O open folder, Ctrl+W close tab, Ctrl+B side bar, Ctrl+J terminal, Ctrl+\ split the editor to the right (the View menu also has "Split editor down", next and previous editor, move editor and close editor panel; Ctrl+1, Ctrl+2 and Ctrl+3 focus the editor with that number), Ctrl+Shift+[ and ] fold and unfold, Ctrl+Alt+H high contrast, Ctrl+Alt+M reduced motion, F6 and Shift+F6 the next and previous shown panel; opening a panel puts the focus in it and Escape gives it back to the open file.
 
-Panels: the nine panels (Explorer, Editor, Terminal, Problems, Tasks, Test explorer, Agents, Source control, References) are cards in a split tree. The rail at the left and the View menu show and hide them; a panel is moved by dragging its header to another panel or to an edge of the window (Escape cancels); the "..." menu of the header has maximize, move to an edge and hide; a double click on the header maximizes and Escape restores. The layout is kept per device in `layout.json` next to `machine.toml`; "View: Reset layout" puts the defaults back. `docs/look.md` has the measures and the rules.
+Panels: the ten panels (Explorer, Editor, Terminal, Problems, Tasks, Test explorer, Agents, Group, Source control, References) are cards in a split tree. The rail at the left and the View menu show and hide them; a panel is moved by dragging its header to another panel or to an edge of the window (Escape cancels); the "..." menu of the header has maximize, move to an edge and hide; a double click on the header maximizes and Escape restores. The layout is kept per device in `layout.json` next to `machine.toml`; "View: Reset layout" puts the defaults back. `docs/look.md` has the measures and the rules.
 
 The look (eight themes, the roles of their colours, the 4 px grid, the sizes of cards, headers, icons and window buttons, the focus and splitter rules) is written down in `docs/look.md`; `scripts/windows-vm-look.sh` takes screenshots of it in the Windows VM at 100% and 125% display scaling (150% offscreen, `docs/look.md`).
 

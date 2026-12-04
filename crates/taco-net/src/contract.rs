@@ -113,6 +113,16 @@ struct Entry {
     seen: Instant,
 }
 
+/// A device that answered gossip: what it said last and how long ago.
+#[derive(Clone, Debug)]
+pub struct Heard {
+    pub device: DeviceId,
+    pub state: NodeState,
+    pub age: Duration,
+    /// It answered within the time to live.
+    pub online: bool,
+}
+
 /// What this node has heard by gossip. An entry older than the time to live is not a member.
 pub struct GossipCache {
     ttl: Duration,
@@ -145,6 +155,21 @@ impl GossipCache {
     pub fn members(&self) -> Vec<NodeState> {
         let ttl = self.ttl;
         self.lock().values().filter(|e| e.seen.elapsed() <= ttl).map(|e| e.state.clone()).collect()
+    }
+
+    /// Every device that ever answered, with its last state and how long ago, so that a device that
+    /// went quiet is still listed (as offline) with what it last said.
+    pub fn entries(&self) -> Vec<Heard> {
+        let ttl = self.ttl;
+        self.lock()
+            .values()
+            .map(|e| Heard {
+                device: e.device,
+                state: e.state.clone(),
+                age: e.seen.elapsed(),
+                online: e.seen.elapsed() <= ttl,
+            })
+            .collect()
     }
 
     pub fn device_of(&self, node: &NodeId) -> Option<DeviceId> {

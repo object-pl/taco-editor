@@ -1997,3 +1997,162 @@ fn the_session_carries_the_editors_and_an_old_session_loads_as_one() {
     assert_eq!(b.pane_ids(), ["editor"]);
     assert_eq!(b.pane_files("editor").len(), 2);
 }
+
+// ---- the group panel ----
+
+use taco_node::group::{AcceptView, DeviceView, GroupConnector, GroupView, RunningView};
+
+/// A group that never changes, with invented names.
+struct FakeGroup(GroupView);
+
+impl GroupConnector for FakeGroup {
+    fn view(&self) -> GroupView {
+        self.0.clone()
+    }
+}
+
+fn accepts(refused: &[&str]) -> Vec<AcceptView> {
+    ["build", "test", "format", "agent", "lsp", "shell"]
+        .iter()
+        .map(|k| AcceptView { kind: (*k).to_owned(), accepted: !refused.contains(k), except: Vec::new() })
+        .collect()
+}
+
+fn fake_group() -> GroupView {
+    let mut alpha = DeviceView::named("alpha");
+    alpha.this = true;
+    alpha.id = "aaaa1111".into();
+    alpha.online = true;
+    alpha.form_factor = Some("laptop".into());
+    alpha.accepts = accepts(&["agent", "shell"]);
+    alpha.os = Some("windows".into());
+    alpha.arch = Some("x86_64".into());
+    alpha.cores = Some(8);
+    alpha.memory_mb = Some(16384);
+    alpha.power = Some("battery".into());
+    alpha.warm_projects = vec!["demo".into()];
+    alpha.language_servers = vec!["rust-analyzer for demo".into()];
+
+    let mut beta = DeviceView::named("beta");
+    beta.id = "bbbb2222".into();
+    beta.online = true;
+    beta.last_seen_secs = Some(0);
+    beta.form_factor = Some("desktop".into());
+    beta.accepts = accepts(&[]);
+    beta.cores = Some(32);
+    beta.power = Some("mains".into());
+    beta.running_count = 1;
+    beta.running =
+        vec![RunningView { kind: "test".into(), project: "demo".into(), command: "cargo test".into(), seconds: 7 }];
+
+    let mut gamma = DeviceView::named("gamma");
+    gamma.id = "cccc3333".into();
+    gamma.form_factor = Some("server".into());
+    gamma.last_seen_secs = Some(130);
+    gamma.accepts = accepts(&["shell"]);
+    gamma.cores = Some(4);
+
+    let mut delta = DeviceView::named("delta");
+    delta.id = "dddd4444".into();
+    delta.online = true;
+    delta.paused = true;
+    delta.form_factor = Some("tablet".into());
+    delta.accepts = accepts(&["build", "test", "format", "agent", "lsp", "shell"]);
+    delta.cores = Some(8);
+
+    GroupView { group: "0123abcd".into(), devices: vec![alpha, beta, delta, gamma] }
+}
+
+fn item_labels(h: &Harness) -> Vec<String> {
+    h.tree().by_role(Role::TreeItem).iter().filter_map(|n| n.label().map(str::to_owned)).collect()
+}
+
+#[test]
+fn the_group_panel_lists_this_device_first_and_says_the_state_in_words() {
+    let dir = project("group-panel");
+    let mut h = Harness::new(&dir);
+    h.app.set_group_connector(std::sync::Arc::new(FakeGroup(fake_group())));
+    h.key("ctrl-alt-g");
+    assert!(h.has_panel(Panel::Group));
+    // The group has the room: the rows of a list are built only while they are in view.
+    h.click(Id::new("rail").with("editor"));
+    let t = h.tree();
+    // A tree of devices, labelled, with the panel's title and the count in the header.
+    assert!(t.find(Role::Tree, "Devices of the group").is_some(), "{}", t.dump());
+    let labels = item_labels(&h);
+    let devices: Vec<&String> = labels.iter().filter(|l| l.contains(", online") || l.contains(", offline")).collect();
+    assert_eq!(devices.len(), 4, "{labels:?}");
+    assert_eq!(devices[0], "alpha (this device), laptop, online");
+    assert!(labels.contains(&"beta, desktop, online, 1 running".to_owned()), "{labels:?}");
+    assert!(labels.contains(&"delta, tablet, online, paused".to_owned()), "{labels:?}");
+    assert!(labels.contains(&"gamma, server, offline, last seen 2 min ago".to_owned()), "{labels:?}");
+    // The online devices are open, the one that is offline is not.
+    assert!(labels.contains(&"Takes: build, test, format, lsp".to_owned()), "{labels:?}");
+    assert!(labels.contains(&"Refuses: agent, shell".to_owned()), "{labels:?}");
+    assert!(labels.contains(&"Hardware: windows x86_64, 8 cores, 16 GB, battery power".to_owned()), "{labels:?}");
+    assert!(labels.contains(&"Runs test of demo: cargo test (7 s)".to_owned()), "{labels:?}");
+    assert!(labels.contains(&"Warm projects: demo".to_owned()), "{labels:?}");
+    assert!(labels.contains(&"Language server: rust-analyzer for demo".to_owned()), "{labels:?}");
+    assert!(labels.contains(&"Paused: declines every task, finishes the ones it runs".to_owned()), "{labels:?}");
+    assert_eq!(t.expect(Role::TreeItem, "gamma, server, offline, last seen 2 min ago").is_expanded(), Some(false));
+    assert_eq!(t.expect(Role::TreeItem, "alpha (this device), laptop, online").is_expanded(), Some(true));
+    assert!(h.ui.audit_accessibility().is_empty(), "{:?}", h.ui.audit_accessibility());
+
+    // Right opens the offline device and the same keys as the explorer move in the tree.
+    h.click(Id::new("group-devices").with("gamma-cccc3333"));
+    h.key("right");
+    assert!(item_labels(&h).contains(&"Refuses: shell".to_owned()));
+    assert!(h.ui.audit_accessibility().is_empty(), "{:?}", h.ui.audit_accessibility());
+}
+
+#[test]
+fn the_group_panel_has_a_rail_button_a_count_and_a_place_in_the_f6_order() {
+    let dir = project("group-rail");
+    let mut h = Harness::new(&dir);
+    h.app.set_group_connector(std::sync::Arc::new(FakeGroup(fake_group())));
+    h.frames(4);
+    // Hidden, the button still says how many devices answer.
+    let t = h.tree();
+    assert!(t.find(Role::Button, "Group, 3 of 4 online").is_some(), "{}", t.dump());
+    h.click(Id::new("rail").with("group"));
+    assert!(h.has_panel(Panel::Group));
+    assert!(h.ui.rect_of(Id::new("group-devices")).is_some());
+    // Opening the panel moves the focus into it; F6 and Shift+F6 reach it from the editor.
+    h.key("f6");
+    h.key("shift-f6");
+    assert!(h.ui.focused().is_some_and(|f| f == Id::new("group-devices")), "{:?}", h.ui.focused());
+    // The View menu lists it, and the command is in the palette.
+    assert!(taco_app::commands::find("view.group").is_some());
+}
+
+#[test]
+fn without_a_group_node_the_panel_says_so_and_offers_the_next_step() {
+    let dir = project("group-none");
+    let mut h = Harness::new(&dir);
+    h.key("ctrl-alt-g");
+    let t = h.tree();
+    assert!(
+        t.by_role(Role::Label).iter().any(|n| n.label().is_some_and(|l| l.contains("no group node"))),
+        "{}",
+        t.dump()
+    );
+    assert!(t.find(Role::Button, "Pair a device").is_some());
+    assert!(t.find(Role::Button, "Join a group").is_some());
+    assert!(h.ui.audit_accessibility().is_empty(), "{:?}", h.ui.audit_accessibility());
+    h.click(Id::new("group").with("device.pair"));
+    // The button runs the command of the palette; this host has no identity folder, and says so.
+    assert!(status(&h).contains("No identity folder"), "{}", status(&h));
+}
+
+#[test]
+fn a_group_of_one_offers_pairing() {
+    let dir = project("group-alone");
+    let mut h = Harness::new(&dir);
+    let mut view = fake_group();
+    view.devices.truncate(1);
+    h.app.set_group_connector(std::sync::Arc::new(FakeGroup(view)));
+    h.key("ctrl-alt-g");
+    let t = h.tree();
+    assert!(t.find(Role::Button, "Pair a device").is_some(), "{}", t.dump());
+    assert!(h.ui.audit_accessibility().is_empty(), "{:?}", h.ui.audit_accessibility());
+}

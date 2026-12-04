@@ -345,6 +345,8 @@ pub struct NodeHandles {
     pub group: String,
     pub agent: Arc<Mutex<NodeAgent>>,
     pub cache: Arc<GossipCache>,
+    /// The devices of the group and their names.
+    pub membership: Membership,
     pub peers: PeerBook,
     pub net: ContractNet<Wire>,
     /// The calling transport of the language server service.
@@ -394,7 +396,9 @@ pub async fn run_with(
     log.say(format!("peer line: {}", peer_line(&addr)));
 
     // A node that hosts agents says so in its labels, which gossip carries to the other devices.
-    let mut machine = config.machine.clone();
+    // The exclusions that hold for every project go out in the labels, so that the other devices (and the
+    // group panel) know what this one takes.
+    let mut machine = taco_node::caps::with_announced_exclusions(&config.machine);
     if hosts_agents(&machine) {
         machine.labels.insert(AGENTS_LABEL.to_owned());
     }
@@ -482,6 +486,7 @@ pub async fn run_with(
             group: group_id.to_string(),
             agent: agent.clone(),
             cache: cache.clone(),
+            membership: membership.clone(),
             peers,
             net: net.clone(),
             lsp_wire,

@@ -57,6 +57,17 @@ impl AgentsConnector for Agents {
     }
 }
 
+struct Group {
+    _link: Link,
+    connector: Arc<dyn taco_node::group::GroupConnector>,
+}
+
+impl taco_node::group::GroupConnector for Group {
+    fn view(&self) -> taco_node::group::GroupView {
+        self.connector.view()
+    }
+}
+
 struct Tasks {
     _link: Link,
     launcher: Arc<dyn TaskLauncher>,
@@ -82,6 +93,8 @@ pub struct GroupLink {
     pub agents: Arc<dyn AgentsConnector>,
     /// Runs tasks on the group.
     pub tasks: Arc<dyn TaskLauncher>,
+    /// The devices of the group, for the group panel.
+    pub group: Arc<dyn taco_node::group::GroupConnector>,
     /// The group directory of the node: the device key and the signed device list the editor signs
     /// its decisions with, when it has no identity folder of its own.
     pub identity: std::path::PathBuf,
@@ -145,12 +158,14 @@ pub fn connect(host: &HostPaths) -> Option<GroupLink> {
             let lsp = node.lsp_connector();
             let agents = node.agents_connector();
             let launcher = node.launcher();
+            let group = node.group_connector();
             let node = Arc::new(node);
             Some(GroupLink {
                 identity: dir,
                 lsp: Arc::new(Lsp { _link: Link { _node: node.clone() }, connector: lsp }),
                 agents: Arc::new(Agents { _link: Link { _node: node.clone() }, connector: agents }),
-                tasks: Arc::new(Tasks { _link: Link { _node: node }, launcher }),
+                tasks: Arc::new(Tasks { _link: Link { _node: node.clone() }, launcher }),
+                group: Arc::new(Group { _link: Link { _node: node }, connector: group }),
             })
         }
         Err(e) => {

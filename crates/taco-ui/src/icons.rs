@@ -43,6 +43,20 @@ pub enum Icon {
     References,
     Settings,
     Code,
+    /// The group of devices.
+    Group,
+    Desktop,
+    Laptop,
+    Tablet,
+    Server,
+    /// A device that answers.
+    Online,
+    /// A device that does not answer.
+    Offline,
+    /// A paused node.
+    Paused,
+    /// A kind of work a device refuses.
+    Refused,
 }
 
 impl Icon {
@@ -87,11 +101,29 @@ impl Icon {
             Icon::Settings => '\u{e270}',
             // ph-code
             Icon::Code => '\u{e1bc}',
+            // ph-users-three
+            Icon::Group => '\u{e68e}',
+            // ph-desktop
+            Icon::Desktop => '\u{e560}',
+            // ph-laptop
+            Icon::Laptop => '\u{e586}',
+            // ph-device-tablet
+            Icon::Tablet => '\u{e1e6}',
+            // ph-hard-drives
+            Icon::Server => '\u{e2a0}',
+            // ph-wifi-high
+            Icon::Online => '\u{e4ea}',
+            // ph-wifi-slash
+            Icon::Offline => '\u{e4f2}',
+            // ph-pause-circle
+            Icon::Paused => '\u{e3a0}',
+            // ph-prohibit
+            Icon::Refused => '\u{e3de}',
         }
     }
 
     /// Every icon, for tests.
-    pub const ALL: [Icon; 19] = [
+    pub const ALL: [Icon; 28] = [
         Icon::Files,
         Icon::Search,
         Icon::Terminal,
@@ -111,6 +143,15 @@ impl Icon {
         Icon::References,
         Icon::Settings,
         Icon::Code,
+        Icon::Group,
+        Icon::Desktop,
+        Icon::Laptop,
+        Icon::Tablet,
+        Icon::Server,
+        Icon::Online,
+        Icon::Offline,
+        Icon::Paused,
+        Icon::Refused,
     ];
 }
 

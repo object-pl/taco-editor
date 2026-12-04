@@ -32,11 +32,13 @@ pub enum Panel {
     Tests,
     /// The agents of the group, the approval inbox and starting an agent (phase 8).
     Agents,
+    /// The devices of the group and what they take and run.
+    Group,
 }
 
 impl Panel {
     /// In the order of the rail.
-    pub const ALL: [Panel; 9] = [
+    pub const ALL: [Panel; 10] = [
         Panel::Explorer,
         Panel::Editor,
         Panel::Terminal,
@@ -44,6 +46,7 @@ impl Panel {
         Panel::Tasks,
         Panel::Tests,
         Panel::Agents,
+        Panel::Group,
         Panel::Changes,
         Panel::References,
     ];
@@ -60,6 +63,7 @@ impl Panel {
             Panel::Tasks => "tasks",
             Panel::Tests => "tests",
             Panel::Agents => "agents",
+            Panel::Group => "group",
         }
     }
 
@@ -79,6 +83,7 @@ impl Panel {
             Panel::Tasks => "Tasks",
             Panel::Tests => "Test explorer",
             Panel::Agents => "Agents",
+            Panel::Group => "Group",
         }
     }
 
@@ -93,6 +98,7 @@ impl Panel {
             Panel::Tasks => Icon::Tasks,
             Panel::Tests => Icon::Tests,
             Panel::Agents => Icon::Agents,
+            Panel::Group => Icon::Group,
         }
     }
 
@@ -135,6 +141,7 @@ pub fn default_layout() -> Layout {
             Panel::Tasks,
             Panel::Tests,
             Panel::Agents,
+            Panel::Group,
             Panel::Changes,
             Panel::References,
         ]

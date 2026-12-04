@@ -30,7 +30,9 @@ pub mod workspace;
 
 pub use access::Membership;
 pub use config::{NetConfig, RelayChoice};
-pub use contract::{Awarded, ContractNet, ContractService, GossipCache, NODE_ALPN, PeerBook, TaskOutput, TaskReport};
+pub use contract::{
+    Awarded, ContractNet, ContractService, GossipCache, Heard, NODE_ALPN, PeerBook, TaskOutput, TaskReport,
+};
 pub use error::NetError;
 pub use layers::{Compressed, Logged, Reconnecting};
 pub use lsp::{LSP_ALPN, OpenSpec, RemoteLsp};

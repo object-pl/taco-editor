@@ -26,6 +26,9 @@ pub enum WorkKind {
 }
 
 impl WorkKind {
+    /// Every kind, in the order the group panel lists them.
+    pub const ALL: [WorkKind; 5] = [Self::Build, Self::Test, Self::Format, Self::Agent, Self::Lsp];
+
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Build => "build",
@@ -261,7 +264,7 @@ mod tests {
 
     #[test]
     fn work_kind_round_trips_through_text() {
-        for k in [WorkKind::Build, WorkKind::Test, WorkKind::Format, WorkKind::Agent, WorkKind::Lsp] {
+        for k in WorkKind::ALL {
             assert_eq!(k.as_str().parse::<WorkKind>(), Ok(k));
         }
         assert!("deploy".parse::<WorkKind>().is_err());

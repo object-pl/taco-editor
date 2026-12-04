@@ -220,6 +220,7 @@ impl App {
             let note = match p {
                 Panel::Tests => self.tests_counter(),
                 Panel::Agents => self.agents_counter(),
+                Panel::Group => self.group_counter(),
                 _ => None,
             };
             let label = match note {
@@ -472,6 +473,13 @@ impl App {
                 };
                 (header, self.agents_body(cx))
             }
+            Panel::Group => {
+                let header = match self.group_counter() {
+                    Some(c) => header.counter(c),
+                    None => header,
+                };
+                (header, self.group_body(cx))
+            }
         }
     }
 
@@ -708,6 +716,7 @@ impl App {
                     Panel::Tasks => Some("view.tasks"),
                     Panel::Tests => Some("view.tests"),
                     Panel::Agents => Some("view.agents"),
+                    Panel::Group => Some("view.group"),
                     Panel::Editor | Panel::Changes | Panel::References => None,
                 };
                 let keys = keys.and_then(commands::find).and_then(|c| c.keys).map(display_keys);

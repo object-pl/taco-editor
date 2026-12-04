@@ -99,7 +99,16 @@ impl Node {
 
     /// A paused node declines every announcement and finishes what it runs.
     pub fn set_paused(&self, paused: bool) {
-        self.handles.agent.lock().unwrap_or_else(|e| e.into_inner()).paused = paused;
+        {
+            let mut agent = self.handles.agent.lock().unwrap_or_else(|e| e.into_inner());
+            agent.paused = paused;
+            // Gossip carries the pause, so the other devices and the group panel see it.
+            if paused {
+                agent.state.caps.labels.insert(taco_node::caps::PAUSED_LABEL.to_owned());
+            } else {
+                agent.state.caps.labels.remove(taco_node::caps::PAUSED_LABEL);
+            }
+        }
         self.handles.log.say(if paused { "paused: no new tasks" } else { "resumed: taking tasks again" });
     }
 
@@ -140,6 +149,11 @@ impl Node {
             warm_projects: warm,
             language_servers: h.lsp_host.sessions(),
         }
+    }
+
+    /// The editor's way to what the group looks like: its devices, what each takes and runs.
+    pub fn group_connector(&self) -> Arc<dyn taco_node::group::GroupConnector> {
+        Arc::new(crate::group_view::NodeGroupConnector::new(self.handles.clone()))
     }
 
     /// The editor's way to the agents of the group: hosts on this node and on others.

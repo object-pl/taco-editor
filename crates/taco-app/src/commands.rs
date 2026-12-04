@@ -63,6 +63,7 @@ pub const COMMANDS: &[Command] = &[
     c!("tests.refresh", "Tests: Refresh the list from the files", None),
     c!("view.agents", "View: Show agents", Some("ctrl-shift-a")),
     c!("agents.review", "Agents: Review the selected agent's branch", None),
+    c!("view.group", "View: Show group", Some("ctrl-alt-g")),
     c!("terminal.new", "Terminal: Restart terminal", None),
     c!("tab.next", "Tab: Next tab", Some("ctrl-pagedown")),
     c!("tab.previous", "Tab: Previous tab", Some("ctrl-pageup")),
