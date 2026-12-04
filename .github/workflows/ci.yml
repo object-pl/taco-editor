@@ -53,7 +53,7 @@ jobs:
       - uses: EmbarkStudios/cargo-deny-action@v2
 
   android:
-    name: Android build (spike and gallery APKs)
+    name: Android build (spike, gallery and Taco APKs)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -92,6 +92,18 @@ jobs:
         with:
           name: taco-gallery-apk
           path: apps/gallery/android/app/build/outputs/apk/debug/app-debug.apk
+      # Taco itself, debug-signed: a change that breaks the Android build fails the pull request.
+      - name: Taco native library
+        run: |
+          export ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME"
+          cargo ndk -t arm64-v8a -o apps/taco/android/app/src/main/jniLibs build --locked -p taco-editor --release
+      - name: Taco APK
+        working-directory: apps/taco/android
+        run: gradle assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: taco-apk
+          path: apps/taco/android/app/build/outputs/apk/debug/app-debug.apk
 
   web:
     name: Web bundle (wasm32)
