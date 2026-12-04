@@ -11,12 +11,12 @@ Dark is the default. The setting is `theme = "<id>"` in `machine.toml`, `group.t
 `light`, `dark`, `ember`, `tidewater`, `contrast-night`, `dune`, `parchment`, `contrast-day`. The older values `dark` and
 `high-contrast` still work; `high-contrast` means Contrast Night.
 
-- Palette: `Theme: Choose theme` lists the eight themes with their base (dark or light) and marks the current one.
+- Palette: `Theme: Choose theme` lists the eight themes with their base (dark or light) and marks the current one, followed by the themes of the person's own files (see "Your own themes").
 - `Ctrl+Alt+H` (`Theme: Toggle high contrast`) switches to the matching contrast theme: Contrast Night for a dark base,
   Contrast Day for a light one. Pressed again it returns to the theme that was set before, or to Dark or Light when none
   is remembered.
-- The values are in `crates/taco-ui/src/themes.rs` and, for Light and Dark, in the generated tokens of object-kit-apps (`src/tokens.rs`, from `@object/themes`). Light and Dark are the neutral paper of the kit (`#f0f0f0` and `#1e1e1e`)
-  with the Phenome binding of the roles (navy cue, saffron action). The other six are the table of Volumetric.
+- None of the values is written in Taco. They are the named app themes of `@object/themes` (`app-palettes.json`, 1.11.0), which the kit generates as `tokens::PALETTES` (object-kit-apps 0.3.0) and which Phenome Volumetric uses too; `crates/taco-ui/src/themes.rs` only lists them and applies Taco's rules. Light and Dark are the neutral paper of the kit (`#f0f0f0` and `#1e1e1e`)
+  with the Phenome binding of the roles (navy cue, saffron action), on the Object page. The other six are the palettes of the kit.
 
 ### Roles
 
@@ -34,6 +34,28 @@ Dark is the default. The setting is `theme = "<id>"` in `machine.toml`, `group.t
 | `tabs`, `tab_active` | `--paper-tabs`, `--paper-tab-active` | the tab strip and the open tab |
 | `accent`, `accent_hover`, `accent_active`, `on_accent` | action colours | the primary button |
 | `focus` | ink | the focus outline |
+
+## Your own themes
+
+A theme is one JSON file in the `themes` folder next to `machine.toml` (`%APPDATA%\Taco\themes` on Windows, `~/.config/taco/themes` on Linux, the configuration folder of the app on Android; `TACO_CONFIG_DIR` moves the whole folder). The format is the palette format of `@object/themes`, described by `app-palettes.schema.json`:
+
+```json
+{
+  "id": "night-owl",
+  "name": "Night Owl",
+  "base": "dark",
+  "tokens": {
+    "paper": "#101820",
+    "text-dark": "#e6edf3",
+    "color-accent": "#7fb4f0",
+    "color-on-accent": "#101820"
+  }
+}
+```
+
+`id` (lowercase letters, digits and hyphens) and `base` (`light` or `dark`) are required, `name` and `highContrast` are not. `tokens` maps a role to `#rrggbb`; the roles are the custom properties of `@object/themes` without `--` (`paper`, `surface-section`, `paper-fill-selected`, `paper-line-focus`, `text-dark`, `paper-text-muted`, `text-main`, `bg-base`, `paper-cue`, `paper-orange`, `color-accent`, `color-accent-light`, `color-accent-active`, `color-on-accent` and the rest of the schema). A role left out is the one of Light or Dark by `base`.
+
+The theme is listed in `Theme: Choose theme` after the built-in ones, and `theme = "night-owl"` in `machine.toml` selects it. The folder is looked at about once a second: an edit, a new file or a removed file is applied while Taco runs. A file that cannot be read (not JSON, no `id`, a `base` that is neither `light` nor `dark`, an id that belongs to a built-in theme or to another file) is left out, and one line in the status bar names the file and the reason; the count shows with the settings problems. A file whose colours miss the checks of the kit (text 4.5:1, frames 3:1, 7:1 with `highContrast`) is still shown, with one line that names the file, the first failed check and how many more there are. A typo in a file that is being edited keeps the last good theme on screen.
 
 **The page.** Light and Dark have no page colour of their own in the kit; Taco uses the page of the Object product,
 teal 950 (`#0f2d28`), flat. The other six themes bring a page colour (Ember `#14100d`, Tidewater `#10161e`, Contrast Night

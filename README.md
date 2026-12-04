@@ -420,9 +420,29 @@ The last 10 folders are kept per device in `state.toml` next to `machine.toml`, 
 
 Auto save is on by default (`auto_save = true`; `false` turns it off). A changed file is written about a second after the last edit, at once when another tab, the explorer or another window takes the focus, when the window is closing and before the workspace is switched. Ctrl+S saves at once, with or without auto save. A file whose buffer was modified when the file changed on disk is a conflict: it stays marked "changed on disk" and auto save never writes it, whatever the focus does; it waits for a second Ctrl+S or "File: Reload from disk". The settings files that open as tabs (machine, group, project settings) are saved with Ctrl+S only, because a half-typed settings file would be applied at every pause. An auto save adds no line to the status bar; the dot on the tab and the "N unsaved" count go away. A session is told that the file was saved and is asked for a snapshot at most every 30 seconds of auto saves. The project's `auto_save` wins over the machine's, which wins over the group's.
 
-Settings are three TOML files and the more specific one wins: the group file (`group.toml`) and the machine file (`machine.toml`) in `%APPDATA%\Taco` or `~/.config/taco` (`TACO_CONFIG_DIR` overrides), and `.taco/settings.toml` in the workspace. Keys: `theme` (`light`, `dark`, `ember`, `tidewater`, `contrast-night`, `dune`, `parchment`, `contrast-day`; `high-contrast` still means Contrast Night; `docs/look.md`), `reduced_motion`, `auto_save` (default `true`), `editor.tab_size`, `files.exclude`, `terminal.shell`, `lsp.rust` (a program, `off`, `node:auto` or `node:<name>`). Settings commands open the files in tabs and apply them on save.
+Settings are three TOML files and the more specific one wins: the group file (`group.toml`) and the machine file (`machine.toml`) in `%APPDATA%\Taco` or `~/.config/taco` (`TACO_CONFIG_DIR` overrides), and `.taco/settings.toml` in the workspace. Keys: `theme` (`light`, `dark`, `ember`, `tidewater`, `contrast-night`, `dune`, `parchment`, `contrast-day`, or the id of a theme file, see "Your own themes"; `high-contrast` still means Contrast Night; `docs/look.md`), `reduced_motion`, `auto_save` (default `true`), `editor.tab_size`, `files.exclude`, `terminal.shell`, `lsp.rust` (a program, `off`, `node:auto` or `node:<name>`). Settings commands open the files in tabs and apply them on save.
 
 The language server for Rust is rust-analyzer when the workspace has a `Cargo.toml` and it is installed. On Android the editor starts no local language server: it asks a node (`lsp.rust = "node:auto"`, see "Language servers on a node") once it has a group connection, and says nothing when it has none. Syntax highlighting needs no server.
+
+### Your own themes
+
+A theme is a JSON file in the `themes` folder next to `machine.toml` (`%APPDATA%\Taco\themes`, `~/.config/taco/themes`; `TACO_CONFIG_DIR` moves the folder). It has the palette format of `@object/themes`; a role left out is taken from Light or Dark, by `base`:
+
+```json
+{
+  "id": "night-owl",
+  "name": "Night Owl",
+  "base": "dark",
+  "tokens": {
+    "paper": "#101820",
+    "text-dark": "#e6edf3",
+    "color-accent": "#7fb4f0",
+    "color-on-accent": "#101820"
+  }
+}
+```
+
+The theme appears after the built-in ones in `Theme: Choose theme`, and `theme = "night-owl"` in `machine.toml` selects it. Taco looks at the folder about once a second and applies an edit, a new file or a removed file without a restart. A file it cannot read is skipped and one line in the status bar names the file and the reason; a file whose colours miss the contrast checks is shown with one such line. The roles, the contrast rules and the schema are in `docs/look.md` and in the README of `@object/themes`.
 
 What the server gives the text, with the keys:
 

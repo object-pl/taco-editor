@@ -44,6 +44,7 @@ pub mod syntax;
 mod tasks;
 pub mod terminal;
 mod termview;
+pub mod user_themes;
 mod view;
 
 pub use agents_panel::AgentsMsg;

@@ -6,7 +6,8 @@
 //! workspace.
 //!
 //! ```toml
-//! theme = "dark"                 # light, dark, ember, tidewater, contrast-night, dune, parchment, contrast-day
+//! theme = "dark"                 # light, dark, ember, tidewater, contrast-night, dune, parchment, contrast-day,
+//!                                # or the id of a file in the themes folder (user_themes)
 //! reduced_motion = false
 //! auto_save = true               # save a changed file about a second after the last edit
 //!
@@ -147,10 +148,15 @@ impl Settings {
         if let Some(v) = get(table, "theme") {
             match v.as_str().and_then(<taco_ui::Theme as taco_ui::ThemeExt>::by_id) {
                 Some(t) => s.theme = t.id.to_owned(),
-                None => bad(
-                    "theme",
-                    "the id of a theme: light, dark, ember, tidewater, contrast-night, dune, parchment or contrast-day",
-                ),
+                // Not a built-in theme: the id of a theme file in the themes folder. Whether such a file exists
+                // is for the app to say when it applies the setting (it has the folder; this table does not).
+                None => match v.as_str().filter(|id| crate::user_themes::is_theme_id(id)) {
+                    Some(id) => s.theme = id.to_owned(),
+                    None => bad(
+                        "theme",
+                        "the id of a theme: light, dark, ember, tidewater, contrast-night, dune, parchment, contrast-day, or the id of a file in the themes folder",
+                    ),
+                },
             }
         }
         if let Some(v) = get(table, "reduced_motion") {

@@ -360,6 +360,10 @@ pub struct App {
     pub host: HostPaths,
     /// Problems found in the settings files, shown in the status bar.
     pub settings_problems: Vec<String>,
+    /// The theme files of this device (`themes/*.json` next to `machine.toml`).
+    pub(crate) user_themes: crate::user_themes::UserThemes,
+    /// A theme file changed: the theme on screen is built again even when its id is the same.
+    pub(crate) theme_dirty: bool,
     /// A tab whose close was refused because of unsaved changes; closing it again discards them.
     pub(crate) close_armed: Option<String>,
     /// The terminal's cell size in logical pixels.
@@ -434,6 +438,8 @@ impl App {
             restore_focus: None,
             layers: SettingsLayers::new(),
             settings: Settings::default(),
+            user_themes: crate::user_themes::UserThemes::new(host.machine.as_deref()),
+            theme_dirty: false,
             host,
             settings_problems: Vec::new(),
             close_armed: None,
@@ -455,6 +461,7 @@ impl App {
             folders: crate::folders::FolderState::new(cx),
         };
         app.load_host_settings();
+        app.read_user_themes();
         app.load_recents();
         if app.slots.is_empty() {
             // No folder to open: the settings (theme, motion) still apply to the empty state.
@@ -589,7 +596,7 @@ impl App {
 
     /// Resolves the layers and applies what they say to the theme, the motion setting and the
     /// open editors.
-    fn apply_settings(&mut self, cx: &mut Cx) {
+    pub(crate) fn apply_settings(&mut self, cx: &mut Cx) {
         let (settings, problems) = self.layers.resolved();
         self.settings = settings;
         for p in problems {
@@ -597,8 +604,17 @@ impl App {
                 self.settings_problems.push(p);
             }
         }
-        let wanted = Theme::by_id(&self.settings.theme).unwrap_or_else(Theme::dark);
-        if cx.theme.id != wanted.id {
+        let wanted = self.theme_by_id(&self.settings.theme).unwrap_or_else(|| {
+            let line = format!(
+                "theme `{}` is not a built-in theme and no file in the themes folder has this id; Dark is used",
+                self.settings.theme
+            );
+            if !self.settings_problems.contains(&line) {
+                self.settings_problems.push(line);
+            }
+            Theme::dark()
+        });
+        if cx.theme.id != wanted.id || std::mem::take(&mut self.theme_dirty) {
             let theme = wanted.with_touch(self.touch);
             cx.set_theme(theme.clone());
             self.restyle_editors(cx, &theme);
@@ -617,6 +633,27 @@ impl App {
                     }
                 });
             }
+        }
+    }
+
+    /// A theme by id: the eight built-in ones, then the files of the themes folder.
+    pub(crate) fn theme_by_id(&self, id: &str) -> Option<Theme> {
+        Theme::by_id(id).or_else(|| self.user_themes.get(id).cloned())
+    }
+
+    /// Every theme the person can choose, in the order of the menu, theirs last.
+    pub(crate) fn all_themes(&self) -> Vec<Theme> {
+        let mut all = Theme::all();
+        all.extend(self.user_themes.loaded.themes.iter().cloned());
+        all
+    }
+
+    /// Reads the themes folder. Each problem that is new is a line in the status stream and counts with the
+    /// settings problems.
+    pub(crate) fn read_user_themes(&mut self) {
+        for line in self.user_themes.reload() {
+            self.settings_problems.push(line.clone());
+            self.say(line);
         }
     }
 
@@ -918,14 +955,26 @@ impl App {
                     .collect()
             }
             PaletteMode::Themes => {
-                let all = Theme::all();
-                rank(&query, all.iter().map(|t| t.name))
+                // A theme of the person's own that has the name of another theme is told apart by its file.
+                let themes = self.all_themes();
+                let all: Vec<(String, Theme)> = themes
+                    .iter()
+                    .map(|t| match self.user_themes.file_of(t.id) {
+                        Some(file) if themes.iter().filter(|o| o.name == t.name).count() > 1 => {
+                            (format!("{} ({file})", t.name), t.clone())
+                        }
+                        _ => (t.name.to_owned(), t.clone()),
+                    })
+                    .collect();
+                rank(&query, all.iter().map(|(label, _)| label.as_str()))
                     .into_iter()
-                    .filter_map(|(_, name)| {
-                        let t = all.iter().find(|t| t.name == name)?;
+                    .filter_map(|(_, label)| {
+                        let (_, t) = all.iter().find(|(l, _)| l == label)?;
                         let base = if t.dark { "dark" } else { "light" };
-                        let detail = if t.id == cx.theme.id { format!("current, {base}") } else { base.to_owned() };
-                        Some(PaletteItem { label: t.name.to_owned(), detail: Some(detail), run: Msg::SetTheme(t.id) })
+                        let own = self.user_themes.file_of(t.id).map(|f| format!(", themes/{f}")).unwrap_or_default();
+                        let detail =
+                            if t.id == cx.theme.id { format!("current, {base}{own}") } else { format!("{base}{own}") };
+                        Some(PaletteItem { label: label.to_owned(), detail: Some(detail), run: Msg::SetTheme(t.id) })
                     })
                     .collect()
             }
@@ -1281,6 +1330,9 @@ impl App {
             "settings.open_group" => self.open_host_settings(cx, Layer::Group),
             "settings.reload" => {
                 self.settings_problems.clear();
+                self.user_themes.reload();
+                self.settings_problems.extend(self.user_themes.loaded.problems.iter().cloned());
+                self.theme_dirty = true;
                 self.load_host_settings();
                 self.read_project_settings();
                 self.apply_settings(cx);

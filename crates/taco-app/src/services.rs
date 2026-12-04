@@ -90,6 +90,21 @@ impl App {
         self.pump_agents(cx);
         self.pump_group(cx);
         self.pump_remote_terminal(cx);
+        self.poll_user_themes(cx);
+    }
+
+    /// Looks at the themes folder about once a second: a theme file that was added, edited or removed is read
+    /// again, and the theme on screen is built from the new colours.
+    fn poll_user_themes(&mut self, cx: &mut Cx) {
+        if self.user_themes.changed(cx.now()) {
+            self.read_user_themes();
+            self.theme_dirty = true;
+            self.apply_settings(cx);
+            cx.notify();
+        }
+        if let Some(at) = self.user_themes.next_poll() {
+            cx.request_frame_at(at);
+        }
     }
 
     /// The platform's lifecycle changed. For now this is a line in the status stream; a session
