@@ -61,6 +61,12 @@ impl RemoteDriver {
                 self.client.act(Target::find("button", panel), ActionKind::Click)?;
             }
         }
+        // A search that was left on (a hit was opened) shows its results in place of the tree; Escape in
+        // its field ends it.
+        if self.client.tree()?.find("tree", "Project files").is_none() {
+            self.client.act(Target::find("text input", "Search in files"), ActionKind::Focus)?;
+            self.client.key("escape")?;
+        }
         self.client.act(Target::find("tree", "Project files"), ActionKind::Focus)?;
         for _ in 0..40 {
             let tree = self.client.tree()?;

@@ -70,6 +70,24 @@ impl Platform for AndroidPlatform {
         Ok(Box::new(NotifyWatcher::new()?))
     }
 
+    fn folder_roots(&self) -> Vec<std::path::PathBuf> {
+        // The app's files folder is where `adb push` puts projects; shared storage is readable only
+        // when the person gave the app access to all files, and is listed when it can be read.
+        let mut roots = Vec::new();
+        if let Some(p) = self.app.external_data_path() {
+            roots.push(p.to_path_buf());
+        }
+        let shared = std::path::PathBuf::from("/sdcard");
+        if std::fs::read_dir(&shared).is_ok_and(|mut d| d.next().is_some()) {
+            roots.push(shared);
+        }
+        roots
+    }
+
+    fn has_pty(&self) -> bool {
+        false
+    }
+
     fn spawn_pty(&mut self, _spec: &PtySpec) -> Result<Box<dyn Pty>, PlatformError> {
         // Builds and tests run on a node, not on the tablet (spec 2, stage 1).
         Err(PlatformError::unsupported("a PTY", "Android"))

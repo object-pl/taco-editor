@@ -31,16 +31,35 @@ pub(crate) struct FolderState {
     pending: Option<Receiver<Option<PathBuf>>>,
     /// When Ctrl+K was pressed outside the editor.
     chord: Entity<Option<f64>>,
+    /// Where the editor's own folder browser starts when the platform has no dialog but has folders to
+    /// browse (`Platform::folder_roots`); read again each time the browser opens.
+    roots: Vec<PathBuf>,
+    roots_stale: bool,
+    /// The folder the browser shows.
+    pub(crate) browse: PathBuf,
 }
 
 impl FolderState {
     pub(crate) fn new(cx: &mut Cx) -> FolderState {
-        FolderState { can_pick: false, want_dialog: false, pending: None, chord: cx.new_entity(None) }
+        FolderState {
+            can_pick: false,
+            want_dialog: false,
+            pending: None,
+            chord: cx.new_entity(None),
+            roots: Vec::new(),
+            roots_stale: true,
+            browse: PathBuf::new(),
+        }
+    }
+
+    /// The folder commands exist: the platform has a dialog, or the editor browses folders itself.
+    pub(crate) fn offered(&self) -> bool {
+        self.can_pick || !self.roots.is_empty()
     }
 
     /// Whether the palette offers a command: the folder commands need the system's dialog.
     pub(crate) fn offers(&self, command: &str) -> bool {
-        self.can_pick || !matches!(command, "folder.open" | "folder.recent")
+        self.offered() || !matches!(command, "folder.open" | "folder.recent")
     }
 }
 
@@ -83,6 +102,41 @@ impl App {
                 run: Msg::OpenFolder(PathBuf::from(path)),
             })
             .collect()
+    }
+
+    /// The items of the folder browser: this folder, the way up and the folders inside.
+    pub(crate) fn browse_items(&self, query: &str) -> Vec<crate::app::PaletteItem> {
+        let dir = self.folders.browse.clone();
+        let item = |label: String, detail: Option<String>, run: Msg| crate::app::PaletteItem { label, detail, run };
+        let mut items = Vec::new();
+        if query.is_empty() {
+            items.push(item(
+                format!("Open this folder: {}", display_name(&dir)),
+                Some(dir.display().to_string()),
+                Msg::OpenFolder(dir.clone()),
+            ));
+            let above = dir.parent().filter(|p| self.folders.roots.iter().any(|r| p.starts_with(r)));
+            if let Some(parent) = above {
+                items.push(item("..".to_owned(), Some(parent.display().to_string()), Msg::BrowseTo(parent.to_owned())));
+            }
+            for root in self.folders.roots.iter().filter(|r| **r != dir) {
+                items.push(item(format!("Go to {}", root.display()), None, Msg::BrowseTo(root.clone())));
+            }
+        }
+        let mut names: Vec<String> = std::fs::read_dir(&dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|e| e.path().is_dir())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| !n.starts_with('.'))
+            .collect();
+        names.sort_by_key(|n| n.to_lowercase());
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        for (_, name) in crate::search::rank(query, names) {
+            items.push(item(format!("{name}/"), None, Msg::BrowseTo(dir.join(name))));
+        }
+        items
     }
 
     // ---- opening ----
@@ -147,7 +201,7 @@ impl App {
 
     /// File: Open folder...: the dialog opens at the next frame, where the platform is at hand.
     pub(crate) fn pick_folder(&mut self, cx: &mut Cx) {
-        if !self.folders.can_pick {
+        if !self.folders.offered() {
             self.say("This platform has no folder dialog");
             return;
         }
@@ -156,12 +210,24 @@ impl App {
             return;
         }
         self.folders.want_dialog = true;
+        self.folders.roots_stale = true;
         cx.notify();
     }
 
     /// Every frame, with the platform: opens the dialog when asked and reads its answer.
     pub(crate) fn folders_service(&mut self, cx: &mut Cx, platform: &mut dyn Platform) {
         self.folders.can_pick = platform.can_pick_folder();
+        if std::mem::take(&mut self.folders.roots_stale) && !self.folders.can_pick {
+            self.folders.roots = platform.folder_roots();
+        }
+        if !self.folders.can_pick && self.folders.want_dialog && !self.folders.roots.is_empty() {
+            self.folders.want_dialog = false;
+            let start = self.active_slot().and_then(|s| s.root.as_deref()).and_then(Path::parent).map(Path::to_owned);
+            let start = start.filter(|r| self.folders.roots.iter().any(|root| r.starts_with(root)));
+            self.folders.browse = start.unwrap_or_else(|| self.folders.roots[0].clone());
+            self.open_palette(cx, crate::app::PaletteMode::Browse);
+            return;
+        }
         if std::mem::take(&mut self.folders.want_dialog) && self.folders.pending.is_none() {
             let start = self.active_slot().and_then(|s| s.root.as_deref()).and_then(Path::parent).map(Path::to_owned);
             match platform.pick_folder(start.as_deref()) {
@@ -195,7 +261,7 @@ impl App {
     pub(crate) fn folder_menu_items(&self) -> Vec<MenuItem> {
         let q = self.queue;
         let mut items: Vec<MenuItem> = Vec::new();
-        if self.folders.can_pick {
+        if self.folders.offered() {
             items.push(MenuItem::new("Open folder...", Some("Ctrl+K Ctrl+O"), move |cx| {
                 send(cx, q, Msg::Command("folder.open"))
             }));
@@ -231,7 +297,7 @@ impl App {
             .bg(t.paper)
             .child(text("TACO", t.label_text().weight(700), t.text_muted))
             .child(text("No folder is open.", t.ui_text(), t.text_muted));
-        if self.folders.can_pick {
+        if self.folders.offered() {
             body = body.child(button(
                 cx,
                 Id::new("empty-open-folder"),

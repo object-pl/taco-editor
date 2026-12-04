@@ -1,0 +1,123 @@
+diff --git a/src/element.rs b/src/element.rs
+index f2a73c5..1a07cd7 100644
+--- a/src/element.rs
++++ b/src/element.rs
+@@ -117,6 +117,9 @@ pub struct Behavior {
+     pub on_pointer: Option<PointerFn>,
+     pub on_scroll: Option<ScrollFn>,
+     pub on_touch: Option<TouchFn>,
++    /// A finger that starts on this element drives its pointer handler (press, move, release) instead of
++    /// scrolling: splitters and the handles of dock headers. See [`Element::touch_drag`].
++    pub touch_drag: bool,
+     pub on_text: Option<TextFn>,
+     pub on_key: Option<KeyFn>,
+     pub on_layout: Option<LayoutFn>,
+@@ -500,6 +503,14 @@ impl Element {
+         self
+     }
+ 
++    /// A finger that starts on this element is a press, moves and a release for its `on_pointer`
++    /// handler, so that a drag moves a splitter or a panel instead of scrolling what is below. A tap
++    /// still becomes a click. Ignored when an `on_touch` handler is on the path.
++    pub fn touch_drag(mut self) -> Self {
++        self.behavior.touch_drag = true;
++        self
++    }
++
+     /// An assistive technology (a screen reader moving its cursor, TalkBack reading by word) asks
+     /// to select from `anchor` to `focus`, in chars of the element's text.
+     pub fn on_set_selection(mut self, f: impl Fn(&mut Cx, usize, usize) + 'static) -> Self {
+diff --git a/src/ui.rs b/src/ui.rs
+index 623d37b..c69a83c 100644
+--- a/src/ui.rs
++++ b/src/ui.rs
+@@ -32,6 +32,8 @@ struct TouchGesture {
+     last: (f32, f32),
+     target: Option<Id>,
+     moved: bool,
++    /// The gesture drives the pointer handler of an element with `touch_drag`.
++    pointer: bool,
+ }
+ 
+ pub struct Ui {
+@@ -640,6 +642,10 @@ impl Ui {
+                     self.laid.path(h).into_iter().find(|&i| self.laid.nodes[i].behavior.on_touch.is_some())
+                 });
+                 let target_id = target.and_then(|i| self.laid.nodes[i].id);
++                let drags = target.is_none()
++                    && self.laid.hit(t.x, t.y).is_some_and(|h| {
++                        self.laid.path(h).into_iter().any(|i| self.laid.nodes[i].behavior.touch_drag)
++                    });
+                 // Focus follows the touch, as it follows a click (except onto a floating card).
+                 if let Some(h) = self.laid.hit(t.x, t.y) {
+                     let path = self.laid.path(h);
+@@ -656,7 +662,11 @@ impl Ui {
+                     last: (t.x, t.y),
+                     target: target_id,
+                     moved: false,
++                    pointer: drags,
+                 });
++                if drags {
++                    self.pointer_down(t.x, t.y, Button::Primary, Modifiers::NONE, true);
++                }
+                 self.deliver_touch(t);
+             }
+             TouchPhase::Move => {
+@@ -666,7 +676,9 @@ impl Ui {
+                 }
+                 let (moved, target, last) = (g.moved, g.target, g.last);
+                 g.last = (t.x, t.y);
+-                if target.is_some() {
++                if g.pointer {
++                    self.pointer_move(t.x, t.y, Modifiers::NONE, true);
++                } else if target.is_some() {
+                     self.deliver_touch(t);
+                 } else if moved {
+                     self.scroll(t.x, t.y, last.0 - t.x, last.1 - t.y);
+@@ -674,7 +686,9 @@ impl Ui {
+             }
+             TouchPhase::End | TouchPhase::Cancel => {
+                 let Some(g) = self.touch.take().filter(|g| g.id == t.id) else { return };
+-                if g.target.is_some() {
++                if g.pointer {
++                    self.pointer_up(t.x, t.y, Button::Primary, Modifiers::NONE, true);
++                } else if g.target.is_some() {
+                     self.touch = Some(g);
+                     self.deliver_touch(t);
+                     self.touch = None;
+diff --git a/src/widgets/dock.rs b/src/widgets/dock.rs
+index b93ab18..1648757 100644
+--- a/src/widgets/dock.rs
++++ b/src/widgets/dock.rs
+@@ -573,6 +573,7 @@ fn splitter(
+         .center_line(t.on_canvas, dragging)
+         .cursor(if along_x { Cursor::ResizeHorizontal } else { Cursor::ResizeVertical })
+         .hit_slop(if t.touch { 10.0 } else { 3.0 })
++        .touch_drag()
+         .focus_ring(Color::TRANSPARENT)
+         .on_pointer(move |cx, p| {
+             let along = if along_x { p.x } else { p.y };
+diff --git a/src/widgets/panel.rs b/src/widgets/panel.rs
+index 5dcf271..9d5a2c9 100644
+--- a/src/widgets/panel.rs
++++ b/src/widgets/panel.rs
+@@ -86,6 +86,7 @@ impl PanelHeader {
+                 let (pointer, key) = (g.pointer.clone(), g.key.clone());
+                 part.id(id.with(name))
+                     .cursor(Cursor::Grab)
++                    .touch_drag()
+                     .on_pointer(move |cx, p| pointer(cx, p))
+                     .on_key(move |cx, k| key(cx, k))
+             }
+diff --git a/src/widgets/split.rs b/src/widgets/split.rs
+index 47d6eb8..22a17ba 100644
+--- a/src/widgets/split.rs
++++ b/src/widgets/split.rs
+@@ -96,6 +96,7 @@ pub fn split(
+         .center_line(t.on_canvas, dragging)
+         .cursor(if columns { Cursor::ResizeHorizontal } else { Cursor::ResizeVertical })
+         .hit_slop(if t.touch { GRAB_TOUCH } else { GRAB })
++        .touch_drag()
+         .focus_ring(Color::TRANSPARENT)
+         .on_pointer(move |cx, p| {
+             let along = if columns { p.x } else { p.y };

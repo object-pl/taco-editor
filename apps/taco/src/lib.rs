@@ -91,29 +91,27 @@ pub fn config_dir() -> Option<PathBuf> {
 /// it is not running and talks to it over the local link (`tray_link`). The tablet has no tray and
 /// hosts the node in the app (`node_link`).
 type Linked = (taco_app::HostPaths, taco_app::Connectors);
-
 fn linked(host: taco_app::HostPaths) -> Linked {
     let note = adopt_old_identity(&host);
-    let mut connectors = taco_app::Connectors::default();
     #[cfg(target_os = "android")]
-    if let Some(link) = node_link::connect(&host) {
-        connectors = taco_app::Connectors {
+    let mut connectors = {
+        let link = node_link::connect(&host);
+        taco_app::Connectors {
             lsp: Some(link.lsp),
             agents: Some(link.agents),
             tasks: Some(link.tasks),
             group: Some(link.group),
             shell: Some(link.shell),
             group_note: None,
-        };
-    }
+        }
+    };
     #[cfg(not(target_os = "android"))]
-    let note = match &host.identity {
+    let (mut connectors, note) = match &host.identity {
         Some(dir) => {
             let (found, why) = tray_link::connect(dir);
-            connectors = found;
-            why.or(note)
+            (found, why.or(note))
         }
-        None => note,
+        None => (taco_app::Connectors::default(), note),
     };
     connectors.group_note = note;
     (host, connectors)
@@ -209,7 +207,15 @@ pub fn android_launch(app: &taco_platform_android::AndroidApp) -> Launch {
         Some(f) => log::error!("the intent asks for {f}, which is not a folder this app can read"),
         None => {}
     }
-    folders.push(workspace);
+    // Like the desktop: without a request the folder opened last, and the app's own workspace folder
+    // when there is none (or next to the requested one, which is what the device checks rely on).
+    if folders.is_empty() {
+        let machine = config.join("machine.toml");
+        let last = taco_app::recent::Recents::load(&machine).last_existing().map(PathBuf::from);
+        folders.push(last.unwrap_or(workspace));
+    } else if std::fs::canonicalize(&folders[0]).ok() != std::fs::canonicalize(&workspace).ok() {
+        folders.push(workspace);
+    }
     let automation = taco_platform_android::intent_extra(app, "automation")
         .map(|a| (a, taco_platform_android::intent_extra(app, "automation_token")));
     Launch {

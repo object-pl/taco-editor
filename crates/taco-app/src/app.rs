@@ -104,6 +104,8 @@ pub enum PaletteMode {
     Recent,
     /// The devices of the group that take a shell (Terminal: New terminal on...).
     Machines,
+    /// The folders of the device, for File: Open folder where the platform has no dialog.
+    Browse,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -149,6 +151,8 @@ pub enum Msg {
     SwitchWorkspace(usize),
     /// Open this folder as a workspace, or switch to it when it is open already.
     OpenFolder(PathBuf),
+    /// Show this folder in the folder browser.
+    BrowseTo(PathBuf),
     ShowMenu(MenuKind, Rect),
     CloseMenu,
     /// Escape in a panel: the focus goes back to the open file.
@@ -371,6 +375,8 @@ pub struct App {
     pub(crate) overwrite_armed: Option<String>,
     /// The way to a language server on another node, when the host has a group connection.
     pub(crate) lsp_connector: Option<std::sync::Arc<dyn taco_node::lsp::LspConnector>>,
+    /// When to ask again for a language server on the group: the device had no group at the last try.
+    pub(crate) lsp_retry: Option<f64>,
     /// This device's identity, loaded when a session or a pairing needs it.
     pub(crate) identity: Option<Identity>,
     /// The session or pairing dialog on screen.
@@ -436,6 +442,7 @@ impl App {
             before_contrast: None,
             services: Default::default(),
             lsp_connector: None,
+            lsp_retry: None,
             overwrite_armed: None,
             identity: None,
             dialog: None,
@@ -894,6 +901,7 @@ impl App {
                 .collect(),
             PaletteMode::Recent => self.recent_items(&query),
             PaletteMode::Machines => self.machine_items(&query),
+            PaletteMode::Browse => self.browse_items(&query),
             PaletteMode::Files => {
                 let Some(live) = self.live() else { return Vec::new() };
                 rank(&query, live.scan.files.iter().map(String::as_str))
@@ -1328,6 +1336,10 @@ impl App {
             }
             Msg::SwitchWorkspace(i) => self.switch_workspace(cx, i),
             Msg::OpenFolder(path) => self.open_folder(cx, path),
+            Msg::BrowseTo(path) => {
+                self.folders.browse = path;
+                self.open_palette(cx, PaletteMode::Browse);
+            }
             Msg::Tasks(m) => self.handle_tasks(cx, m),
             Msg::ShowMenu(kind, anchor) => {
                 if self.menu.is_none() {
