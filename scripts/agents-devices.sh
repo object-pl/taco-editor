@@ -224,7 +224,7 @@ android() {
     adb shell am start -n "$pkg/.MainActivity" > /dev/null; sleep 5; adb shell am force-stop "$pkg"
     adb shell "rm -rf /sdcard/Android/data/$pkg/files/workspace"
     bash "$repo/scripts/android-push.sh" "$seed" workspace
-    adb shell am start -S -n "$pkg/.MainActivity" --es automation "127.0.0.1:$aport" --es automation_token "$token" > /dev/null
+    adb shell am start -S -n "$pkg/.MainActivity" --es folder "/sdcard/Android/data/$pkg/files/workspace" --es automation "127.0.0.1:$aport" --es automation_token "$token" > /dev/null
     sleep 8
     adb forward tcp:$aport tcp:$aport
     trap 'adb forward --remove tcp:$aport; adb shell am force-stop "$pkg"' EXIT

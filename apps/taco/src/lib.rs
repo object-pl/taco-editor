@@ -213,7 +213,7 @@ pub fn android_launch(app: &taco_platform_android::AndroidApp) -> Launch {
         let machine = config.join("machine.toml");
         let last = taco_app::recent::Recents::load(&machine).last_existing().map(PathBuf::from);
         folders.push(last.unwrap_or(workspace));
-    } else {
+    } else if std::fs::canonicalize(&folders[0]).ok() != std::fs::canonicalize(&workspace).ok() {
         folders.push(workspace);
     }
     let automation = taco_platform_android::intent_extra(app, "automation")
