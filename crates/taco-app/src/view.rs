@@ -16,7 +16,7 @@ use std::rc::Rc;
 use taco_render::{Color, Rect};
 use taco_ui::widgets::{
     ButtonKind, DockPanel, GAP, InputHooks, InputLook, MenuEdges, MenuItem, PanelHeader, RowContent, TabsLook,
-    TreeCallbacks, button, dock, editor_slot_with, icon_button, input, input_with, list, menu_with, popup,
+    TreeCallbacks, button, dock_rounded, editor_slot_with, icon_button, input, input_with, list, menu_with, popup,
     status_region, tabs_in, tree,
 };
 use taco_ui::{Access, Button, Cx, Element, Id, PointerPhase, Role, Side, WindowRequest, canvas, div, text};
@@ -82,7 +82,8 @@ impl App {
         let top = self.top_bar(cx);
         let rail = self.rail(cx);
         let panels = self.dock_panels(cx);
-        let work = dock(cx, App::dock_id(), &self.dock, panels);
+        // On a window the system rounds, the outermost corners of the cards follow it (docs/look.md).
+        let work = dock_rounded(cx, App::dock_id(), &self.dock, panels, cx.chrome().outer_radius());
         let body = div().row().gap(GAP).child(rail).child(work.grow(1.0)).grow(1.0);
 
         let chrome = cx.chrome();
@@ -168,6 +169,7 @@ impl App {
             .no_shrink()
             .bg(t.paper)
             .border(t.line)
+            .rounded([chrome.outer_radius(), chrome.outer_radius(), 0.0, 0.0], t.canvas)
             .child(start)
             .child(drag_region("space", div().grow(1.0).h_full()).grow(1.0).h(38.0))
             .child(status);
@@ -212,7 +214,8 @@ impl App {
             .p(5.0)
             .gap(GAP)
             .bg(t.paper)
-            .border(t.line);
+            .border(t.line)
+            .rounded([0.0, 0.0, 0.0, cx.chrome().outer_radius()], t.canvas);
         for p in Panel::ALL {
             // The Editor button stands for every editor panel: on while any is shown.
             let open = if p == Panel::Editor { self.editors_open(cx) } else { self.panel_open(cx, p) };

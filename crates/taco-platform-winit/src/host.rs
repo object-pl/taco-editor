@@ -166,6 +166,16 @@ impl taco_platform::Window for WinitWindow<'_> {
         self.window.is_maximized()
     }
 
+    fn corner_radius(&self) -> f32 {
+        if !self.client_decorations {
+            return 0.0;
+        }
+        let preference = crate::corner::preference(self.window);
+        let fullscreen = self.window.fullscreen().is_some();
+        let at_96 = crate::corner::radius_at_96_dpi(preference, self.window.is_maximized(), fullscreen);
+        crate::corner::logical_radius(at_96, self.window.scale_factor() as f32, self.scale())
+    }
+
     fn drag_window(&mut self) {
         if let Err(e) = self.window.drag_window() {
             log::warn!("drag the window: {e}");

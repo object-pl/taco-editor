@@ -17,6 +17,26 @@ pub enum Primitive {
         color: Color,
         width: f32,
     },
+    /// A filled rectangle with a radius at each corner: top left, top right, bottom right, bottom left.
+    RoundedQuad {
+        rect: Rect,
+        color: Color,
+        radii: [f32; 4],
+    },
+    /// An outline `width` pixels thick that follows the rounded corners of `rect`.
+    RoundedBorder {
+        rect: Rect,
+        color: Color,
+        width: f32,
+        radii: [f32; 4],
+    },
+    /// The four corners of `rect` outside the curve of `radii`, in `color`: what is left of a corner
+    /// square when the rounded shape is taken out of it. Painted over content that squares the corner.
+    CornerMask {
+        rect: Rect,
+        color: Color,
+        radii: [f32; 4],
+    },
     /// A bitmap stretched over `rect`, drawn with its own colours. The atlas holds a copy at the
     /// size it is drawn at.
     Image {
@@ -33,6 +53,11 @@ pub enum Primitive {
         glyphs: Arc<[ShapedGlyph]>,
         color: Color,
     },
+}
+
+/// Whether any corner is rounded.
+fn has_radius(radii: [f32; 4]) -> bool {
+    radii.iter().any(|r| *r > 0.0)
 }
 
 #[derive(Clone)]
@@ -87,6 +112,34 @@ impl Scene {
     pub fn border(&mut self, rect: Rect, color: Color, width: f32) {
         if !rect.is_empty() && color.a > 0 && width > 0.0 {
             self.push(Primitive::Border { rect, color, width });
+        }
+    }
+
+    /// A filled rectangle with a radius for each corner (top left, top right, bottom right, bottom
+    /// left; 0 is square). All radii 0 is a plain [`Scene::quad`], which costs nothing extra.
+    pub fn rounded_quad(&mut self, rect: Rect, color: Color, radii: [f32; 4]) {
+        if !has_radius(radii) {
+            return self.quad(rect, color);
+        }
+        if !rect.is_empty() && color.a > 0 {
+            self.push(Primitive::RoundedQuad { rect, color, radii });
+        }
+    }
+
+    /// An outline inside `rect` that follows the rounded corners; all radii 0 is [`Scene::border`].
+    pub fn rounded_border(&mut self, rect: Rect, color: Color, width: f32, radii: [f32; 4]) {
+        if !has_radius(radii) {
+            return self.border(rect, color, width);
+        }
+        if !rect.is_empty() && color.a > 0 && width > 0.0 {
+            self.push(Primitive::RoundedBorder { rect, color, width, radii });
+        }
+    }
+
+    /// Paints the part of each rounded corner of `rect` that lies outside the curve in `color`.
+    pub fn corner_mask(&mut self, rect: Rect, color: Color, radii: [f32; 4]) {
+        if has_radius(radii) && !rect.is_empty() && color.a > 0 {
+            self.push(Primitive::CornerMask { rect, color, radii });
         }
     }
 

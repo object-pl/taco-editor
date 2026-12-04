@@ -1,5 +1,5 @@
-//! The wgpu backend: two pipelines (quads, glyphs), one atlas texture, one vertex buffer per
-//! kind rebuilt every frame, one render pass with a scissor rectangle per batch.
+//! The wgpu backend: three pipelines (quads, glyphs, rounded shapes), one atlas texture, one vertex
+//! buffer per kind rebuilt every frame, one render pass with a scissor rectangle per batch.
 //!
 //! wgpu picks the API: DirectX 12 or Vulkan on Windows, Vulkan then GLES on Android, WebGL2
 //! in the browser. Nothing here is specific to one of them.
@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use bytemuck::Pod;
 
 use crate::atlas::{GlyphAtlas, Upload};
-use crate::frame::{BatchKind, Frame, GlyphVertex, QuadVertex};
+use crate::frame::{BatchKind, Frame, GlyphVertex, QuadVertex, RoundedVertex};
 use crate::{Color, Scene};
 
 #[derive(Debug, Clone)]
@@ -56,6 +56,7 @@ impl WindowSurface {
 struct Pipelines {
     quads: wgpu::RenderPipeline,
     glyphs: wgpu::RenderPipeline,
+    rounded: wgpu::RenderPipeline,
 }
 
 /// A vertex buffer that grows when a frame needs more.
@@ -106,6 +107,7 @@ pub struct Renderer {
     pipelines: HashMap<wgpu::TextureFormat, Pipelines>,
     quad_buffer: Growing,
     glyph_buffer: Growing,
+    rounded_buffer: Growing,
 }
 
 impl Renderer {
@@ -260,6 +262,7 @@ impl Renderer {
         });
         let quad_buffer = Growing::new(&device, "quads");
         let glyph_buffer = Growing::new(&device, "glyphs");
+        let rounded_buffer = Growing::new(&device, "rounded");
         Renderer {
             device,
             queue,
@@ -273,6 +276,7 @@ impl Renderer {
             pipelines: HashMap::new(),
             quad_buffer,
             glyph_buffer,
+            rounded_buffer,
         }
     }
 
@@ -325,9 +329,19 @@ impl Renderer {
             let quad_attributes = wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x4];
             let glyph_attributes =
                 wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2, 2 => Float32x4, 3 => Float32];
+            let rounded_attributes = wgpu::vertex_attr_array![
+                0 => Float32x2, 1 => Float32x4, 2 => Float32x4, 3 => Float32x4, 4 => Float32x2
+            ];
             Pipelines {
                 quads: make("quads", "vs_quad", "fs_quad", size_of::<QuadVertex>() as u64, &quad_attributes),
                 glyphs: make("glyphs", "vs_glyph", "fs_glyph", size_of::<GlyphVertex>() as u64, &glyph_attributes),
+                rounded: make(
+                    "rounded",
+                    "vs_rounded",
+                    "fs_rounded",
+                    size_of::<RoundedVertex>() as u64,
+                    &rounded_attributes,
+                ),
             }
         });
         &self.pipelines[&format]
@@ -375,6 +389,7 @@ impl Renderer {
         self.upload_atlas(uploads);
         self.quad_buffer.write(&self.device, &self.queue, "quads", &frame.quads);
         self.glyph_buffer.write(&self.device, &self.queue, "glyphs", &frame.glyphs);
+        self.rounded_buffer.write(&self.device, &self.queue, "rounded", &frame.rounded);
         self.queue.write_buffer(&self.screen, 0, bytemuck::cast_slice(&[size.0 as f32, size.1 as f32, 0.0, 0.0]));
         self.pipelines(format);
         let pipelines = &self.pipelines[&format];
@@ -408,6 +423,10 @@ impl Renderer {
                 BatchKind::Glyphs => {
                     pass.set_pipeline(&pipelines.glyphs);
                     pass.set_vertex_buffer(0, self.glyph_buffer.buffer.slice(..));
+                }
+                BatchKind::Rounded => {
+                    pass.set_pipeline(&pipelines.rounded);
+                    pass.set_vertex_buffer(0, self.rounded_buffer.buffer.slice(..));
                 }
             }
             pass.draw(batch.vertices.clone(), 0..1);
@@ -547,6 +566,29 @@ mod tests {
         assert_eq!(img.pixel(25, 5), [255, 0, 0, 255]);
         assert_eq!(img.pixel(15, 15), [0, 0, 255, 255]);
         assert_eq!(img.pixel(32, 32), [255, 255, 255, 255]);
+    }
+
+    #[test]
+    fn draws_rounded_shapes_with_bare_corners_and_a_frame_that_follows_the_curve() {
+        let Some(mut r) = renderer() else { return };
+        let mut s = Scene::new();
+        s.rounded_quad(Rect::new(0.0, 0.0, 40.0, 40.0), Color::hex(0xffffff), [8.0, 8.0, 0.0, 0.0]);
+        s.rounded_border(Rect::new(0.0, 0.0, 40.0, 40.0), Color::hex(0xff0000), 1.0, [8.0, 8.0, 0.0, 0.0]);
+        let img = r.render_to_image(&s, (40, 40), 1.0, Color::hex(0x000000)).unwrap();
+        assert_eq!(img.pixel(0, 0), [0, 0, 0, 255], "the rounded corner is bare");
+        assert_eq!(img.pixel(39, 0), [0, 0, 0, 255]);
+        assert_eq!(img.pixel(20, 20), [255, 255, 255, 255]);
+        assert_eq!(img.pixel(20, 0), [255, 0, 0, 255], "the frame is on the straight edge");
+        assert_eq!(img.pixel(0, 39), [255, 0, 0, 255], "and the square corner is painted to its end");
+        assert_eq!(img.pixel(20, 1), [255, 255, 255, 255], "one pixel thick");
+        // The mask paints the page colour over a square corner of other content.
+        let mut s = Scene::new();
+        s.quad(Rect::new(0.0, 0.0, 40.0, 40.0), Color::hex(0xffffff));
+        s.corner_mask(Rect::new(0.0, 0.0, 40.0, 40.0), Color::hex(0x00ff00), [0.0, 0.0, 8.0, 0.0]);
+        let img = r.render_to_image(&s, (40, 40), 1.0, Color::hex(0x000000)).unwrap();
+        assert_eq!(img.pixel(39, 39), [0, 255, 0, 255]);
+        assert_eq!(img.pixel(0, 0), [255, 255, 255, 255]);
+        assert_eq!(img.pixel(30, 30), [255, 255, 255, 255]);
     }
 
     #[test]

@@ -96,6 +96,7 @@ impl UiShell {
         self.ui.cx.set_chrome(WindowChrome {
             client_decorations: window.client_decorations(),
             maximized: window.is_maximized(),
+            corner_radius: window.corner_radius(),
         });
     }
 

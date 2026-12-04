@@ -585,9 +585,88 @@ impl Harness {
     }
 
     fn frameless(&mut self) {
-        self.ui.cx.set_chrome(WindowChrome { client_decorations: true, maximized: false });
+        self.ui.cx.set_chrome(WindowChrome { client_decorations: true, maximized: false, corner_radius: 0.0 });
         self.frames(4);
     }
+}
+
+impl Harness {
+    fn chrome(&mut self, maximized: bool, corner_radius: f32) {
+        self.ui.cx.set_chrome(WindowChrome { client_decorations: true, maximized, corner_radius });
+        self.frames(4);
+    }
+
+    /// The rectangles of the rounded quads of the last frame with their radii (top left, top right,
+    /// bottom right, bottom left), the frames of the cards and the corner masks.
+    fn rounded(&self) -> (Vec<(taco_render::Rect, [f32; 4])>, usize, usize) {
+        use taco_render::Primitive;
+        let (mut quads, mut borders, mut masks) = (Vec::new(), 0, 0);
+        for p in self.ui.scene().primitives() {
+            match p {
+                Primitive::RoundedQuad { rect, radii, .. } => quads.push((*rect, *radii)),
+                Primitive::RoundedBorder { .. } => borders += 1,
+                Primitive::CornerMask { .. } => masks += 1,
+                _ => {}
+            }
+        }
+        (quads, borders, masks)
+    }
+}
+
+#[test]
+fn on_a_rounded_window_the_outermost_corners_of_the_cards_are_the_radius_less_2_and_the_rest_are_square() {
+    let dir = project("corners");
+    let mut h = Harness::new(&dir);
+    // A window the system frames, or does not round: every corner is square.
+    assert!(h.rounded().0.is_empty());
+    h.chrome(false, 0.0);
+    assert!(h.rounded().0.is_empty());
+    // Windows 11 rounds the window by 8 px: 6 px on the outer corners of the cards that touch its corners.
+    h.chrome(false, 8.0);
+    let (quads, borders, masks) = h.rounded();
+    let top = h.ui.rect_of(Id::new("top-bar")).unwrap();
+    let rail = h.ui.rect_of(Id::new("rail")).unwrap();
+    let editor = h.panel_rect(Panel::Editor);
+    assert_eq!(quads.len(), 3, "{quads:?}");
+    assert!(quads.contains(&(top, [6.0, 6.0, 0.0, 0.0])), "the top bar: top left and top right: {quads:?}");
+    assert!(quads.contains(&(rail, [0.0, 0.0, 0.0, 6.0])), "the rail: bottom left: {quads:?}");
+    assert!(quads.contains(&(editor, [0.0, 0.0, 6.0, 0.0])), "the card in the bottom right corner: {quads:?}");
+    assert_eq!((borders, masks), (3, 3), "the frames follow the curve and the squared corners are masked");
+    // The explorer is beside the rail, not in a corner of the window.
+    let explorer = h.panel_rect(Panel::Explorer);
+    assert!(quads.iter().all(|(r, _)| *r != explorer));
+    // The small preference (4 px) gives 2 px.
+    h.chrome(false, 4.0);
+    assert!(h.rounded().0.iter().all(|(_, r)| r.iter().all(|v| *v == 0.0 || *v == 2.0)));
+    assert_eq!(h.rounded().0.len(), 3);
+    // Maximized: no rounding anywhere.
+    h.chrome(true, 0.0);
+    assert!(h.rounded().0.is_empty());
+    h.chrome(true, 8.0);
+    assert!(h.rounded().0.is_empty(), "a maximized window has square corners whatever it reports");
+}
+
+#[test]
+fn the_rounded_corner_is_on_whichever_card_is_in_the_bottom_right_corner() {
+    let dir = project("corners-move");
+    let mut h = Harness::new(&dir);
+    h.chrome(false, 8.0);
+    h.click(Id::new("rail").with("terminal"));
+    let (quads, _, _) = h.rounded();
+    let terminal = h.panel_rect(Panel::Terminal);
+    assert!(quads.contains(&(terminal, [0.0, 0.0, 6.0, 0.0])), "{quads:?}");
+    assert!(quads.iter().all(|(r, _)| *r != h.panel_rect(Panel::Editor)), "the editor is above it now");
+    // A maximized panel fills the corner.
+    let g = h.grip(Panel::Editor);
+    let (x, y) = (g.x + 4.0, g.y + 4.0);
+    h.frames(12);
+    h.press_at(x, y);
+    h.ui.pointer_up(x, y, Button::Primary, Modifiers::NONE, false);
+    h.press_at(x, y);
+    h.ui.pointer_up(x, y, Button::Primary, Modifiers::NONE, false);
+    h.frames(4);
+    let editor = h.panel_rect(Panel::Editor);
+    assert!(h.rounded().0.contains(&(editor, [0.0, 0.0, 6.0, 0.0])), "{:?}", h.rounded().0);
 }
 
 #[test]
@@ -660,7 +739,7 @@ fn the_top_bar_of_a_frameless_window_has_the_window_buttons_and_asks_the_window(
     assert_eq!(h.ui.cx.take_window_requests(), [WindowRequest::Close]);
 
     // Once the window is maximized the same button restores it.
-    h.ui.cx.set_chrome(WindowChrome { client_decorations: true, maximized: true });
+    h.ui.cx.set_chrome(WindowChrome { client_decorations: true, maximized: true, corner_radius: 0.0 });
     h.frames(4);
     h.tree().expect(Role::Button, "Restore");
     assert!(h.tree().find(Role::Button, "Maximize").is_none());

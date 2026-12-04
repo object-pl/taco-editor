@@ -7253,6 +7253,7 @@ dependencies = [
  "taco-platform",
  "taco-render",
  "taco-ui",
+ "windows-sys 0.61.2",
  "winit",
 ]
 

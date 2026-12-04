@@ -43,7 +43,10 @@ impl Paint<'_> {
             let node = &mut self.laid.nodes[index];
             let bg = if hovered { node.look.hover_bg.or(node.look.bg) } else { node.look.bg };
             if let Some(bg) = bg {
-                self.scene.quad(rect, bg);
+                match node.look.rounded {
+                    Some((radii, _)) => self.scene.rounded_quad(rect, bg, radii),
+                    None => self.scene.quad(rect, bg),
+                }
             }
             if let Some((color, always)) = node.look.center_line
                 && (always || hovered || self.focus == Some(index))
@@ -81,11 +84,24 @@ impl Paint<'_> {
         }
         // The frame goes on top of the children: a body that fills its card (the tab strip, the text
         // area) would otherwise paint over it, and the card would look frameless.
+        let rounded = self.laid.nodes[index].look.rounded;
+        if let Some((radii, outside)) = rounded {
+            if let Some(c) = clip {
+                self.scene.push_clip(c);
+            }
+            self.scene.corner_mask(rect, outside, radii);
+            if clip.is_some() {
+                self.scene.pop_clip();
+            }
+        }
         if let Some((color, width)) = self.laid.nodes[index].look.border {
             if let Some(c) = clip {
                 self.scene.push_clip(c);
             }
-            self.scene.border(rect, color, width);
+            match rounded {
+                Some((radii, _)) => self.scene.rounded_border(rect, color, width, radii),
+                None => self.scene.border(rect, color, width),
+            }
             if clip.is_some() {
                 self.scene.pop_clip();
             }

@@ -21,7 +21,7 @@ pub use button::{ButtonKind, button};
 pub use diff::{
     DiffHandles, DiffMode, DiffModel, DiffState, HunkAction, HunkInfo, HunkKind, Row, RowKind, Spans, diff_view,
 };
-pub use dock::{DockEvent, DockPanel, DockState, dock, panel_id as dock_panel_id};
+pub use dock::{DockEvent, DockPanel, DockState, dock, dock_rounded, panel_id as dock_panel_id};
 pub use editor_slot::{EditorHooks, ViewSlot, editor_slot, editor_slot_with};
 pub use icon_button::{icon_button, segment};
 pub use input::{InputHooks, InputLook, InputState, input, input_with};

@@ -29,11 +29,30 @@ pub enum WindowRequest {
 }
 
 /// What the host says about the frame of its window.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct WindowChrome {
     /// The app draws the title bar and the window buttons itself.
     pub client_decorations: bool,
     pub maximized: bool,
+    /// The radius in logical px of the rounded corners the system gives the window (Windows 11: 8 px,
+    /// 4 px for a small preference), 0 when it has none. See [`WindowChrome::outer_radius`].
+    pub corner_radius: f32,
+}
+
+impl WindowChrome {
+    /// How far the corners of the content lie inside the corners of the window: the content has 4 px of
+    /// padding, and the radius of its outermost corners is the window's less this.
+    pub const CORNER_INSET: f32 = 2.0;
+
+    /// The radius of the outermost corners of the content (the top bar, the rail, the card in the bottom
+    /// right corner), 0 for a window that is maximized, has a system frame or is not rounded.
+    pub fn outer_radius(&self) -> f32 {
+        if self.client_decorations && !self.maximized && self.corner_radius > 0.0 {
+            (self.corner_radius - Self::CORNER_INSET).max(0.0)
+        } else {
+            0.0
+        }
+    }
 }
 
 /// A handle to a value of type `T` in a [`Cx`]. Cloning copies the handle, not the value.

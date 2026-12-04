@@ -224,6 +224,13 @@ const GHOST: (f32, f32) = (220.0, 120.0);
 /// The dock. `id` is the element of the work area; the panels are inside it, side by side or
 /// stacked as the layout says, with a 4 px splitter between neighbours.
 pub fn dock(cx: &mut Cx, id: Id, state: &Entity<DockState>, panels: Vec<DockPanel>) -> Element {
+    dock_rounded(cx, id, state, panels, 0.0)
+}
+
+/// The dock in a window whose bottom right corner is the bottom right corner of the dock: the card in
+/// that corner (the maximized one, else the last of the last, down the layout) gets a radius of `radius`
+/// px on that one corner, the colour behind it being the page of the theme. 0 leaves every corner square.
+pub fn dock_rounded(cx: &mut Cx, id: Id, state: &Entity<DockState>, panels: Vec<DockPanel>, radius: f32) -> Element {
     let t = cx.theme.clone();
     let (layout, max, drag, menu) = cx.read(state, |d| {
         let drag =
@@ -238,9 +245,15 @@ pub fn dock(cx: &mut Cx, id: Id, state: &Entity<DockState>, panels: Vec<DockPane
     let tree = layout.visible_tree();
 
     let mut root = div().id(id).col().grow(1.0).clip();
+    let corner_id = match (&max, &tree) {
+        (Some(m), _) => Some(m.clone()),
+        (None, Some(node)) => Some(corner_panel(node).to_owned()),
+        (None, None) => None,
+    };
+    let corner = Corner { panel: corner_id.as_deref().unwrap_or(""), radius, outside: t.canvas };
     let content = match (&max, &tree) {
-        (Some(m), _) => by_id.remove(m).map(|p| card(cx, id, state, p, 1.0, true)),
-        (None, Some(node)) => Some(build_node(cx, id, state, node, 1.0, &mut by_id)),
+        (Some(m), _) => by_id.remove(m).map(|p| card(cx, id, state, p, 1.0, true, corner)),
+        (None, Some(node)) => Some(build_node(cx, id, state, node, 1.0, corner, &mut by_id)),
         (None, None) => None,
     };
     root = match content {
@@ -254,6 +267,7 @@ pub fn dock(cx: &mut Cx, id: Id, state: &Entity<DockState>, panels: Vec<DockPane
                     .justify_center()
                     .bg(t.paper)
                     .border(t.line)
+                    .rounded([0.0, 0.0, radius, 0.0], t.canvas)
                     .child(text(note, t.ui_text(), t.text_muted).access(Access::new(Role::Label).label(note))),
             )
         }
@@ -271,6 +285,22 @@ pub fn dock(cx: &mut Cx, id: Id, state: &Entity<DockState>, panels: Vec<DockPane
     root
 }
 
+/// The card in the bottom right corner of the dock: what rounds when the window does.
+#[derive(Clone, Copy)]
+struct Corner<'a> {
+    panel: &'a str,
+    radius: f32,
+    outside: Color,
+}
+
+/// The panel in the bottom right corner of a tree: the last child of every split on the way down.
+fn corner_panel(node: &Node) -> &str {
+    match node {
+        Node::Panel { id, .. } => id,
+        Node::Split { children, .. } => children.last().map_or("", corner_panel),
+    }
+}
+
 /// The element of one node of the visible tree, with `grow` set to `grow`: its weight, scaled so that the
 /// weights of the shown children of a split add up to at least their count. A flex container that is given
 /// less than 1 in all hands only gives out that fraction of its free room, and the weights of the shown
@@ -281,11 +311,12 @@ fn build_node(
     state: &Entity<DockState>,
     node: &Node,
     grow: f32,
+    corner: Corner,
     by_id: &mut HashMap<String, DockPanel>,
 ) -> Element {
     match node {
         Node::Panel { id, .. } => match by_id.remove(id) {
-            Some(p) => card(cx, dock_id, state, p, grow, false),
+            Some(p) => card(cx, dock_id, state, p, grow, false, corner),
             None => div().grow(grow),
         },
         Node::Split { id, dir, children, .. } => {
@@ -297,7 +328,7 @@ fn build_node(
                 if i > 0 {
                     e = e.child(splitter(cx, dock_id, state, id, &children[i - 1], child, *dir == Dir::Row));
                 }
-                e = e.child(build_node(cx, dock_id, state, child, child.weight() * scale, by_id));
+                e = e.child(build_node(cx, dock_id, state, child, child.weight() * scale, corner, by_id));
             }
             e
         }
@@ -312,8 +343,10 @@ fn card(
     panel: DockPanel,
     weight: f32,
     maximized: bool,
+    corner: Corner,
 ) -> Element {
     let pid = panel.id.clone();
+    let in_corner = corner.panel == pid;
     let st = *state;
     let (pointer_state, pointer_panel) = (st, pid.clone());
     let pointer: Rc<dyn Fn(&mut Cx, &Pointer)> = Rc::new(move |cx, p| {
@@ -341,6 +374,9 @@ fn card(
     let mut card = panel_with(cx, panel_id(dock_id, &pid), header, panel.body).grow(weight);
     if let Some(key) = panel.on_key {
         card = card.on_key(move |cx, k| key(cx, k));
+    }
+    if in_corner {
+        card = card.rounded([0.0, 0.0, corner.radius, 0.0], corner.outside);
     }
     if maximized {
         // The maximized panel says so for screen readers through the program's status line.
