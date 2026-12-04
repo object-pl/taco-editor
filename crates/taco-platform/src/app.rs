@@ -131,6 +131,8 @@ pub enum CursorIcon {
     ResizeVertical,
     ResizeNwSe,
     ResizeNeSw,
+    Grab,
+    Grabbing,
 }
 
 #[cfg(test)]

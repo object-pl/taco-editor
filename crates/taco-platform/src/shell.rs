@@ -150,6 +150,7 @@ impl App for UiShell {
                 Err(e) => log::warn!("clipboard: {e}"),
             }
         }
+        let press_or_release = matches!(event, Event::PointerDown { .. } | Event::PointerUp { .. });
         match event {
             Event::Resized { .. } => cx.window.request_redraw(),
             Event::CloseRequested => {
@@ -164,8 +165,9 @@ impl App for UiShell {
             }
             Event::PointerMove { x, y, mods } => {
                 let edge = Self::edge_at(&*cx.window, x, y);
-                self.show_cursor(&mut *cx.window, edge.map_or(CursorIcon::Default, ResizeEdge::cursor));
-                self.ui.pointer_move(x, y, mods, false)
+                self.ui.pointer_move(x, y, mods, false);
+                let cursor = edge.map_or_else(|| ui_cursor(self.ui.cursor()), ResizeEdge::cursor);
+                self.show_cursor(&mut *cx.window, cursor);
             }
             Event::PointerDown { x, y, button, mods } => match Self::edge_at(&*cx.window, x, y) {
                 // A press on the border of a frameless window resizes it and goes no further.
@@ -189,6 +191,11 @@ impl App for UiShell {
             Event::Accessibility(request) => {
                 self.ui.accessibility_action(&request);
             }
+        }
+        // A press or a release changes who holds the pointer: a grab turns into grabbing and back.
+        if press_or_release {
+            let cursor = ui_cursor(self.ui.cursor());
+            self.show_cursor(&mut *cx.window, cursor);
         }
         self.carry_out_window_requests(&mut *cx.window);
         self.sync_chrome(&*cx.window);
@@ -278,4 +285,15 @@ impl ImeClient for UiShell {
 /// Ctrl+V, Cmd+V (any with Shift, which the terminal uses) and Shift+Insert.
 fn is_paste(k: &taco_ui::Keystroke) -> bool {
     (k.key == "v" && (k.mods.ctrl || k.mods.meta)) || (k.key == "insert" && k.mods.shift)
+}
+
+/// The cursor an element of the UI asks for, as the window knows it.
+fn ui_cursor(cursor: taco_ui::Cursor) -> CursorIcon {
+    match cursor {
+        taco_ui::Cursor::Default => CursorIcon::Default,
+        taco_ui::Cursor::Grab => CursorIcon::Grab,
+        taco_ui::Cursor::Grabbing => CursorIcon::Grabbing,
+        taco_ui::Cursor::ResizeHorizontal => CursorIcon::ResizeHorizontal,
+        taco_ui::Cursor::ResizeVertical => CursorIcon::ResizeVertical,
+    }
 }

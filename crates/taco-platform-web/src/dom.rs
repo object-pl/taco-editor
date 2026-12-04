@@ -454,6 +454,8 @@ impl Window for WebWindow<'_> {
                 CursorIcon::ResizeVertical => "ns-resize",
                 CursorIcon::ResizeNwSe => "nwse-resize",
                 CursorIcon::ResizeNeSw => "nesw-resize",
+                CursorIcon::Grab => "grab",
+                CursorIcon::Grabbing => "grabbing",
             };
             let _ = self.0.canvas.style().set_property("cursor", name);
         }

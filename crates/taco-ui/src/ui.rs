@@ -8,7 +8,7 @@ use taco_render::{Color, Rect, Scene};
 
 use crate::a11y::{self, A11yTree};
 use crate::context::Cx;
-use crate::element::{ActionFn, Element, Id};
+use crate::element::{ActionFn, Cursor, Element, Id};
 use crate::input::{Button, Keystroke, Modifiers, Pointer, PointerPhase, TextInput, Touch, TouchPhase};
 use crate::keymap::Keymap;
 use crate::layout::{self, Laid};
@@ -159,6 +159,25 @@ impl Ui {
         self.seen_changes = self.cx.change_count();
         self.dirty = false;
         self.next_frame = self.cx.take_frame_request();
+    }
+
+    /// The mouse cursor for where the pointer is: the element holding the pointer while a press
+    /// lasts (a grab shows as grabbing), otherwise the nearest element under the pointer that asks.
+    pub fn cursor(&self) -> Cursor {
+        if let Some(c) = &self.capture
+            && let Some(i) = self.laid.find(c.id)
+        {
+            let held = self.laid.path(i).into_iter().find_map(|n| self.laid.nodes[n].look.cursor);
+            return match held {
+                Some(Cursor::Grab) => Cursor::Grabbing,
+                Some(c) => c,
+                None => Cursor::Default,
+            };
+        }
+        self.pointer_at
+            .and_then(|(x, y)| self.laid.hit(x, y))
+            .and_then(|hit| self.laid.path(hit).into_iter().find_map(|n| self.laid.nodes[n].look.cursor))
+            .unwrap_or_default()
     }
 
     fn hover_path(&self) -> HashSet<usize> {

@@ -73,8 +73,23 @@ pub struct Overlay {
     pub passive: bool,
 }
 
+/// The mouse cursors an element can ask for.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Cursor {
+    #[default]
+    Default,
+    /// Something that can be picked up and moved (a panel header); it turns into
+    /// [`Cursor::Grabbing`] while the element holds the pointer.
+    Grab,
+    Grabbing,
+    ResizeHorizontal,
+    ResizeVertical,
+}
+
 #[derive(Clone, Default)]
 pub struct Look {
+    /// The mouse cursor while the pointer is over the element (the nearest element that sets one wins).
+    pub cursor: Option<Cursor>,
     pub bg: Option<Color>,
     pub border: Option<(Color, f32)>,
     pub hover_bg: Option<Color>,
@@ -393,6 +408,12 @@ impl Element {
     /// when `always` is set (a splitter being dragged).
     pub fn center_line(mut self, color: Color, always: bool) -> Self {
         self.look.center_line = Some((color, always));
+        self
+    }
+
+    /// The mouse cursor over this element and its children (a child can set its own).
+    pub fn cursor(mut self, cursor: Cursor) -> Self {
+        self.look.cursor = Some(cursor);
         self
     }
 

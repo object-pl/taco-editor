@@ -118,7 +118,6 @@ pub fn tabs_in(
     let (active, hovered) = cx.read(state, |s| (s.index(items), s.hover.clone()));
     let items: Rc<Vec<Tab>> = Rc::new(items.to_vec());
     let strip_id = id.with("strip");
-    let strip_focused = cx.is_focused(strip_id);
 
     let mut strip = div().row().items_center().h(t.bar_height()).no_shrink().bg(t.tabs).clip();
     let mut tab_row = div().row().h(t.bar_height()).no_shrink().clip();
@@ -158,10 +157,6 @@ pub fn tabs_in(
                     .position(i + 1, items.len())
                     .description(if tab.modified { "unsaved changes" } else { "" }),
             );
-        // The tab strip is one focus stop: while it has the focus, the open tab has the outline.
-        if is_active && strip_focused {
-            e = e.border(t.focus);
-        }
         if let Some(close) = &on_close {
             let close = close.clone();
             let tab_key = tab.id.clone();

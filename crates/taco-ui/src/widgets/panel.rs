@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use crate::a11y::Access;
 use crate::context::Cx;
-use crate::element::{Element, Id, div, text};
+use crate::element::{Cursor, Element, Id, div, text};
 use crate::input::{Keystroke, Pointer};
 
 /// What the parts of a header that are not controls do: they are the handle that a panel is
@@ -84,7 +84,10 @@ impl PanelHeader {
         let handle = move |part: Element, name: &str| match &grip {
             Some(g) => {
                 let (pointer, key) = (g.pointer.clone(), g.key.clone());
-                part.id(id.with(name)).on_pointer(move |cx, p| pointer(cx, p)).on_key(move |cx, k| key(cx, k))
+                part.id(id.with(name))
+                    .cursor(Cursor::Grab)
+                    .on_pointer(move |cx, p| pointer(cx, p))
+                    .on_key(move |cx, k| key(cx, k))
             }
             None => part,
         };
@@ -130,6 +133,9 @@ pub fn panel_with(cx: &Cx, id: Id, header: PanelHeader, body: Element) -> Elemen
         .col()
         .bg(t.paper)
         .border(t.line)
+        // The content sits inside the 1 px frame, so an outline at its edge (the open tab of a
+        // focused strip) does not fall on the frame.
+        .p(1.0)
         .child(header.build(cx, id.with("header")))
         .child(body.grow(1.0))
         .clip()

@@ -38,7 +38,7 @@ pub use a11y::{A11yNode, A11yTree, Access, TextLine, TextLines, word_starts};
 pub use accesskit::{Live, Orientation, Role, Toggled};
 pub use context::{Cx, Entity, WindowChrome, WindowRequest};
 pub use editor::{DiagnosticSeverity, PointerPhaseKind, RustacoEditor};
-pub use element::{Element, Id, Side, canvas, div, text};
+pub use element::{Cursor, Element, Id, Side, canvas, div, text};
 pub use input::{Button, Keystroke, Modifiers, Pointer, PointerPhase, TextInput, Touch, TouchPhase};
 pub use keymap::{Binding, Keymap};
 pub use rustaco_input::ime::{ImeState, ImeWindow};
