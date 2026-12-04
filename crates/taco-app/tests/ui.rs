@@ -7,6 +7,7 @@ use std::time::Duration;
 use taco_app::{App, HostPaths, Panel, WorkspaceSpec, ids, new_app};
 use taco_platform::Platform;
 use taco_platform::headless::HeadlessPlatform;
+use taco_ui::dock::DockSide;
 use taco_ui::{A11yTree, Button, Id, Keystroke, Modifiers, Role, TextInput, Toggled, Ui, WindowChrome, WindowRequest};
 
 struct TempDir(PathBuf);
@@ -1169,6 +1170,22 @@ impl Harness {
         self.ui.pointer_up(x, y, Button::Primary, Modifiers::NONE, false);
         self.frames(4);
     }
+
+    /// Drags the header of a panel into the band along an edge of the work area and drops it.
+    fn drag_header_to_edge(&mut self, p: Panel, side: DockSide) {
+        let area = self.ui.rect_of(Id::new("dock")).unwrap();
+        let g = self.grip(p);
+        let (x, y) = match side {
+            DockSide::Left => (area.x + 10.0, area.y + area.h / 2.0),
+            DockSide::Right => (area.right() - 10.0, area.y + area.h / 2.0),
+            DockSide::Top => (area.x + area.w / 2.0, area.y + 10.0),
+            DockSide::Bottom => (area.x + area.w / 2.0, area.bottom() - 10.0),
+        };
+        self.press_at(g.x + 4.0, g.y + 4.0);
+        self.move_at(g.x + 60.0, g.y + 60.0);
+        self.move_at(x, y);
+        self.release_at(x, y);
+    }
 }
 
 #[test]
@@ -1269,7 +1286,7 @@ fn dragging_a_header_to_an_edge_band_docks_the_panel_there_and_escape_cancels() 
 }
 
 #[test]
-fn a_press_on_a_control_of_the_header_is_not_a_drag_and_the_menu_lists_the_moves() {
+fn a_press_on_a_control_of_the_header_is_not_a_drag_and_the_menu_has_maximize_and_hide_only() {
     let dir = project("panel-menu");
     let mut h = Harness::new(&dir);
     let button = Id::new("dock").with("menu-button").with("explorer");
@@ -1280,19 +1297,21 @@ fn a_press_on_a_control_of_the_header_is_not_a_drag_and_the_menu_lists_the_moves
     h.release_at(r.x + 200.0, r.y + 200.0);
     assert!(h.tree().find(Role::Menu, "Explorer panel menu").is_none(), "a release elsewhere is no click");
     assert!(h.panel_rect(Panel::Explorer).x < h.panel_rect(Panel::Editor).x, "nothing moved");
-    // The menu lists maximize, the four edges and hide.
+    // The menu lists maximize and hide; moving is the drag of the header, and splitting is the editor's.
     h.click(button);
     let t = h.tree();
     t.expect(Role::Menu, "Explorer panel menu");
+    for label in ["Maximize panel", "Hide panel"] {
+        t.expect(Role::MenuItem, label);
+    }
     for label in [
-        "Maximize panel",
         "Move to the left edge",
         "Move to the right edge",
         "Move to the top edge",
         "Move to the bottom edge",
-        "Hide panel",
+        "Split right",
     ] {
-        t.expect(Role::MenuItem, label);
+        assert!(t.find(Role::MenuItem, label).is_none(), "{label}");
     }
     let opener = t.expect(Role::Button, "Explorer panel menu");
     assert_eq!(opener.is_expanded(), Some(true));
@@ -1300,14 +1319,10 @@ fn a_press_on_a_control_of_the_header_is_not_a_drag_and_the_menu_lists_the_moves
 }
 
 #[test]
-fn move_to_the_right_edge_from_the_menu_and_reset_layout() {
+fn dragging_to_the_right_edge_and_reset_layout() {
     let dir = project("panel-menu-move");
     let mut h = Harness::new(&dir);
-    h.click(Id::new("dock").with("menu-button").with("explorer"));
-    let t = h.tree();
-    let item = t.expect(Role::MenuItem, "Move to the right edge");
-    let row = Id::new("dock").with("menu").with(item.position_in_set().unwrap() - 1);
-    h.click(row);
+    h.drag_header_to_edge(Panel::Explorer, DockSide::Right);
     let (explorer, editor) = (h.panel_rect(Panel::Explorer), h.panel_rect(Panel::Editor));
     assert!(explorer.x > editor.x, "at the right: {explorer:?} {editor:?}");
     // View: Reset layout puts the panels where they started.
@@ -1364,10 +1379,7 @@ fn the_layout_is_kept_per_device_next_to_the_machine_settings_and_comes_back() {
     let file = host.machine.as_ref().unwrap().parent().unwrap().join("layout.json");
     let mut h = Harness::with(&[&dir.0], host.clone());
     h.click(Id::new("rail").with("terminal"));
-    h.click(Id::new("dock").with("menu-button").with("terminal"));
-    let t = h.tree();
-    let item = t.expect(Role::MenuItem, "Move to the left edge");
-    h.click(Id::new("dock").with("menu").with(item.position_in_set().unwrap() - 1));
+    h.drag_header_to_edge(Panel::Terminal, DockSide::Left);
     // The file is written when the layout changed, at most about once a second.
     h.frames(30);
     let text = std::fs::read_to_string(&file).expect("layout.json next to machine.toml");
@@ -1782,6 +1794,157 @@ fn split_down_stacks_the_new_editor_below() {
     let (first, second) = (h.pane_rect("editor"), h.pane_rect("editor-2"));
     assert!(second.y >= first.bottom() && (second.x - first.x).abs() < 1.0, "{first:?} {second:?}");
     assert_eq!(h.pane_files("editor-2"), ["src/main.rs"]);
+}
+
+impl Harness {
+    /// Every shown panel reaches the edge of the work area or has a neighbour 4 px beyond it, along
+    /// both axes: no part of the work area is left empty.
+    fn assert_work_area_is_full(&self, what: &str) {
+        let area = self.ui.rect_of(Id::new("dock")).unwrap();
+        let mut ids: Vec<String> = Panel::ALL.iter().map(|p| p.id().to_owned()).collect();
+        ids.extend(self.pane_ids());
+        ids.sort();
+        ids.dedup();
+        let rects: Vec<(String, taco_render::Rect)> = ids
+            .iter()
+            .filter_map(|id| {
+                self.ui.rect_of(taco_ui::widgets::dock_panel_id(App::dock_id(), id)).map(|r| (id.clone(), r))
+            })
+            .collect();
+        assert!(!rects.is_empty(), "{what}: no panels");
+        let overlap = |a0: f32, a1: f32, b0: f32, b1: f32| a0 < b1 - 0.5 && b0 < a1 - 0.5;
+        for (id, r) in &rects {
+            let below = (r.bottom() - area.bottom()).abs() < 0.5
+                || rects
+                    .iter()
+                    .any(|(_, o)| (o.y - r.bottom() - 4.0).abs() < 0.5 && overlap(r.x, r.right(), o.x, o.right()));
+            let beside = (r.right() - area.right()).abs() < 0.5
+                || rects
+                    .iter()
+                    .any(|(_, o)| (o.x - r.right() - 4.0).abs() < 0.5 && overlap(r.y, r.bottom(), o.y, o.bottom()));
+            assert!(below, "{what}: empty space below {id} {r:?} in {area:?}: {rects:?}");
+            assert!(beside, "{what}: empty space right of {id} {r:?} in {area:?}: {rects:?}");
+            assert!(r.h > 60.0 && r.w > 60.0, "{what}: {id} collapsed to {r:?}");
+        }
+    }
+}
+
+#[test]
+fn stacked_editors_split_the_whole_column_by_their_weights() {
+    let dir = project("split-fill");
+    let host = quiet_host();
+    {
+        let mut h = Harness::with(&[&dir.0], host.clone());
+        h.open_from_tree("src/main.rs");
+        h.command("view.split_down");
+        let area = h.ui.rect_of(Id::new("dock")).unwrap();
+        let (first, second) = (h.pane_rect("editor"), h.pane_rect("editor-2"));
+        assert_eq!(first.h + second.h + 4.0, area.h, "{first:?} {second:?} {area:?}");
+        h.assert_work_area_is_full("split down");
+        // A split down inside a row: the new editor is on the right, then the right one splits down.
+        h.key("ctrl-\\");
+        h.command("view.split_down");
+        h.assert_work_area_is_full("split down inside a row");
+        let (a, b, row) = (h.pane_rect("editor-3"), h.pane_rect("editor-4"), h.pane_rect("editor-2"));
+        assert!((a.h + b.h + 4.0 - row.h).abs() < 0.01 && (a.y - row.y).abs() < 0.01, "{a:?} {b:?} {row:?}");
+        h.frames(30);
+    }
+    // The saved layout comes back and fills the column as well.
+    let h = Harness::with(&[&dir.0], host);
+    assert_eq!(h.pane_ids(), ["editor", "editor-2", "editor-3", "editor-4"]);
+    h.assert_work_area_is_full("after a restart");
+}
+
+#[test]
+fn editors_stacked_in_a_column_of_moved_panels_fill_it() {
+    let dir = project("split-fill-moved");
+    let mut h = Harness::new(&dir);
+    h.open_from_tree("src/main.rs");
+    h.click(Id::new("rail").with("references"));
+    let area = h.ui.rect_of(Id::new("dock")).unwrap();
+    // The explorer to the right edge, the references below it.
+    let g = h.grip(Panel::Explorer);
+    h.press_at(g.x + 4.0, g.y + 4.0);
+    h.move_at(g.x + 200.0, g.y + 100.0);
+    h.move_at(area.right() - 10.0, area.y + area.h / 2.0);
+    h.release_at(area.right() - 10.0, area.y + area.h / 2.0);
+    h.assert_work_area_is_full("explorer at the right");
+    let explorer = h.panel_rect(Panel::Explorer);
+    let g = h.grip(Panel::References);
+    h.press_at(g.x + 4.0, g.y + 4.0);
+    h.move_at(g.x + 20.0, g.y - 100.0);
+    h.move_at(explorer.x + explorer.w / 2.0, explorer.bottom() - explorer.h * 0.1);
+    h.release_at(explorer.x + explorer.w / 2.0, explorer.bottom() - explorer.h * 0.1);
+    h.assert_work_area_is_full("references below the explorer");
+    h.command("view.split_down");
+    h.assert_work_area_is_full("split down beside a column of moved panels");
+    h.command("view.split_down");
+    h.assert_work_area_is_full("split down twice");
+}
+
+#[test]
+fn a_stored_layout_with_small_weights_still_fills_the_work_area() {
+    use taco_ui::dock::{Dir, Layout, Node};
+    // Weights that add up to less than 1 among the shown panels (the others are hidden): the
+    // column once took only that fraction of its height.
+    let hidden = Node::split("bottom", Dir::Row, 0.5, vec![Node::panel("terminal", 1.0), Node::panel("problems", 1.0)]);
+    let middle = Node::split(
+        "middle",
+        Dir::Col,
+        0.04,
+        vec![Node::panel("editor", 0.01), Node::panel("editor-2", 0.01), Node::panel("editor-3", 0.01), hidden],
+    );
+    let root = Node::split("root", Dir::Row, 1.0, vec![Node::panel("explorer", 0.2), middle]);
+    let layout =
+        Layout { root: Some(root), open: ["explorer", "editor", "editor-2", "editor-3"].map(str::to_owned).to_vec() };
+    let dir = project("split-small-weights");
+    let host = quiet_host();
+    let file = host.machine.as_ref().unwrap().parent().unwrap().join("layout.json");
+    std::fs::write(&file, taco_app::layout_to_json(&layout)).unwrap();
+    let h = Harness::with(&[&dir.0], host);
+    assert_eq!(h.pane_ids(), ["editor", "editor-2", "editor-3"]);
+    h.assert_work_area_is_full("small weights");
+    let area = h.ui.rect_of(Id::new("dock")).unwrap();
+    let total: f32 = ["editor", "editor-2", "editor-3"].iter().map(|p| h.pane_rect(p).h).sum();
+    assert!((total + 8.0 - area.h).abs() < 0.01, "{total} of {}", area.h);
+}
+
+#[test]
+fn the_menu_of_an_editor_panel_splits_that_panel_right_or_down() {
+    let dir = project("split-menu");
+    let mut h = Harness::new(&dir);
+    h.open_from_tree("README.md");
+    h.key("ctrl-\\");
+    assert_eq!(h.pane_ids(), ["editor", "editor-2"]);
+    // The menu of the first editor (not the active one) lists split, maximize and hide.
+    h.click(Id::new("dock").with("menu-button").with("editor"));
+    let t = h.tree();
+    let labels: Vec<&str> = ["Split right", "Split down", "Maximize panel", "Hide panel"].to_vec();
+    for label in &labels {
+        t.expect(Role::MenuItem, label);
+    }
+    assert!(t.find(Role::MenuItem, "Move to the left edge").is_none());
+    let item = t.expect(Role::MenuItem, "Split down");
+    h.click(Id::new("dock").with("menu").with(item.position_in_set().unwrap() - 1));
+    // The new editor is below the first one, which is not where the active one is.
+    assert_eq!(h.pane_ids(), ["editor", "editor-2", "editor-3"]);
+    let (first, third) = (h.pane_rect("editor"), h.pane_rect("editor-3"));
+    assert!(third.y >= first.bottom() && (third.x - first.x).abs() < 1.0, "{first:?} {third:?}");
+    assert_eq!(h.active_pane(), "editor-3");
+    h.assert_work_area_is_full("split down from the menu");
+    // A second editor has the menu too, with Close panel in place of Hide panel; Split right works there.
+    h.click(Id::new("dock").with("menu-button").with("editor-2"));
+    let t = h.tree();
+    t.expect(Role::MenuItem, "Close panel");
+    let item = t.expect(Role::MenuItem, "Split right");
+    h.click(Id::new("dock").with("menu").with(item.position_in_set().unwrap() - 1));
+    assert_eq!(h.pane_ids().len(), 4);
+    let (second, fourth) = (h.pane_rect("editor-2"), h.pane_rect("editor-4"));
+    assert!(fourth.x >= second.right() && (fourth.y - second.y).abs() < 1.0, "{second:?} {fourth:?}");
+    h.assert_work_area_is_full("split right from the menu");
+    // Other panels have no split items.
+    h.click(Id::new("dock").with("menu-button").with("explorer"));
+    assert!(h.tree().find(Role::MenuItem, "Split right").is_none());
 }
 
 #[test]

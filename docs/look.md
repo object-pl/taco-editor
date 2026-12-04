@@ -193,11 +193,18 @@ so a split follows the session to another device and is made there beside the pa
 layout lacks it. A session from before editor panels has no such list and comes back as one editor with all its tabs. The
 carets of a file in the session are a single entry; every panel that shows the file starts there.
 
-**The "..." menu** at the right of every header has Maximize panel (Restore panel), Move to the left, right, top and bottom edge,
-and Hide panel (Close panel in an extra editor). The button announces a menu and its expanded state. **Maximize:** a double press on the header or the menu item
+**The "..." menu** at the right of every header has Maximize panel (Restore panel) and Hide panel (Close panel in an extra editor); the menu of an editor panel starts with
+Split right and Split down, which split that panel as the View commands split the active one. There are no "move to an edge"
+items: a panel is moved by dragging its header (above). The button announces a menu and its expanded state. **Maximize:** a double press on the header or the menu item
 gives the panel the whole work area; Escape or a second double press restores. The other panels are not built meanwhile (they
 are not sized to 0 and resized: their state is in the application and they come back at their old size), the splitters
 are gone, and the layout file does not know about it. The status line says "Explorer maximized" and "Explorer restored".
+
+**Weights fill the area.** The shown children of a row or column always share its whole width or height in proportion to their
+weights, whatever the weights add up to (hidden panels keep their weights, so the shown ones may add up to far less than the
+split had, and a stored layout may hold small numbers). The dock scales the weights of the shown children so that they add up
+to their count before it hands them to the layout, since a flex container given weights that add up to less than 1 only
+distributes that fraction of its free room.
 
 **Splitters** are the 4 px gap between two cards (see above). Dragging keeps both neighbours at 160 px across and 96 px down at
 least, or half of what they share when that is less. Arrow keys move 8 px, with Shift 32 px, Home and End to the limits (each side

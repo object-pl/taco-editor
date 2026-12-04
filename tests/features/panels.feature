@@ -1,6 +1,6 @@
 Feature: Panels
   Every panel is a card that the rail and the View menu show and hide, that has a "..." menu in its
-  header (maximize, move to an edge, hide) and that keeps its place and size while it is hidden.
+  header (maximize, hide; split for an editor) and that keeps its place and size while it is hidden.
 
   Background:
     Given the demo project is open
@@ -60,3 +60,10 @@ Feature: Panels
     When I click the button "Editor 2 panel menu"
     And I click the menu item "Close panel"
     Then the region "Editor 2" is not shown
+
+  @headless @windows
+  Scenario: An editor is split from the menu of its own panel
+    When I click the button "Editor panel menu"
+    And I click the menu item "Split down"
+    Then the region "Editor 2" is shown
+    And the region "Editor" is shown

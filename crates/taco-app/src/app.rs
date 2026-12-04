@@ -1378,6 +1378,7 @@ impl App {
                     self.remove_editor_panel(cx, &id);
                     self.say(format!("Closed {}", title(&id)));
                 }
+                taco_ui::widgets::DockEvent::SplitRequested(id, side) => self.split_editor_panel(cx, Some(id), side),
             }
         }
         self.save_layout_if_changed(cx);

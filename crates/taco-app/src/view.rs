@@ -395,6 +395,7 @@ impl App {
                 body,
                 on_key,
                 closable: false,
+                splittable: p == Panel::Editor,
             });
         }
         // The editors made by splitting: panels like the others, with a menu that closes them.
@@ -416,6 +417,7 @@ impl App {
                 body,
                 on_key: None,
                 closable: true,
+                splittable: true,
             });
         }
         out
