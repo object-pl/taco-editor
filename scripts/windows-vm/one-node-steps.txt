@@ -1,0 +1,5 @@
+# The editor starts the tray by itself; the Group panel lists this device.
+wait 8000
+keys ^%g
+wait 4000
+shot group-panel
