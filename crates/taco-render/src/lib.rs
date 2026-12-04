@@ -25,7 +25,7 @@ mod text;
 
 pub use atlas::{AtlasFull, GlyphAtlas, GlyphKey, Slot};
 pub use color::Color;
-pub use frame::{Batch, BatchKind, Frame};
+pub use frame::{Batch, BatchKind, Frame, RoundedVertex};
 pub use geometry::Rect;
 pub use gpu::{RenderError, Renderer, RgbaImage, WindowSurface};
 pub use image::{Image, ImageError};

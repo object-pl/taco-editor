@@ -200,6 +200,8 @@ pub struct HeadlessWindow {
     /// Whether this window has no system frame; tests set it to drive the app's own title bar.
     pub client_decorations: bool,
     pub maximized: bool,
+    /// What the window reports as the radius of its rounded corners (logical px).
+    pub corner_radius: f32,
     pub minimized: bool,
     pub drags: u32,
     pub resizes: Vec<ResizeEdge>,
@@ -218,6 +220,7 @@ impl Default for HeadlessWindow {
             accessibility_updates: 0,
             client_decorations: false,
             maximized: false,
+            corner_radius: 0.0,
             minimized: false,
             drags: 0,
             resizes: Vec::new(),
@@ -257,6 +260,10 @@ impl Window for HeadlessWindow {
 
     fn is_maximized(&self) -> bool {
         self.maximized
+    }
+
+    fn corner_radius(&self) -> f32 {
+        self.corner_radius
     }
 
     fn drag_window(&mut self) {
@@ -428,6 +435,28 @@ mod tests {
         w.maximized = true;
         turn(&mut app, &mut p, &mut w, 0.1, Some(Event::Resized { width: 1920, height: 1080, scale: 1.0 }));
         assert!(app.ui.cx.chrome().maximized);
+    }
+
+    #[test]
+    fn the_ui_learns_the_corner_radius_of_the_window_and_none_when_it_is_maximized() {
+        let mut app = shell(Rc::new(Cell::new(0)));
+        let (mut p, mut w) = (
+            HeadlessPlatform::default(),
+            HeadlessWindow { client_decorations: true, corner_radius: 8.0, ..Default::default() },
+        );
+        turn(&mut app, &mut p, &mut w, 0.0, None);
+        assert_eq!(app.ui.cx.chrome().corner_radius, 8.0);
+        assert_eq!(app.ui.cx.chrome().outer_radius(), 6.0, "the content is 2 px inside the window");
+        // The window reports 0 once it is maximized, and a window the system frames has no outer corners of ours.
+        w.maximized = true;
+        w.corner_radius = 0.0;
+        turn(&mut app, &mut p, &mut w, 0.1, Some(Event::Resized { width: 1920, height: 1080, scale: 1.0 }));
+        assert_eq!(app.ui.cx.chrome().outer_radius(), 0.0);
+        w.maximized = false;
+        w.corner_radius = 8.0;
+        w.client_decorations = false;
+        turn(&mut app, &mut p, &mut w, 0.2, Some(Event::Resized { width: 1280, height: 800, scale: 1.0 }));
+        assert_eq!(app.ui.cx.chrome().outer_radius(), 0.0);
     }
 
     #[test]

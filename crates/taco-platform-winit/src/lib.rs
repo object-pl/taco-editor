@@ -8,6 +8,7 @@
 //! `TACO_EXIT_AFTER=n` exits after `n` frames.
 
 mod convert;
+mod corner;
 mod host;
 mod watcher;
 

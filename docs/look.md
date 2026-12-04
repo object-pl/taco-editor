@@ -62,7 +62,7 @@ A grid of 4 px. Checked by tests in `crates/taco-app/tests/ui.rs` (`every_gap_be
 | What | Measure |
 |---|---|
 | Window padding, gap between cards | 4 px |
-| Card | paper fill, 1 px frame in `line` (1 px lines keep one thickness at any scale: a line is rounded by its width, not by its two edges), square corners, no shadow; the content sits inside the frame, and the frame is painted after the content, so a body that fills the card (tab strip, text area, terminal, lists) cannot cover it |
+| Card | paper fill, 1 px frame in `line` (1 px lines keep one thickness at any scale: a line is rounded by its width, not by its two edges), square corners (the four outermost corners of the window's content are the one exception, see Window corners), no shadow; the content sits inside the frame, and the frame is painted after the content, so a body that fills the card (tab strip, text area, terminal, lists) cannot cover it |
 | Top bar | 40 px card; the Taco mark (24 by 18 px, centred over the rail); menus (the open file is named by its tab, not here); the status line at the right; on Windows the window buttons at the right end |
 | Rail | 44 px card, one 32 px icon button for each of the ten panels, 5 px padding, 4 px gap; a shown panel has the selected fill and the icon in `cue`, with a 1 px frame in `cue` only in the two contrast themes |
 | Panel header | 32 px and a 1 px line under it: a 12 px icon, the title in mono 11 px semibold capitals, options (segmented control), counter in muted mono, a status slot, icon buttons; 12 px left padding, 8 px right, 8 px between parts |
@@ -87,6 +87,41 @@ never gets a ring around it; the frame of every panel is the same 1 px line whet
 
 Cursors: an open hand over the handle of a panel header (a closed hand while it is dragged), the resize arrows over a
 splitter.
+
+### Window corners
+
+On Windows 11 the frameless window has rounded corners drawn by DWM (the window manager). The cards that touch the corners
+of the window follow them: the radius of the window less 2 px, since the content lies 4 px inside the window. Only those
+four corners are round, and every other corner of every card stays square (radius 0, as above): the top-left and top-right
+corners of the top bar, the bottom-left corner of the rail, and the bottom-right corner of the card that sits in the bottom
+right corner of the work area, whichever panel that is (a maximized panel fills it). The 1 px frame of the card follows the
+curve, and the colour of the page is painted over what the curve leaves out of the corner, so a header or a text area that
+squares the corner does not show there.
+
+The radius comes from the window, as `corner_radius` in logical px of `WindowChrome`; `taco-ui` takes 2 px off it
+(`WindowChrome::outer_radius`) and rounds nothing for 0. There is no call that returns the radius, so
+`crates/taco-platform-winit/src/corner.rs` derives it the way DWM decides it:
+
+| Window | Radius at 96 DPI |
+|---|---|
+| Windows 11 (build 22000 and later), `DWMWCP_DEFAULT` or `DWMWCP_ROUND` (read with `DwmGetWindowAttribute`) | 8 px |
+| `DWMWCP_ROUNDSMALL` | 4 px |
+| `DWMWCP_DONOTROUND` | 0 |
+| Windows 10 (the attribute is unknown there and the call fails) | 0 |
+| Maximized or fullscreen | 0 |
+| A window with the system frame, Linux, macOS, the browser, Android | 0 |
+
+The radius scales linearly with the DPI of the window (8, 12 and 16 px at 100, 150 and 200 percent), so in logical px it is
+8 at every DPI; with a larger text size, which makes a logical px larger, it is fewer. It is read at every event and every frame
+(a few microseconds), so maximizing, restoring or a new DPI is picked up at once. A snapped window is not rounded by Windows
+either, but Windows does not say so and Taco does not detect it: it keeps the radius. The same holds where DWM does not
+round at all although the preference says it may (the Windows 11 test VM, which has no GPU composition, draws a square
+window around round content); the preference is all there is to read.
+
+The renderer draws a rounded rectangle for the fill, the frame and the corner mask (`Scene::rounded_quad`,
+`rounded_border`, `corner_mask`; `Element::rounded`): a signed distance to the shape in the fragment shader, a radius per
+corner, antialiased over one pixel; the frame is as thick as a square one (one physical px for a 1 px line at any scale) and
+the rectangle is snapped the same way. A shape without a radius is a plain quad on the quad pipeline and costs nothing more.
 
 ### Splitter
 

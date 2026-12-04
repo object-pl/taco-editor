@@ -25,6 +25,12 @@ pub trait Window {
     /// Whether the app draws the title bar and the window buttons (the system frame is off).
     fn client_decorations(&self) -> bool;
     fn is_maximized(&self) -> bool;
+    /// The radius in logical pixels of the rounded corners the system gives the window, 0 when it has
+    /// none (the browser, Android, Windows 10, a maximized window). The UI draws the outer corners of its
+    /// content to match.
+    fn corner_radius(&self) -> f32 {
+        0.0
+    }
     /// Starts moving the window with the pointer, the way a system title bar does. Call it
     /// while the primary button is down.
     fn drag_window(&mut self);

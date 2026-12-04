@@ -99,6 +99,9 @@ pub struct Look {
     /// A 1 px line through the middle of the element along its long side (a splitter): always
     /// when the flag is set, otherwise while the pointer is over the element or it has focus.
     pub center_line: Option<(Color, bool)>,
+    /// A radius for each corner (top left, top right, bottom right, bottom left) and the colour outside the
+    /// curve: the background, the frame and the corner mask follow the radii. See [`Element::rounded`].
+    pub rounded: Option<([f32; 4], Color)>,
 }
 
 #[derive(Clone, Default)]
@@ -396,6 +399,16 @@ impl Element {
 
     pub fn border(mut self, color: Color) -> Self {
         self.look.border = Some((color, 1.0));
+        self
+    }
+
+    /// Rounds the corners with a radius each (top left, top right, bottom right, bottom left; 0 is
+    /// square, and all 0 leaves the element as it was). The fill and the 1 px frame follow the curve, and
+    /// after the children and before the frame, `outside` is painted over what the curve leaves out of each
+    /// rounded corner, so a child that squares the corner (a header, a text area) does not show there.
+    /// `outside` is the colour of what lies behind the corner.
+    pub fn rounded(mut self, radii: [f32; 4], outside: Color) -> Self {
+        self.look.rounded = radii.iter().any(|r| *r > 0.0).then_some((radii, outside));
         self
     }
 

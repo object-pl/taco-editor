@@ -16,6 +16,51 @@ pub struct QuadVertex {
     pub color: [f32; 4],
 }
 
+/// A vertex of a shape with rounded corners. Every vertex of one shape carries the same `shape`,
+/// `radii` and `extra`; the fragment shader works out the coverage of its pixel from them, so the
+/// edge is antialiased and square quads keep the cheaper pipeline.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Pod, Zeroable)]
+pub struct RoundedVertex {
+    pub position: [f32; 2],
+    pub color: [f32; 4],
+    /// Centre x, centre y, half width and half height of the shape in physical pixels.
+    pub shape: [f32; 4],
+    /// Radii in physical pixels: top left, top right, bottom right, bottom left.
+    pub radii: [f32; 4],
+    /// The line width in physical pixels (for [`RoundedVertex::BORDER`]) and the mode.
+    pub extra: [f32; 2],
+}
+
+impl RoundedVertex {
+    /// The inside of the shape.
+    pub const FILL: f32 = 0.0;
+    /// A line along the edge of the shape, `extra[0]` thick, inside it.
+    pub const BORDER: f32 = 1.0;
+    /// What is outside the shape (the vertices cover only the corner squares).
+    pub const OUTSIDE: f32 = 2.0;
+
+    /// How much of the pixel centred at (`x`, `y`) this shape covers, 0 to 1. The same arithmetic
+    /// as `fs_rounded` in `shader.wgsl`, so tests can read the frame without a GPU.
+    pub fn coverage(&self, x: f32, y: f32) -> f32 {
+        let (qx, qy) = (x - self.shape[0], y - self.shape[1]);
+        let r = match (qx < 0.0, qy < 0.0) {
+            (true, true) => self.radii[0],
+            (false, true) => self.radii[1],
+            (false, false) => self.radii[2],
+            (true, false) => self.radii[3],
+        };
+        let (dx, dy) = (qx.abs() - self.shape[2] + r, qy.abs() - self.shape[3] + r);
+        let d = dx.max(dy).min(0.0) + dx.max(0.0).hypot(dy.max(0.0)) - r;
+        let fill = (0.5 - d).clamp(0.0, 1.0);
+        match self.extra[1] {
+            m if m == Self::BORDER => fill * (d + self.extra[0] + 0.5).clamp(0.0, 1.0),
+            m if m == Self::OUTSIDE => (0.5 + d).clamp(0.0, 1.0),
+            _ => fill,
+        }
+    }
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]
 pub struct GlyphVertex {
@@ -32,6 +77,8 @@ pub struct GlyphVertex {
 pub enum BatchKind {
     Quads,
     Glyphs,
+    /// Shapes with rounded corners ([`RoundedVertex`]).
+    Rounded,
 }
 
 /// A run of vertices drawn with one pipeline and one scissor rectangle.
@@ -48,6 +95,7 @@ pub struct Batch {
 pub struct Frame {
     pub quads: Vec<QuadVertex>,
     pub glyphs: Vec<GlyphVertex>,
+    pub rounded: Vec<RoundedVertex>,
     pub batches: Vec<Batch>,
 }
 
@@ -90,6 +138,42 @@ impl Frame {
                 self.push_quad(clip, Rect::new(x0, y1 - t, r.w, t), *color);
                 self.push_quad(clip, Rect::new(x0, y0 + t, t, r.h - 2.0 * t), *color);
                 self.push_quad(clip, Rect::new(x1 - t, y0 + t, t, r.h - 2.0 * t), *color);
+            }
+            Primitive::RoundedQuad { rect, color, radii } => {
+                let r = snap(rect, scale);
+                self.push_rounded(
+                    clip,
+                    r,
+                    rounded_base(r, *color, radii_px(radii, r, scale), 0.0, RoundedVertex::FILL),
+                );
+            }
+            Primitive::RoundedBorder { rect, color, width, radii } => {
+                let r = snap(rect, scale);
+                // The same thickness rule as a square border.
+                let t = (width * scale).round().max(1.0).min(r.w / 2.0).min(r.h / 2.0).max(0.5);
+                self.push_rounded(
+                    clip,
+                    r,
+                    rounded_base(r, *color, radii_px(radii, r, scale), t, RoundedVertex::BORDER),
+                );
+            }
+            Primitive::CornerMask { rect, color, radii } => {
+                let r = snap(rect, scale);
+                let px = radii_px(radii, r, scale);
+                // A square of the radius (rounded up) in each rounded corner.
+                let corners = [
+                    (r.x, r.y, 0.0, 0.0),
+                    (r.right(), r.y, -1.0, 0.0),
+                    (r.right(), r.bottom(), -1.0, -1.0),
+                    (r.x, r.bottom(), 0.0, -1.0),
+                ];
+                for (i, (cx, cy, ox, oy)) in corners.into_iter().enumerate() {
+                    let s = px[i].ceil();
+                    if s > 0.0 {
+                        let sq = Rect::new(cx + ox * s, cy + oy * s, s, s);
+                        self.push_rounded(clip, sq, rounded_base(r, *color, px, 0.0, RoundedVertex::OUTSIDE));
+                    }
+                }
             }
             Primitive::Image { rect, image } => {
                 let r = snap(rect, scale);
@@ -156,6 +240,19 @@ impl Frame {
         self.extend_batch(BatchKind::Quads, clip, start..start + 6);
     }
 
+    /// A rounded shape: `area` is what the vertices cover, `base` has what every vertex of the shape shares.
+    fn push_rounded(&mut self, clip: Option<[u32; 4]>, area: Rect, base: RoundedVertex) {
+        if area.w <= 0.0 || area.h <= 0.0 {
+            return;
+        }
+        let v = |x: f32, y: f32| RoundedVertex { position: [x, y], ..base };
+        let (a, b, c, d) =
+            (v(area.x, area.y), v(area.right(), area.y), v(area.right(), area.bottom()), v(area.x, area.bottom()));
+        let start = self.rounded.len() as u32;
+        self.rounded.extend([a, b, c, a, c, d]);
+        self.extend_batch(BatchKind::Rounded, clip, start..start + 6);
+    }
+
     fn extend_batch(&mut self, kind: BatchKind, clip: Option<[u32; 4]>, vertices: Range<u32>) {
         if let Some(last) = self.batches.last_mut()
             && last.kind == kind
@@ -167,6 +264,25 @@ impl Frame {
         }
         self.batches.push(Batch { kind, clip, vertices });
     }
+}
+
+/// What the vertices of a rounded shape share: its rectangle (physical px), colour, radii (physical px),
+/// line width and mode. The position is filled in per vertex.
+fn rounded_base(shape: Rect, color: Color, radii: [f32; 4], width: f32, mode: f32) -> RoundedVertex {
+    RoundedVertex {
+        position: [0.0; 2],
+        color: color.to_f32(),
+        shape: [shape.x + shape.w / 2.0, shape.y + shape.h / 2.0, shape.w / 2.0, shape.h / 2.0],
+        radii,
+        extra: [width, mode],
+    }
+}
+
+/// The radii of a shape in physical pixels, each at most half of the shorter side of `r` (already
+/// physical).
+fn radii_px(radii: &[f32; 4], r: Rect, scale: f32) -> [f32; 4] {
+    let most = r.w.min(r.h) / 2.0;
+    radii.map(|v| (v * scale).clamp(0.0, most))
 }
 
 /// Rounds a logical rectangle to whole physical pixels (at least one pixel in each direction),
@@ -271,6 +387,104 @@ mod tests {
         // Wider areas still meet their neighbours: the edge between them is rounded once.
         let (a, b) = (snap(&Rect::new(0.0, 0.0, 10.0, 10.3), 1.25), snap(&Rect::new(0.0, 10.3, 10.0, 10.0), 1.25));
         assert_eq!(a.bottom(), b.y);
+    }
+
+    /// The coverage of the pixel (`px`, `py`) by every rounded vertex group of the frame, painted in order
+    /// over transparent: what the fragment shader would leave there, as an alpha.
+    fn alpha_at(f: &Frame, px: u32, py: u32) -> f32 {
+        let (x, y) = (px as f32 + 0.5, py as f32 + 0.5);
+        let mut alpha = 0.0f32;
+        for shape in f.rounded.chunks(6) {
+            let (x0, x1) = (
+                shape.iter().map(|v| v.position[0]).fold(f32::MAX, f32::min),
+                shape.iter().map(|v| v.position[0]).fold(f32::MIN, f32::max),
+            );
+            let (y0, y1) = (
+                shape.iter().map(|v| v.position[1]).fold(f32::MAX, f32::min),
+                shape.iter().map(|v| v.position[1]).fold(f32::MIN, f32::max),
+            );
+            if x < x0 || x >= x1 || y < y0 || y >= y1 {
+                continue;
+            }
+            let a = shape[0].coverage(x, y) * shape[0].color[3];
+            alpha = a + alpha * (1.0 - a);
+        }
+        alpha
+    }
+
+    #[test]
+    fn a_square_quad_costs_nothing_extra_and_all_zero_radii_are_a_square_quad() {
+        let mut s = Scene::new();
+        s.quad(Rect::new(0.0, 0.0, 20.0, 20.0), Color::hex(0xffffff));
+        s.rounded_quad(Rect::new(0.0, 0.0, 20.0, 20.0), Color::hex(0xffffff), [0.0; 4]);
+        s.rounded_border(Rect::new(0.0, 0.0, 20.0, 20.0), Color::hex(0xffffff), 1.0, [0.0; 4]);
+        let f = build(&s);
+        assert!(f.rounded.is_empty());
+        assert_eq!(f.quads.len(), 6 + 6 + 24);
+        assert_eq!(f.batches.len(), 1);
+    }
+
+    #[test]
+    fn a_rounded_quad_leaves_the_corner_pixel_unpainted_and_fills_the_rest() {
+        let mut s = Scene::new();
+        s.rounded_quad(Rect::new(0.0, 0.0, 40.0, 30.0), Color::hex(0xffffff), [6.0, 6.0, 0.0, 0.0]);
+        let f = build(&s);
+        assert!(f.quads.is_empty());
+        assert_eq!(f.batches.len(), 1);
+        assert_eq!(f.batches[0].kind, BatchKind::Rounded);
+        // The rounded corners are bare at the very corner, the square ones are painted to it.
+        assert_eq!(alpha_at(&f, 0, 0), 0.0, "top left");
+        assert_eq!(alpha_at(&f, 39, 0), 0.0, "top right");
+        assert_eq!(alpha_at(&f, 0, 29), 1.0, "bottom left");
+        assert_eq!(alpha_at(&f, 39, 29), 1.0, "bottom right");
+        // The curve is antialiased: a pixel on it is partly covered, one well inside is full.
+        let edge = alpha_at(&f, 1, 1);
+        assert!(edge > 0.0 && edge < 1.0, "{edge}");
+        assert_eq!(alpha_at(&f, 6, 6), 1.0);
+        assert_eq!(alpha_at(&f, 20, 0), 1.0, "the straight top edge is full to the pixel");
+        assert_eq!(alpha_at(&f, 0, 15), 1.0, "and so is the left one");
+    }
+
+    #[test]
+    fn a_rounded_border_follows_the_curve_and_keeps_the_line_thickness() {
+        let mut s = Scene::new();
+        s.rounded_border(Rect::new(0.0, 0.0, 40.0, 30.0), Color::hex(0xffffff), 1.0, [6.0; 4]);
+        let f = build(&s);
+        // Straight parts: one pixel thick, as a square border draws them.
+        assert_eq!(alpha_at(&f, 20, 0), 1.0);
+        assert_eq!(alpha_at(&f, 20, 1), 0.0);
+        assert_eq!(alpha_at(&f, 0, 15), 1.0);
+        assert_eq!(alpha_at(&f, 1, 15), 0.0);
+        assert_eq!(alpha_at(&f, 20, 29), 1.0);
+        assert_eq!(alpha_at(&f, 39, 15), 1.0);
+        // The corner pixel is bare and the line runs on the diagonal of the corner instead.
+        assert_eq!(alpha_at(&f, 0, 0), 0.0);
+        let on_the_line = alpha_at(&f, 1, 1) + alpha_at(&f, 2, 2);
+        assert!(on_the_line > 0.4 && on_the_line < 1.2, "{on_the_line}");
+        assert_eq!(alpha_at(&f, 3, 3), 0.0, "nothing inside the line");
+    }
+
+    #[test]
+    fn the_radius_scales_with_the_pixels_and_never_passes_half_the_short_side() {
+        let mut s = Scene::new();
+        s.rounded_quad(Rect::new(0.0, 0.0, 10.0, 10.0), Color::hex(0xffffff), [6.0, 0.0, 0.0, 0.0]);
+        let f = Frame::build(&s, &mut GlyphAtlas::default(), 2.0, (800, 600)).unwrap();
+        assert_eq!(f.rounded[0].radii, [10.0, 0.0, 0.0, 0.0], "6 px at 2x would be 12, but the short side is 20");
+        let f = build(&s);
+        assert_eq!(f.rounded[0].radii[0], 5.0, "half of the 10 px side");
+    }
+
+    #[test]
+    fn a_corner_mask_paints_only_what_the_curve_leaves_out_of_the_corner() {
+        let mut s = Scene::new();
+        s.corner_mask(Rect::new(0.0, 0.0, 40.0, 30.0), Color::hex(0x0f2d28), [6.0, 0.0, 0.0, 6.0]);
+        let f = build(&s);
+        assert_eq!(f.rounded.len(), 12, "two corners, two triangles each");
+        assert_eq!(alpha_at(&f, 0, 0), 1.0, "the very corner is covered");
+        assert_eq!(alpha_at(&f, 0, 29), 1.0, "and the bottom left");
+        assert_eq!(alpha_at(&f, 39, 0), 0.0, "a square corner is left alone");
+        assert_eq!(alpha_at(&f, 5, 5), 0.0, "inside the curve nothing is painted");
+        assert_eq!(alpha_at(&f, 20, 0), 0.0);
     }
 
     #[test]

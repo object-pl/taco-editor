@@ -5,6 +5,7 @@
 //! Flags: `theme=<id>` (one of the eight themes), `open=src/main.rs` (repeatable), `palette`, `files=query`, `search=text`, `menu=File`,
 //! `terminal=command`, `problems`, `hc`, `touch`, `fold`, `type=text`, `nosidebar`, `frameless` (the
 //! window without a system title bar, as on Windows), `maximized` (with `frameless`),
+//! `corner=8` (with `frameless`: the radius of the rounded window corners, logical px),
 //! `hover=View` (the pointer over a menu title after `menu=` opened another menu).
 
 use std::time::Duration;
@@ -50,7 +51,8 @@ fn main() {
         };
     }
     if flag("frameless") || flag("maximized") {
-        ui.cx.set_chrome(WindowChrome { client_decorations: true, maximized: flag("maximized") });
+        let corner_radius = values("corner").first().and_then(|v| v.parse().ok()).unwrap_or(0.0);
+        ui.cx.set_chrome(WindowChrome { client_decorations: true, maximized: flag("maximized"), corner_radius });
         frames!(3);
     }
     frames!(3);
