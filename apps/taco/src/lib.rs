@@ -207,7 +207,15 @@ pub fn android_launch(app: &taco_platform_android::AndroidApp) -> Launch {
         Some(f) => log::error!("the intent asks for {f}, which is not a folder this app can read"),
         None => {}
     }
-    folders.push(workspace);
+    // Like the desktop: without a request the folder opened last, and the app's own workspace folder
+    // when there is none (or next to the requested one, which is what the device checks rely on).
+    if folders.is_empty() {
+        let machine = config.join("machine.toml");
+        let last = taco_app::recent::Recents::load(&machine).last_existing().map(PathBuf::from);
+        folders.push(last.unwrap_or(workspace));
+    } else {
+        folders.push(workspace);
+    }
     let automation = taco_platform_android::intent_extra(app, "automation")
         .map(|a| (a, taco_platform_android::intent_extra(app, "automation_token")));
     Launch {
