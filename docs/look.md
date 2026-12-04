@@ -164,8 +164,33 @@ where the panel will go: for an edge a slice of 22% of the work area, at most 36
 makes a new column or row of a quarter of the weights of the others; a drop on a zone puts the panel beside the other and
 gives it half of the other's room. Escape cancels the drag, and so does a release outside every target. Moving a panel shows it.
 
+**Several editors.** The Editor panel can exist more than once. "View: Split editor right" (Ctrl+\) and "View: Split editor down"
+make a new panel `editor-2` (then `editor-3` up to `editor-6`; the title says "Editor 2") beside the one the keys act on, with half
+of its room, and open its file in it. Each editor panel is an ordinary card of the dock: it has its own 32 px header, tab strip
+and text area, and is moved, docked on an edge, resized and maximized like the others; there is no second split tree. The
+file is one buffer: the text, the undo history and the marks are shared, so an edit shows in both panels, and each panel has
+its own carets and scroll. A file that is open in two panels closes in one without asking while the other keeps it.
+The active editor is the panel that had the focus last. Its tab strip looks as a single editor's does. The open tab of
+the other strips has the muted ink and a muted close button, one step down in luminance, and only the active editor shows
+the caret position in its strip; nothing depends on colour. Files opened from the explorer, a search, the references or a go to
+definition open in the active editor. Ctrl+1, Ctrl+2 and Ctrl+3 focus the editor with that number, "Focus next editor" and
+"Focus previous editor" go in layout order, "Move editor to next panel" moves the open tab to the next editor in layout order,
+and "Close editor panel" (also "Close panel" in the "..." menu of an extra editor) removes the panel; its files move to the
+editor before it, none is closed. Closing the last tab of an extra editor removes its panel; the first editor stays, empty
+if need be. The rail has one Editor button for all of them: it hides every editor panel, or shows them all again. On a
+work area narrower than 720 px, "Split editor right" stacks the new editor below instead. Dragging a tab out to an edge is
+not implemented; "Move editor to next panel" and dragging the panel's header do the same job. Each editor panel is a region
+labelled with its title ("Editor 2"), and its tab list is labelled "Open files in Editor 2".
+
+**Editors in the layout and the session.** `layout.json` keeps the panels `editor-2`... in the tree like any panel, so the
+split survives a restart; a layout without them (every older file) is one editor. The session keeps which tabs are in which
+editor panel, the open tab of each, where a split panel was made (beside which panel, on which side) and the active editor,
+so a split follows the session to another device and is made there beside the panel it was split from, if that device's
+layout lacks it. A session from before editor panels has no such list and comes back as one editor with all its tabs. The
+carets of a file in the session are a single entry; every panel that shows the file starts there.
+
 **The "..." menu** at the right of every header has Maximize panel (Restore panel), Move to the left, right, top and bottom edge,
-and Hide panel. The button announces a menu and its expanded state. **Maximize:** a double press on the header or the menu item
+and Hide panel (Close panel in an extra editor). The button announces a menu and its expanded state. **Maximize:** a double press on the header or the menu item
 gives the panel the whole work area; Escape or a second double press restores. The other panels are not built meanwhile (they
 are not sized to 0 and resized: their state is in the application and they come back at their old size), the splitters
 are gone, and the layout file does not know about it. The status line says "Explorer maximized" and "Explorer restored".

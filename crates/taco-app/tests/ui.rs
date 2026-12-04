@@ -1710,3 +1710,290 @@ fn escape_inside_a_maximized_panel_restores_it_before_the_focus_moves() {
     h.key("escape");
     assert!(h.tree().expect(Role::MultilineTextInput, "README.md").is_focused());
 }
+
+// ---- editor panels ----
+
+impl Harness {
+    fn pane_files(&self, pane: &str) -> Vec<String> {
+        self.app.live().and_then(|l| l.pane(pane)).map(|p| p.files.clone()).unwrap_or_default()
+    }
+
+    fn pane_ids(&self) -> Vec<String> {
+        self.app.live().map(|l| l.panes.iter().map(|p| p.id.clone()).collect()).unwrap_or_default()
+    }
+
+    fn active_pane(&self) -> String {
+        self.app.active_pane_id().unwrap().to_owned()
+    }
+
+    fn pane_rect(&self, pane: &str) -> taco_render::Rect {
+        let id = taco_ui::widgets::dock_panel_id(App::dock_id(), pane);
+        self.ui.rect_of(id).unwrap_or_else(|| panic!("no panel {pane}\n{}", self.tree().dump()))
+    }
+
+    fn has_panel_id(&self, pane: &str) -> bool {
+        self.ui.rect_of(taco_ui::widgets::dock_panel_id(App::dock_id(), pane)).is_some()
+    }
+
+    fn command(&mut self, id: &'static str) {
+        self.app.run_command(&mut self.ui.cx, id);
+        self.frames(4);
+    }
+
+    /// The primary caret of a file as a char offset.
+    fn caret(&self, path: &str) -> usize {
+        let b = self.app.live().and_then(|l| l.buffer(path)).unwrap();
+        self.ui.cx.read(&b.editor, |e| e.doc.selections().primary().head)
+    }
+
+    fn text(&self, path: &str) -> String {
+        let b = self.app.live().and_then(|l| l.buffer(path)).unwrap();
+        self.ui.cx.read(&b.editor, |e| e.doc.text())
+    }
+}
+
+#[test]
+fn split_right_opens_the_active_file_in_a_new_editor_panel_beside_it() {
+    let dir = project("split-right");
+    let mut h = Harness::new(&dir);
+    h.open_from_tree("README.md");
+    h.key("ctrl-\\");
+    assert_eq!(h.pane_ids(), ["editor", "editor-2"]);
+    assert_eq!(h.pane_files("editor-2"), ["README.md"]);
+    assert_eq!(h.pane_files("editor"), ["README.md"]);
+    assert_eq!(h.active_pane(), "editor-2");
+    let (first, second) = (h.pane_rect("editor"), h.pane_rect("editor-2"));
+    assert!(second.x >= first.right() && (second.y - first.y).abs() < 1.0, "{first:?} {second:?}");
+    assert_eq!(second.x - first.right(), 4.0, "the splitter is the 4 px gap");
+    // Each panel has its own tab list, and the focus is in the new one.
+    let t = h.tree();
+    assert!(t.by_role(Role::TabList).iter().any(|n| n.label() == Some("Open files in Editor 2")));
+    assert!(t.by_role(Role::TabList).iter().any(|n| n.label() == Some("Open files")));
+    assert!(h.ui.cx.is_focused(ids::editor_in("editor-2", "README.md")));
+    assert!(h.ui.audit_accessibility().is_empty(), "{:?}", h.ui.audit_accessibility());
+}
+
+#[test]
+fn split_down_stacks_the_new_editor_below() {
+    let dir = project("split-down");
+    let mut h = Harness::new(&dir);
+    h.open_from_tree("src/main.rs");
+    h.command("view.split_down");
+    let (first, second) = (h.pane_rect("editor"), h.pane_rect("editor-2"));
+    assert!(second.y >= first.bottom() && (second.x - first.x).abs() < 1.0, "{first:?} {second:?}");
+    assert_eq!(h.pane_files("editor-2"), ["src/main.rs"]);
+}
+
+#[test]
+fn on_a_narrow_work_area_split_right_stacks_the_editor_below() {
+    let dir = project("split-narrow");
+    let mut h = Harness::new(&dir);
+    h.ui.set_viewport(640.0, 900.0, 1.0);
+    h.frames(3);
+    h.open_from_tree("README.md");
+    h.command("view.split_right");
+    let (first, second) = (h.pane_rect("editor"), h.pane_rect("editor-2"));
+    assert!(second.y >= first.bottom(), "{first:?} {second:?}");
+}
+
+#[test]
+fn two_panels_share_the_text_and_keep_their_own_carets() {
+    let dir = project("split-carets");
+    let mut h = Harness::new(&dir);
+    h.open_from_tree("README.md");
+    h.key("ctrl-\\");
+    h.key("ctrl-end");
+    let end = h.text("README.md").chars().count();
+    assert_eq!(h.caret("README.md"), end, "the caret of the new panel moved");
+    h.key("ctrl-1");
+    assert_eq!(h.active_pane(), "editor");
+    assert_eq!(h.caret("README.md"), 0, "the first panel has its own caret");
+    // An edit in one is an edit of the one buffer.
+    h.type_text("X");
+    assert!(h.text("README.md").starts_with("X# Demo"));
+    h.key("ctrl-2");
+    assert_eq!(h.active_pane(), "editor-2");
+    assert!(h.caret("README.md") >= end, "the second panel's caret is where it was: {}", h.caret("README.md"));
+    assert!(h.ui.audit_accessibility().is_empty(), "{:?}", h.ui.audit_accessibility());
+}
+
+#[test]
+fn a_file_opened_from_the_explorer_goes_into_the_active_editor() {
+    let dir = project("split-open");
+    let mut h = Harness::new(&dir);
+    h.open_from_tree("README.md");
+    h.key("ctrl-\\");
+    h.open_from_tree("src/main.rs");
+    assert_eq!(h.pane_files("editor-2"), ["README.md", "src/main.rs"]);
+    assert_eq!(h.pane_files("editor"), ["README.md"]);
+    h.key("ctrl-1");
+    h.open_from_tree("Cargo.toml");
+    assert_eq!(h.pane_files("editor"), ["README.md", "Cargo.toml"]);
+    assert_eq!(h.pane_files("editor-2"), ["README.md", "src/main.rs"]);
+}
+
+#[test]
+fn the_focus_moves_between_editors_by_number_and_by_step() {
+    let dir = project("split-focus");
+    let mut h = Harness::new(&dir);
+    h.open_from_tree("README.md");
+    h.key("ctrl-\\");
+    h.command("view.split_down");
+    assert_eq!(h.pane_ids(), ["editor", "editor-2", "editor-3"]);
+    assert_eq!(h.active_pane(), "editor-3");
+    h.key("ctrl-1");
+    assert_eq!(h.active_pane(), "editor");
+    h.key("ctrl-2");
+    assert_eq!(h.active_pane(), "editor-2");
+    h.command("view.next_editor");
+    assert_eq!(h.active_pane(), "editor-3");
+    h.command("view.next_editor");
+    assert_eq!(h.active_pane(), "editor", "it wraps");
+    h.command("view.previous_editor");
+    assert_eq!(h.active_pane(), "editor-3");
+    assert!(h.ui.cx.is_focused(ids::editor_in("editor-3", "README.md")));
+}
+
+#[test]
+fn move_editor_sends_the_open_file_to_the_next_editor_and_an_emptied_extra_editor_goes() {
+    let dir = project("split-move");
+    let mut h = Harness::new(&dir);
+    h.open_from_tree("README.md");
+    h.key("ctrl-\\");
+    h.open_from_tree("src/main.rs");
+    assert_eq!(h.active_pane(), "editor-2");
+    h.command("view.move_editor");
+    assert_eq!(h.pane_files("editor-2"), ["README.md"]);
+    assert_eq!(h.pane_files("editor"), ["README.md", "src/main.rs"]);
+    assert_eq!(h.active_pane(), "editor");
+    assert_eq!(h.app.active_buffer_id(&h.ui.cx).as_deref(), Some("src/main.rs"));
+    // Moving the only file of an extra editor removes the panel.
+    h.key("ctrl-2");
+    h.command("view.move_editor");
+    assert_eq!(h.pane_ids(), ["editor"]);
+    assert_eq!(h.pane_files("editor"), ["README.md", "src/main.rs"]);
+}
+
+#[test]
+fn closing_the_last_tab_of_an_extra_editor_removes_its_panel_and_the_first_one_stays() {
+    let dir = project("split-close");
+    let mut h = Harness::new(&dir);
+    h.open_from_tree("README.md");
+    h.key("ctrl-\\");
+    assert!(h.has_panel_id("editor-2"));
+    h.key("ctrl-w");
+    assert_eq!(h.pane_ids(), ["editor"]);
+    assert!(!h.has_panel_id("editor-2"));
+    assert_eq!(h.pane_files("editor"), ["README.md"], "the file stays open in the other editor");
+    assert_eq!(h.active_pane(), "editor");
+    // The last tab of the first editor leaves it empty, and it stays.
+    h.key("ctrl-w");
+    assert!(h.pane_files("editor").is_empty());
+    assert!(h.has_panel(Panel::Editor));
+}
+
+#[test]
+fn closing_an_editor_panel_moves_its_files_and_closes_none() {
+    let dir = project("split-close-panel");
+    let mut h = Harness::new(&dir);
+    h.open_from_tree("README.md");
+    h.key("ctrl-\\");
+    h.open_from_tree("src/main.rs");
+    h.command("view.close_editor");
+    assert_eq!(h.pane_ids(), ["editor"]);
+    assert_eq!(h.pane_files("editor"), ["README.md", "src/main.rs"]);
+    h.command("view.close_editor");
+    assert_eq!(h.pane_ids(), ["editor"], "the first editor stays");
+}
+
+#[test]
+fn the_menu_of_an_extra_editor_closes_it() {
+    let dir = project("split-menu");
+    let mut h = Harness::new(&dir);
+    h.open_from_tree("README.md");
+    h.key("ctrl-\\");
+    h.click(Id::new("dock").with("menu-button").with("editor-2"));
+    let t = h.tree();
+    let item = t.expect(Role::MenuItem, "Close panel");
+    assert!(t.by_role(Role::MenuItem).iter().all(|n| n.label() != Some("Hide panel")));
+    h.click(Id::new("dock").with("menu").with(item.position_in_set().unwrap() - 1));
+    assert_eq!(h.pane_ids(), ["editor"]);
+}
+
+#[test]
+fn the_rail_button_hides_and_shows_every_editor_and_the_view_menu_lists_the_commands() {
+    let dir = project("split-rail");
+    let mut h = Harness::new(&dir);
+    h.open_from_tree("README.md");
+    h.key("ctrl-\\");
+    h.click(Id::new("rail").with("editor"));
+    assert!(!h.has_panel(Panel::Editor) && !h.has_panel_id("editor-2"));
+    h.click(Id::new("rail").with("editor"));
+    assert!(h.has_panel(Panel::Editor) && h.has_panel_id("editor-2"));
+    assert_eq!(h.pane_files("editor-2"), ["README.md"], "what they hold lives on");
+    h.click(Id::new("menu-button").with("View"));
+    let t = h.tree();
+    for item in ["Split editor right", "Split editor down", "Focus next editor", "Move editor to next panel"] {
+        t.expect(Role::MenuItem, item);
+    }
+}
+
+#[test]
+fn the_layout_with_a_second_editor_survives_a_restart_and_an_old_layout_is_one_editor() {
+    let dir = project("split-restart");
+    let host = quiet_host();
+    {
+        let mut h = Harness::with(&[&dir.0], host.clone());
+        h.open_from_tree("README.md");
+        h.key("ctrl-\\");
+        h.frames(30);
+    }
+    let saved = std::fs::read_to_string(host.machine.as_ref().unwrap().parent().unwrap().join("layout.json")).unwrap();
+    assert!(saved.contains("editor-2"), "{saved}");
+    let h = Harness::with(&[&dir.0], host.clone());
+    assert_eq!(h.pane_ids(), ["editor", "editor-2"]);
+    assert!(h.has_panel_id("editor-2"));
+    // A layout file from before editor panels.
+    let old = quiet_host();
+    let old_file = old.machine.as_ref().unwrap().parent().unwrap().join("layout.json");
+    std::fs::write(&old_file, taco_app::layout_to_json(&taco_app::default_layout())).unwrap();
+    let h = Harness::with(&[&dir.0], old);
+    assert_eq!(h.pane_ids(), ["editor"]);
+}
+
+#[test]
+fn the_session_carries_the_editors_and_an_old_session_loads_as_one() {
+    let dir = project("split-session");
+    let mut a = Harness::new(&dir);
+    a.open_from_tree("README.md");
+    a.key("ctrl-\\");
+    a.open_from_tree("src/main.rs");
+    let ui = a.app.ui_state(&a.ui.cx);
+    assert_eq!(ui.layout["editors"].as_array().unwrap().len(), 2);
+    assert_eq!(ui.layout["active_editor"], "editor-2");
+
+    // Another device, with a layout that has no second editor, makes it beside the first.
+    let mut b = Harness::new(&dir);
+    assert_eq!(b.pane_ids(), ["editor"]);
+    b.app.apply_ui_state(&mut b.ui.cx, &ui);
+    b.frames(4);
+    assert_eq!(b.pane_ids(), ["editor", "editor-2"]);
+    assert_eq!(b.pane_files("editor"), a.pane_files("editor"));
+    assert_eq!(b.pane_files("editor-2"), a.pane_files("editor-2"));
+    assert_eq!(b.active_pane(), "editor-2");
+    assert!(b.pane_rect("editor-2").x > b.pane_rect("editor").x);
+
+    // A session from before editor panels: tabs, an active tab and a layout with panels only.
+    let mut old = ui.clone();
+    old.layout = serde_json::json!({ "open_panels": ["explorer", "editor"] });
+    let mut c = Harness::new(&dir);
+    c.app.apply_ui_state(&mut c.ui.cx, &old);
+    c.frames(4);
+    assert_eq!(c.pane_ids(), ["editor"]);
+    assert_eq!(c.pane_files("editor").len(), 2, "{:?}", c.pane_files("editor"));
+    // And an old session on a device that has a second editor puts everything in the first.
+    b.app.apply_ui_state(&mut b.ui.cx, &old);
+    b.frames(4);
+    assert_eq!(b.pane_ids(), ["editor"]);
+    assert_eq!(b.pane_files("editor").len(), 2);
+}

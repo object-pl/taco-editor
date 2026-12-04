@@ -37,6 +37,9 @@ pub struct DockPanel {
     pub body: Element,
     /// What a key does that nothing inside the card took (Escape hands the focus back to the file).
     pub on_key: Option<Rc<dyn Fn(&mut Cx, &Keystroke) -> bool>>,
+    /// An instance the person made (a second editor): its menu has "Close panel" in place of
+    /// "Hide panel", and the program is told with [`DockEvent::CloseRequested`].
+    pub closable: bool,
 }
 
 /// What the program may want to announce.
@@ -44,6 +47,8 @@ pub struct DockPanel {
 pub enum DockEvent {
     Maximized(String),
     Restored(String),
+    /// "Close panel" in the menu of a closable panel.
+    CloseRequested(String),
 }
 
 struct Drag {
@@ -136,6 +141,22 @@ impl DockState {
         self.changed();
     }
 
+    /// A new panel beside `target` (see [`Layout::add_panel`]); it is shown.
+    pub fn add_panel(&mut self, id: &str, target: &str, side: DockSide) {
+        self.maximized = None;
+        self.layout.add_panel(id, target, side);
+        self.changed();
+    }
+
+    /// Takes a panel out of the layout for good.
+    pub fn remove_panel(&mut self, id: &str) {
+        if self.maximized.as_deref() == Some(id) {
+            self.maximized = None;
+        }
+        self.layout.remove_panel(id);
+        self.changed();
+    }
+
     /// Puts the layout of the program's defaults back.
     pub fn reset(&mut self, layout: Layout) {
         self.maximized = None;
@@ -206,6 +227,7 @@ pub fn dock(cx: &mut Cx, id: Id, state: &Entity<DockState>, panels: Vec<DockPane
     });
     let titles: HashMap<String, (String, Icon)> =
         panels.iter().map(|p| (p.id.clone(), (p.title.clone(), p.icon))).collect();
+    let closable: Vec<String> = panels.iter().filter(|p| p.closable).map(|p| p.id.clone()).collect();
     let mut by_id: HashMap<String, DockPanel> = panels.into_iter().map(|p| (p.id.clone(), p)).collect();
     let tree = layout.visible_tree();
 
@@ -237,7 +259,8 @@ pub fn dock(cx: &mut Cx, id: Id, state: &Entity<DockState>, panels: Vec<DockPane
     }
     if let Some((panel, anchor)) = menu {
         let title = titles.get(&panel).map(|t| t.0.clone()).unwrap_or_default();
-        root = root.child(panel_menu(cx, id, state, &panel, &title, anchor, max.as_deref() == Some(&panel)));
+        let can_close = closable.contains(&panel);
+        root = root.child(panel_menu(cx, id, state, &panel, &title, anchor, max.as_deref() == Some(&panel), can_close));
     }
     root
 }
@@ -387,7 +410,9 @@ fn close_menu(cx: &mut Cx, state: &Entity<DockState>) {
     }
 }
 
-/// The "..." menu of a panel: maximize or restore, dock on one of the four edges of the window, hide.
+/// The "..." menu of a panel: maximize or restore, dock on one of the four edges of the window, hide
+/// (close, for a panel the person made).
+#[allow(clippy::too_many_arguments, reason = "the menu of a panel is made of all of them")]
 fn panel_menu(
     cx: &mut Cx,
     dock_id: Id,
@@ -396,6 +421,7 @@ fn panel_menu(
     title: &str,
     anchor: Rect,
     maximized: bool,
+    closable: bool,
 ) -> Element {
     let st = *state;
     let mut items = Vec::new();
@@ -408,7 +434,13 @@ fn panel_menu(
         items.push(MenuItem::new(side.menu_label(), None, move |cx| cx.update(&s, |d, _| d.dock(&p, side))));
     }
     let (p, s) = (panel.to_owned(), st);
-    items.push(MenuItem::new("Hide panel", None, move |cx| cx.update(&s, |d, _| d.hide(&p))));
+    if closable {
+        items.push(MenuItem::new("Close panel", None, move |cx| {
+            cx.update(&s, |d, _| d.event = Some(DockEvent::CloseRequested(p.clone())))
+        }));
+    } else {
+        items.push(MenuItem::new("Hide panel", None, move |cx| cx.update(&s, |d, _| d.hide(&p))));
+    }
     let dismiss: Rc<dyn Fn(&mut Cx)> = Rc::new(move |cx| close_menu(cx, &st));
     let ms = cx.read(state, |d| d.menu_state);
     menu_with(

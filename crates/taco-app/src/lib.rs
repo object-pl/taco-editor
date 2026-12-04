@@ -20,6 +20,7 @@ mod app;
 mod autosave;
 mod caption;
 pub mod commands;
+mod editors;
 mod features;
 mod folders;
 pub mod fs;

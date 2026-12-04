@@ -82,6 +82,38 @@ pub fn tabs_with(
     status: Option<Element>,
     content: Element,
 ) -> Element {
+    tabs_in(cx, id, state, items, on_close, status, content, &TabsLook::default())
+}
+
+/// How a strip looks and is named when the window has more than one of them.
+#[derive(Clone, Debug)]
+pub struct TabsLook {
+    /// The strip is not where the focus is working: its open tab has the muted ink and the muted
+    /// close button instead of the ink, a step down in luminance, so that the strip of the active
+    /// editor is the one that stands out without colour telling it.
+    pub quiet: bool,
+    /// The name of the tab list for assistive technology.
+    pub label: String,
+}
+
+impl Default for TabsLook {
+    fn default() -> TabsLook {
+        TabsLook { quiet: false, label: "Open files".into() }
+    }
+}
+
+/// [`tabs_with`] with a [`TabsLook`].
+#[allow(clippy::too_many_arguments, reason = "a strip is made of all of them")]
+pub fn tabs_in(
+    cx: &Cx,
+    id: Id,
+    state: &Entity<TabsState>,
+    items: &[Tab],
+    on_close: Option<Rc<dyn Fn(&mut Cx, &str)>>,
+    status: Option<Element>,
+    content: Element,
+    look: &TabsLook,
+) -> Element {
     let t = &cx.theme;
     let (active, hovered) = cx.read(state, |s| (s.index(items), s.hover.clone()));
     let items: Rc<Vec<Tab>> = Rc::new(items.to_vec());
@@ -109,7 +141,7 @@ pub fn tabs_with(
             .no_shrink()
             .bg(if is_active { t.tab_active } else { Color::TRANSPARENT })
             .hover_bg(if is_active { t.tab_active } else { t.raised_hover })
-            .child(text(&tab.label, t.ui_text(), if is_active { t.text } else { t.text_muted }))
+            .child(text(&tab.label, t.ui_text(), if is_active && !look.quiet { t.text } else { t.text_muted }))
             .on_click(move |cx, _| cx.update(&st, |s, _| s.select(&items_click, i)))
             .on_hover_enter(move |cx| cx.update(&st_enter, |s, _| s.hover = Some(enter_id.clone())))
             .on_hover_leave(move |cx| {
@@ -135,9 +167,9 @@ pub fn tabs_with(
             let tab_key = tab.id.clone();
             let show_x = is_active || is_hovered || t.touch;
             let glyph = if tab.modified && !is_hovered && !t.touch {
-                text("\u{25CF}", t.ui_text(), t.text)
+                text("\u{25CF}", t.ui_text(), if look.quiet { t.text_muted } else { t.text })
             } else if show_x || tab.modified {
-                icon_sized(Icon::Close, if is_active { t.text } else { t.text_muted }, SIZE_SMALL)
+                icon_sized(Icon::Close, if is_active && !look.quiet { t.text } else { t.text_muted }, SIZE_SMALL)
             } else {
                 div().w(SIZE_SMALL).h(SIZE_SMALL)
             };
@@ -187,7 +219,7 @@ pub fn tabs_with(
         .on_action("tabs::first", move |cx| cx.update(&st_first, |s, _| s.select(&i_first, 0)))
         .on_action("tabs::last", move |cx| cx.update(&st_last, |s, _| s.select(&i_last, i_last.len() - 1)))
         .no_shrink()
-        .access(Access::new(Role::TabList).label("Open files").active_descendant(strip_id.with(&items[active].id)));
+        .access(Access::new(Role::TabList).label(&look.label).active_descendant(strip_id.with(&items[active].id)));
 
     let panel = div()
         .id(id.with("panel"))

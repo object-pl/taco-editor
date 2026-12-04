@@ -22,7 +22,7 @@ use std::hash::{Hash, Hasher};
 
 use taco_ui::Cx;
 
-use crate::app::{App, BufferKind, PROJECT_SETTINGS, ids};
+use crate::app::{App, BufferKind, PROJECT_SETTINGS};
 
 /// Seconds after the last edit before the file is written.
 pub(crate) const DELAY: f64 = 1.0;
@@ -147,7 +147,7 @@ impl App {
             return;
         }
         let now = cx.now();
-        let focused = self.active_buffer_id(cx).is_some_and(|id| cx.is_focused(ids::editor(&id)));
+        let focused = self.active_editor_element(cx).is_some_and(|element| cx.is_focused(element));
         let left_editor = self.autosave.editor_focused && !focused;
         self.autosave.editor_focused = focused;
         let mut due = Vec::new();

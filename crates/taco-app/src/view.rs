@@ -15,17 +15,18 @@ use std::rc::Rc;
 
 use taco_render::{Color, Rect};
 use taco_ui::widgets::{
-    ButtonKind, DockPanel, GAP, InputHooks, InputLook, MenuEdges, MenuItem, PanelHeader, RowContent, TreeCallbacks,
-    button, dock, editor_slot_with, icon_button, input, input_with, list, menu_with, popup, status_region, tabs_with,
-    tree,
+    ButtonKind, DockPanel, GAP, InputHooks, InputLook, MenuEdges, MenuItem, PanelHeader, RowContent, TabsLook,
+    TreeCallbacks, button, dock, editor_slot_with, icon_button, input, input_with, list, menu_with, popup,
+    status_region, tabs_in, tree,
 };
 use taco_ui::{Access, Button, Cx, Element, Id, PointerPhase, Role, Side, WindowRequest, canvas, div, text};
 
 use crate::app::{App, MenuKind, Msg, PaletteMode, display_keys, ids, send};
 use crate::caption::caption_glyph;
 use crate::commands;
+use crate::editors::pane_title;
 use crate::icons::{Icon, SIZE_SMALL, icon, icon_sized};
-use crate::panels::Panel;
+use crate::panels::{Panel, editor_number};
 use crate::termview::terminal_view;
 
 /// How much of its strength the find-in-files field has at rest.
@@ -70,7 +71,10 @@ impl App {
     /// Builds the whole tree for one frame. Applies queued messages and the per-frame upkeep
     /// first; both change the context only when something happened.
     pub fn view(&mut self, cx: &mut Cx) -> Element {
+        // The panel that has the focus is the active editor before the queued commands run.
+        self.adopt_focus(cx);
         self.drain(cx);
+        self.sync_panes(cx);
         self.upkeep(cx);
         let t = cx.theme.clone();
         let q = self.queue;
@@ -210,7 +214,8 @@ impl App {
             .bg(t.paper)
             .border(t.line);
         for p in Panel::ALL {
-            let open = self.panel_open(cx, p);
+            // The Editor button stands for every editor panel: on while any is shown.
+            let open = if p == Panel::Editor { self.editors_open(cx) } else { self.panel_open(cx, p) };
             // A panel that has something to say says it in the label of its button, shown or not.
             let note = match p {
                 Panel::Tests => self.tests_counter(),
@@ -388,6 +393,28 @@ impl App {
                 header,
                 body,
                 on_key,
+                closable: false,
+            });
+        }
+        // The editors made by splitting: panels like the others, with a menu that closes them.
+        let extra: Vec<String> = cx
+            .read(&self.dock, |d| d.layout.panel_ids())
+            .into_iter()
+            .filter(|id| editor_number(id).is_some_and(|n| n >= 2))
+            .collect();
+        for id in extra {
+            if !cx.read(&self.dock, |d| d.layout.is_open(&id)) || self.live().and_then(|l| l.pane(&id)).is_none() {
+                continue;
+            }
+            let (header, body) = self.editor_parts(cx, &id);
+            out.push(DockPanel {
+                title: pane_title(&id),
+                id,
+                icon: Panel::Editor.icon(),
+                header,
+                body,
+                on_key: None,
+                closable: true,
             });
         }
         out
@@ -399,7 +426,7 @@ impl App {
         let header = PanelHeader::new(p.title()).icon(icon_sized(p.icon(), t.text, SIZE_SMALL));
         match p {
             Panel::Explorer => self.explorer(cx),
-            Panel::Editor => self.editor_parts(cx),
+            Panel::Editor => self.editor_parts(cx, "editor"),
             Panel::Terminal => {
                 let body = match self.live().and_then(|l| l.terminal.as_ref()) {
                     Some(session) => terminal_view(cx, session, self.cell),
@@ -448,20 +475,23 @@ impl App {
         }
     }
 
-    /// The editor: a header like the other panels, the tabs and the open file below it. A review
-    /// of an agent's branch takes the place of the file, with its own title and buttons.
-    fn editor_parts(&self, cx: &mut Cx) -> (PanelHeader, Element) {
+    /// An editor panel (`pane` is its id): a header like the other panels, the tabs and the open
+    /// file below it. A review of an agent's branch takes the place of the file in the first
+    /// editor, with its own title and buttons.
+    fn editor_parts(&self, cx: &mut Cx, pane: &str) -> (PanelHeader, Element) {
         let t = cx.theme.clone();
-        let header = PanelHeader::new("Editor").icon(icon_sized(Icon::Code, t.text, SIZE_SMALL));
-        if let Some(review) = self.review_area(cx) {
+        let header = PanelHeader::new(&pane_title(pane)).icon(icon_sized(Icon::Code, t.text, SIZE_SMALL));
+        if pane == "editor"
+            && let Some(review) = self.review_area(cx)
+        {
             return review;
         }
-        if let Some(diff) = self.diff_area(cx) {
+        if let Some(diff) = self.diff_area(cx, pane) {
             return (header, diff);
         }
         let q = self.queue;
-        let items = self.tabs(cx);
-        let (Some(live), Some(active)) = (self.live(), self.active_buffer_id(cx)) else {
+        let items = self.pane_items(cx, pane);
+        let (Some(live), Some(active)) = (self.live(), self.buffer_in(cx, pane)) else {
             if self.live().is_none() {
                 return (header, self.empty_state(cx));
             }
@@ -489,11 +519,29 @@ impl App {
             return (header, body);
         };
         let editor = live.buffer(&active).map(|b| b.editor).expect("the active buffer exists");
-        let hooks = self.editor_hooks(cx, &active);
-        let slot = editor_slot_with(cx, ids::editor(&active), &editor, &hooks);
-        let close = Rc::new(move |cx: &mut Cx, id: &str| send(cx, q, Msg::Close(id.to_owned())));
-        let status = text(self.editor_status(cx, &active).join("   "), t.small_mono(), t.text_muted);
-        let strip = tabs_with(cx, ids::tabs(), &live.tabs, &items, Some(close), Some(status), slot);
+        let pane_entity = live.pane(pane).expect("the editor panel has a pane");
+        let mut hooks = self.editor_hooks(cx, &active);
+        // Two panels can show the same file: each keeps its own carets and scroll.
+        hooks.mirror = pane_entity.view(&active);
+        let tabs = pane_entity.tabs;
+        let slot = editor_slot_with(cx, ids::editor_in(pane, &active), &editor, &hooks);
+        let owner = pane.to_owned();
+        let close = Rc::new(move |cx: &mut Cx, id: &str| send(cx, q, Msg::CloseIn(owner.clone(), id.to_owned())));
+        // The panel the keys act on shows the caret position; the others have the tab strip a
+        // step quieter. With one editor there is nothing to tell apart.
+        let several = live.panes.len() > 1;
+        let is_active = live.active().id == pane;
+        let status = (is_active || !several)
+            .then(|| text(self.editor_status(cx, &active).join("   "), t.small_mono(), t.text_muted));
+        let look = TabsLook {
+            quiet: several && !is_active,
+            label: if pane == "editor" {
+                "Open files".to_owned()
+            } else {
+                format!("Open files in {}", pane_title(pane))
+            },
+        };
+        let strip = tabs_in(cx, ids::tabs_in(pane), &tabs, &items, Some(close), status, slot, &look);
         (header.counter(active), strip)
     }
 
@@ -609,9 +657,19 @@ impl App {
                 "settings.open_machine",
                 "settings.open_group",
             ],
-            MenuKind::View => {
-                &["view.reset_layout", "search.open", "theme.choose", "theme.toggle_contrast", "theme.toggle_motion"]
-            }
+            MenuKind::View => &[
+                "view.split_right",
+                "view.split_down",
+                "view.next_editor",
+                "view.previous_editor",
+                "view.move_editor",
+                "view.close_editor",
+                "view.reset_layout",
+                "search.open",
+                "theme.choose",
+                "theme.toggle_contrast",
+                "theme.toggle_motion",
+            ],
             MenuKind::Go => &["file.open", "palette.open", "workspace.switch", "tab.next", "tab.previous"],
         };
         let items = self.menu_items(cx, kind, ids_of);
@@ -654,7 +712,7 @@ impl App {
                 };
                 let keys = keys.and_then(commands::find).and_then(|c| c.keys).map(display_keys);
                 MenuItem::new(p.title(), keys.as_deref(), move |cx| send(cx, q, Msg::TogglePanel(p)))
-                    .checked(self.panel_open(cx, p))
+                    .checked(if p == Panel::Editor { self.editors_open(cx) } else { self.panel_open(cx, p) })
             })),
             MenuKind::Go => {}
         }

@@ -15,7 +15,7 @@ use taco_render::{Color, Rect};
 use taco_ui::{Access, Cx, DiagnosticSeverity, Element, Role, Side, div, text};
 
 use super::{ExtMsg, HOVER_DELAY, Kind, Pending, hover_id};
-use crate::app::{App, Msg, ids, send};
+use crate::app::{App, Msg, send};
 
 /// Lines of text a card shows at most; the rest is cut with an ellipsis.
 const MAX_LINES: usize = 22;
@@ -277,7 +277,7 @@ impl App {
             return;
         }
         let Some(p) = probe else { return };
-        if !cx.is_focused(ids::editor(&path)) && card.is_none() {
+        if !self.active_editor_element(cx).is_some_and(|e| cx.is_focused(e)) && card.is_none() {
             return;
         }
         let under = cx.read(&editor, |e| e.char_at(p.x, p.y));
@@ -315,7 +315,7 @@ impl App {
             return None;
         }
         let buffer = live.buffer(&path)?;
-        let area = cx.rect_of(ids::editor(&path))?;
+        let area = cx.rect_of(self.active_editor_element(cx)?)?;
         let at = cx.read(&buffer.editor, |e| e.view.position_rect(e.doc.rope(), range.start))?;
         let anchor = Rect::new(area.x + at.x, area.y + at.y, 0.0, at.height);
         let t = cx.theme.clone();

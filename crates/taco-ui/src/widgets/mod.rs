@@ -22,7 +22,7 @@ pub use diff::{
     DiffHandles, DiffMode, DiffModel, DiffState, HunkAction, HunkInfo, HunkKind, Row, RowKind, Spans, diff_view,
 };
 pub use dock::{DockEvent, DockPanel, DockState, dock, panel_id as dock_panel_id};
-pub use editor_slot::{EditorHooks, editor_slot, editor_slot_with};
+pub use editor_slot::{EditorHooks, ViewSlot, editor_slot, editor_slot_with};
 pub use icon_button::{icon_button, segment};
 pub use input::{InputHooks, InputLook, InputState, input, input_with};
 pub use list::{ListState, RowContent, list};
@@ -31,7 +31,7 @@ pub use panel::{Grip, PanelHeader, panel, panel_with};
 pub use scroll::{HasScroll, Scroll};
 pub use split::{Direction, Fixed, GAP, SplitState, split};
 pub use status::{status_bar, status_region};
-pub use tabs::{Tab, TabsState, tabs, tabs_with};
+pub use tabs::{Tab, TabsLook, TabsState, tabs, tabs_in, tabs_with};
 pub use toggle::toggle;
 pub use tree::{TreeCallbacks, TreeNode, TreeState, tree};
 
