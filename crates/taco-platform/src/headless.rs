@@ -106,6 +106,31 @@ pub struct HeadlessPlatform {
     pub folder_roots: Vec<PathBuf>,
     /// The dialogs the app opened; a test keeps a clone to answer them after the platform moved.
     pub folder_dialogs: Rc<FolderDialogs>,
+    /// Whether this platform has a camera scanner; tests switch it on.
+    pub qr_scanner: bool,
+    /// The scans the app opened; a test keeps a clone to answer them.
+    pub qr_scans: Rc<QrScans>,
+}
+
+/// The camera scans of a [`HeadlessPlatform`]: how many were opened and the answer to the open one.
+#[derive(Default)]
+pub struct QrScans {
+    pub opened: Cell<u32>,
+    open: RefCell<Option<Sender<crate::QrScan>>>,
+}
+
+impl QrScans {
+    /// Answers the scan that is open. Returns whether one was open.
+    pub fn answer(&self, answer: crate::QrScan) -> bool {
+        match self.open.borrow_mut().take() {
+            Some(tx) => tx.send(answer).is_ok(),
+            None => false,
+        }
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.open.borrow().is_some()
+    }
 }
 
 /// The folder dialogs of a [`HeadlessPlatform`]: what the app asked for and the answer to the open one.
@@ -135,6 +160,12 @@ impl HeadlessPlatform {
     /// A platform that has a folder dialog; the test answers it through [`HeadlessPlatform::folder_dialogs`].
     pub fn with_folder_dialog(mut self) -> HeadlessPlatform {
         self.folder_dialog = true;
+        self
+    }
+
+    /// A platform with a camera scanner; the test answers it through [`HeadlessPlatform::qr_scans`].
+    pub fn with_qr_scanner(mut self) -> HeadlessPlatform {
+        self.qr_scanner = true;
         self
     }
 
@@ -181,6 +212,20 @@ impl Platform for HeadlessPlatform {
 
     fn insets(&mut self, _scale: f32) -> Insets {
         self.insets
+    }
+
+    fn can_scan_qr(&self) -> bool {
+        self.qr_scanner
+    }
+
+    fn scan_qr(&mut self) -> Result<Receiver<crate::QrScan>, PlatformError> {
+        if !self.qr_scanner {
+            return Err(PlatformError::unsupported("a QR scanner", "headless"));
+        }
+        let (tx, rx) = channel();
+        self.qr_scans.opened.set(self.qr_scans.opened.get() + 1);
+        *self.qr_scans.open.borrow_mut() = Some(tx);
+        Ok(rx)
     }
 
     fn can_pick_folder(&self) -> bool {
@@ -559,5 +604,117 @@ mod tests {
         pty.kill().unwrap();
         assert_eq!(pty.poll(Duration::ZERO), Some(PtyEvent::Exit(0)));
         assert!(pty.write(b"x").is_err());
+    }
+
+    // ---- the edit menu of a long press ----
+
+    fn field_shell() -> (UiShell, taco_ui::Entity<taco_ui::widgets::InputState>) {
+        use taco_ui::widgets::{InputHooks, InputState, input};
+        let cx = Cx::new(Theme::dark());
+        let mut ui = Ui::new(cx, taco_ui::widgets::default_keymap(), "Test");
+        let state = ui.cx.new_entity(InputState::new(""));
+        let for_view = state;
+        let shell = UiShell::new(ui, move |cx| {
+            div()
+                .col()
+                .p(8.0)
+                .child(input(cx, Id::new("field"), "Field", "", &for_view, InputHooks::default()))
+                .child(button(cx, Id::new("go"), "Go", ButtonKind::Primary, |_| {}))
+        });
+        (shell, state)
+    }
+
+    fn touch(id: u64, phase: taco_ui::TouchPhase, x: f32, y: f32) -> Event {
+        Event::Touch(taco_ui::Touch { id, phase, x, y })
+    }
+
+    fn centre(app: &UiShell, id: &str) -> (f32, f32) {
+        let r = app.ui.rect_of(Id::new(id)).unwrap_or_else(|| panic!("no element {id}"));
+        (r.x + r.w / 2.0, r.y + r.h / 2.0)
+    }
+
+    #[test]
+    fn a_long_press_in_a_text_field_offers_paste_and_pastes_from_the_system_clipboard() {
+        use taco_ui::TouchPhase::{End, Start};
+        let (mut app, state) = field_shell();
+        let (mut p, mut w) = (HeadlessPlatform::default(), HeadlessWindow::default());
+        p.clipboard().set_text("taco-pair:1:from-another-app").unwrap();
+        turn(&mut app, &mut p, &mut w, 0.0, None);
+        let (x, y) = centre(&app, "field");
+        // The finger goes down on the field (which takes the focus) and stays.
+        turn(&mut app, &mut p, &mut w, 0.1, Some(touch(1, Start, x, y)));
+        assert!(app.next_frame_at().is_some_and(|t| t <= 0.6 + 1e-9), "a frame is due when the press is long");
+        turn(&mut app, &mut p, &mut w, 0.4, None);
+        assert!(app.ui.rect_of(Id::new("edit-menu")).is_none(), "not long enough yet");
+        turn(&mut app, &mut p, &mut w, 0.7, None);
+        let tree = app.ui.accessibility();
+        for label in ["Paste", "Select all", "Copy", "Cut"] {
+            tree.expect(Role::MenuItem, label);
+        }
+        // Lifting the finger that opened the menu does not choose anything.
+        turn(&mut app, &mut p, &mut w, 0.8, Some(touch(1, End, x, y)));
+        assert!(app.ui.rect_of(Id::new("edit-menu")).is_some(), "the menu stays after the finger lifts");
+        assert_eq!(app.ui.cx.read(&state, |s| s.text.clone()), "");
+        // A tap on Paste puts the clipboard into the field that had the focus.
+        let r = app.ui.rect_of(Id::new("edit-menu").with(0)).expect("the Paste item");
+        let (px, py) = (r.x + r.w / 2.0, r.y + r.h / 2.0);
+        turn(&mut app, &mut p, &mut w, 0.9, Some(touch(2, Start, px, py)));
+        turn(&mut app, &mut p, &mut w, 0.95, Some(touch(2, End, px, py)));
+        turn(&mut app, &mut p, &mut w, 1.0, None);
+        assert_eq!(app.ui.cx.read(&state, |s| s.text.clone()), "taco-pair:1:from-another-app");
+        assert!(app.ui.rect_of(Id::new("edit-menu")).is_none(), "the menu is gone");
+        assert_eq!(app.ui.focused(), Some(Id::new("field")), "the field has the focus again");
+    }
+
+    #[test]
+    fn select_all_and_copy_from_the_edit_menu_reach_the_system_clipboard() {
+        use taco_ui::TouchPhase::{End, Start};
+        let (mut app, state) = field_shell();
+        let (mut p, mut w) = (HeadlessPlatform::default(), HeadlessWindow::default());
+        turn(&mut app, &mut p, &mut w, 0.0, None);
+        app.ui.cx.update(&state, |s, _| s.insert("abc def", 0.0));
+        let (x, y) = centre(&app, "field");
+        let choose = |app: &mut UiShell, p: &mut HeadlessPlatform, w: &mut HeadlessWindow, at: f64, label: &str| {
+            let index = ["Paste", "Select all", "Copy", "Cut"].iter().position(|l| *l == label).unwrap();
+            turn(app, p, w, at, Some(touch(1, Start, x, y)));
+            turn(app, p, w, at + 0.6, None);
+            turn(app, p, w, at + 0.65, Some(touch(1, End, x, y)));
+            let r = app.ui.rect_of(Id::new("edit-menu").with(index)).expect("the item");
+            let (px, py) = (r.x + r.w / 2.0, r.y + r.h / 2.0);
+            turn(app, p, w, at + 0.7, Some(touch(2, Start, px, py)));
+            turn(app, p, w, at + 0.75, Some(touch(2, End, px, py)));
+            turn(app, p, w, at + 0.8, None);
+        };
+        choose(&mut app, &mut p, &mut w, 1.0, "Select all");
+        choose(&mut app, &mut p, &mut w, 3.0, "Copy");
+        assert_eq!(p.clipboard().get_text().unwrap(), "abc def");
+        choose(&mut app, &mut p, &mut w, 5.0, "Cut");
+        assert_eq!(app.ui.cx.read(&state, |s| s.text.clone()), "");
+    }
+
+    #[test]
+    fn a_finger_that_moves_or_a_press_that_is_not_on_text_opens_no_menu() {
+        use taco_ui::TouchPhase::{End, Move, Start};
+        let (mut app, _state) = field_shell();
+        let (mut p, mut w) = (HeadlessPlatform::default(), HeadlessWindow::default());
+        turn(&mut app, &mut p, &mut w, 0.0, None);
+        let (x, y) = centre(&app, "field");
+        // A drag is a scroll, not a long press.
+        turn(&mut app, &mut p, &mut w, 0.1, Some(touch(1, Start, x, y)));
+        turn(&mut app, &mut p, &mut w, 0.2, Some(touch(1, Move, x + 40.0, y)));
+        turn(&mut app, &mut p, &mut w, 0.9, None);
+        turn(&mut app, &mut p, &mut w, 1.0, Some(touch(1, End, x + 40.0, y)));
+        assert!(app.ui.rect_of(Id::new("edit-menu")).is_none());
+        // A quick tap is a tap.
+        turn(&mut app, &mut p, &mut w, 2.0, Some(touch(1, Start, x, y)));
+        turn(&mut app, &mut p, &mut w, 2.1, Some(touch(1, End, x, y)));
+        turn(&mut app, &mut p, &mut w, 3.0, None);
+        assert!(app.ui.rect_of(Id::new("edit-menu")).is_none());
+        // A long press on a button (nothing that takes text has the focus) opens nothing.
+        let (bx, by) = centre(&app, "go");
+        turn(&mut app, &mut p, &mut w, 4.0, Some(touch(1, Start, bx, by)));
+        turn(&mut app, &mut p, &mut w, 4.8, None);
+        assert!(app.ui.rect_of(Id::new("edit-menu")).is_none());
+        turn(&mut app, &mut p, &mut w, 4.9, Some(touch(1, End, bx, by)));
     }
 }

@@ -1,6 +1,11 @@
+use std::cell::RefCell;
+use std::rc::Rc;
+
 use taco_render::{Color, Rect, Scene};
+use taco_ui::widgets::{MenuItem, MenuState, menu};
 use taco_ui::{
-    Button, Cx, Element, Entity, ImeState, ImeWindow, RustacoEditor, TextInput, Ui, WindowChrome, WindowRequest,
+    Button, Cx, Element, Entity, Id, ImeState, ImeWindow, Keystroke, RustacoEditor, Side, TextInput, Touch, TouchPhase,
+    Ui, WindowChrome, WindowRequest,
 };
 
 use crate::{App, Context, CursorIcon, Event, ImeClient, ImeTarget, Lifecycle, Platform, ResizeEdge, Window};
@@ -8,6 +13,57 @@ use crate::{App, Context, CursorIcon, Event, ImeClient, ImeTarget, Lifecycle, Pl
 /// How far from the border of a window without a system frame a press resizes it, in logical
 /// pixels.
 const RESIZE_BAND: f32 = 5.0;
+
+/// How long a finger stays where it is before it counts as a long press, in seconds.
+const LONG_PRESS: f64 = 0.5;
+/// How far a finger may move and still be holding, in logical pixels.
+const HOLD_SLOP: f32 = 10.0;
+/// How far under the finger the edit menu opens, so the lifted finger does not land on an item.
+const MENU_DROP: f32 = 28.0;
+
+/// A finger that went down and has not moved or lifted yet.
+struct Hold {
+    id: u64,
+    x: f32,
+    y: f32,
+    at: f64,
+}
+
+/// What the edit menu does: the keyboard shortcut of the same name, for a hand without a keyboard.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum EditAction {
+    Paste,
+    SelectAll,
+    Copy,
+    Cut,
+}
+
+impl EditAction {
+    fn keys(self) -> &'static str {
+        match self {
+            EditAction::Paste => "ctrl-v",
+            EditAction::SelectAll => "ctrl-a",
+            EditAction::Copy => "ctrl-c",
+            EditAction::Cut => "ctrl-x",
+        }
+    }
+}
+
+/// What the menu's buttons tell the shell; the shell has the platform and acts on the next frame.
+enum Chosen {
+    Dismissed,
+    Do(EditAction),
+}
+
+/// The menu a long press on a text field or the text area opens (Paste, Select all, Copy, Cut).
+/// A touch screen has no key for these, and the soft keyboard may have no clipboard of its own.
+struct EditMenu {
+    x: f32,
+    y: f32,
+    state: Entity<MenuState>,
+    /// The element that had the focus before the menu took it: the action goes there.
+    target: Option<Id>,
+}
 
 type View = Box<dyn FnMut(&mut Cx) -> Element>;
 type EditorFinder = Box<dyn FnMut(&mut Cx) -> Option<Entity<RustacoEditor>>>;
@@ -37,6 +93,12 @@ pub struct UiShell {
     clipboard_writes: u64,
     /// The cursor the window shows now, so it is set only when it changes.
     cursor: CursorIcon,
+    /// The finger that may become a long press.
+    hold: Option<Hold>,
+    /// A finger whose long press opened the menu: the UI is not told how it ends.
+    spent: Option<u64>,
+    edit_menu: Option<EditMenu>,
+    chosen: Rc<RefCell<Vec<Chosen>>>,
 }
 
 impl UiShell {
@@ -50,6 +112,10 @@ impl UiShell {
             on_save: None,
             clipboard_writes: 0,
             cursor: CursorIcon::Default,
+            hold: None,
+            spent: None,
+            edit_menu: None,
+            chosen: Rc::new(RefCell::new(Vec::new())),
         }
     }
 
@@ -132,6 +198,101 @@ impl UiShell {
         }
     }
 
+    /// Writes what the UI copied to the system clipboard.
+    fn push_clipboard(&mut self, platform: &mut dyn Platform) {
+        let writes = self.ui.cx.clipboard_writes();
+        if writes != self.clipboard_writes {
+            self.clipboard_writes = writes;
+            if let Err(e) = platform.clipboard().set_text(self.ui.cx.clipboard()) {
+                log::warn!("clipboard: {e}");
+            }
+        }
+    }
+
+    /// Follows a finger for the long press: it starts when one finger goes down and ends when
+    /// that finger moves away, lifts or the system takes it back.
+    fn watch_hold(&mut self, t: &Touch, now: f64) {
+        match t.phase {
+            TouchPhase::Start => {
+                if self.hold.is_none() {
+                    self.hold = Some(Hold { id: t.id, x: t.x, y: t.y, at: now });
+                }
+            }
+            TouchPhase::Move => {
+                if self.hold.as_ref().is_some_and(|h| h.id == t.id && (t.x - h.x).hypot(t.y - h.y) > HOLD_SLOP) {
+                    self.hold = None;
+                }
+            }
+            TouchPhase::End | TouchPhase::Cancel => {
+                if self.hold.as_ref().is_some_and(|h| h.id == t.id) {
+                    self.hold = None;
+                }
+            }
+        }
+    }
+
+    /// Every frame, with the platform: opens the edit menu for a long press on text, and carries
+    /// out what was chosen in it.
+    fn edit_menu_service(&mut self, cx: &mut Context<'_>) {
+        if let Some(h) = &self.hold
+            && cx.now - h.at >= LONG_PRESS
+        {
+            let (id, x, y) = (h.id, h.x, h.y);
+            self.hold = None;
+            if self.edit_menu.is_none() && self.ui.wants_text_input() {
+                // The finger is still down: the UI is told the gesture is over, and nothing after.
+                self.ui.touch(Touch { id, phase: TouchPhase::Cancel, x, y });
+                self.spent = Some(id);
+                let state = self.ui.cx.new_entity(MenuState::opened(cx.now));
+                self.edit_menu = Some(EditMenu { x, y, state, target: self.ui.focused() });
+                self.ui.cx.request_focus(edit_menu_id());
+            }
+        }
+        let chosen: Vec<Chosen> = self.chosen.borrow_mut().drain(..).collect();
+        if chosen.is_empty() {
+            return;
+        }
+        // A chosen item closes the menu and then runs: both arrive together.
+        if let Some(menu) = self.edit_menu.take() {
+            self.ui.cx.remove(menu.state);
+            self.ui.set_focus(menu.target);
+        }
+        for c in chosen {
+            let Chosen::Do(action) = c else { continue };
+            if action == EditAction::Paste {
+                match cx.platform.clipboard().get_text() {
+                    Ok(text) => self.ui.cx.load_clipboard(text),
+                    Err(e) => log::warn!("clipboard: {e}"),
+                }
+            }
+            if let Ok(keys) = Keystroke::parse(action.keys()) {
+                self.ui.key_down(&keys, None);
+            }
+            self.push_clipboard(&mut *cx.platform);
+        }
+        cx.window.request_redraw();
+    }
+
+    /// The menu as an element, for the frame being built.
+    fn edit_menu_element(cx: &mut Cx, menu_state: &EditMenu, chosen: &Rc<RefCell<Vec<Chosen>>>) -> Element {
+        let item = |label: &str, action: EditAction| {
+            let chosen = chosen.clone();
+            MenuItem::new(label, None, move |_| chosen.borrow_mut().push(Chosen::Do(action)))
+        };
+        let items = vec![
+            item("Paste", EditAction::Paste),
+            item("Select all", EditAction::SelectAll),
+            item("Copy", EditAction::Copy),
+            item("Cut", EditAction::Cut),
+        ];
+        let dismiss: Rc<dyn Fn(&mut Cx)> = {
+            let chosen = chosen.clone();
+            Rc::new(move |_| chosen.borrow_mut().push(Chosen::Dismissed))
+        };
+        let anchor = Rect { x: menu_state.x, y: menu_state.y + MENU_DROP, w: 1.0, h: 1.0 };
+        menu(cx, edit_menu_id(), "Edit", &menu_state.state, anchor, Side::Below, items, dismiss)
+    }
+
     fn focused_editor(&mut self) -> Option<Entity<RustacoEditor>> {
         let finder = self.editor.as_mut()?;
         finder(&mut self.ui.cx)
@@ -178,7 +339,16 @@ impl App for UiShell {
             Event::PointerUp { x, y, button, mods } => self.ui.pointer_up(x, y, button, mods, false),
             Event::PointerLeft => self.ui.pointer_left(),
             Event::Scroll { x, y, dx, dy } => self.ui.scroll(x, y, dx, dy),
-            Event::Touch(t) => self.ui.touch(t),
+            Event::Touch(t) => {
+                self.watch_hold(&t, cx.now);
+                if self.spent == Some(t.id) {
+                    if matches!(t.phase, TouchPhase::End | TouchPhase::Cancel) {
+                        self.spent = None;
+                    }
+                } else {
+                    self.ui.touch(t);
+                }
+            }
             Event::FocusChanged(_) => {}
             Event::Insets(i) => self.ui.set_insets(i.top, i.right, i.bottom, i.left),
             Event::Lifecycle(l) => {
@@ -200,13 +370,7 @@ impl App for UiShell {
         }
         self.carry_out_window_requests(&mut *cx.window);
         self.sync_chrome(&*cx.window);
-        let writes = self.ui.cx.clipboard_writes();
-        if writes != self.clipboard_writes {
-            self.clipboard_writes = writes;
-            if let Err(e) = cx.platform.clipboard().set_text(self.ui.cx.clipboard()) {
-                log::warn!("clipboard: {e}");
-            }
-        }
+        self.push_clipboard(&mut *cx.platform);
         if self.ui.needs_frame() {
             cx.window.request_redraw();
         }
@@ -218,11 +382,18 @@ impl App for UiShell {
         if let Some(hook) = &mut self.services {
             hook(&mut self.ui.cx, &mut *cx.platform);
         }
+        self.edit_menu_service(cx);
         let (w, h) = cx.window.size();
         let scale = cx.window.scale();
         self.ui.set_viewport(w as f32 / scale, h as f32 / scale, scale);
-        let view = &mut self.view;
-        self.ui.frame(cx.now, &mut |c| view(c));
+        let (view, menu, chosen) = (&mut self.view, &self.edit_menu, &self.chosen);
+        self.ui.frame(cx.now, &mut |c| {
+            let root = view(c);
+            match menu {
+                Some(m) => root.child(Self::edit_menu_element(c, m, chosen)),
+                None => root,
+            }
+        });
     }
 
     fn scene(&self) -> (&Scene, Color) {
@@ -231,11 +402,16 @@ impl App for UiShell {
 
     fn needs_frame(&self, now: f64) -> bool {
         // `set_time` needs `&mut`, and the answer depends on the clock, so compare it here.
-        self.ui.needs_frame() || self.ui.next_frame_at().is_some_and(|t| t <= now)
+        self.ui.needs_frame() || self.next_frame_at().is_some_and(|t| t <= now)
     }
 
     fn next_frame_at(&self) -> Option<f64> {
-        self.ui.next_frame_at()
+        // A finger that may become a long press needs a frame when the time is up.
+        let hold = self.hold.as_ref().map(|h| h.at + LONG_PRESS);
+        match (self.ui.next_frame_at(), hold) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
     }
 
     fn text_input_area(&self) -> Option<Rect> {
@@ -284,6 +460,10 @@ impl ImeClient for UiShell {
 }
 
 /// Ctrl+V, Cmd+V (any with Shift, which the terminal uses) and Shift+Insert.
+fn edit_menu_id() -> Id {
+    Id::new("edit-menu")
+}
+
 fn is_paste(k: &taco_ui::Keystroke) -> bool {
     (k.key == "v" && (k.mods.ctrl || k.mods.meta)) || (k.key == "insert" && k.mods.shift)
 }

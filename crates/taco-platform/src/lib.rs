@@ -60,6 +60,21 @@ pub trait Clipboard {
     fn set_text(&mut self, text: &str) -> Result<(), PlatformError>;
 }
 
+/// How a QR scan with the camera ended.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum QrScan {
+    /// The text of the code that was read.
+    Code(String),
+    /// The person went back without a code.
+    Cancelled,
+    /// The device has no camera.
+    NoCamera,
+    /// The person did not allow camera access.
+    PermissionDenied,
+    /// The camera could not be started or stopped working; the text says why.
+    Failed(String),
+}
+
 /// The services of one host platform.
 pub trait Platform {
     /// A short name for logs and diagnostics, such as `"windows"`.
@@ -111,8 +126,55 @@ pub trait Platform {
         Insets::default()
     }
 
+    /// Whether [`Platform::scan_qr`] can show a camera view (Android).
+    fn can_scan_qr(&self) -> bool {
+        false
+    }
+
+    /// Opens the camera on a screen of its own, asks for the camera permission when it is not
+    /// given yet, and looks for a Taco pairing code. The answer arrives on the channel once the
+    /// person has scanned a code or gone back; the screen only accepts a pairing code, so a code
+    /// of anything else keeps the camera open. An error where there is no camera view.
+    fn scan_qr(&mut self) -> Result<Receiver<QrScan>, PlatformError> {
+        Err(PlatformError::unsupported("a QR scanner", self.name()))
+    }
+
     /// Called once per loop turn. A platform whose soft keyboard keeps its own copy of the text
     /// (Android) reads it here, applies the difference through `ime` and writes back the caret
     /// and surrounding text after the document moved.
     fn sync_ime(&mut self, _ime: &mut dyn ImeClient) {}
+}
+
+impl QrScan {
+    /// The scan screen's report as text: `code:<text>`, `cancelled`, `nocamera`, `denied` or
+    /// `error:<why>`. Anything else counts as a failure, so that a screen that says something
+    /// unexpected is not taken for a cancel.
+    pub fn from_report(report: &str) -> QrScan {
+        match report {
+            "cancelled" => QrScan::Cancelled,
+            "nocamera" => QrScan::NoCamera,
+            "denied" => QrScan::PermissionDenied,
+            other => match (other.strip_prefix("code:"), other.strip_prefix("error:")) {
+                (Some(code), _) if !code.trim().is_empty() => QrScan::Code(code.trim().to_owned()),
+                (_, Some(why)) => QrScan::Failed(why.trim().to_owned()),
+                _ => QrScan::Failed("the scan screen gave an answer that was not understood".into()),
+            },
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_scan_screen_reports_map_to_outcomes() {
+        assert_eq!(QrScan::from_report("code:taco-pair:1:abc"), QrScan::Code("taco-pair:1:abc".into()));
+        assert_eq!(QrScan::from_report("cancelled"), QrScan::Cancelled);
+        assert_eq!(QrScan::from_report("nocamera"), QrScan::NoCamera);
+        assert_eq!(QrScan::from_report("denied"), QrScan::PermissionDenied);
+        assert_eq!(QrScan::from_report("error: camera in use"), QrScan::Failed("camera in use".into()));
+        assert!(matches!(QrScan::from_report("code:"), QrScan::Failed(_)));
+        assert!(matches!(QrScan::from_report("whatever"), QrScan::Failed(_)));
+    }
 }

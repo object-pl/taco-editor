@@ -524,3 +524,44 @@ fn a_node_without_a_group_leaves_tasks_to_this_device_and_a_node_in_one_takes_th
     wait_for("the tasks to go to the group", || tasks.needs_snapshot());
     assert_eq!(tasks.place(), "the group, through node desk");
 }
+
+#[test]
+fn leaving_the_group_through_the_link_waits_for_the_host_and_reports_its_answer() {
+    let f = fixture("leave");
+    let link = client(&f).connectors();
+    // The host: a thread that takes the request like the tray's loop does and answers.
+    let hub = f.hub.clone();
+    let host = std::thread::spawn(move || {
+        let until = Instant::now() + Duration::from_secs(5);
+        loop {
+            if let Some(request) = hub.take_leave() {
+                hub.withdraw("this device is not in a group yet");
+                request.answer(Ok(()));
+                return true;
+            }
+            if Instant::now() > until {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    });
+    link.group.leave().expect("the host answered");
+    assert!(host.join().unwrap(), "the host saw the request");
+    // The node no longer runs: the link says why.
+    let (node, reason) = client(&f).ping().unwrap();
+    assert_eq!(node, None);
+    assert_eq!(reason, "this device is not in a group yet");
+
+    // A host that fails to leave passes its reason on.
+    let f = fixture("leave-fails");
+    let link = client(&f).connectors();
+    let hub = f.hub.clone();
+    let host = std::thread::spawn(move || {
+        while hub.take_leave().map(|r| r.answer(Err("group.state was not removed".into()))).is_none() {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    });
+    let e = link.group.leave().unwrap_err();
+    assert!(e.contains("group.state was not removed"), "{e}");
+    host.join().unwrap();
+}

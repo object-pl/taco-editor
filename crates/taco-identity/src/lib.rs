@@ -24,5 +24,5 @@ pub use error::IdentityError;
 pub use group::{DeviceEntry, DeviceList, GroupState, Message, Revocation};
 pub use keys::{DeviceId, DeviceKey, GroupId, GroupKey};
 pub use pairing::{Introduction, JoinGrant, JoinRequest, MAX_INTRODUCTIONS, Pairing, PairingOffer};
-pub use qr::QrMatrix;
+pub use qr::{QrMatrix, Scanned, scan_luma};
 pub use signed::{Document, Signed, Signer, sign_raw, verify_raw};

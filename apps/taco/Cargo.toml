@@ -41,6 +41,8 @@ taco-platform-windows = { path = "../../crates/taco-platform-windows" }
 
 [target.'cfg(target_os = "android")'.dependencies]
 taco-platform-android = { path = "../../crates/taco-platform-android" }
+# The native methods of the camera screen (src/android_scan.rs).
+jni = "0.21"
 
 [dev-dependencies]
 png = "0.18"

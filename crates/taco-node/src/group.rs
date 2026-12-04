@@ -120,6 +120,13 @@ impl GroupView {
 /// already knows and does not touch the network.
 pub trait GroupConnector: Send + Sync {
     fn view(&self) -> GroupView;
+
+    /// Takes this device out of its group: the node stops and the files that make the device a
+    /// member are removed (the device key stays). It may take a few seconds, so callers do not
+    /// ask on the UI thread. Where the connector cannot do it the answer says so.
+    fn leave(&self) -> Result<(), String> {
+        Err("this device cannot leave its group from here".to_owned())
+    }
 }
 
 #[cfg(test)]

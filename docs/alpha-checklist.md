@@ -58,10 +58,11 @@ counted from the next day that is clean.
 
 ### Pairing (once per device)
 
-1. On a device of the group: palette, "Device: Pair a device (QR code)". It shows a QR code and the code as
-   text (`taco-pair:1:...`, one use, five minutes) and listens on the local network.
-2. On the new device: "Device: Join a group (type the pairing code)", paste or type the code. The camera is not
-   wired on the tablet; type the code.
+1. On a device of the group: palette, "Device: Pair a device (QR code)", or "Pair a device" in the tray menu. It
+   shows a QR code and the code as text (`taco-pair:1:...`, one use, five minutes) with a "Copy code" button and
+   listens on the local network.
+2. On the new device: "Device: Join a group". On the tablet choose "Scan QR code", allow the camera when Android
+   asks, and point it at the QR code; or paste or type the code (long press in the field opens Paste).
 3. Check: the tray tooltip of the desktop counts the new peer, and "Session:
    Show state" says what the session is doing.
 

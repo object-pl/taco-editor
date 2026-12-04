@@ -273,7 +273,7 @@ impl App {
                  starts it and the devices appear here."
             } else {
                 "This device is not in a group yet. To create one, choose \"Pair a device\" and show the code \
-                 to the next device. To join one, choose \"Join a group\" and type the pairing code of a device \
+                 to the next device. To join one, choose \"Join a group\" and scan or type the pairing code of a device \
                  that is in it. The devices appear here once the group exists."
             };
             return div()
@@ -303,7 +303,28 @@ impl App {
                 .child(muted("No other device is in the group yet. Pair one to see it here."))
                 .child(div().row().px(12.0).pb(8.0).no_shrink().child(pair));
         }
-        col.child(list)
+        let leave = button(cx, Id::new("group-leave"), "Leave this group", ButtonKind::Ghost, move |cx| {
+            send(cx, q, Msg::Command("group.leave"))
+        });
+        col.child(list).child(div().row().px(12.0).py(8.0).no_shrink().child(leave))
+    }
+
+    /// How many devices the group has now, `None` while this device is in none (or the panel has not
+    /// read the group yet).
+    pub(crate) fn group_size(&self) -> Option<usize> {
+        self.group.view.as_ref().map(|v| v.devices.len()).filter(|n| *n > 0)
+    }
+
+    /// The way to leave the group, when the host has one.
+    pub(crate) fn group_connector(&self) -> Option<Arc<dyn GroupConnector>> {
+        self.group.connector.clone()
+    }
+
+    /// This device is out of its group: the panel forgets the devices it showed, so that it offers
+    /// to create or join a group at once instead of after the next poll.
+    pub(crate) fn forget_group(&mut self) {
+        self.group.view = None;
+        self.group.next_poll = 0.0;
     }
 }
 

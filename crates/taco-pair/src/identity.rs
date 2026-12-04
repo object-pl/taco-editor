@@ -112,6 +112,31 @@ impl GroupDir {
         self.save_state(&state)
     }
 
+    /// Takes this device out of its group: the files that make it a member (`group.state`,
+    /// `group.key`, the peers the group last reached, this device's own address line) and the node's
+    /// two repositories of the group (`peers.git`, `session.git`) are removed. The device key stays. It is the identity of this device, not a secret of the group:
+    /// the device keeps its id when it creates or joins another group, and nothing about the old
+    /// group can be read from it. `peers.txt`, `machine.toml` and `relay` are the owner's own
+    /// settings and stay as well. The caller stops the node first; a node that runs keeps what it
+    /// has loaded. A folder without a group is left as it is.
+    pub fn leave(&self) -> io::Result<()> {
+        for name in ["group.state", "group.key", "peers.known", "peers.known.tmp", "self.addr"] {
+            match fs::remove_file(self.file(name)) {
+                Ok(()) => {}
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) => return Err(io::Error::new(e.kind(), format!("{name} was not removed: {e}"))),
+            }
+        }
+        for name in ["peers.git", "session.git"] {
+            match fs::remove_dir_all(self.file(name)) {
+                Ok(()) => {}
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) => return Err(io::Error::new(e.kind(), format!("{name} was not removed: {e}"))),
+            }
+        }
+        Ok(())
+    }
+
     /// Makes the device key if there is none; a device that will join a group needs one first.
     pub fn ensure_device(&self) -> io::Result<DeviceKey> {
         fs::create_dir_all(&self.path)?;
@@ -291,6 +316,45 @@ mod tests {
         assert_eq!(loaded.members().len(), 2);
         assert!(loaded.group_key().is_none(), "the introducer keeps the group key");
         let _ = (fs::remove_dir_all(a.path()), fs::remove_dir_all(b.path()));
+    }
+
+    #[test]
+    fn leaving_removes_the_membership_and_keeps_the_device() {
+        let a = GroupDir::new(temp("leave"));
+        a.create_group("first").unwrap();
+        let id = a.load().unwrap().device_id();
+        for name in ["peers.known", "self.addr"] {
+            fs::write(
+                a.path().join(name),
+                "x
+",
+            )
+            .unwrap();
+        }
+        for name in ["peers.txt", "machine.toml"] {
+            fs::write(
+                a.path().join(name),
+                "mine
+",
+            )
+            .unwrap();
+        }
+        fs::create_dir_all(a.path().join("peers.git/objects")).unwrap();
+        fs::create_dir_all(a.path().join("session.git")).unwrap();
+        a.leave().unwrap();
+        assert!(!a.path().join("peers.git").exists() && !a.path().join("session.git").exists());
+        assert!(!a.has_group());
+        for gone in ["group.state", "group.key", "peers.known", "self.addr"] {
+            assert!(!a.path().join(gone).exists(), "{gone} is still there");
+        }
+        assert!(a.has_device(), "the device key stays");
+        assert!(a.path().join("peers.txt").exists() && a.path().join("machine.toml").exists());
+        assert!(a.load().is_err(), "a device outside a group does not load");
+        a.leave().unwrap();
+        // The same device starts a new group, or would join one, under the same id.
+        a.create_group("again").unwrap();
+        assert_eq!(a.load().unwrap().device_id(), id);
+        let _ = fs::remove_dir_all(a.path());
     }
 
     #[test]

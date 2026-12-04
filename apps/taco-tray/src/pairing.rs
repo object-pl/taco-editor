@@ -44,15 +44,47 @@ pub fn join_group(dir: &Path, code: &str, device_name: &str) -> Result<usize, St
     pair::join(&GroupDir::new(dir), code, device_name).map_err(|e| e.to_string())
 }
 
-/// The text of the box that shows a pairing code.
+/// The QR code as pixels for a window: `0x00RRGGBB` per pixel, rows from the top, `scale` pixels per
+/// module and a quiet zone of four modules. Returns the side in pixels and the pixels.
+pub fn qr_pixels(matrix: &taco_pair::QrMatrix, scale: usize) -> (usize, Vec<u32>) {
+    const QUIET: usize = 4;
+    let scale = scale.max(1);
+    let side = (matrix.width() + 2 * QUIET) * scale;
+    let mut pixels = vec![0x00FF_FFFFu32; side * side];
+    for y in 0..matrix.width() {
+        for x in 0..matrix.width() {
+            if !matrix.is_dark(x, y) {
+                continue;
+            }
+            for dy in 0..scale {
+                let row = ((y + QUIET) * scale + dy) * side + (x + QUIET) * scale;
+                pixels[row..row + scale].fill(0);
+            }
+        }
+    }
+    (side, pixels)
+}
+
+/// The question of the confirmation box that "Leave this group" asks.
+pub fn leave_text() -> String {
+    "Leave the group? The node of this device stops and the device forgets the group: the group key and the      device list are removed from this computer. The device key stays. Other devices of the group keep it and      show this one as offline until one of them removes it. A device that is alone in the group loses the      group for good: nothing else holds its key."
+        .to_owned()
+}
+
+/// The text next to the QR code of a pairing code.
 pub fn code_text(code: &str, copied: bool, minutes: u64) -> String {
-    let mut text = format!("Pairing code for another device. It works once and for {minutes} minutes.\n\n{code}\n\n");
+    let mut text = format!(
+        "Pairing code for another device. It works once and for {minutes} minutes.
+
+{code}
+
+"
+    );
     if copied {
         text.push_str("The code is on the clipboard. ");
     }
     text.push_str(
-        "On the other device choose Join a group (in the editor: Device: Join a group; in the tray menu: \
-         Join a group, after copying the code). Keep this box open until that device has joined.",
+        "On the other device choose Join a group: in the editor on a tablet, Scan QR code reads the picture          above; in the editor on a desktop, Device: Join a group takes the code as text; in the tray menu,          Join a group takes the code from the clipboard. Keep this window open until that device has joined.",
     );
     text
 }
@@ -128,6 +160,19 @@ mod tests {
         for d in [a, b] {
             let _ = std::fs::remove_dir_all(d);
         }
+    }
+
+    #[test]
+    fn the_qr_pixels_are_square_with_a_quiet_zone_and_dark_modules() {
+        let m = taco_pair::QrMatrix::encode(b"taco").unwrap();
+        let (side, pixels) = qr_pixels(&m, 3);
+        assert_eq!(side, (m.width() + 8) * 3);
+        assert_eq!(pixels.len(), side * side);
+        assert_eq!(pixels[0], 0x00FF_FFFF, "the quiet zone is light");
+        // The top-left finder module is dark, and all of its 3x3 pixels are.
+        let at = |x: usize, y: usize| pixels[(4 * 3 + y) * side + 4 * 3 + x];
+        assert!((0..3).all(|dy| (0..3).all(|dx| at(dx, dy) == 0)));
+        assert_eq!(qr_pixels(&m, 0).0, m.width() + 8, "a scale of zero counts as one");
     }
 
     #[test]
