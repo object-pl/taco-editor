@@ -32,10 +32,11 @@ use std::net::{Ipv4Addr, Shutdown, SocketAddr, SocketAddrV4, TcpListener, TcpStr
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Condvar, Mutex, RwLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use crate::attention::{Attention, REPORT_EVERY, Timing};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use taco_agents::{AgentRequest, AgentResponse, AgentsConnector, wire};
@@ -115,6 +116,14 @@ fn hex(bytes: &[u8]) -> String {
 enum Op {
     Ping,
     GroupView,
+    /// An editor of this device came to the front or left it (`editor` is its process id). The node
+    /// follows the editors: with none in the front it behaves as in the background (see
+    /// [`crate::attention`]). A node of an earlier version does not know it and answers
+    /// with an error, which the editor ignores.
+    Foreground {
+        foreground: bool,
+        editor: u32,
+    },
     /// Take this device out of its group: the host stops the node and removes the membership files.
     Leave,
     /// Give this device a new name in the group.
@@ -139,10 +148,12 @@ enum Op {
     LspConnect(LspDto),
 }
 
-#[derive(Serialize, Deserialize)]
+/// The first frame as it arrives: the operation is decoded after the secret was checked, so that an
+/// operation of a newer editor is answered with an error and not with a closed connection.
+#[derive(Deserialize)]
 struct Hello {
     secret: String,
-    op: Op,
+    op: Value,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -274,6 +285,10 @@ struct HubState {
     reason: String,
     /// Requests of the editor to leave the group, until the host has taken them.
     leaving: Vec<Sender<Result<(), String>>>,
+    /// Which editors of this device are in the front.
+    attention: Attention,
+    /// What the node was last told about the foreground; `None` before it has been told.
+    applied: Option<bool>,
 }
 
 /// A request to leave the group, as the host that owns the node sees it. The host stops the node,
@@ -299,11 +314,51 @@ impl Hub {
         hub
     }
 
+    /// A hub that decides the foreground with other waits than the real ones (tests).
+    pub fn with_timing(reason: &str, timing: Timing) -> Hub {
+        let hub = Hub::new(reason);
+        hub.0.write().unwrap_or_else(|e| e.into_inner()).attention = Attention::new(timing);
+        hub
+    }
+
     /// The node runs: serve its connectors.
     pub fn serve(&self, services: Services) {
-        let mut s = self.0.write().unwrap_or_else(|e| e.into_inner());
-        s.services = Some(services);
-        s.reason.clear();
+        {
+            let mut s = self.0.write().unwrap_or_else(|e| e.into_inner());
+            s.services = Some(services);
+            s.reason.clear();
+            // A node that starts (again) is told where the editors are.
+            s.applied = None;
+        }
+        self.apply_attention();
+    }
+
+    /// An editor said that its window is in the front or not.
+    fn editor_reported(&self, editor: u32, foreground: bool) {
+        self.0.write().unwrap_or_else(|e| e.into_inner()).attention.report(editor, foreground, Instant::now());
+        self.apply_attention();
+    }
+
+    /// A client of the link spoke.
+    fn contact(&self) {
+        self.0.write().unwrap_or_else(|e| e.into_inner()).attention.contact(Instant::now());
+    }
+
+    /// Tells the node when the editors changed where they are, or when a wait ran out (the last
+    /// window lost the focus 30 s ago, an editor stopped reporting). The server calls it every second.
+    pub fn apply_attention(&self) {
+        let (group, foreground) = {
+            let mut s = self.0.write().unwrap_or_else(|e| e.into_inner());
+            let foreground = s.attention.foreground(Instant::now());
+            let Some(services) = s.services.as_ref() else { return };
+            if s.applied == Some(foreground) {
+                return;
+            }
+            let group = services.group.clone();
+            s.applied = Some(foreground);
+            (group, foreground)
+        };
+        group.set_foreground(foreground);
     }
 
     /// The node does not run: answer with `reason`.
@@ -386,6 +441,7 @@ impl IpcServer {
         let thread = {
             let (stop, secret) = (stop.clone(), endpoint.secret.clone());
             std::thread::Builder::new().name("taco-ipc".into()).spawn(move || {
+                let mut last_tick = Instant::now();
                 while !stop.load(Ordering::Relaxed) {
                     match listener.accept() {
                         Ok((stream, _)) => {
@@ -401,6 +457,10 @@ impl IpcServer {
                             });
                         }
                         Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                            if last_tick.elapsed() >= Duration::from_secs(1) {
+                                last_tick = Instant::now();
+                                hub.apply_attention();
+                            }
                             std::thread::sleep(Duration::from_millis(20))
                         }
                         Err(_) => std::thread::sleep(Duration::from_millis(200)),
@@ -450,7 +510,19 @@ fn serve_connection(mut stream: TcpStream, hub: &Hub, secret: &str) -> io::Resul
         return Err(io::Error::new(io::ErrorKind::PermissionDenied, "wrong secret"));
     }
     stream.set_read_timeout(None)?;
-    match hello.op {
+    hub.contact();
+    let op: Op = match serde_json::from_value(hello.op.clone()) {
+        Ok(op) => op,
+        Err(_) => {
+            let name = hello.op.get("op").and_then(Value::as_str).unwrap_or("?");
+            return respond_err(&mut stream, &format!("unknown operation `{name}`"));
+        }
+    };
+    match op {
+        Op::Foreground { foreground, editor } => {
+            hub.editor_reported(editor, foreground);
+            respond_ok(&mut stream, json!({}))
+        }
         Op::Ping => {
             let services = hub.services();
             respond_ok(
@@ -720,6 +792,47 @@ pub struct IpcClient {
     /// The last answer to a ping, for the calls that cannot block (where tasks run): `None` before
     /// the first answer, then the name of the node, or `None` inside when the node is in no group.
     info: Mutex<Option<Option<String>>>,
+    /// Where this editor says it is, for the node to follow (see [`crate::attention`]).
+    report: Arc<Report>,
+}
+
+/// The foreground state an editor reports to the node of its device, and when it last did.
+struct Report {
+    state: Mutex<ReportState>,
+    /// Wakes the thread of the link when the state changed, so that the node hears it at once.
+    changed: Condvar,
+}
+
+struct ReportState {
+    /// `None` for a client that is not an editor.
+    foreground: Option<bool>,
+    sent: Option<(bool, Instant)>,
+    /// The state changed since the thread of the link looked at it.
+    dirty: bool,
+}
+
+impl Report {
+    fn new(foreground: Option<bool>) -> Arc<Report> {
+        Arc::new(Report {
+            state: Mutex::new(ReportState { foreground, sent: None, dirty: false }),
+            changed: Condvar::new(),
+        })
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, ReportState> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+impl ReportState {
+    /// The state to send now: it changed, or the last report is [`REPORT_EVERY`] old.
+    fn due(&self) -> Option<bool> {
+        let fg = self.foreground?;
+        match self.sent {
+            Some((sent, at)) if sent == fg && at.elapsed() < REPORT_EVERY => None,
+            _ => Some(fg),
+        }
+    }
 }
 
 /// The connectors of an [`IpcClient`], in the shape `taco_app::Connectors` takes them.
@@ -735,12 +848,25 @@ impl IpcClient {
     /// A client that asks the node every second whether it runs and is in a group, which is also how a
     /// tray that was closed is noticed and started again.
     pub fn new(dir: &Path, revive: Revive) -> Arc<IpcClient> {
-        Arc::new(IpcClient { dir: dir.to_owned(), revive, poll: Some(Duration::from_secs(1)), info: Mutex::new(None) })
+        Arc::new(IpcClient {
+            dir: dir.to_owned(),
+            revive,
+            poll: Some(Duration::from_secs(1)),
+            info: Mutex::new(None),
+            // An editor is in the front when it starts.
+            report: Report::new(Some(true)),
+        })
     }
 
     /// A client that asks only when it is used.
     pub fn quiet(dir: &Path, revive: Revive) -> Arc<IpcClient> {
-        Arc::new(IpcClient { dir: dir.to_owned(), revive, poll: None, info: Mutex::new(None) })
+        Arc::new(IpcClient {
+            dir: dir.to_owned(),
+            revive,
+            poll: None,
+            info: Mutex::new(None),
+            report: Report::new(None),
+        })
     }
 
     pub fn connectors(self: &Arc<Self>) -> LinkSet {
@@ -750,9 +876,14 @@ impl IpcClient {
             let weak = Arc::downgrade(self);
             std::thread::spawn(move || {
                 loop {
-                    std::thread::sleep(every);
                     let Some(client) = weak.upgrade() else { return };
                     let _ = client.ping();
+                    client.send_report();
+                    let report = client.report.clone();
+                    drop(client);
+                    // Until the next look at the node, or until the editor says it came to the front or left.
+                    let state = report.lock();
+                    let _ = report.changed.wait_timeout_while(state, every, |s| !s.dirty);
                 }
             });
         }
@@ -799,6 +930,38 @@ impl IpcClient {
         let value = read_response(&mut stream)?;
         stream.set_read_timeout(None)?;
         Ok((stream, value))
+    }
+
+    /// This editor came to the front or left it. The link tells the node within a moment and again
+    /// every [`REPORT_EVERY`]. A node of an earlier version does not know the operation; its error is ignored.
+    pub fn set_foreground(&self, foreground: bool) {
+        let mut state = self.report.lock();
+        if state.foreground.is_some() {
+            state.foreground = Some(foreground);
+            state.dirty = true;
+            self.report.changed.notify_all();
+        }
+    }
+
+    fn send_report(&self) {
+        let due = {
+            let mut state = self.report.lock();
+            state.dirty = false;
+            state.due()
+        };
+        let Some(foreground) = due else { return };
+        let op = Op::Foreground { foreground, editor: std::process::id() };
+        // A node of an earlier version answers with an error or closes the connection: nothing to do
+        // about that, and no reason to ask again every second. Only a node that cannot be reached is tried again.
+        let unreachable = match self.open(&op, None, Some(Duration::from_secs(5))) {
+            Ok(_) => false,
+            Err(e) => {
+                matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused | io::ErrorKind::TimedOut)
+            }
+        };
+        if !unreachable {
+            self.report.lock().sent = Some((foreground, Instant::now()));
+        }
     }
 
     /// The name of the node behind the server, `None` when it is not running (and why, in the note).
@@ -1097,6 +1260,10 @@ impl IpcGroup {
 }
 
 impl GroupConnector for IpcGroup {
+    fn set_foreground(&self, foreground: bool) {
+        self.client.set_foreground(foreground);
+    }
+
     fn view(&self) -> GroupView {
         let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
         let stale = cache.at.is_none_or(|t| t.elapsed() >= Duration::from_millis(900));

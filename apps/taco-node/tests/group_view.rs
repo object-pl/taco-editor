@@ -119,3 +119,67 @@ fn the_group_view_lists_this_node_first_then_the_others_with_what_they_take() {
     assert!(device(&view, "beta").last_seen_secs.is_some());
     assert_eq!(view.online(), 1);
 }
+
+/// Two nodes whose gossip is as slow as it gets (one round in ten minutes), so that whatever the
+/// other one learns within seconds was sent at once and not at the next round.
+fn slow_pair(tag: &str) -> (Node, Node) {
+    let (a_dir, b_dir) = (temp(&format!("{tag}-a")), temp(&format!("{tag}-b")));
+    let (a, b) = (GroupDir::new(&a_dir), GroupDir::new(&b_dir));
+    let a_id = a.init("alpha").unwrap();
+    let b_id = b.new_device().unwrap();
+    a.enroll(b_id, "beta").unwrap();
+    std::fs::copy(a_dir.join("group.state"), b_dir.join("group.state")).unwrap();
+    let (a_port, b_port) = (free_port(), free_port());
+    std::fs::write(a_dir.join("peers.txt"), format!("{b_id} addr=127.0.0.1:{b_port}\n")).unwrap();
+    std::fs::write(b_dir.join("peers.txt"), format!("{a_id} addr=127.0.0.1:{a_port}\n")).unwrap();
+    let slow = |mut c: RunConfig| {
+        c.gossip_interval = Duration::from_secs(600);
+        c.gossip_idle = Some(Duration::from_secs(600));
+        c
+    };
+    let alpha = Node::start(slow(config(&a_dir, "alpha", a_port, "", FormFactor::Laptop))).unwrap();
+    let beta = Node::start(slow(config(&b_dir, "beta", b_port, "", FormFactor::Desktop))).unwrap();
+    wait_for("beta answers gossip", &alpha, |v| device(v, "beta").online);
+    wait_for("alpha answers gossip", &beta, |v| device(v, "alpha").online);
+    (alpha, beta)
+}
+
+#[test]
+fn a_pause_reaches_the_connected_peers_within_seconds_and_not_at_the_next_round() {
+    let (alpha, beta) = slow_pair("pause");
+    let started = Instant::now();
+    beta.set_paused(true);
+    wait_for("the pause reaches alpha", &alpha, |v| device(v, "beta").paused);
+    assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
+    beta.set_paused(false);
+    wait_for("the resume reaches alpha", &alpha, |v| !device(v, "beta").paused);
+}
+
+#[test]
+fn a_node_that_goes_to_the_background_is_shown_as_idle_at_once_and_online_when_it_comes_back() {
+    let (alpha, beta) = slow_pair("background");
+    assert!(!device(&beta.group_connector().view(), "alpha").idle);
+    let started = Instant::now();
+    alpha.group_connector().set_foreground(false);
+    let view = wait_for("beta shows alpha as idle", &beta, |v| device(v, "alpha").idle);
+    assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
+    assert!(device(&view, "alpha").online, "idle is reachable, not offline");
+    // The node itself does not show itself as idle, and its own panel keeps working.
+    assert!(!alpha.group_connector().view().devices[0].idle);
+    // Coming back is as quick, and calling it twice changes nothing.
+    alpha.group_connector().set_foreground(true);
+    alpha.group_connector().set_foreground(true);
+    wait_for("beta shows alpha as online", &beta, |v| !device(v, "alpha").idle);
+}
+
+#[test]
+fn a_node_in_the_background_still_answers_what_comes_in() {
+    let (alpha, beta) = slow_pair("answers");
+    beta.group_connector().set_foreground(false);
+    wait_for("alpha shows beta as idle", &alpha, |v| device(v, "beta").idle);
+    // Alpha asks beta for its state again by a real action (a round); beta answers from the background.
+    let handles = alpha.handles().clone();
+    handles.runtime.block_on(handles.net.gossip_round());
+    let view = alpha.group_connector().view();
+    assert!(device(&view, "beta").online && device(&view, "beta").idle, "{view:#?}");
+}

@@ -15,6 +15,7 @@ use taco_node::group::{DeviceView, GroupConnector, GroupView};
 use taco_node::launch::{LaunchEvent, LaunchHandle, LaunchSpec, Snapshot, TaskLauncher};
 use taco_node::lsp::{LspConnector, LspStream, LspTarget, NodeChoice};
 use taco_node::shell::{RemoteTerminal, ShellConnector, TerminalEvent};
+use taco_node_runner::attention::Timing;
 use taco_node_runner::ipc::{ENDPOINT_FILE, Endpoint, Hub, IpcClient, IpcServer, Services, probe};
 
 fn temp(name: &str) -> PathBuf {
@@ -564,4 +565,107 @@ fn leaving_the_group_through_the_link_waits_for_the_host_and_reports_its_answer(
     let e = link.group.leave().unwrap_err();
     assert!(e.contains("group.state was not removed"), "{e}");
     host.join().unwrap();
+}
+
+// ---- the editor tells the node whether it is in the front ----
+
+/// A group connector that records what the node was told about the foreground.
+struct Recording(Mutex<Vec<bool>>);
+
+impl GroupConnector for Recording {
+    fn view(&self) -> GroupView {
+        FakeGroup.view()
+    }
+
+    fn set_foreground(&self, foreground: bool) {
+        self.0.lock().unwrap().push(foreground);
+    }
+}
+
+fn timing() -> Timing {
+    Timing {
+        background_after: Duration::from_millis(300),
+        report_ttl: Duration::from_secs(20),
+        legacy_ttl: Duration::from_millis(1500),
+    }
+}
+
+/// A fixture whose group records the foreground calls, and a hub that waits only a moment.
+fn recording_fixture(name: &str) -> (Fixture, Arc<Recording>) {
+    let mut f = fixture(name);
+    f.server = None;
+    let hub = Hub::with_timing("this device is not in a group yet", timing());
+    let group = Arc::new(Recording(Mutex::new(Vec::new())));
+    f.hub = hub.clone();
+    f.server = Some(IpcServer::start(&f.dir, hub).unwrap());
+    let mut s = services(&f);
+    s.group = group.clone();
+    f.hub.serve(s);
+    (f, group)
+}
+
+fn told(group: &Recording) -> Vec<bool> {
+    group.0.lock().unwrap().clone()
+}
+
+#[test]
+fn a_node_with_no_editor_is_told_it_is_in_the_background_when_it_starts() {
+    let (_f, group) = recording_fixture("fg-start");
+    assert_eq!(told(&group), [false], "nobody is in the front of a node that was just started");
+}
+
+#[test]
+fn an_editor_in_the_front_wakes_the_node_and_one_that_leaves_puts_it_to_sleep_after_a_while() {
+    let (f, group) = recording_fixture("fg-editor");
+    let link = client(&f).connectors();
+    // The editor starts in the front: the first report arrives within the first look at the node.
+    wait_for("the node to be told it is in the front", || told(&group) == [false, true]);
+    // The window loses the focus: the node waits (a look at another window) and then sleeps.
+    link.group.set_foreground(false);
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(told(&group), [false, true], "not at once");
+    wait_for("the node to be told it is in the background", || told(&group) == [false, true, false]);
+    // Focus again: at once.
+    link.group.set_foreground(true);
+    wait_for("the node to be told it is in the front", || told(&group) == [false, true, false, true]);
+}
+
+#[test]
+fn an_editor_that_reports_nothing_holds_the_foreground_by_polling_and_loses_it_when_it_stops() {
+    let (f, group) = recording_fixture("fg-legacy");
+    // An editor of an earlier version only asks the node every second whether it runs.
+    let c = IpcClient::quiet(&f.dir, Arc::new(|| {}));
+    c.ping().unwrap();
+    wait_for("the node to be told it is in the front", || told(&group) == [false, true]);
+    // It stops polling (closed): after the legacy wait the node is in the background again.
+    wait_for("the node to be told it is in the background", || told(&group) == [false, true, false]);
+}
+
+#[test]
+fn an_operation_the_node_does_not_know_is_answered_with_an_error_and_not_with_silence() {
+    let f = fixture("unknown-op");
+    let endpoint = Endpoint::read(&f.dir).unwrap();
+    let json = format!(r#"{{"secret":"{}","op":{{"op":"from_the_future","x":1}}}}"#, endpoint.secret);
+    let mut frame = ((json.len() + 1) as u32).to_be_bytes().to_vec();
+    frame.push(1);
+    frame.extend_from_slice(json.as_bytes());
+    let mut s = std::net::TcpStream::connect(("127.0.0.1", endpoint.port)).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    s.write_all(&frame).unwrap();
+    let mut got = Vec::new();
+    let _ = s.read_to_end(&mut got);
+    let text = String::from_utf8_lossy(&got);
+    assert!(text.contains("unknown operation `from_the_future`") && text.contains("err"), "{text}");
+    // The link still works for the operations it knows.
+    assert!(client(&f).ping().is_ok());
+}
+
+#[test]
+fn a_report_to_a_node_that_does_not_know_it_changes_nothing_for_the_editor() {
+    // `Hub::serve` was given a group that ignores the call, as the default `set_foreground` does.
+    let f = fixture("fg-ignored");
+    let link = client(&f).connectors();
+    link.group.set_foreground(false);
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(link.group.view().devices.len(), 1, "the link keeps working");
 }

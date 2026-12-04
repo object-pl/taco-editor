@@ -2857,3 +2857,129 @@ fn settings_is_a_menu_of_its_own_and_the_file_menu_has_no_settings_items() {
         h.tree().expect(Role::MenuItem, label);
     }
 }
+
+// ---- idle, connecting and offline in the group panel ----
+
+/// The group of `fake_group` with a device that sleeps, one that is being dialed and one whose last attempt failed.
+fn group_with_states() -> GroupView {
+    let mut view = fake_group();
+    let mut epsilon = DeviceView::named("epsilon");
+    epsilon.id = "eeee5555".into();
+    epsilon.online = true;
+    epsilon.idle = true;
+    epsilon.last_seen_secs = Some(185);
+    epsilon.form_factor = Some("laptop".into());
+    epsilon.accepts = accepts(&[]);
+    epsilon.cores = Some(8);
+
+    let mut zeta = DeviceView::named("zeta");
+    zeta.id = "ffff6666".into();
+    zeta.connecting = true;
+    zeta.last_seen_secs = Some(700);
+    zeta.form_factor = Some("server".into());
+    zeta.accepts = accepts(&[]);
+    zeta.cores = Some(4);
+
+    let mut eta = DeviceView::named("eta");
+    eta.id = "99990000".into();
+    eta.last_seen_secs = Some(260);
+    eta.form_factor = Some("tablet".into());
+    eta.failure = Some("cannot connect to 99990000: timed out".into());
+    eta.accepts = accepts(&[]);
+    eta.cores = Some(4);
+    view.devices.extend([epsilon, zeta, eta]);
+    view
+}
+
+#[test]
+fn a_row_says_idle_connecting_and_offline_in_words_a_screen_reader_reads() {
+    let dir = project("group-states");
+    let mut h = Harness::new(&dir);
+    h.app.set_group_connector(std::sync::Arc::new(FakeGroup(group_with_states())));
+    h.key("ctrl-alt-g");
+    h.click(Id::new("rail").with("editor"));
+    let t = h.tree();
+    // The accessible name of each row names its state; no state is told by colour or icon alone.
+    for name in [
+        "alpha (this device), laptop, online",
+        "epsilon, laptop, idle, last seen 3 min ago",
+        "zeta, server, connecting..., last seen 11 min ago",
+        "eta, tablet, offline, last seen 4 min ago",
+        "delta, tablet, online, paused",
+    ] {
+        assert!(t.find(Role::TreeItem, name).is_some(), "{name}\n{}", t.dump());
+    }
+    assert!(h.ui.audit_accessibility().is_empty(), "{:?}", h.ui.audit_accessibility());
+    // The reason the last attempt failed is one line under the device, once it is opened.
+    h.click(Id::new("group-devices").with("eta-99990000"));
+    h.key("right");
+    assert!(
+        item_labels(&h).contains(&"Last attempt to connect failed: cannot connect to 99990000: timed out".to_owned()),
+        "{:?}",
+        item_labels(&h)
+    );
+    // The count in the rail counts the devices that can be reached: the idle one does, the one being dialed not yet.
+    h.app.set_group_connector(std::sync::Arc::new(FakeGroup(group_with_states())));
+    h.frames(4);
+    assert!(h.tree().find(Role::Button, "Group, 4 of 7 online").is_some(), "{}", h.tree().dump());
+}
+
+/// A shell connector that waits until the test lets it answer, as a dial that takes its time.
+struct SlowShells {
+    gate: Mutex<std::sync::mpsc::Receiver<Result<(), String>>>,
+    seen: Arc<Mutex<Seen>>,
+}
+
+impl ShellConnector for SlowShells {
+    fn open(&self, node: &str, project: &str, rows: u16, cols: u16) -> std::io::Result<Box<dyn RemoteTerminal>> {
+        match self.gate.lock().unwrap().recv().unwrap() {
+            Ok(()) => FakeShells(self.seen.clone()).open(node, project, rows, cols),
+            Err(why) => Err(std::io::Error::other(why)),
+        }
+    }
+}
+
+fn slow_shell_harness(tag: &str) -> (Harness, std::sync::mpsc::Sender<Result<(), String>>, Arc<Mutex<Seen>>) {
+    let dir = project(tag);
+    let mut h = Harness::new(&dir);
+    let seen = Arc::new(Mutex::new(Seen::default()));
+    let (tx, rx) = std::sync::mpsc::channel();
+    // Beta slept: the node is dialing it and the dial has taken longer than a moment.
+    let mut view = fake_group();
+    view.devices.iter_mut().find(|d| d.name == "beta").unwrap().connecting = true;
+    h.app.set_group_connector(Arc::new(FakeGroup(view)));
+    h.app.set_shell_connector(Arc::new(SlowShells { gate: Mutex::new(rx), seen: seen.clone() }));
+    h.frames(4);
+    std::mem::forget(dir);
+    (h, tx, seen)
+}
+
+#[test]
+fn a_shell_on_a_device_that_slept_says_connecting_where_it_was_started_and_then_opens() {
+    let (mut h, gate, seen) = slow_shell_harness("remote-connecting");
+    palette_run(&mut h, "New terminal on");
+    h.frames(4);
+    assert!(status(&h).contains("Connecting to beta..."), "{}", status(&h));
+    // The panel where the terminal will be says the same, and the dial ends with the terminal.
+    h.key("ctrl-j");
+    h.frames(4);
+    let t = h.tree();
+    assert!(t.by_role(Role::Label).iter().any(|n| n.label() == Some("Connecting to beta...")), "{}", t.dump());
+    assert!(h.ui.audit_accessibility().is_empty(), "{:?}", h.ui.audit_accessibility());
+    gate.send(Ok(())).unwrap();
+    h.until("the terminal on beta", |h| h.tree().find(Role::Terminal, "Terminal").is_some());
+    assert_eq!(seen.lock().unwrap().opened.len(), 1);
+}
+
+#[test]
+fn a_shell_whose_dial_fails_ends_with_one_clear_line() {
+    let (mut h, gate, _seen) = slow_shell_harness("remote-dial-fails");
+    palette_run(&mut h, "New terminal on");
+    h.frames(4);
+    assert!(status(&h).contains("Connecting to beta..."));
+    gate.send(Err("cannot connect to bbbb2222: timed out".into())).unwrap();
+    h.until("the failure", |h| status(h).contains("Could not open a shell on beta"));
+    let line = status(&h);
+    assert!(line.contains("Could not open a shell on beta: cannot connect to bbbb2222: timed out"), "{line}");
+    assert!(!line.contains("Connecting"), "the connecting line is gone: {line}");
+}

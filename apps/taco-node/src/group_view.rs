@@ -31,19 +31,39 @@ impl GroupConnector for NodeGroupConnector {
     }
 
     fn set_foreground(&self, foreground: bool) {
-        let h = &self.handles;
-        h.net.pace().set_foreground(foreground);
-        if !foreground {
-            // The connections that carry nothing are closed now; a running shell or task keeps its own.
-            h.net.sleep();
-            h.lsp_wire.sleep();
-            h.shell_wire.sleep();
-            h.agents_wire.sleep();
-        }
+        set_foreground(&self.handles, foreground);
     }
 
     fn rename(&self, name: &str) -> Result<(), String> {
         (self.handles.rename)(name).map(|_| ())
+    }
+}
+
+/// The app (or the editor windows of a desktop) went to the background or came back. The node says so in
+/// its labels and tells the peers it is connected to at once, so that they show it as idle (or online)
+/// within seconds. In the background the connections that carry nothing are closed, after the news.
+/// Called again with the same state it does nothing.
+pub fn set_foreground(h: &NodeHandles, foreground: bool) {
+    let pace = h.net.pace();
+    if pace.is_foreground() == foreground {
+        return;
+    }
+    {
+        let mut agent = h.agent.lock().unwrap_or_else(|e| e.into_inner());
+        if foreground {
+            agent.state.caps.labels.remove(taco_node::caps::BACKGROUND_LABEL);
+        } else {
+            agent.state.caps.labels.insert(taco_node::caps::BACKGROUND_LABEL.to_owned());
+        }
+    }
+    pace.set_foreground(foreground);
+    // One message to the peers that are connected; the connections of this node sleep once it is sent.
+    h.net.announce_state(!foreground);
+    if !foreground {
+        // A running shell or task keeps its own connection; the others close now.
+        h.lsp_wire.sleep();
+        h.shell_wire.sleep();
+        h.agents_wire.sleep();
     }
 }
 
@@ -87,12 +107,15 @@ fn fill_caps(d: &mut DeviceView, caps: &Capabilities) {
     d.power = Some(power_word(caps.power).to_owned());
 }
 
-fn from_heard(name: &str, heard: &Heard) -> DeviceView {
+fn from_heard(h: &NodeHandles, name: &str, heard: &Heard) -> DeviceView {
     let state: &NodeState = &heard.state;
     let mut d = DeviceView::named(name);
     d.id = heard.device.short();
     d.online = heard.online;
-    d.idle = heard.presence == Presence::Idle;
+    // Idle: the connection sleeps, or the device said it went to the background.
+    d.idle = heard.online && (heard.presence == Presence::Idle || state.caps.background());
+    d.connecting = h.dials.connecting(&heard.device);
+    d.failure = h.net.last_failure(&heard.device);
     d.last_seen_secs = Some(heard.age.as_secs());
     d.asleep = state.asleep;
     d.paused = state.caps.paused();
@@ -146,10 +169,12 @@ pub fn group_view(h: &NodeHandles) -> GroupView {
         .iter()
         .filter(|m| m.id != h.device)
         .map(|m| match heard.iter().find(|e| e.device == m.id) {
-            Some(e) => from_heard(&m.name, e),
+            Some(e) => from_heard(h, &m.name, e),
             None => {
                 let mut d = DeviceView::named(&m.name);
                 d.id = m.id.short();
+                d.connecting = h.dials.connecting(&m.id);
+                d.failure = h.net.last_failure(&m.id);
                 d
             }
         })
@@ -157,7 +182,7 @@ pub fn group_view(h: &NodeHandles) -> GroupView {
     // A node that answers but is not in the list (the list is older than the gossip) is shown too.
     for e in &heard {
         if e.device != h.device && !members.iter().any(|m| m.id == e.device) {
-            others.push(from_heard(&e.state.id.0, e));
+            others.push(from_heard(h, &e.state.id.0, e));
         }
     }
     others.sort_by(|a, b| a.name.cmp(&b.name));

@@ -17,10 +17,12 @@
 //! or nothing was heard for [`OFFLINE_AFTER`]. A peer that fails is tried again after a growing
 //! wait ([`backoff`]) instead of every round.
 
-use std::sync::Mutex;
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use taco_identity::DeviceId;
 use tokio::sync::Notify;
 
 /// A connection that carried nothing for this long is closed (by the side that dialed it).
@@ -35,6 +37,10 @@ pub const IDLE_FACTOR: u32 = 150;
 pub const DOWN_AFTER: u32 = 3;
 /// How long a request that is not gossip (a bid, an award, a report) keeps the node at its active rate.
 pub const BOOST: Duration = Duration::from_secs(30);
+
+/// A dial that takes less than this is not shown as "connecting": the row and the status line
+/// would flicker for a handshake that is over before anybody reads it.
+pub const CONNECTING_AFTER: Duration = Duration::from_millis(300);
 
 const BACKOFF_BASE: Duration = Duration::from_secs(1);
 const BACKOFF_CAP: Duration = Duration::from_secs(300);
@@ -80,6 +86,18 @@ pub fn backoff(failures: u32) -> Duration {
     BACKOFF_BASE.saturating_mul(1u32 << doublings).min(BACKOFF_CAP)
 }
 
+/// What a node in the background does about gossip.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Background {
+    /// No rounds until the app comes back or a request arrives (an Android app: the system
+    /// decides what a background app may do).
+    Silent,
+    /// One round every idle interval, as when nothing is going on in the foreground (the node
+    /// of a desktop whose editor windows are all unfocused, or that has no editor open: it
+    /// still has to be seen by the group, and it accepts tasks).
+    Idle,
+}
+
 /// The gossip rate of a node. Shared between the calling side, the serving side and whoever
 /// knows whether the app is in the foreground.
 pub struct Pace {
@@ -87,6 +105,7 @@ pub struct Pace {
     idle: Mutex<Option<Duration>>,
     fixed: AtomicBool,
     foreground: AtomicBool,
+    background: Mutex<Background>,
     boosted_until: Mutex<Option<Instant>>,
     wake: Notify,
 }
@@ -99,6 +118,7 @@ impl Pace {
             idle: Mutex::new(None),
             fixed: AtomicBool::new(false),
             foreground: AtomicBool::new(true),
+            background: Mutex::new(Background::Silent),
             boosted_until: Mutex::new(None),
             wake: Notify::new(),
         }
@@ -124,16 +144,34 @@ impl Pace {
         self.boosted_until.lock().unwrap_or_else(|e| e.into_inner()).is_some_and(|t| Instant::now() < t)
     }
 
-    /// The time to the next round now; `None` while the app is in the background, when only a
-    /// real action starts one.
+    fn idle_interval(&self) -> Duration {
+        self.idle.lock().unwrap_or_else(|e| e.into_inner()).unwrap_or(self.active() * IDLE_FACTOR)
+    }
+
+    /// What this node does about gossip in the background: [`Background::Silent`] unless told otherwise.
+    pub fn with_background(self, mode: Background) -> Self {
+        *self.background.lock().unwrap_or_else(|e| e.into_inner()) = mode;
+        self
+    }
+
+    /// Whether the app is in the foreground.
+    pub fn is_foreground(&self) -> bool {
+        self.foreground.load(Ordering::Relaxed)
+    }
+
+    /// The time to the next round now; `None` while the app is in the background and the node is
+    /// [`Background::Silent`], when only a real action starts one.
     pub fn interval(&self) -> Option<Duration> {
         let active = self.active();
         if self.fixed.load(Ordering::Relaxed) || self.boosted() {
             Some(active)
         } else if self.foreground.load(Ordering::Relaxed) {
-            Some(self.idle.lock().unwrap_or_else(|e| e.into_inner()).unwrap_or(active * IDLE_FACTOR))
+            Some(self.idle_interval())
         } else {
-            None
+            match *self.background.lock().unwrap_or_else(|e| e.into_inner()) {
+                Background::Silent => None,
+                Background::Idle => Some(self.idle_interval()),
+            }
         }
     }
 
@@ -168,6 +206,57 @@ impl Pace {
     }
 }
 
+/// The dials in progress, one entry per peer, shared by every transport of a node. The group
+/// panel and the places that started an action read it to show "connecting" while a connection
+/// that slept (or a peer that went offline) is being dialed.
+#[derive(Default)]
+pub struct Dials {
+    open: Mutex<HashMap<DeviceId, (usize, Instant)>>,
+}
+
+/// A dial in progress; it ends when the guard is dropped, whatever the outcome.
+pub struct DialGuard {
+    dials: Arc<Dials>,
+    device: DeviceId,
+}
+
+impl Dials {
+    pub fn new() -> Arc<Dials> {
+        Arc::new(Dials::default())
+    }
+
+    /// A dial to `device` starts now and ends when the guard is dropped. Two dials to one device
+    /// at once (two services) count as one that started with the first.
+    pub fn begin(self: &Arc<Self>, device: DeviceId) -> DialGuard {
+        let mut open = self.open.lock().unwrap_or_else(|e| e.into_inner());
+        open.entry(device).and_modify(|(n, _)| *n += 1).or_insert((1, Instant::now()));
+        DialGuard { dials: self.clone(), device }
+    }
+
+    /// How long a dial to `device` has been going on, `None` when none is.
+    pub fn since(&self, device: &DeviceId) -> Option<Duration> {
+        self.open.lock().unwrap_or_else(|e| e.into_inner()).get(device).map(|(_, at)| at.elapsed())
+    }
+
+    /// Whether to show "connecting" for `device`: a dial is going on and has taken longer than
+    /// [`CONNECTING_AFTER`].
+    pub fn connecting(&self, device: &DeviceId) -> bool {
+        self.since(device).is_some_and(|d| d >= CONNECTING_AFTER)
+    }
+}
+
+impl Drop for DialGuard {
+    fn drop(&mut self) {
+        let mut open = self.dials.open.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((n, _)) = open.get_mut(&self.device) {
+            *n -= 1;
+            if *n == 0 {
+                open.remove(&self.device);
+            }
+        }
+    }
+}
+
 /// What a node knows about the last dials to one peer.
 #[derive(Debug, Default)]
 pub(crate) struct Health {
@@ -175,6 +264,8 @@ pub(crate) struct Health {
     pub next_at: Option<Instant>,
     pub failed_at: Option<Instant>,
     pub inflight: bool,
+    /// Why the last dial failed, until one succeeds.
+    pub last_error: Option<String>,
 }
 
 impl Health {
@@ -187,6 +278,7 @@ impl Health {
         self.next_at = None;
         self.failed_at = None;
         self.inflight = false;
+        self.last_error = None;
     }
 
     /// Returns whether the peer now counts as down.
@@ -299,5 +391,55 @@ mod tests {
         assert!(!waiting.is_finished(), "an hour without a round");
         pace.set_foreground(true);
         tokio::time::timeout(s(1), waiting).await.expect("woken by the foreground").unwrap();
+    }
+
+    #[test]
+    fn a_node_that_gossips_in_the_background_does_it_at_the_idle_rate() {
+        let pace = Pace::new(s(2)).with_background(Background::Idle);
+        pace.set_foreground(false);
+        assert!(!pace.is_foreground());
+        assert_eq!(pace.interval(), Some(s(300)), "the tray of a desktop with no focused editor");
+        pace.boost(BOOST);
+        assert_eq!(pace.interval(), Some(s(2)), "real work still speeds it up");
+        let silent = Pace::new(s(2));
+        silent.set_foreground(false);
+        assert_eq!(silent.interval(), None, "the default stays as the tablet app had it");
+    }
+
+    #[test]
+    fn a_dial_shows_as_connecting_only_after_a_moment_and_ends_with_its_guard() {
+        let dials = Dials::new();
+        let device = taco_identity::DeviceKey::generate().id();
+        assert!(!dials.connecting(&device) && dials.since(&device).is_none());
+        let guard = dials.begin(device);
+        assert!(dials.since(&device).is_some());
+        assert!(!dials.connecting(&device), "a dial that is over within 300 ms never shows");
+        std::thread::sleep(CONNECTING_AFTER + Duration::from_millis(50));
+        assert!(dials.connecting(&device));
+        drop(guard);
+        assert!(!dials.connecting(&device) && dials.since(&device).is_none(), "success or failure ends it");
+    }
+
+    #[test]
+    fn two_dials_to_one_device_are_one_until_both_end() {
+        let dials = Dials::new();
+        let device = taco_identity::DeviceKey::generate().id();
+        let first = dials.begin(device);
+        std::thread::sleep(Duration::from_millis(20));
+        let second = dials.begin(device);
+        assert!(dials.since(&device).unwrap() >= Duration::from_millis(20), "counted from the first");
+        drop(first);
+        assert!(dials.since(&device).is_some(), "the second is still going");
+        drop(second);
+        assert!(dials.since(&device).is_none());
+    }
+
+    #[test]
+    fn a_failed_dial_keeps_its_reason_until_the_next_success() {
+        let mut h = Health { last_error: Some("timed out".into()), ..Health::default() };
+        h.failed(Instant::now());
+        assert_eq!(h.last_error.as_deref(), Some("timed out"));
+        h.succeeded();
+        assert!(h.last_error.is_none());
     }
 }

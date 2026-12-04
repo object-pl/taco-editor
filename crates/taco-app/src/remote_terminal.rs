@@ -131,12 +131,15 @@ impl App {
         let answer = match rx.try_recv() {
             Ok(a) => a,
             Err(std::sync::mpsc::TryRecvError::Empty) => {
+                // The device slept or does not answer: the dial is on, and the status bar says so once.
+                self.say_connecting_once(&format!("shell:{node}"));
                 cx.request_frame_at(cx.now() + 0.1);
                 return;
             }
             Err(std::sync::mpsc::TryRecvError::Disconnected) => Err("the thread ended without an answer".to_owned()),
         };
         self.remote.pending = None;
+        self.connecting_over(&format!("shell:{node}"));
         match answer {
             Ok(terminal) => {
                 let started = terminal.started();
@@ -157,6 +160,15 @@ impl App {
     pub(crate) fn terminal_missing(&self, cx: &mut Cx) -> Element {
         let t = cx.theme.clone();
         let q = self.queue;
+        // A shell that is being opened: the panel says what is going on, and "connecting" while the
+        // device is being dialed (see `connecting_devices`).
+        let opening = self.remote.pending.as_ref().map(|(node, _)| {
+            if self.connecting_devices().contains(node) {
+                format!("Connecting to {node}...")
+            } else {
+                format!("Opening a shell on {node}...")
+            }
+        });
         let (words, offer) = match (&self.remote.no_pty, &self.remote.connector) {
             (Some(why), Some(_)) => (
                 format!(
@@ -174,6 +186,10 @@ impl App {
             (None, _) => {
                 ("No terminal is running. Use Terminal: Restart terminal from the command palette.".to_owned(), false)
             }
+        };
+        let (words, offer) = match opening {
+            Some(line) => (line, false),
+            None => (words, offer),
         };
         let note = text(&words, t.ui_text(), t.text_muted).wrapped().access(Access::new(Role::Label).label(&words));
         let mut col = div().col().gap(8.0).p(12.0).child(note);

@@ -37,6 +37,13 @@ pub struct DeviceView {
     /// dials the device again. The time of the last word is in `last_seen_secs`.
     #[serde(default)]
     pub idle: bool,
+    /// A connection to the device is being opened and has taken longer than a moment (the first
+    /// message after sleep, or a retry of a device that did not answer). Ends when the dial ends.
+    #[serde(default)]
+    pub connecting: bool,
+    /// Why the last attempt to reach the device failed, one line, until one succeeds.
+    #[serde(default)]
+    pub failure: Option<String>,
     /// Seconds since the device last answered gossip; `None` for this device and for one that has
     /// not answered since the node started.
     pub last_seen_secs: Option<u64>,
@@ -71,6 +78,8 @@ impl DeviceView {
             form_factor: None,
             online: false,
             idle: false,
+            connecting: false,
+            failure: None,
             last_seen_secs: None,
             asleep: false,
             paused: false,

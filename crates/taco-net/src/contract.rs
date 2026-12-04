@@ -309,6 +309,11 @@ impl GossipCache {
             .collect()
     }
 
+    /// How the device is shown now, `None` when it never answered.
+    pub fn presence_of_device(&self, device: &DeviceId) -> Option<Presence> {
+        self.lock().values().find(|e| &e.device == device).map(|e| self.presence_of(e))
+    }
+
     pub fn device_of(&self, node: &NodeId) -> Option<DeviceId> {
         self.lock().get(node).filter(|e| self.presence_of(e).reachable()).map(|e| e.device)
     }
@@ -654,6 +659,8 @@ impl<T: Transport + 'static> ContractNet<T> {
         let answer = tokio::time::timeout(self.inner.call_timeout, self.inner.transport.call(peer, bytes))
             .await
             .map_err(|_| NetError::Io(format!("no answer from {} in time", peer.device.short())))??;
+        // An answer is a sign of life, as a request from the peer is (see `ContractService::handle`).
+        self.inner.cache.touch(peer.device);
         decode(&answer)
     }
 
@@ -678,11 +685,64 @@ impl<T: Transport + 'static> ContractNet<T> {
         f(self.inner.health.lock().unwrap_or_else(|e| e.into_inner()).entry(device).or_default())
     }
 
+    /// Why the last dial to `device` failed, until one succeeds. One line: "cannot connect to 1a2b3c4d: timed out".
+    pub fn last_failure(&self, device: &DeviceId) -> Option<String> {
+        self.inner.health.lock().unwrap_or_else(|e| e.into_inner()).get(device).and_then(|h| h.last_error.clone())
+    }
+
+    /// Tells the peers this node has a connection to (heard from within [`CONNECTED_FOR`], not
+    /// down) its state now, once: the app went to the background or came back, the owner paused
+    /// or resumed the node. It is one small request each and wakes no sleeping connection; the
+    /// others learn the change within seconds instead of at the next idle round. With
+    /// `sleep_after` the connections that carry nothing are closed when the last peer has been told.
+    pub fn announce_state(&self, sleep_after: bool) -> JoinHandle<()> {
+        let this = self.clone();
+        self.inner.handle.spawn(async move {
+            this.push_state().await;
+            if sleep_after {
+                this.sleep();
+            }
+        })
+    }
+
+    /// The calls of [`announce_state`](Self::announce_state); returns how many peers were told.
+    async fn push_state(&self) -> usize {
+        let state = lock_agent(&self.inner.agent).state.clone();
+        let mut calls = JoinSet::new();
+        for peer in self.inner.peers.all().into_iter().filter(|p| p.device != self.inner.me) {
+            if self.inner.cache.presence_of_device(&peer.device) != Some(Presence::Online) {
+                continue;
+            }
+            let this = self.clone();
+            let request = Request::Gossip(state.clone());
+            calls.spawn(async move {
+                let answer = this.call(&peer, &request).await;
+                (peer, answer)
+            });
+        }
+        let mut told = 0;
+        while let Some(Ok((peer, answer))) = calls.join_next().await {
+            match answer {
+                Ok(Response::State(theirs)) => {
+                    self.inner.cache.record(peer.device, theirs);
+                    told += 1;
+                }
+                Ok(_) => told += 1,
+                // Not worth a retry: the next round of the gossip finds out.
+                Err(e) => tracing::debug!(peer = %peer.device.short(), error = %e, "state update failed"),
+            }
+        }
+        told
+    }
+
     /// A failed dial: the peer is tried again after a growing wait, and counts as down after
     /// [`crate::presence::DOWN_AFTER`] of them in a row. Returns whether it is down now.
     fn dial_failed(&self, device: DeviceId, error: &NetError) -> bool {
         tracing::debug!(peer = %device.short(), %error, "gossip failed");
-        let down = self.health(device, |h| h.failed(Instant::now()));
+        let down = self.health(device, |h| {
+            h.last_error = Some(error.to_string());
+            h.failed(Instant::now())
+        });
         if down {
             self.inner.cache.mark_down(device);
         }
@@ -1089,6 +1149,8 @@ mod tests {
         states: HashMap<DeviceId, NodeState>,
         hang: Mutex<Vec<DeviceId>>,
         calls: Mutex<HashMap<DeviceId, u32>>,
+        /// The states the node sent in its gossip requests, per peer.
+        sent: Mutex<HashMap<DeviceId, Vec<NodeState>>>,
     }
 
     impl Scripted {
@@ -1104,7 +1166,10 @@ mod tests {
                 std::future::pending::<()>().await;
             }
             match decode::<Request>(&request)? {
-                Request::Gossip(_) => encode(&Response::State(self.states[&peer.device].clone())),
+                Request::Gossip(state) => {
+                    self.sent.lock().unwrap().entry(peer.device).or_default().push(state);
+                    encode(&Response::State(self.states[&peer.device].clone()))
+                }
                 _ => encode(&Response::Peers(Peers::default())),
             }
         }
@@ -1124,6 +1189,7 @@ mod tests {
             states: HashMap::from([(good, state_of("good")), (hung, state_of("hung"))]),
             hang: Mutex::new(vec![hung]),
             calls: Mutex::default(),
+            sent: Mutex::default(),
         });
         let settings = MachineSettings::from_toml("").unwrap();
         let caps = Capabilities::gather_local(&settings, FormFactor::Desktop, &Mains);
@@ -1230,5 +1296,66 @@ mod tests {
         assert_eq!(pace.interval(), Some(Duration::from_secs(300)), "gossip is not work");
         service.handle(b, encode(&Request::Cancel(TaskId(1))).unwrap()).await.unwrap();
         assert_eq!(pace.interval(), Some(Duration::from_secs(2)), "a cancel is");
+    }
+
+    #[tokio::test]
+    async fn a_state_update_goes_at_once_to_the_peers_that_are_online_and_to_no_other() {
+        let n = net(Duration::from_millis(200));
+        // `good` was heard a moment ago; `hung` never answered, so no connection to it is known.
+        n.cache.record(n.good, state_of("good"));
+        n.net.inner.agent.lock().unwrap().state.caps.labels.insert("background".to_owned());
+        n.net.announce_state(false).await.unwrap();
+        assert_eq!(n.script.calls_to(&n.good), 1, "one message");
+        assert_eq!(n.script.calls_to(&n.hung), 0, "a peer that is not connected is not woken for it");
+        let sent = n.script.sent.lock().unwrap();
+        assert!(sent[&n.good][0].caps.labels.contains("background"), "it carries the state as it is now");
+    }
+
+    #[tokio::test]
+    async fn a_state_update_does_not_wake_a_peer_that_sleeps() {
+        let n = net(Duration::from_millis(200));
+        // `good` was heard longer ago than the window in which its connection can still be open.
+        let idle = Arc::new(GossipCache::with_windows(Duration::from_millis(30), Duration::from_secs(600)));
+        idle.record(n.good, state_of("good"));
+        let slept = {
+            let (me, other) = (DeviceKey::generate().id(), n.good);
+            let settings = MachineSettings::from_toml("").unwrap();
+            let caps = Capabilities::gather_local(&settings, FormFactor::Desktop, &Mains);
+            let agent = Arc::new(Mutex::new(NodeAgent::new(NodeState::new("me", caps), settings)));
+            let (awards, _) = mpsc::unbounded_channel();
+            ContractNet::new(
+                me,
+                agent,
+                n.script.clone(),
+                PeerBook::new(vec![addr(other, 1)]),
+                idle.clone(),
+                awards,
+                Duration::from_millis(200),
+            )
+        };
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        assert_eq!(slept.push_state().await, 0);
+        assert_eq!(n.script.calls_to(&n.good), 0);
+    }
+
+    #[tokio::test]
+    async fn the_last_failed_dial_is_kept_as_one_line_until_the_peer_answers() {
+        let n = net(Duration::from_millis(100));
+        assert_eq!(n.net.last_failure(&n.hung), None);
+        let _gossip = n.net.spawn_gossip(Duration::from_millis(20));
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        let line = n.net.last_failure(&n.hung).expect("the dial failed");
+        assert!(line.contains("no answer from") && !line.contains('\n'), "{line}");
+        assert_eq!(n.net.last_failure(&n.good), None, "a peer that answers has no failure");
+    }
+
+    #[tokio::test]
+    async fn an_answer_to_any_call_is_a_sign_of_life() {
+        let n = net(Duration::from_millis(200));
+        n.cache.record(n.good, state_of("good"));
+        n.cache.mark_down(n.good);
+        assert_eq!(n.cache.entries()[0].presence, Presence::Offline);
+        n.net.call(&addr(n.good, 1), &Request::Cancel(TaskId(1))).await.unwrap();
+        assert_eq!(n.cache.entries()[0].presence, Presence::Online);
     }
 }

@@ -156,6 +156,11 @@ impl App {
         let s: &TasksState = &self.tasks;
         match (&s.run, &s.last) {
             (Some(run), _) if run.snapshotting => format!("{}: taking a snapshot of the project", run.planned.name),
+            // The group is being asked, and a device that slept or did not answer is being dialed.
+            (Some(run), _) if run.place.is_none() && self.connecting_line().is_some() => {
+                let names = self.connecting_devices().join(", ");
+                format!("{}: connecting to {names}...", run.planned.name)
+            }
             (Some(run), _) => {
                 let secs = run.started.elapsed().as_secs();
                 let place = run.place.as_deref().map(|p| format!(" on {p}")).unwrap_or_default();
@@ -170,7 +175,7 @@ impl App {
     fn why_text(&self) -> String {
         match &self.tasks.run {
             Some(run) if !run.why_here.is_empty() => run.why_here.clone(),
-            Some(_) => "The group is being asked for offers.".to_owned(),
+            Some(_) => self.connecting_line().unwrap_or_else(|| "The group is being asked for offers.".to_owned()),
             None => self.tasks.last_why.clone(),
         }
     }

@@ -70,3 +70,41 @@ async fn a_dial_that_hangs_does_not_hold_up_calls_to_another_peer() {
     assert!(started.elapsed() < Duration::from_secs(3), "{:?}", started.elapsed());
     hanging.abort();
 }
+
+#[tokio::test]
+async fn a_dial_shows_as_connecting_while_it_lasts_and_not_when_it_is_quick() {
+    let (a, b, b_addr, _sa, _sb) = pair_of_nodes().await;
+    let dials = a.dials();
+    let transport = std::sync::Arc::new(a.transport(ALPN, Auto));
+
+    // A dial on the loopback interface is over in milliseconds: it never shows.
+    let seen = {
+        let (dials, id) = (dials.clone(), b.id());
+        tokio::spawn(async move {
+            let mut shown = false;
+            for _ in 0..200 {
+                shown |= dials.connecting(&id);
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+            shown
+        })
+    };
+    transport.call(&b_addr, b"quick".to_vec()).await.unwrap();
+    assert!(!seen.await.unwrap(), "a handshake of a few milliseconds is not shown");
+
+    // A peer that does not answer is shown after 300 ms, until the dial fails.
+    let mut gone = PeerAddr::new(DeviceKey::generate().id());
+    gone.direct = vec!["127.0.0.1:9".parse().unwrap()];
+    let gone_id = gone.device;
+    let hanging = {
+        let transport = transport.clone();
+        tokio::spawn(async move { transport.call(&gone, b"anybody".to_vec()).await })
+    };
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(dials.since(&gone_id).is_some() && !dials.connecting(&gone_id), "going, too early to show");
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert!(dials.connecting(&gone_id), "going for 500 ms: shown");
+    hanging.abort();
+    let _ = hanging.await;
+    assert!(!dials.connecting(&gone_id) && dials.since(&gone_id).is_none(), "the dial is over");
+}

@@ -8,9 +8,11 @@
 //!
 //! The panel is a tree: one row for each device, which opens into lines for what it takes, what
 //! it refuses, its hardware, its tasks, its warm projects and its language servers. A device
-//! that answers has a "wifi" icon and the word "online"; one that does not has a crossed icon and
-//! "offline" with the time it was last heard from; a paused node has the pause icon and the word
-//! "paused". No state is told by colour.
+//! that answers has a "wifi" icon and the word "online"; one whose connection sleeps has the dots icon
+//! and "idle" with the time it was last heard from; one that is being dialed has the link icon and
+//! "connecting..."; one that does not answer has a crossed icon and "offline" with the time it was last
+//! heard from; a paused node has the pause icon and the word "paused". The words are also the
+//! accessible name of the row. No state is told by colour.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -36,6 +38,9 @@ pub(crate) struct GroupPanel {
     opened: BTreeSet<String>,
     /// A line the host adds above the panel: why there is no node, or what was moved at the start.
     pub(crate) note: Option<String>,
+    /// Actions (a task, a shell, a language server) whose "connecting..." was already said in the
+    /// status bar, so that it is said once and not at every look at the group.
+    said_connecting: BTreeSet<String>,
 }
 
 /// The id of a device's row; its name alone is not unique in a group.
@@ -61,15 +66,52 @@ fn count(n: usize, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }
 
+/// How a device's row shows it. One state for each row, told by an icon and a word, never by colour alone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DeviceState {
+    Online,
+    /// The connection sleeps; the next action dials the device again.
+    Idle,
+    /// A connection is being opened and has taken more than a moment (the node decides, see
+    /// `taco_net::presence::CONNECTING_AFTER`).
+    Connecting,
+    Offline,
+    Paused,
+}
+
+impl DeviceState {
+    pub(crate) fn of(d: &DeviceView) -> DeviceState {
+        if d.connecting && !d.this {
+            DeviceState::Connecting
+        } else if !d.online {
+            DeviceState::Offline
+        } else if d.paused {
+            DeviceState::Paused
+        } else if d.idle {
+            DeviceState::Idle
+        } else {
+            DeviceState::Online
+        }
+    }
+
+    /// The icon from the kit's set. The kit has no icon of its own for idle and connecting yet, so
+    /// these two borrow the dots (waiting) and the link (a link being made); when it has, only this
+    /// function changes. The kit's tree draws a row icon in the text colour, so there is no colour
+    /// per state either: the roles meant for them are muted for idle and cue for connecting.
+    pub(crate) fn icon(self) -> Icon {
+        match self {
+            DeviceState::Online => Icon::Online,
+            DeviceState::Idle => Icon::Dots,
+            DeviceState::Connecting => Icon::References,
+            DeviceState::Offline => Icon::Offline,
+            DeviceState::Paused => Icon::Paused,
+        }
+    }
+}
+
 /// The icon of a device's row: its state, never only its colour.
 fn state_icon(d: &DeviceView) -> Icon {
-    if !d.online {
-        Icon::Offline
-    } else if d.paused {
-        Icon::Paused
-    } else {
-        Icon::Online
-    }
+    DeviceState::of(d).icon()
 }
 
 /// The text of a device's row; this is also what a screen reader says for it.
@@ -82,7 +124,16 @@ pub(crate) fn device_label(d: &DeviceView) -> String {
     if let Some(f) = &d.form_factor {
         parts.push(f.clone());
     }
-    if d.online {
+    if DeviceState::of(d) == DeviceState::Connecting {
+        // Reachable or not, the word is the same until the dial ends.
+        parts.push(match d.last_seen_secs {
+            Some(s) => format!("connecting..., last seen {}", ago(s)),
+            None => "connecting...".to_owned(),
+        });
+        if d.paused {
+            parts.push("paused".to_owned());
+        }
+    } else if d.online {
         parts.push(match (d.idle, d.last_seen_secs) {
             (true, Some(s)) => format!("idle, last seen {}", ago(s)),
             (true, None) => "idle".to_owned(),
@@ -153,6 +204,10 @@ fn hardware_line(d: &DeviceView) -> Option<String> {
 /// The lines under a device's row.
 pub(crate) fn detail_lines(d: &DeviceView) -> Vec<String> {
     let mut out = Vec::new();
+    // One line for the last attempt that failed, whatever else is known.
+    if let Some(why) = d.failure.as_ref().filter(|_| !d.this && !d.connecting) {
+        out.push(format!("Last attempt to connect failed: {why}"));
+    }
     if d.accepts.is_empty() && d.cores.is_none() {
         out.push("Nothing known yet: the device has not answered since the node started".to_owned());
         return out;
@@ -320,6 +375,33 @@ impl App {
         col.child(list).child(div().row().gap(8.0).px(12.0).py(8.0).no_shrink().child(rename).child(leave))
     }
 
+    /// The devices that are being connected to now, by the last look at the group: a connection that
+    /// slept, or a device that did not answer, is being dialed and the dial has taken longer than a
+    /// moment. This device is never in the list.
+    pub(crate) fn connecting_devices(&self) -> Vec<String> {
+        let Some(view) = &self.group.view else { return Vec::new() };
+        view.devices.iter().filter(|d| d.connecting && !d.this).map(|d| d.name.clone()).collect()
+    }
+
+    /// "Connecting to alpha...", or `None` when no connection is being opened.
+    pub(crate) fn connecting_line(&self) -> Option<String> {
+        let names = self.connecting_devices();
+        (!names.is_empty()).then(|| format!("Connecting to {}...", names.join(", ")))
+    }
+
+    /// Says "Connecting to ..." in the status bar once for the action `key`, while a dial lasts.
+    pub(crate) fn say_connecting_once(&mut self, key: &str) {
+        let Some(line) = self.connecting_line() else { return };
+        if self.group.said_connecting.insert(key.to_owned()) {
+            self.say(line);
+        }
+    }
+
+    /// The action `key` has its answer (or its failure): the next one may say "connecting" again.
+    pub(crate) fn connecting_over(&mut self, key: &str) {
+        self.group.said_connecting.remove(key);
+    }
+
     /// How many devices the group has now, `None` while this device is in none (or the panel has not
     /// read the group yet).
     pub(crate) fn group_size(&self) -> Option<usize> {
@@ -382,8 +464,13 @@ mod tests {
         d.online = true;
         d.idle = true;
         d.last_seen_secs = Some(185);
+<<<<<<< HEAD
         assert_eq!(device_label(&d), "alpha, id 0a1b2c3d, tablet, idle, last seen 3 min ago");
         assert_eq!(state_icon(&d), Icon::Online, "reachable on demand");
+=======
+        assert_eq!(device_label(&d), "alpha, tablet, idle, last seen 3 min ago");
+        assert_eq!(state_icon(&d), Icon::Dots, "reachable on demand, told apart from online");
+>>>>>>> 0b57ad8 (Connecting state, tray foreground over the local link, state per row, immediate state update)
         // The next word from it makes it online again; a failed wake-up makes it offline.
         d.idle = false;
         assert_eq!(device_label(&d), "alpha, id 0a1b2c3d, tablet, online");
@@ -429,5 +516,79 @@ mod tests {
     fn a_device_that_never_answered_has_one_line() {
         let d = DeviceView::named("beta");
         assert_eq!(detail_lines(&d).len(), 1);
+    }
+
+    fn view_of(name: &str, edit: impl FnOnce(&mut DeviceView)) -> DeviceView {
+        let mut d = device(name);
+        d.form_factor = Some("tablet".into());
+        edit(&mut d);
+        d
+    }
+
+    #[test]
+    fn a_device_is_connecting_until_the_connection_is_there_or_the_dial_failed() {
+        let sleeping = view_of("alpha", |d| {
+            d.online = true;
+            d.idle = true;
+            d.last_seen_secs = Some(185);
+        });
+        assert_eq!(DeviceState::of(&sleeping), DeviceState::Idle);
+        // The next action dials it: the row says so, reachable or not.
+        let dialing = DeviceView { connecting: true, ..sleeping.clone() };
+        assert_eq!(DeviceState::of(&dialing), DeviceState::Connecting);
+        assert_eq!(device_label(&dialing), "alpha, tablet, connecting..., last seen 3 min ago");
+        // The dial succeeds: online, as the next message from it makes it.
+        let up = DeviceView { connecting: false, idle: false, ..dialing.clone() };
+        assert_eq!(DeviceState::of(&up), DeviceState::Online);
+        assert_eq!(device_label(&up), "alpha, tablet, online");
+        // It fails: offline, with its reason as a line of its own.
+        let failed = DeviceView {
+            connecting: false,
+            online: false,
+            idle: false,
+            failure: Some("cannot connect to 0a1b2c3d: timed out".into()),
+            ..dialing
+        };
+        assert_eq!(DeviceState::of(&failed), DeviceState::Offline);
+        assert_eq!(device_label(&failed), "alpha, tablet, offline, last seen 3 min ago");
+        assert_eq!(detail_lines(&failed)[0], "Last attempt to connect failed: cannot connect to 0a1b2c3d: timed out");
+    }
+
+    #[test]
+    fn a_device_being_dialed_that_was_never_heard_says_only_connecting() {
+        let d = view_of("beta", |d| d.connecting = true);
+        assert_eq!(device_label(&d), "beta, tablet, connecting...");
+        // This device never connects to itself, whatever the flag says.
+        let this = view_of("alpha", |d| {
+            d.this = true;
+            d.online = true;
+            d.connecting = true;
+        });
+        assert_eq!(DeviceState::of(&this), DeviceState::Online);
+    }
+
+    #[test]
+    fn every_state_has_its_own_icon_and_a_word_in_the_row_name() {
+        let states = [
+            ("online", view_of("a", |d| d.online = true)),
+            ("idle", view_of("a", |d| (d.online, d.idle) = (true, true))),
+            ("connecting...", view_of("a", |d| d.connecting = true)),
+            ("offline", view_of("a", |_| {})),
+            ("paused", view_of("a", |d| (d.online, d.paused) = (true, true))),
+        ];
+        let mut icons = Vec::new();
+        for (word, d) in &states {
+            assert!(device_label(d).contains(word), "{word}: {}", device_label(d));
+            icons.push(state_icon(d));
+        }
+        for (i, a) in icons.iter().enumerate() {
+            assert!(icons[i + 1..].iter().all(|b| a != b), "two states share an icon: {icons:?}");
+        }
+    }
+
+    #[test]
+    fn a_paused_device_that_is_being_dialed_keeps_the_word_paused() {
+        let d = view_of("a", |d| (d.online, d.paused, d.connecting) = (true, true, true));
+        assert_eq!(device_label(&d), "a, tablet, connecting..., paused");
     }
 }
