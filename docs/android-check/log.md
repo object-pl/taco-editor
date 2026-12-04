@@ -15,7 +15,7 @@ a fake crate only. Screenshots are the PNG files in this folder, taken with `adb
 | Editing with the soft keyboard | works; Gboard turned the adb-typed word "typed" into "Type-C" (its own correction of key events sent in a burst) | `10-editing-soft-keyboard-autosave.png` |
 | Auto save | works: the file on the tablet held the text 4 s after typing | log below |
 | Dock: maximize by double tap on a header | works | `12-panel-maximized-double-tap.png` |
-| Dock: drag a splitter or a panel header by finger | broken in object-kit-apps 0.2.0 (a drag scrolls), works with `kit-touch-drag.patch` | `11-splitter-dragged-by-touch.png`, `13-panel-dragged-to-new-place.png` |
+| Dock: drag a splitter or a panel header by finger | a drag scrolled in object-kit-apps 0.2.0; `Element::touch_drag` of object-kit-apps 0.3.1 moves it (the screenshots were taken with the same change as a patch) | `11-splitter-dragged-by-touch.png`, `13-panel-dragged-to-new-place.png` |
 | Several Editor panels (View > Editor > Split right) | works | `15-editor-split-right.png` |
 | Portrait | works; Split right keeps two columns while the work area is 720 px or wider (the rule of the desktop) | `16-portrait.png` |
 | View menu and its submenus by touch | works | `14-view-menu-editor-submenu.png` |
