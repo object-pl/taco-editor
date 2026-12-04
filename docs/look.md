@@ -64,7 +64,7 @@ A grid of 4 px. Checked by tests in `crates/taco-app/tests/ui.rs` (`every_gap_be
 | Window padding, gap between cards | 4 px |
 | Card | paper fill, 1 px frame in `line` (1 px lines keep one thickness at any scale: a line is rounded by its width, not by its two edges), square corners, no shadow; the content sits inside the frame, and the frame is painted after the content, so a body that fills the card (tab strip, text area, terminal, lists) cannot cover it |
 | Top bar | 40 px card; the Taco mark (24 by 18 px, centred over the rail); menus (the open file is named by its tab, not here); the status line at the right; on Windows the window buttons at the right end |
-| Rail | 44 px card, one 32 px icon button for each of the nine panels, 5 px padding, 4 px gap; a shown panel has the selected fill and the icon in `cue`, with a 1 px frame in `cue` only in the two contrast themes |
+| Rail | 44 px card, one 32 px icon button for each of the ten panels, 5 px padding, 4 px gap; a shown panel has the selected fill and the icon in `cue`, with a 1 px frame in `cue` only in the two contrast themes |
 | Panel header | 32 px and a 1 px line under it: a 12 px icon, the title in mono 11 px semibold capitals, options (segmented control), counter in muted mono, a status slot, icon buttons; 12 px left padding, 8 px right, 8 px between parts |
 | Text | 12 px sans on 16 px lines; 11 px mono for counters, status and key hints; code 12 px on 20 px lines |
 | Controls | 24 px high; rows of trees and lists 24 px; a highlighted row stops 12 px inside the frame of the panel |
@@ -139,16 +139,16 @@ changes shows a dot in its place until the pointer is over it.
 ### Panels and the dock
 
 The window is a set of panels in a split tree, as in Phenome Volumetric: Explorer, Editor, Terminal, Problems, Tasks, Test
-explorer, Agents, Source control and References. Each is a card with a 32 px header. The Terminal, Problems, Tasks, Tests,
-Agents, Source control and References panels are separate cards, not views of one bottom panel: two of them can be open next
+explorer, Agents, Group, Source control and References. Each is a card with a 32 px header. The Terminal, Problems, Tasks, Tests,
+Agents, Group, Source control and References panels are separate cards, not views of one bottom panel: two of them can be open next
 to each other, and each keeps its own place and size. The price is one more button in the rail for each. At the start
-the Explorer is a column at the left, the Editor sits above a row that holds the other seven (hidden), and only the Explorer
+the Explorer is a column at the left, the Editor sits above a row that holds the other eight (hidden), and only the Explorer
 and the Editor are shown. There are no tabs between panels and no floating windows.
 
 **Showing and hiding.** The rail has one 32 px button for every panel; it is on (selected fill, cue frame and icon) while the
-panel is shown, and a press shows or hides it. The buttons of the Test explorer and the Agents say what they hold in their labels ("Test explorer, 1 failed", "Agents, 2 to answer"), shown or not. The View menu lists the same panels with a check mark in front of the shown
+panel is shown, and a press shows or hides it. The buttons of the Test explorer and the Agents say what they hold in their labels ("Test explorer, 1 failed", "Agents, 2 to answer"), and the Group says how many devices answer ("Group, 2 of 3 online"), shown or not. The View menu lists the same panels with a check mark in front of the shown
 ones, and the keys of the commands (Ctrl+B Explorer, Ctrl+J Terminal, Ctrl+Shift+M Problems, Ctrl+Shift+B Tasks,
-Ctrl+Alt+T Test explorer, Ctrl+Shift+A Agents) toggle them. A hidden panel keeps its place in the tree and its weight, and
+Ctrl+Alt+T Test explorer, Ctrl+Shift+A Agents, Ctrl+Alt+G Group) toggle them. A hidden panel keeps its place in the tree and its weight, and
 what it holds (the terminal, the lists, the open files) lives on in the application, so showing it again gives it back as it
 was. Opening a panel moves the focus into it; F6 and Shift+F6 go to the next and previous shown panel in layout order.
 When every panel is hidden the work area says so.

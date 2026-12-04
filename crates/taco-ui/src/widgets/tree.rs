@@ -8,6 +8,7 @@ use super::scroll::{HasScroll, Scroll, rows};
 use crate::a11y::Access;
 use crate::context::{Cx, Entity};
 use crate::element::{Element, Id, canvas, div, text};
+use crate::icons::{Icon, SIZE_SMALL, icon_sized};
 use crate::input::{Button, PointerPhase};
 
 /// A node of the data shown in a tree. `id` identifies it across frames (a path for files).
@@ -17,15 +18,23 @@ pub struct TreeNode {
     pub label: String,
     pub folder: bool,
     pub children: Vec<TreeNode>,
+    /// A 12 px icon before the label, for trees whose rows are of different kinds (devices).
+    pub icon: Option<Icon>,
 }
 
 impl TreeNode {
     pub fn file(id: &str, label: &str) -> TreeNode {
-        TreeNode { id: id.into(), label: label.into(), folder: false, children: Vec::new() }
+        TreeNode { id: id.into(), label: label.into(), folder: false, children: Vec::new(), icon: None }
     }
 
     pub fn folder(id: &str, label: &str, children: Vec<TreeNode>) -> TreeNode {
-        TreeNode { id: id.into(), label: label.into(), folder: true, children }
+        TreeNode { id: id.into(), label: label.into(), folder: true, children, icon: None }
+    }
+
+    /// The node with an icon before its label.
+    pub fn with_icon(mut self, icon: Icon) -> TreeNode {
+        self.icon = Some(icon);
+        self
     }
 }
 
@@ -59,6 +68,7 @@ pub struct TreeCallbacks {
 struct Row {
     id: String,
     label: String,
+    icon: Option<Icon>,
     depth: usize,
     folder: bool,
     expanded: bool,
@@ -75,6 +85,7 @@ fn flatten(nodes: &[TreeNode], expanded: &HashSet<String>) -> Vec<Row> {
             out.push(Row {
                 id: n.id.clone(),
                 label: n.label.clone(),
+                icon: n.icon,
                 depth,
                 folder: n.folder,
                 expanded: open,
@@ -170,6 +181,7 @@ pub fn tree(
             .bg(if is_selected { t.selection } else { Color::TRANSPARENT })
             .hover_bg(t.hover)
             .child(div().w(12.0).h(12.0).no_shrink().child(chevron))
+            .children(r.icon.map(|i| icon_sized(i, t.text, SIZE_SMALL)))
             .child(text(&r.label, t.ui_text(), t.text).grow(1.0))
             .on_click(move |cx, _| {
                 cx.update(&st, |s, _| {

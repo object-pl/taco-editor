@@ -6,7 +6,7 @@ use std::fs;
 use std::process::Command;
 
 use serde::{Deserialize, Serialize};
-use taco_exec::{Os, SnapshotId, Toolchain};
+use taco_exec::{Os, SnapshotId, Toolchain, WorkKind};
 use taco_policy::{MachineSettings, NodeId, PowerState};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -107,6 +107,38 @@ fn run_text(program: &str, args: &[&str]) -> Option<String> {
     out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
+/// The label a node announces while the owner has paused it.
+pub const PAUSED_LABEL: &str = "paused";
+
+/// The label a node announces for a work kind it excludes for every project. The exclusions travel
+/// in the labels, which gossip already carries, so the gossip format stays as it was and an older
+/// node in the group is still understood.
+pub fn excluded_label(kind: WorkKind) -> String {
+    format!("no:{kind}")
+}
+
+/// The settings of a machine with the labels its gossip carries: its own, and the exclusions that hold
+/// for every project.
+pub fn with_announced_exclusions(settings: &MachineSettings) -> MachineSettings {
+    let mut out = settings.clone();
+    for e in settings.exclusions.iter().filter(|e| e.project.is_none()) {
+        out.labels.insert(excluded_label(e.kind));
+    }
+    out
+}
+
+impl Capabilities {
+    /// Whether the node announced that it takes no work of `kind`.
+    pub fn excludes(&self, kind: WorkKind) -> bool {
+        self.labels.contains(&excluded_label(kind))
+    }
+
+    /// Whether the node announced that the owner paused it.
+    pub fn paused(&self) -> bool {
+        self.labels.contains(PAUSED_LABEL)
+    }
+}
+
 impl Capabilities {
     /// Gathers the capabilities of this machine. The labels come from the owner's settings;
     /// the form factor is the owner's statement too, since a machine cannot tell a laptop
@@ -189,6 +221,28 @@ mod tests {
         assert_eq!(c.form_factor, FormFactor::Laptop);
         // The test itself runs under cargo, so rustc exists.
         assert!(c.toolchains.iter().any(|t| t.name == "rust"), "{:?}", c.toolchains);
+    }
+
+    #[test]
+    fn exclusions_for_every_project_and_a_pause_travel_in_the_labels() {
+        let settings = MachineSettings::from_toml(
+            "labels = [\"firmowa\"]
+[[exclude]]
+kind = \"build\"
+[[exclude]]
+kind = \"test\"
+project = \"demo\"
+",
+        )
+        .unwrap();
+        let announced = with_announced_exclusions(&settings);
+        let mut c = Capabilities::gather_local(&announced, FormFactor::Laptop, &Fixed(PowerState::Mains));
+        assert!(c.excludes(WorkKind::Build));
+        // An exclusion for one project is not an exclusion of the kind.
+        assert!(!c.excludes(WorkKind::Test));
+        assert!(c.labels.contains("firmowa") && !c.paused());
+        c.labels.insert(PAUSED_LABEL.to_owned());
+        assert!(c.paused());
     }
 
     #[test]

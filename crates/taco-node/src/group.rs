@@ -1,0 +1,162 @@
+//! What the editor shows about the group: every device with what it takes, what it runs and what
+//! it has warm. The data is a plain snapshot so that the panel needs no network and a test can
+//! hand it fake devices; `taco_node_runner::node::Node::group_connector` builds the real one from
+//! the node's gossip cache, its group state and its settings.
+
+/// A task running on this device, as the panel lists it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RunningView {
+    pub kind: String,
+    pub project: String,
+    pub command: String,
+    pub seconds: u64,
+}
+
+/// One work kind and whether the device takes it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AcceptView {
+    pub kind: String,
+    pub accepted: bool,
+    /// Projects the kind is refused for when the device takes it otherwise. Only this device's own
+    /// settings carry these; gossip announces the exclusions that hold for every project.
+    pub except: Vec<String>,
+}
+
+/// One device of the group.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DeviceView {
+    pub name: String,
+    /// The first characters of the device id.
+    pub id: String,
+    /// The device the editor runs on.
+    pub this: bool,
+    pub form_factor: Option<String>,
+    pub online: bool,
+    /// Seconds since the device last answered gossip; `None` for this device and for one that has
+    /// not answered since the node started.
+    pub last_seen_secs: Option<u64>,
+    pub asleep: bool,
+    /// The owner paused the node: it declines every announcement.
+    pub paused: bool,
+    /// What the device takes and refuses, one entry for each work kind. Empty when not known.
+    pub accepts: Vec<AcceptView>,
+    pub os: Option<String>,
+    pub arch: Option<String>,
+    pub cores: Option<u32>,
+    pub memory_mb: Option<u64>,
+    /// `mains` or `battery`.
+    pub power: Option<String>,
+    /// Tasks running now: those of this device in full.
+    pub running: Vec<RunningView>,
+    /// How many tasks run; for another device this is all gossip says about them.
+    pub running_count: u32,
+    pub warm_projects: Vec<String>,
+    /// `program for project` of the language servers this device runs for the others. Only this
+    /// device's own are known.
+    pub language_servers: Vec<String>,
+}
+
+impl DeviceView {
+    /// A device with nothing known yet but its name.
+    pub fn named(name: &str) -> DeviceView {
+        DeviceView {
+            name: name.to_owned(),
+            id: String::new(),
+            this: false,
+            form_factor: None,
+            online: false,
+            last_seen_secs: None,
+            asleep: false,
+            paused: false,
+            accepts: Vec::new(),
+            os: None,
+            arch: None,
+            cores: None,
+            memory_mb: None,
+            power: None,
+            running: Vec::new(),
+            running_count: 0,
+            warm_projects: Vec::new(),
+            language_servers: Vec::new(),
+        }
+    }
+
+    /// The kinds the device takes, in the order of `WorkKind::ALL`.
+    pub fn takes(&self) -> Vec<&str> {
+        self.accepts.iter().filter(|a| a.accepted).map(|a| a.kind.as_str()).collect()
+    }
+
+    /// The kinds the device refuses.
+    pub fn refuses(&self) -> Vec<&str> {
+        self.accepts.iter().filter(|a| !a.accepted).map(|a| a.kind.as_str()).collect()
+    }
+
+    /// Whether the device accepts a task of `kind` now: online, not paused and not excluding it.
+    pub fn accepts_kind(&self, kind: &str) -> bool {
+        self.online
+            && !self.paused
+            && self.accepts.iter().find(|a| a.kind == kind).is_none_or(|a| a.accepted && a.except.is_empty())
+    }
+}
+
+/// Every device of the group, this one first and then the others by name.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct GroupView {
+    /// The first characters of the group id.
+    pub group: String,
+    pub devices: Vec<DeviceView>,
+}
+
+impl GroupView {
+    pub fn online(&self) -> usize {
+        self.devices.iter().filter(|d| d.online).count()
+    }
+}
+
+/// The editor's way to what the group looks like now. Cheap to call: it reads what the node
+/// already knows and does not touch the network.
+pub trait GroupConnector: Send + Sync {
+    fn view(&self) -> GroupView;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn device(accepts: &[(&str, bool)]) -> DeviceView {
+        DeviceView {
+            online: true,
+            accepts: accepts
+                .iter()
+                .map(|(k, a)| AcceptView { kind: (*k).to_owned(), accepted: *a, except: Vec::new() })
+                .collect(),
+            ..DeviceView::named("alpha")
+        }
+    }
+
+    #[test]
+    fn a_device_takes_what_it_does_not_exclude() {
+        let d = device(&[("build", true), ("shell", false)]);
+        assert_eq!(d.takes(), ["build"]);
+        assert_eq!(d.refuses(), ["shell"]);
+        assert!(d.accepts_kind("build"));
+        assert!(!d.accepts_kind("shell"));
+    }
+
+    #[test]
+    fn an_offline_or_paused_device_accepts_nothing() {
+        let mut d = device(&[("build", true)]);
+        d.paused = true;
+        assert!(!d.accepts_kind("build"));
+        d.paused = false;
+        d.online = false;
+        assert!(!d.accepts_kind("build"));
+    }
+
+    #[test]
+    fn a_kind_refused_for_some_projects_is_not_accepted_for_every_use() {
+        let mut d = device(&[("build", true)]);
+        d.accepts[0].except = vec!["demo".into()];
+        assert!(!d.accepts_kind("build"));
+    }
+}

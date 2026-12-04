@@ -25,6 +25,7 @@ mod features;
 mod folders;
 pub mod fs;
 mod gitcli;
+mod group_panel;
 mod icons;
 pub mod identity;
 mod logo;
@@ -88,6 +89,19 @@ pub fn new_shell_with_lsp(
     new_shell_with_connectors(touch, specs, host, lsp, None, None)
 }
 
+/// The ways a device with a node of its own reaches the group. A device without a node has none.
+#[derive(Clone, Default)]
+pub struct Connectors {
+    /// Language servers on other nodes (`App::set_lsp_connector`).
+    pub lsp: Option<std::sync::Arc<dyn taco_node::lsp::LspConnector>>,
+    /// The agents of the group (`App::set_agents_connector`).
+    pub agents: Option<std::sync::Arc<dyn taco_agents::AgentsConnector>>,
+    /// Running tasks on the group (`App::set_task_launcher`).
+    pub tasks: Option<std::sync::Arc<dyn taco_node::launch::TaskLauncher>>,
+    /// The devices of the group for the group panel (`App::set_group_connector`).
+    pub group: Option<std::sync::Arc<dyn taco_node::group::GroupConnector>>,
+}
+
 /// Like [`new_shell_with_lsp`], with the way to the agents of the group (`App::set_agents_connector`)
 /// and the way to run tasks on it (`App::set_task_launcher`) as well.
 pub fn new_shell_with_connectors(
@@ -98,16 +112,24 @@ pub fn new_shell_with_connectors(
     agents: Option<std::sync::Arc<dyn taco_agents::AgentsConnector>>,
     tasks: Option<std::sync::Arc<dyn taco_node::launch::TaskLauncher>>,
 ) -> UiShell {
+    new_shell_with(touch, specs, host, Connectors { lsp, agents, tasks, group: None })
+}
+
+/// The application as an app for a platform host, with every connector the host has.
+pub fn new_shell_with(touch: bool, specs: Vec<WorkspaceSpec>, host: HostPaths, connectors: Connectors) -> UiShell {
     let mut cx = Cx::new(Theme::dark().with_touch(touch));
     let mut app = App::new(&mut cx, specs, host);
-    if let Some(connector) = lsp {
+    if let Some(connector) = connectors.lsp {
         app.set_lsp_connector(connector);
     }
-    if let Some(connector) = agents {
+    if let Some(connector) = connectors.agents {
         app.set_agents_connector(connector);
     }
-    if let Some(launcher) = tasks {
+    if let Some(launcher) = connectors.tasks {
         app.set_task_launcher(launcher);
+    }
+    if let Some(connector) = connectors.group {
+        app.set_group_connector(connector);
     }
     let app = Rc::new(RefCell::new(app));
     let ui = Ui::new(cx, commands::keymap(), "Taco");

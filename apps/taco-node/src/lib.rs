@@ -11,6 +11,7 @@
 //!   editor's connector to them.
 //! - [`agent_service`] and [`agents_client`]: agents hosted on this node for the group (`taco/agents/1`),
 //!   and the editor's connector to the hosts on all nodes.
+//! - [`group_view`]: the devices of the group as the editor's group panel shows them.
 //! - [`web`]: the working tree, pairing and the static bundle for the browser client.
 //! - [`log`] and [`cli`]: log destinations and the arguments of `run`.
 //! - [`runner`]: the endpoint, gossip, bidding, task execution and the optional announcement.
@@ -19,6 +20,7 @@ pub mod agent_service;
 pub mod agents_client;
 pub mod cli;
 pub mod executor;
+pub mod group_view;
 pub mod groupdir;
 pub mod launch;
 pub mod log;
