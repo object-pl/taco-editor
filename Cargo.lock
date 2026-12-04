@@ -7297,6 +7297,7 @@ dependencies = [
  "jni 0.21.1",
  "log",
  "taco-identity",
+ "taco-pair",
  "taco-platform",
  "taco-platform-winit",
  "taco-ui",

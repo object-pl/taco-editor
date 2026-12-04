@@ -147,6 +147,10 @@ impl GroupConnector for Handle {
     fn set_foreground(&self, foreground: bool) {
         self.0.with(|s| s.group.set_foreground(foreground));
     }
+
+    fn rename(&self, name: &str) -> Result<(), String> {
+        self.0.with(|s| s.group.rename(name)).unwrap_or_else(|| Err(NO_GROUP.to_owned()))
+    }
 }
 
 impl TaskLauncher for Handle {
@@ -202,7 +206,10 @@ fn start_node(host: &HostPaths) -> Option<Node> {
     if !dir.join("device.key").is_file() || !dir.join("group.state").is_file() {
         return None;
     }
-    let mut config = RunConfig::new(GroupDir::new(&dir), &device_name());
+    // A name the owner chose (`[device] name` of the node's machine.toml) wins over the system's.
+    let own = std::fs::read_to_string(dir.join("machine.toml")).ok().and_then(|t| MachineSettings::from_toml(&t).ok());
+    taco_pair::naming::set_chosen(own.and_then(|m| m.device.name));
+    let mut config = RunConfig::new(GroupDir::new(&dir), &taco_pair::naming::device_name());
     config.form_factor = if cfg!(target_os = "android") { FormFactor::Tablet } else { FormFactor::Laptop };
     // Nothing runs here for the others: no tasks, no agents, no language servers, no shells.
     config.machine = MachineSettings::from_toml(
@@ -252,16 +259,4 @@ fn start_node(host: &HostPaths) -> Option<Node> {
             None
         }
     }
-}
-
-/// The name of this device in the group's bids:
-/// `tablet` on Android and the computer's name elsewhere.
-fn device_name() -> String {
-    if cfg!(target_os = "android") {
-        return "tablet".to_owned();
-    }
-    ["COMPUTERNAME", "HOSTNAME"]
-        .iter()
-        .find_map(|k| std::env::var(k).ok().filter(|v| !v.trim().is_empty()))
-        .map_or_else(|| "device".to_owned(), |n| n.to_lowercase())
 }

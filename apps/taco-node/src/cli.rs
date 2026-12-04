@@ -213,7 +213,13 @@ pub fn run_config(args: &Args) -> Result<RunConfig, String> {
     Ok(RunConfig {
         group_dir,
         repo,
-        name: args.get("name").map(str::to_owned).unwrap_or_else(computer_name),
+        name: match args.get("name") {
+            Some(name) => name.to_owned(),
+            None => {
+                taco_pair::naming::set_chosen(machine.device.name.clone());
+                taco_pair::naming::device_name()
+            }
+        },
         bind,
         relay,
         paths,

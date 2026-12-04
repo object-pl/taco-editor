@@ -138,6 +138,12 @@ pub trait GroupConnector: Send + Sync {
     /// node closes its idle connections and stops gossiping; coming back wakes them. Where the
     /// connector has no node of its own to tell, nothing happens.
     fn set_foreground(&self, _foreground: bool) {}
+
+    /// Gives this device a new name in the group: the node signs it with the device key and the other
+    /// devices take it over. Where the connector cannot do it the answer says so.
+    fn rename(&self, _name: &str) -> Result<(), String> {
+        Err("this device cannot be renamed from here".to_owned())
+    }
 }
 
 #[cfg(test)]

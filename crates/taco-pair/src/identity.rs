@@ -57,12 +57,9 @@ pub fn unix_now() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
-/// What to call this device in the group's device list.
+/// What to call this device in the group's device list; see [`crate::naming`].
 pub fn device_name() -> String {
-    ["COMPUTERNAME", "HOSTNAME", "HOST"]
-        .iter()
-        .find_map(|k| std::env::var(k).ok().filter(|v| !v.trim().is_empty()))
-        .unwrap_or_else(|| if cfg!(target_os = "android") { "tablet".into() } else { "device".into() })
+    crate::naming::device_name()
 }
 
 /// The folder and the files in it.

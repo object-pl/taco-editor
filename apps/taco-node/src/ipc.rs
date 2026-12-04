@@ -117,6 +117,10 @@ enum Op {
     GroupView,
     /// Take this device out of its group: the host stops the node and removes the membership files.
     Leave,
+    /// Give this device a new name in the group.
+    Rename {
+        name: String,
+    },
     AgentsNodes,
     /// The request follows as a bytes frame; the answer is a response and a bytes frame.
     AgentsCall {
@@ -468,6 +472,13 @@ fn serve_connection(mut stream: TcpStream, hub: &Hub, secret: &str) -> io::Resul
             Ok(Ok(())) => respond_ok(&mut stream, json!({})),
             Ok(Err(e)) => respond_err(&mut stream, &e),
             Err(_) => respond_err(&mut stream, "the node of this device did not answer in time"),
+        },
+        Op::Rename { name } => match hub.services() {
+            Ok(s) => match s.group.rename(&name) {
+                Ok(()) => respond_ok(&mut stream, json!({})),
+                Err(e) => respond_err(&mut stream, &e),
+            },
+            Err(reason) => respond_err(&mut stream, &reason),
         },
         Op::AgentsNodes => {
             let nodes = hub.services().map(|s| s.agents.nodes()).unwrap_or_default();
@@ -1117,6 +1128,13 @@ impl GroupConnector for IpcGroup {
         // The next look at the group must not show the old one.
         let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
         cache.at = None;
+        result
+    }
+
+    fn rename(&self, name: &str) -> Result<(), String> {
+        let result =
+            self.client.open(&Op::Rename { name: name.to_owned() }, None, None).map(|_| ()).map_err(|e| e.to_string());
+        self.cache.lock().unwrap_or_else(|e| e.into_inner()).at = None;
         result
     }
 }

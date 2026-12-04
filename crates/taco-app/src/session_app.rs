@@ -148,6 +148,16 @@ pub enum SessionAction {
     CopyCode,
     /// Leave the group (the confirmation of the dialog).
     LeaveConfirm,
+    /// Rename this device (the button of the rename dialog).
+    RenameSubmit,
+}
+
+pub struct RenameDialog {
+    pub input: Entity<InputState>,
+    pub pending: Option<Receiver<Result<(), String>>>,
+    /// The name that was sent, for the line that says it is done.
+    pub sent: String,
+    pub error: Option<String>,
 }
 
 pub struct LeaveDialog {
@@ -182,6 +192,7 @@ pub enum Dialog {
     Pair(PairDialog),
     Join(JoinDialog),
     Leave(LeaveDialog),
+    Rename(RenameDialog),
 }
 
 fn unix_now() -> u64 {
@@ -834,6 +845,7 @@ impl App {
             "device.pair" => self.open_pair_dialog(cx),
             "device.join" => self.open_join_dialog(cx),
             "group.leave" => self.open_leave_dialog(cx),
+            "device.rename" => self.open_rename_dialog(cx),
             _ => return false,
         }
         true
@@ -885,6 +897,7 @@ impl App {
                 }
             }
             SessionAction::LeaveConfirm => self.confirm_leave(cx),
+            SessionAction::RenameSubmit => self.submit_rename(cx),
             SessionAction::CopyCode => {
                 if let Some(Dialog::Pair(p)) = &mut self.dialog
                     && let Ok(h) = &p.host
@@ -898,11 +911,53 @@ impl App {
     }
 
     pub(crate) fn close_dialog(&mut self, cx: &mut Cx) {
-        if let Some(Dialog::Join(j)) = self.dialog.take() {
-            cx.remove(j.input);
-        } else {
-            self.dialog = None;
+        match self.dialog.take() {
+            Some(Dialog::Join(j)) => cx.remove(j.input),
+            Some(Dialog::Rename(r)) => cx.remove(r.input),
+            _ => {}
         }
+        cx.notify();
+    }
+
+    // ---- renaming this device ----
+
+    /// The name of this device as the group panel shows it now, if the panel has read the group.
+    fn own_group_name(&self) -> Option<String> {
+        let view = self.group.view.as_ref()?;
+        view.devices.iter().find(|d| d.this).map(|d| d.name.clone())
+    }
+
+    fn open_rename_dialog(&mut self, cx: &mut Cx) {
+        if self.group_connector().is_none() || self.group_size().is_none() {
+            self.say("This device is not in a group, so there is no name to change");
+            return;
+        }
+        let current = self.own_group_name().unwrap_or_default();
+        let input = cx.new_entity(InputState::new(&current));
+        self.dialog = Some(Dialog::Rename(RenameDialog { input, pending: None, sent: String::new(), error: None }));
+        cx.request_focus(Id::new("rename-name"));
+        cx.notify();
+    }
+
+    fn submit_rename(&mut self, cx: &mut Cx) {
+        let Some(connector) = self.group_connector() else { return };
+        let Some(Dialog::Rename(r)) = &mut self.dialog else { return };
+        if r.pending.is_some() {
+            return;
+        }
+        let name = taco_identity::clean_name(&cx.read(&r.input, |i| i.text.clone()));
+        if name.is_empty() {
+            r.error = Some("Type a name first".into());
+            cx.notify();
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        r.pending = Some(rx);
+        r.sent = name.clone();
+        r.error = None;
+        std::thread::spawn(move || {
+            let _ = tx.send(connector.rename(&name));
+        });
         cx.notify();
     }
 
@@ -1118,6 +1173,32 @@ impl App {
                         Err(mpsc::TryRecvError::Disconnected) => {
                             l.pending = None;
                             l.error = Some("Leaving stopped without an answer".into());
+                            cx.notify();
+                        }
+                    }
+                }
+            }
+            Some(Dialog::Rename(r)) => {
+                if let Some(rx) = &r.pending {
+                    match rx.try_recv() {
+                        Ok(Ok(())) => {
+                            let msg = format!("This device is called \"{}\" in the group now", r.sent);
+                            self.close_dialog(cx);
+                            self.say(msg);
+                            self.group.next_poll = 0.0;
+                        }
+                        Ok(Err(e)) => {
+                            r.pending = None;
+                            r.error = Some(format!("Renaming failed: {e}"));
+                            cx.notify();
+                        }
+                        Err(mpsc::TryRecvError::Empty) => {
+                            let at = cx.now() + 0.1;
+                            cx.request_frame_at(at);
+                        }
+                        Err(mpsc::TryRecvError::Disconnected) => {
+                            r.pending = None;
+                            r.error = Some("Renaming stopped without an answer".into());
                             cx.notify();
                         }
                     }
@@ -1388,6 +1469,39 @@ impl App {
                 if let Some(e) = &l.error {
                     body = body.child(text(e, t.ui_text(), t.note));
                 }
+            }
+            Dialog::Rename(r) => {
+                title = "Rename this device";
+                body = body.child(muted(
+                    "The new name is shown for this device on every device of the group. Other devices cannot change it."
+                        .into(),
+                ));
+                let hooks = InputHooks {
+                    on_submit: Some(Rc::new(move |cx, _| send(cx, q, Msg::Session(SessionAction::RenameSubmit)))),
+                    on_escape: Some(Rc::new(move |cx| send(cx, q, Msg::Session(SessionAction::Close)))),
+                    ..InputHooks::default()
+                };
+                body = body.child(input(cx, Id::new("rename-name"), "Device name", "Device name", &r.input, hooks));
+                if r.pending.is_some() {
+                    body = body.child(muted("Renaming...".into()));
+                }
+                if let Some(e) = &r.error {
+                    body = body.child(text(e, t.ui_text(), t.note));
+                }
+                buttons.push(button(
+                    cx,
+                    Id::new("rename-submit"),
+                    "Rename",
+                    ButtonKind::Primary,
+                    act(SessionAction::RenameSubmit),
+                ));
+                buttons.push(button(
+                    cx,
+                    Id::new("session-close"),
+                    "Cancel",
+                    ButtonKind::Ghost,
+                    act(SessionAction::Close),
+                ));
             }
             Dialog::Join(j) => {
                 title = "Join a group";

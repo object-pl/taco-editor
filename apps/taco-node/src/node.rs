@@ -118,19 +118,25 @@ impl Node {
             let agent = h.agent.lock().unwrap_or_else(|e| e.into_inner());
             (agent.state.warm_projects.iter().cloned().collect(), agent.paused, agent.state.id.clone())
         };
+        // The names are the group's: the signed record each device made for itself, else its gossip name.
+        let group = h.membership.snapshot();
         let mut online: Vec<PeerStatus> = h
             .cache
-            .members()
+            .entries()
             .into_iter()
-            .filter(|s| s.id != own)
-            .map(|s| PeerStatus { name: s.id.0, form_factor: s.caps.form_factor.to_string(), running: s.running })
+            .filter(|e| e.online && e.state.id != own)
+            .map(|e| PeerStatus {
+                name: group.name_of(&e.device).unwrap_or(e.state.id.0),
+                form_factor: e.state.caps.form_factor.to_string(),
+                running: e.state.running,
+            })
             .collect();
         online.sort_by(|a, b| a.name.cmp(&b.name));
         let mut running: Vec<RunningTask> =
             h.running.lock().unwrap_or_else(|e| e.into_inner()).values().cloned().collect();
         running.sort_by_key(|t| t.started);
         NodeStatus {
-            name: h.name.clone(),
+            name: group.name_of(&h.device).unwrap_or_else(|| h.name.clone()),
             device: h.device.short(),
             group: h.group.chars().take(8).collect(),
             paused,
