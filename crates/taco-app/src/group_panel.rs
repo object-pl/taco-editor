@@ -79,7 +79,11 @@ pub(crate) fn device_label(d: &DeviceView) -> String {
         parts.push(f.clone());
     }
     if d.online {
-        parts.push("online".to_owned());
+        parts.push(match (d.idle, d.last_seen_secs) {
+            (true, Some(s)) => format!("idle, last seen {}", ago(s)),
+            (true, None) => "idle".to_owned(),
+            (false, _) => "online".to_owned(),
+        });
         if d.asleep {
             parts.push("asleep".to_owned());
         }
@@ -362,6 +366,23 @@ mod tests {
         assert_eq!(state_icon(&d), Icon::Offline);
         d.last_seen_secs = None;
         assert!(device_label(&d).ends_with("offline, not seen yet"));
+    }
+
+    #[test]
+    fn a_device_whose_connection_sleeps_is_idle_and_not_offline() {
+        let mut d = device("alpha");
+        d.form_factor = Some("tablet".into());
+        d.online = true;
+        d.idle = true;
+        d.last_seen_secs = Some(185);
+        assert_eq!(device_label(&d), "alpha, tablet, idle, last seen 3 min ago");
+        assert_eq!(state_icon(&d), Icon::Online, "reachable on demand");
+        // The next word from it makes it online again; a failed wake-up makes it offline.
+        d.idle = false;
+        assert_eq!(device_label(&d), "alpha, tablet, online");
+        d.online = false;
+        d.idle = false;
+        assert_eq!(device_label(&d), "alpha, tablet, offline, last seen 3 min ago");
     }
 
     #[test]

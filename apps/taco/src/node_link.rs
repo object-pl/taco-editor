@@ -143,6 +143,10 @@ impl GroupConnector for Handle {
     fn leave(&self) -> Result<(), String> {
         self.0.leave()
     }
+
+    fn set_foreground(&self, foreground: bool) {
+        self.0.with(|s| s.group.set_foreground(foreground));
+    }
 }
 
 impl TaskLauncher for Handle {

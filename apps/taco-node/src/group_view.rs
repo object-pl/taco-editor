@@ -6,6 +6,8 @@ use std::sync::Arc;
 
 use taco_exec::WorkKind;
 use taco_net::Heard;
+use taco_net::Transport as _;
+use taco_net::presence::Presence;
 use taco_node::caps::{Capabilities, NodeState};
 use taco_node::group::{AcceptView, DeviceView, GroupConnector, GroupView, RunningView};
 use taco_policy::{MachineSettings, PowerState};
@@ -26,6 +28,18 @@ impl NodeGroupConnector {
 impl GroupConnector for NodeGroupConnector {
     fn view(&self) -> GroupView {
         group_view(&self.handles)
+    }
+
+    fn set_foreground(&self, foreground: bool) {
+        let h = &self.handles;
+        h.net.pace().set_foreground(foreground);
+        if !foreground {
+            // The connections that carry nothing are closed now; a running shell or task keeps its own.
+            h.net.sleep();
+            h.lsp_wire.sleep();
+            h.shell_wire.sleep();
+            h.agents_wire.sleep();
+        }
     }
 }
 
@@ -74,6 +88,7 @@ fn from_heard(name: &str, heard: &Heard) -> DeviceView {
     let mut d = DeviceView::named(name);
     d.id = heard.device.short();
     d.online = heard.online;
+    d.idle = heard.presence == Presence::Idle;
     d.last_seen_secs = Some(heard.age.as_secs());
     d.asleep = state.asleep;
     d.paused = state.caps.paused();

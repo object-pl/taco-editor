@@ -42,7 +42,7 @@ run options:
                           blocks UDP)
   --form-factor KIND      desktop, laptop, server or tablet (default laptop)
   --machine FILE          machine settings (default DIR/machine.toml if present)
-  --gossip-ms N           gossip interval in milliseconds (default 1000)
+  --gossip-ms N           gossip interval in milliseconds while something is going on (default 2000); an idle node gossips 150 times less often
   --session-remote URL    git remote for the session refs; needs --repo
                           (the token, if any, is read from TACO_SESSION_TOKEN)
   --peers-remote URL      git remote that holds refs/taco/<group>/peers (default: the session remote)
@@ -151,7 +151,7 @@ pub fn run_config(args: &Args) -> Result<RunConfig, String> {
     let paths = Paths::parse(args.get("paths").unwrap_or("auto")).map_err(|e| e.to_string())?;
     let bind: Option<SocketAddr> =
         args.get("bind").map(|b| b.parse().map_err(|e| format!("--bind: {e}"))).transpose()?;
-    let gossip_ms: u64 = args.get("gossip-ms").unwrap_or("1000").parse().map_err(|e| format!("--gossip-ms: {e}"))?;
+    let gossip_ms: u64 = args.get("gossip-ms").unwrap_or("2000").parse().map_err(|e| format!("--gossip-ms: {e}"))?;
     let repo = args.get("repo").map(PathBuf::from);
 
     let announce = match args.get("announce") {
@@ -220,6 +220,7 @@ pub fn run_config(args: &Args) -> Result<RunConfig, String> {
         form_factor,
         machine,
         gossip_interval: Duration::from_millis(gossip_ms),
+        gossip_idle: None,
         session_remote: args.get("session-remote").map(str::to_owned),
         session_token: std::env::var("TACO_SESSION_TOKEN").ok().filter(|t| !t.is_empty()),
         peers_remote: args.get("peers-remote").map(str::to_owned),

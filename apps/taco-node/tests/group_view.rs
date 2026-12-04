@@ -34,6 +34,7 @@ fn config(dir: &Path, name: &str, port: u16, machine: &str, form: FormFactor) ->
     c.form_factor = form;
     c.machine = MachineSettings::from_toml(machine).unwrap();
     c.gossip_interval = Duration::from_millis(150);
+    c.gossip_idle = Some(Duration::from_millis(500));
     c.peers_poll = Duration::from_millis(300);
     c.log = Logger::silent();
     c.output = std::sync::Arc::new(|_| {});

@@ -59,6 +59,10 @@ fn unpack(mut data: Vec<u8>) -> Result<Vec<u8>> {
 pub struct Compressed<T>(pub T);
 
 impl<T: Transport> Transport for Compressed<T> {
+    fn sleep(&self) {
+        self.0.sleep()
+    }
+
     async fn call(&self, peer: &PeerAddr, request: Vec<u8>) -> Result<Vec<u8>> {
         unpack(self.0.call(peer, pack(request)).await?)
     }
@@ -90,6 +94,10 @@ impl<T> Reconnecting<T> {
 }
 
 impl<T: Transport> Transport for Reconnecting<T> {
+    fn sleep(&self) {
+        self.inner.sleep()
+    }
+
     async fn call(&self, peer: &PeerAddr, request: Vec<u8>) -> Result<Vec<u8>> {
         let mut wait = self.delay;
         let mut last = None;
@@ -135,6 +143,10 @@ fn log_result(name: &str, peer: &DeviceId, sent: usize, started: Instant, out: &
 }
 
 impl<T: Transport> Transport for Logged<T> {
+    fn sleep(&self) {
+        self.inner.sleep()
+    }
+
     async fn call(&self, peer: &PeerAddr, request: Vec<u8>) -> Result<Vec<u8>> {
         let (sent, started) = (request.len(), Instant::now());
         let out = self.inner.call(peer, request).await;

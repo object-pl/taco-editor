@@ -38,8 +38,16 @@ pub fn intent_extra(app: &AndroidApp, name: &str) -> Option<String> {
 /// Sends `log` to logcat. Idempotent; `run` calls it too, call it earlier to log from `android_main`
 /// before the loop starts.
 pub fn init_logger() {
-    android_logger::init_once(android_logger::Config::default().with_max_level(log::LevelFilter::Info));
+    android_logger::init_once(
+        android_logger::Config::default()
+            .with_max_level(log::LevelFilter::Info)
+            .with_filter(android_logger::FilterBuilder::new().parse(LOG_FILTER).build()),
+    );
 }
+
+/// Taco and the app at `info`; the networking stack (iroh, QUIC, relay, DNS) only from `warn`, because at
+/// `info` it logs a line for every packet it sends.
+const LOG_FILTER: &str = "info,iroh=warn,iroh_base=warn,iroh_relay=warn,iroh_dns=warn,iroh_metrics=warn,noq=warn,noq_proto=warn,noq_udp=warn,quinn=warn,quinn_proto=warn,netwatch=warn,portmapper=warn,hickory_proto=warn,hickory_resolver=warn,rustls=warn,n0_future=warn,reqwest=warn,hyper=warn,hyper_util=warn,h2=warn,tokio_tungstenite=warn,tungstenite=warn,swarm_discovery=warn,mainline=warn,pkarr=warn";
 
 pub struct AndroidPlatform {
     app: AndroidApp,

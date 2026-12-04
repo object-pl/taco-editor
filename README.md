@@ -363,6 +363,34 @@ What a device takes travels in the labels of its gossip (`no:build`, `no:lsp`, `
 
 A device that has no node (a browser, or a desktop where the node package is not installed) has no list: the panel says so and has buttons for `Device: Pair a device (QR code)` and `Device: Join a group`. In a group the panel ends with "Leave this group". A node that runs in no group yet shows the same buttons, and notes (a group that was not taken over, a tray that does not answer) appear above the list. A group with this device alone shows the pairing button under the list.
 
+### Idle connections sleep
+
+A connection to another device is closed after 60 s without Taco traffic (`IDLE_CLOSE` in `taco-net::presence`, closed by the side that dialed it) and dialed again by the next real action: a task, a shell, a language server, a bid, a hello. Nothing keeps an idle connection open, and the QUIC heartbeat of iroh ends with the connection. The iroh relay connection of the endpoint stays; a node without a relay has no always-on link. The first message after sleep takes one handshake (tens of milliseconds on a LAN); the panel has no separate "connecting" state yet.
+
+The panel shows a device in one of three states. They follow from how long ago anything was heard from it and from the dials that failed since, so a device does not flip between them on a single missed message.
+
+| State | When | Row |
+|---|---|---|
+| online | heard from within 70 s: the connection is open or was closed a moment ago | `online` |
+| idle | the connection sleeps; heard from within 10 min; reachable on demand | `idle, last seen 3 min ago` |
+| offline | three dials in a row failed, or nothing was heard for 10 min | `offline, last seen 12 min ago` |
+
+Any message from a device makes it online again. A peer that fails is dialed again after 1 s, 2 s, 4 s and so on up to 5 min (`backoff`); a dial to one peer never waits for a dial to another, because every peer has its own connection lock and its own dial.
+
+What an idle device sends, and who decides it:
+
+| What | Size | Interval | Decided by |
+|---|---|---|---|
+| gossip (state of this node, answer with the state of the peer) | the node state, small (capabilities, load, warm projects), one request and one answer | every 2 s for 30 s after a task, a bid, a report or a cancel; one round every 5 min when idle; none while the Android app is in the background | `Pace` in `taco-net::presence` (`gossip_interval`, `--gossip-ms`) |
+| hello (own address, signed device list, addresses of known peers) | the device list and addresses, a few kB | once per peer and 5 min, sooner when the device list changed | `ContractNet::greet` |
+| QUIC keep-alive and ack packets (30 to 110 bytes) | 30 to 110 bytes | 5 s while a connection is open, which is at most 60 s after the last traffic | iroh (`HEARTBEAT_INTERVAL`) |
+| path probes (hole punching, relay upgrade) | small probes up to full 1200-byte packets | while a connection is open; the timing is iroh's and Taco does not set it | iroh |
+| relay ping | tens of bytes | 15 s, to the home relay only | iroh |
+
+The log of the app on Android and the log of the editor on the desktop keep Taco's lines at `info`; the iroh, QUIC and relay crates log from `warn` up.
+
+On Android the app tells its node when it goes to the background (`Lifecycle::Paused`): connections that carry nothing are closed at once and gossip stops until the app comes back or a request arrives. The relay connection of the endpoint stays open through the grace; iroh has no call to suspend it, so Android's own power management decides what happens to it in the background.
+
 ## A shell on another device
 
 A device that has no PTY (the tablet, the browser) cannot run a terminal itself, and a desktop may want one on a stronger or a different machine. `Terminal: New terminal on...` (palette, View > Terminal, and the button in the empty Terminal panel of a device with no PTY) lists the devices of the group that are online, not paused and do not refuse shells, and opens an interactive shell on the one chosen. The Terminal panel then shows it like a local terminal: keys, pasted text (`Ctrl+Shift+V`), resize, `Ctrl+C` (the byte 3 through the remote PTY) and the exit code, and its title is "Terminal on <device>". Restarting the terminal or closing the editor ends the shell on the node.

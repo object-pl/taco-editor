@@ -14,10 +14,12 @@ use crate::access::Membership;
 use crate::config::{NetConfig, RelayChoice};
 use crate::error::{CLOSE_REFUSED, NetError, Result};
 use crate::peers::PeerAddr;
+use crate::presence::IDLE_CLOSE;
 use crate::strategy::{PathStrategy, Paths};
 use crate::transport::{DynHandler, Handler, MAX_MESSAGE, Transport, decode_answer, encode_answer};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
+const REAP_EVERY: Duration = Duration::from_secs(5);
 const CLOSE_NO_SERVICE: u32 = 404;
 const CLOSE_BAD_FRAME: u32 = 400;
 
@@ -80,7 +82,7 @@ impl Node {
 
     /// A calling transport for one service (ALPN) with the given path strategy.
     pub fn transport<S: PathStrategy>(&self, alpn: &'static [u8], strategy: S) -> IrohTransport<S> {
-        IrohTransport { endpoint: self.endpoint.clone(), alpn, strategy, connections: Mutex::new(HashMap::new()) }
+        IrohTransport { endpoint: self.endpoint.clone(), alpn, strategy, slots: Arc::new(Slots::default()) }
     }
 
     /// Starts describing the services this node offers. Devices outside `membership` are
@@ -97,21 +99,102 @@ impl Node {
 /// Calls peers over iroh. It keeps one connection per peer and opens a new one when the old
 /// one fails, so a [`Reconnecting`](crate::layers::Reconnecting) layer on top gives
 /// reconnection.
+///
+/// The connections sleep: one that carried nothing for [`IDLE_CLOSE`] is closed, and the next
+/// call dials it again. A call to a peer that cannot be reached waits for its own dial only: the
+/// connection of a peer is behind a lock of its own, so a dial that hangs for seconds does not
+/// hold up the calls to the other peers.
 pub struct IrohTransport<S> {
     endpoint: Endpoint,
     alpn: &'static [u8],
     strategy: S,
-    connections: Mutex<HashMap<DeviceId, Connection>>,
+    slots: Arc<Slots>,
+}
+
+/// The connection of each peer, and what is needed to close the idle ones.
+#[derive(Default)]
+struct Slots {
+    by_peer: std::sync::Mutex<HashMap<DeviceId, Arc<Slot>>>,
+    reaper: std::sync::atomic::AtomicBool,
+}
+
+#[derive(Default)]
+struct Slot {
+    conn: Mutex<Option<Connection>>,
+    /// Calls on the connection now (a long exchange keeps it open).
+    busy: std::sync::atomic::AtomicUsize,
+    last_used: std::sync::Mutex<Option<std::time::Instant>>,
+}
+
+/// Counts a call on a slot while it runs.
+struct Busy(Arc<Slot>);
+
+impl Busy {
+    fn new(slot: &Arc<Slot>) -> Self {
+        slot.busy.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Busy(slot.clone())
+    }
+}
+
+impl Drop for Busy {
+    fn drop(&mut self) {
+        *self.0.last_used.lock().unwrap_or_else(|e| e.into_inner()) = Some(std::time::Instant::now());
+        self.0.busy.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+impl Slot {
+    /// Closes the connection if nothing used it for `idle` and no call is on it. Returns whether it closed one.
+    fn close_if_idle(&self, idle: Duration) -> bool {
+        use std::sync::atomic::Ordering::SeqCst;
+        if self.busy.load(SeqCst) > 0 {
+            return false;
+        }
+        let quiet = self.last_used.lock().unwrap_or_else(|e| e.into_inner()).is_none_or(|t| t.elapsed() >= idle);
+        if !quiet {
+            return false;
+        }
+        // A slot that is being dialed or used is locked: leave it.
+        let Ok(mut conn) = self.conn.try_lock() else { return false };
+        match conn.take() {
+            Some(c) => {
+                c.close(0u32.into(), b"idle");
+                true
+            }
+            None => false,
+        }
+    }
+}
+
+impl Slots {
+    fn slot(&self, device: DeviceId) -> Arc<Slot> {
+        self.by_peer.lock().unwrap_or_else(|e| e.into_inner()).entry(device).or_default().clone()
+    }
+
+    fn all(&self) -> Vec<Arc<Slot>> {
+        self.by_peer.lock().unwrap_or_else(|e| e.into_inner()).values().cloned().collect()
+    }
+}
+
+/// Closes the idle connections of `slots` until the transport is dropped.
+async fn reap(slots: std::sync::Weak<Slots>) {
+    loop {
+        n0_future::time::sleep(REAP_EVERY).await;
+        let Some(slots) = slots.upgrade() else { return };
+        for slot in slots.all() {
+            slot.close_if_idle(IDLE_CLOSE);
+        }
+    }
 }
 
 impl<S: PathStrategy> IrohTransport<S> {
-    async fn connection(&self, peer: &PeerAddr) -> Result<Connection> {
-        let mut cache = self.connections.lock().await;
-        if let Some(conn) = cache.get(&peer.device) {
+    async fn connection(&self, slot: &Slot, peer: &PeerAddr) -> Result<Connection> {
+        let mut held = slot.conn.lock().await;
+        if let Some(conn) = held.as_ref() {
             if conn.close_reason().is_none() {
                 return Ok(conn.clone());
             }
-            cache.remove(&peer.device);
+            *held = None;
         }
         let addr = self.strategy.plan(peer)?;
         let connecting = self.endpoint.connect(addr, self.alpn);
@@ -120,12 +203,19 @@ impl<S: PathStrategy> IrohTransport<S> {
             .map_err(|_| NetError::Connect { peer: peer.device.short(), reason: "timed out".into() })?
             .map_err(|e| NetError::Connect { peer: peer.device.short(), reason: e.to_string() })?;
         watch_paths(conn.clone(), peer.device, "to");
-        cache.insert(peer.device, conn.clone());
+        *held = Some(conn.clone());
+        if !self.slots.reaper.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            n0_future::task::spawn(reap(Arc::downgrade(&self.slots)));
+        }
         Ok(conn)
     }
 
-    async fn forget(&self, peer: &PeerAddr) {
-        self.connections.lock().await.remove(&peer.device);
+    /// Drops `failed` from the slot, unless a newer connection took its place meanwhile.
+    async fn forget(&self, slot: &Slot, failed: &Connection) {
+        let mut held = slot.conn.lock().await;
+        if held.as_ref().is_some_and(|c| c.stable_id() == failed.stable_id()) {
+            *held = None;
+        }
     }
 }
 
@@ -139,11 +229,19 @@ fn refused_by_peer(conn: &Connection) -> Option<NetError> {
 }
 
 impl<S: PathStrategy> Transport for IrohTransport<S> {
+    fn sleep(&self) {
+        for slot in self.slots.all() {
+            slot.close_if_idle(Duration::ZERO);
+        }
+    }
+
     async fn call(&self, peer: &PeerAddr, request: Vec<u8>) -> Result<Vec<u8>> {
         if request.len() > MAX_MESSAGE {
             return Err(NetError::TooLarge(MAX_MESSAGE));
         }
-        let conn = self.connection(peer).await?;
+        let slot = self.slots.slot(peer.device);
+        let _busy = Busy::new(&slot);
+        let conn = self.connection(&slot, peer).await?;
         let exchange = async {
             let (mut send, mut recv) = conn.open_bi().await.map_err(|e| e.to_string())?;
             send.write_all(&request).await.map_err(|e| e.to_string())?;
@@ -153,7 +251,7 @@ impl<S: PathStrategy> Transport for IrohTransport<S> {
         match exchange.await {
             Ok(answer) => decode_answer(answer),
             Err(reason) => {
-                self.forget(peer).await;
+                self.forget(&slot, &conn).await;
                 // A refusal arrives as a closed connection. Give the close frame a moment.
                 if conn.close_reason().is_none() {
                     let _ = n0_future::time::timeout(Duration::from_millis(200), conn.closed()).await;
