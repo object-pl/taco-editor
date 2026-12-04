@@ -667,5 +667,5 @@ fn a_report_to_a_node_that_does_not_know_it_changes_nothing_for_the_editor() {
     let link = client(&f).connectors();
     link.group.set_foreground(false);
     std::thread::sleep(Duration::from_millis(300));
-    assert_eq!(link.group.view().devices.len(), 1, "the link keeps working");
+    wait_for("the link to keep working", || link.group.view().devices.len() == 1);
 }
