@@ -382,14 +382,14 @@ mod tests {
         d.online = true;
         d.idle = true;
         d.last_seen_secs = Some(185);
-        assert_eq!(device_label(&d), "alpha, tablet, idle, last seen 3 min ago");
+        assert_eq!(device_label(&d), "alpha, id 0a1b2c3d, tablet, idle, last seen 3 min ago");
         assert_eq!(state_icon(&d), Icon::Online, "reachable on demand");
         // The next word from it makes it online again; a failed wake-up makes it offline.
         d.idle = false;
-        assert_eq!(device_label(&d), "alpha, tablet, online");
+        assert_eq!(device_label(&d), "alpha, id 0a1b2c3d, tablet, online");
         d.online = false;
         d.idle = false;
-        assert_eq!(device_label(&d), "alpha, tablet, offline, last seen 3 min ago");
+        assert_eq!(device_label(&d), "alpha, id 0a1b2c3d, tablet, offline, last seen 3 min ago");
     }
 
     #[test]
