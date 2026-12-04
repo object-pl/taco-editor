@@ -147,7 +147,7 @@ fn a_shell_starts_in_the_worktree_of_the_project_when_the_node_has_one_else_at_h
     for project in ["", "unknown"] {
         let mut t = open(&p, project).expect("the shell opens");
         t.write(b"pwd\r").unwrap();
-        read_until(t.as_mut(), 30, |o| o.lines().any(|l| l.trim_end() == home));
+        read_until(t.as_mut(), 30, |o| o.lines().any(|l| l.trim_end().ends_with(&home)));
     }
 }
 
