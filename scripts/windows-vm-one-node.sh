@@ -87,7 +87,7 @@ interactive() {
 fail=0
 echo "== the editor starts the tray"
 if interactive '-File C:\taco\ui\steps-shot.ps1 -Steps C:\taco\ui\one-node-steps.txt -OutDir C:\taco\ui\out' 'C:\taco\ui\out\done' 300; then
-    vmssh 'Get-Process taco-tray | Select-Object Name, Id, Path | Format-List | Out-File C:\taco\ui\out\processes.txt; Get-Content C:\taco\ui\config\node\node.log | Out-File C:\taco\ui\out\node-log.txt; Get-Content C:\taco\ui\config\node\ipc.json | ForEach-Object { $_ -replace "secret.:.[0-9a-f]+", "secret: [REDACTED_SECRET]" } | Out-File C:\taco\ui\out\ipc-shape.txt' >/dev/null 2>&1
+    vmssh 'Get-Process taco-tray | Select-Object Name, Id, Path | Format-List | Out-File -Encoding ascii C:\taco\ui\out\processes.txt; Get-Content C:\taco\ui\config\node\node.log | Out-File -Encoding ascii C:\taco\ui\out\node-log.txt; Get-Content C:\taco\ui\config\node\ipc.json | ForEach-Object { $_ -replace "secret.:.[0-9a-f]+", "secret: [REDACTED_SECRET]" } | Out-File -Encoding ascii C:\taco\ui\out\ipc-shape.txt' >/dev/null 2>&1
     for name in $(vmssh 'Get-ChildItem C:\taco\ui\out | Where-Object { $_.Extension -in ".png", ".txt" } | ForEach-Object Name' | tr -d '\r'); do
         vmscp "taco@127.0.0.1:C:/taco/ui/out/$name" "$out/$name" && echo "$out/$name"
     done
