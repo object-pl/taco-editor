@@ -2941,7 +2941,10 @@ impl ShellConnector for SlowShells {
 
 fn slow_shell_harness(tag: &str) -> (Harness, std::sync::mpsc::Sender<Result<(), String>>, Arc<Mutex<Seen>>) {
     let dir = project(tag);
-    let mut h = Harness::new(&dir);
+    // A device with no PTY, as the tablet is: the panel where the terminal would be is the place of the shell.
+    let mut platform = HeadlessPlatform::default();
+    platform.no_pty = true;
+    let mut h = Harness::on(&[&dir.0], quiet_host(), Box::new(platform));
     let seen = Arc::new(Mutex::new(Seen::default()));
     let (tx, rx) = std::sync::mpsc::channel();
     // Beta slept: the node is dialing it and the dial has taken longer than a moment.
