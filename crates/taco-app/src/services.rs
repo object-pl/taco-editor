@@ -25,6 +25,9 @@ use crate::terminal::{TerminalSession, shell_spec};
 /// How soon to look again while something may arrive from another thread or process.
 const POLL: f64 = 0.25;
 
+/// An app that was in the background for less than this does not look at the disk again when it returns.
+const RESYNC_AFTER: std::time::Duration = std::time::Duration::from_secs(2);
+
 /// A watcher on the folders of one workspace.
 pub(crate) struct Watch {
     watcher: Box<dyn FileWatcher>,
@@ -55,6 +58,8 @@ pub(crate) struct Services {
     pub(crate) scanning: Option<std::sync::mpsc::Receiver<taco_platform::QrScan>>,
     /// Look at everything again at the next frame: the app came back from the background.
     pub(crate) resync: bool,
+    /// When the app went to the background, until it comes back.
+    paused_at: Option<std::time::Instant>,
 }
 
 impl Watch {
@@ -120,6 +125,7 @@ impl App {
         self.session_lifecycle(state);
         match state {
             Lifecycle::Paused => {
+                self.services.paused_at.get_or_insert_with(std::time::Instant::now);
                 if let Some(group) = self.group_connector() {
                     group.set_foreground(false);
                 }
@@ -130,9 +136,14 @@ impl App {
                 if let Some(group) = self.group_connector() {
                     group.set_foreground(true);
                 }
-                self.say("Resumed");
-                // A watcher can miss what happened while the app was in the background.
-                self.services.resync = true;
+                // A watcher can miss what happened while the app was in the background. A glance at
+                // another window (a desktop window that lost the focus for a moment) is not worth a
+                // rescan, nor a line in the status bar.
+                let away = self.services.paused_at.take().map(|at| at.elapsed());
+                if away.is_none_or(|d| d >= RESYNC_AFTER) {
+                    self.say("Resumed");
+                    self.services.resync = true;
+                }
             }
             Lifecycle::Suspended => {}
             Lifecycle::LowMemory => self.say("The system is short of memory"),

@@ -375,23 +375,32 @@ At start the node compares its own name with the one the group shows for it and 
 
 ### Idle connections sleep
 
-A connection to another device is closed after 60 s without Taco traffic (`IDLE_CLOSE` in `taco-net::presence`, closed by the side that dialed it) and dialed again by the next real action: a task, a shell, a language server, a bid, a hello. Nothing keeps an idle connection open, and the QUIC heartbeat of iroh ends with the connection. The iroh relay connection of the endpoint stays; a node without a relay has no always-on link. The first message after sleep takes one handshake (tens of milliseconds on a LAN); the panel has no separate "connecting" state yet.
+A connection to another device is closed after 60 s without Taco traffic (`IDLE_CLOSE` in `taco-net::presence`, closed by the side that dialed it) and dialed again by the next real action: a task, a shell, a language server, a bid, a hello. Nothing keeps an idle connection open, and the QUIC heartbeat of iroh ends with the connection. The iroh relay connection of the endpoint stays; a node without a relay has no always-on link. The first message after sleep takes one handshake (tens of milliseconds on a LAN). A dial that lasts longer than 300 ms (`CONNECTING_AFTER`: a device behind a relay, a device that went offline and is tried again) shows as "connecting..." until it succeeds or fails, in the Group panel and where the action was started (below); a dial that is over sooner is never shown.
 
-The panel shows a device in one of three states. They follow from how long ago anything was heard from it and from the dials that failed since, so a device does not flip between them on a single missed message.
+The panel shows a device in one of four states, and a paused node besides. They follow from how long ago anything was heard from it and from the dials that failed since, so a device does not flip between them on a single missed message.
 
 | State | When | Row |
 |---|---|---|
 | online | heard from within 70 s: the connection is open or was closed a moment ago | `online` |
 | idle | the connection sleeps; heard from within 10 min; reachable on demand | `idle, last seen 3 min ago` |
-| offline | three dials in a row failed, or nothing was heard for 10 min | `offline, last seen 12 min ago` |
+| connecting | a dial to the device has lasted longer than 300 ms, whatever it was before | `connecting..., last seen 3 min ago` |
+| offline | three dials in a row failed, or nothing was heard for 10 min | `offline, last seen 12 min ago`, and under it the reason of the last failed dial |
 
 Any message from a device makes it online again. A peer that fails is dialed again after 1 s, 2 s, 4 s and so on up to 5 min (`backoff`); a dial to one peer never waits for a dial to another, because every peer has its own connection lock and its own dial.
+
+Each state has its own icon and its own word, and the word is the accessible name of the row (a screen reader reads `epsilon, id eeee5555, laptop, idle, last seen 3 min ago`): online is the wifi icon, idle the dots, connecting the link, offline the crossed wifi, paused the pause icon. The kit has no icons of its own for idle and connecting yet, so these two borrow the dots and the link of its set (`DeviceState::icon` in `taco-app::group_panel` is the one place to change when it has), and its tree draws a row icon in the text colour, so no state has a colour of its own yet. The roles meant for them are the muted text colour for idle and the cue colour for connecting.
+
+### Connecting, where an action was started
+
+A task, a remote shell and a language server on another device may need a device whose connection sleeps. While that dial lasts longer than 300 ms, the place where the action was started says so: the status line of the Tasks panel reads `build: connecting to beta...` (and the "why here" line `Connecting to beta...`), the Terminal panel where the shell will be reads `Connecting to beta...` instead of `Opening a shell on beta...`, and the status bar says `Connecting to beta...` once for a language server, a shell or a task. It ends with the dial: with the terminal, the server or the placement, or with one line: `Could not open a shell on beta: cannot connect to 1a2b3c4d: timed out`, `rust-analyzer could not start: ...`, and in the Group panel the line `Last attempt to connect failed: ...` under the device. The node decides whether a dial shows (`Dials::connecting`: one is going on and is older than 300 ms), so no view flickers for a handshake of a few milliseconds.
+
 
 What an idle device sends, and who decides it:
 
 | What | Size | Interval | Decided by |
 |---|---|---|---|
-| gossip (state of this node, answer with the state of the peer) | the node state, small (capabilities, load, warm projects), one request and one answer | every 2 s for 30 s after a task, a bid, a report or a cancel; one round every 5 min when idle; none while the Android app is in the background | `Pace` in `taco-net::presence` (`gossip_interval`, `--gossip-ms`) |
+| gossip (state of this node, answer with the state of the peer) | the node state, small (capabilities, load, warm projects), one request and one answer | every 2 s for 30 s after a task, a bid, a report or a cancel; one round every 5 min when idle, and in the background of a desktop; none while the Android app is in the background | `Pace` in `taco-net::presence` (`gossip_interval`, `--gossip-ms`) |
+| state update (the same gossip request, sent once) | one request and one answer | once when the node goes to the background or comes back, or is paused or resumed, to the peers it is connected to | `ContractNet::announce_state` |
 | hello (own address, signed device list, addresses of known peers) | the device list and addresses, a few kB | once per peer and 5 min, sooner when the device list changed | `ContractNet::greet` |
 | QUIC keep-alive and ack packets (30 to 110 bytes) | 30 to 110 bytes | 5 s while a connection is open, which is at most 60 s after the last traffic | iroh (`HEARTBEAT_INTERVAL`) |
 | path probes (hole punching, relay upgrade) | small probes up to full 1200-byte packets | while a connection is open; the timing is iroh's and Taco does not set it | iroh |
@@ -399,7 +408,17 @@ What an idle device sends, and who decides it:
 
 The log of the app on Android and the log of the editor on the desktop keep Taco's lines at `info`; the iroh, QUIC and relay crates log from `warn` up.
 
-On Android the app tells its node when it goes to the background (`Lifecycle::Paused`): connections that carry nothing are closed at once and gossip stops until the app comes back or a request arrives. The relay connection of the endpoint stays open through the grace; iroh has no call to suspend it, so Android's own power management decides what happens to it in the background.
+### Foreground and background
+
+A node tells the group at once when it changes where it is, instead of waiting for the next idle round: a node that goes to the background (or comes back), and a node that the owner pauses (or resumes), sends its state once to each peer it has a connection to (heard from within 70 s; a sleeping connection is not woken for it): `ContractNet::announce_state`, one small gossip request each. In the background the state carries the label `background`, so the other devices show the node as idle (`idle, last seen ...`) within seconds, and as online again when it returns. The connections that carry nothing are closed after the news has gone out.
+
+On Android the app tells its node when it goes to the background (`Lifecycle::Paused`): connections that carry nothing are closed (after the one message above) and gossip stops until the app comes back or a request arrives (`Background::Silent`).
+
+On the desktop the node is the tray, and the editors are other processes that reach it over the local link (`ipc.json`, authentication unchanged). An editor sends the operation `foreground` (`{"op": "foreground", "foreground": true, "editor": <pid>}`) when its window gains or loses the focus, and repeats it every 30 s. The tray counts as being in the foreground while an editor reported that it is in the front, or while the last window lost the focus less than 30 s ago, so that a look at the browser closes nothing (`taco-node-runner::attention`). When every window has been unfocused for 30 s, when an editor has not reported for 90 s, and when no editor is open, the node behaves as in the background: idle connections sleep and gossip runs at the idle pace, one round in 5 min (`Background::Idle`). It still accepts tasks, bids, answers every call that arrives and keeps its relay connection; only what it starts itself is quieter, and a real action (a task, a bid) speeds it up as always. An editor of an earlier version reports nothing and polls the node every second, which holds the foreground while it does; a node of an earlier version answers `foreground` with an error (or closes the connection) and the editor ignores it. A window that comes back to the front tells the node at once. The desktop window reports focus changes as `Paused` and `Resumed`; a pause shorter than 2 s neither rescans the project nor writes a line to the status bar.
+
+### The relay connection in the background
+
+The relay connection of the endpoint is not closed in the background, on Android or on the desktop. iroh 1.5.0 (the version in `Cargo.lock`) has `Endpoint::insert_relay` and `remove_relay`, but they only change the relay map that net reports use: the home relay of the endpoint is kept when its entry leaves the map (`handle_net_report_report` puts the current home relay back into a report that has none, and `reap_active_relays` starts the actor of the home relay again), and the relay actors are only stopped when the endpoint closes (`close_all_active_relays` is called from the shutdown of the relay actor and nowhere else). `network_change` and a rebind only ping the relay connections. Closing the endpoint would end the relay link, but it also ends every connection and the server, and a new endpoint has new local ports and a new address for the others, so a node that has to stay reachable cannot do it. What the relay costs in the background is a ping every 15 s to the home relay; Android's own power management decides what happens to it there.
 
 ## A shell on another device
 

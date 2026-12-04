@@ -226,7 +226,10 @@ pub struct Heard {
 pub struct GossipCache {
     connected_for: Duration,
     offline_after: Duration,
-    entries: Mutex<BTreeMap<NodeId, Entry>>,
+    entries: Mutex<BTreeMap<DeviceId, Entry>>,
+    /// The device that answered the last bid of a node name: two devices may share a name, and an award
+    /// must go to the one that bid.
+    bidders: Mutex<HashMap<NodeId, DeviceId>>,
 }
 
 impl GossipCache {
@@ -241,10 +244,10 @@ impl GossipCache {
     }
 
     pub fn with_windows(connected_for: Duration, offline_after: Duration) -> Self {
-        Self { connected_for, offline_after, entries: Mutex::new(BTreeMap::new()) }
+        Self { connected_for, offline_after, entries: Mutex::new(BTreeMap::new()), bidders: Mutex::default() }
     }
 
-    fn lock(&self) -> MutexGuard<'_, BTreeMap<NodeId, Entry>> {
+    fn lock(&self) -> MutexGuard<'_, BTreeMap<DeviceId, Entry>> {
         self.entries.lock().unwrap_or_else(|e| e.into_inner())
     }
 
@@ -254,14 +257,14 @@ impl GossipCache {
 
     pub fn record(&self, device: DeviceId, state: NodeState) {
         let mut entries = self.lock();
-        // A device keeps one entry: a rename replaces the old name.
-        entries.retain(|_, e| e.device != device);
-        entries.insert(state.id.clone(), Entry { device, state, seen: Instant::now(), down: false });
+        // One entry for each device, keyed by its id (the public key): the name is only what is shown, so a
+        // rename replaces the old name and two devices with one name keep an entry each.
+        entries.insert(device, Entry { device, state, seen: Instant::now(), down: false });
     }
 
     /// Any message from a device is a sign of life, even one that carries no state.
     pub fn touch(&self, device: DeviceId) {
-        for e in self.lock().values_mut().filter(|e| e.device == device) {
+        if let Some(e) = self.lock().get_mut(&device) {
             e.seen = Instant::now();
             e.down = false;
         }
@@ -269,21 +272,19 @@ impl GossipCache {
 
     /// The dials to a device failed in a row: it is offline until it is heard from again.
     pub fn mark_down(&self, device: DeviceId) {
-        for e in self.lock().values_mut().filter(|e| e.device == device) {
+        if let Some(e) = self.lock().get_mut(&device) {
             e.down = true;
         }
     }
 
     /// How long ago the device was last heard from, if it ever was.
     pub fn age_of(&self, device: &DeviceId) -> Option<Duration> {
-        self.lock().values().find(|e| &e.device == device).map(|e| e.seen.elapsed())
+        self.lock().get(device).map(|e| e.seen.elapsed())
     }
 
-    /// Remembers which device answers to a name, without a state (a bid names its sender).
+    /// Remembers which device answers to a name (a bid names its sender).
     fn learn_name(&self, device: DeviceId, node: &NodeId) {
-        if let Some(e) = self.lock().get_mut(node) {
-            e.device = device;
-        }
+        self.bidders.lock().unwrap_or_else(|e| e.into_inner()).insert(node.clone(), device);
     }
 
     /// The states of the devices that are online or asleep.
@@ -309,8 +310,21 @@ impl GossipCache {
             .collect()
     }
 
+    /// How the device is shown now, `None` when it never answered.
+    pub fn presence_of_device(&self, device: &DeviceId) -> Option<Presence> {
+        self.lock().get(device).map(|e| self.presence_of(e))
+    }
+
+    /// The device behind a node name: the one that last bid under it, else a reachable device announcing
+    /// the name. Two devices that share a name are told apart by the bid.
     pub fn device_of(&self, node: &NodeId) -> Option<DeviceId> {
-        self.lock().get(node).filter(|e| self.presence_of(e).reachable()).map(|e| e.device)
+        let entries = self.lock();
+        let reachable = |e: &Entry| self.presence_of(e).reachable();
+        let bidder = self.bidders.lock().unwrap_or_else(|e| e.into_inner()).get(node).copied();
+        if let Some(e) = bidder.and_then(|d| entries.get(&d)).filter(|e| &e.state.id == node && reachable(e)) {
+            return Some(e.device);
+        }
+        entries.values().find(|e| &e.state.id == node && reachable(e)).map(|e| e.device)
     }
 }
 
@@ -654,6 +668,8 @@ impl<T: Transport + 'static> ContractNet<T> {
         let answer = tokio::time::timeout(self.inner.call_timeout, self.inner.transport.call(peer, bytes))
             .await
             .map_err(|_| NetError::Io(format!("no answer from {} in time", peer.device.short())))??;
+        // An answer is a sign of life, as a request from the peer is (see `ContractService::handle`).
+        self.inner.cache.touch(peer.device);
         decode(&answer)
     }
 
@@ -678,11 +694,64 @@ impl<T: Transport + 'static> ContractNet<T> {
         f(self.inner.health.lock().unwrap_or_else(|e| e.into_inner()).entry(device).or_default())
     }
 
+    /// Why the last dial to `device` failed, until one succeeds. One line: "cannot connect to 1a2b3c4d: timed out".
+    pub fn last_failure(&self, device: &DeviceId) -> Option<String> {
+        self.inner.health.lock().unwrap_or_else(|e| e.into_inner()).get(device).and_then(|h| h.last_error.clone())
+    }
+
+    /// Tells the peers this node has a connection to (heard from within [`CONNECTED_FOR`], not
+    /// down) its state now, once: the app went to the background or came back, the owner paused
+    /// or resumed the node. It is one small request each and wakes no sleeping connection; the
+    /// others learn the change within seconds instead of at the next idle round. With
+    /// `sleep_after` the connections that carry nothing are closed when the last peer has been told.
+    pub fn announce_state(&self, sleep_after: bool) -> JoinHandle<()> {
+        let this = self.clone();
+        self.inner.handle.spawn(async move {
+            this.push_state().await;
+            if sleep_after {
+                this.sleep();
+            }
+        })
+    }
+
+    /// The calls of [`announce_state`](Self::announce_state); returns how many peers were told.
+    async fn push_state(&self) -> usize {
+        let state = lock_agent(&self.inner.agent).state.clone();
+        let mut calls = JoinSet::new();
+        for peer in self.inner.peers.all().into_iter().filter(|p| p.device != self.inner.me) {
+            if self.inner.cache.presence_of_device(&peer.device) != Some(Presence::Online) {
+                continue;
+            }
+            let this = self.clone();
+            let request = Request::Gossip(state.clone());
+            calls.spawn(async move {
+                let answer = this.call(&peer, &request).await;
+                (peer, answer)
+            });
+        }
+        let mut told = 0;
+        while let Some(Ok((peer, answer))) = calls.join_next().await {
+            match answer {
+                Ok(Response::State(theirs)) => {
+                    self.inner.cache.record(peer.device, theirs);
+                    told += 1;
+                }
+                Ok(_) => told += 1,
+                // Not worth a retry: the next round of the gossip finds out.
+                Err(e) => tracing::debug!(peer = %peer.device.short(), error = %e, "state update failed"),
+            }
+        }
+        told
+    }
+
     /// A failed dial: the peer is tried again after a growing wait, and counts as down after
     /// [`crate::presence::DOWN_AFTER`] of them in a row. Returns whether it is down now.
     fn dial_failed(&self, device: DeviceId, error: &NetError) -> bool {
         tracing::debug!(peer = %device.short(), %error, "gossip failed");
-        let down = self.health(device, |h| h.failed(Instant::now()));
+        let down = self.health(device, |h| {
+            h.last_error = Some(error.to_string());
+            h.failed(Instant::now())
+        });
         if down {
             self.inner.cache.mark_down(device);
         }
@@ -1089,6 +1158,8 @@ mod tests {
         states: HashMap<DeviceId, NodeState>,
         hang: Mutex<Vec<DeviceId>>,
         calls: Mutex<HashMap<DeviceId, u32>>,
+        /// The states the node sent in its gossip requests, per peer.
+        sent: Mutex<HashMap<DeviceId, Vec<NodeState>>>,
     }
 
     impl Scripted {
@@ -1104,7 +1175,10 @@ mod tests {
                 std::future::pending::<()>().await;
             }
             match decode::<Request>(&request)? {
-                Request::Gossip(_) => encode(&Response::State(self.states[&peer.device].clone())),
+                Request::Gossip(state) => {
+                    self.sent.lock().unwrap().entry(peer.device).or_default().push(state);
+                    encode(&Response::State(self.states[&peer.device].clone()))
+                }
                 _ => encode(&Response::Peers(Peers::default())),
             }
         }
@@ -1124,6 +1198,7 @@ mod tests {
             states: HashMap::from([(good, state_of("good")), (hung, state_of("hung"))]),
             hang: Mutex::new(vec![hung]),
             calls: Mutex::default(),
+            sent: Mutex::default(),
         });
         let settings = MachineSettings::from_toml("").unwrap();
         let caps = Capabilities::gather_local(&settings, FormFactor::Desktop, &Mains);
@@ -1230,5 +1305,111 @@ mod tests {
         assert_eq!(pace.interval(), Some(Duration::from_secs(300)), "gossip is not work");
         service.handle(b, encode(&Request::Cancel(TaskId(1))).unwrap()).await.unwrap();
         assert_eq!(pace.interval(), Some(Duration::from_secs(2)), "a cancel is");
+    }
+
+    #[tokio::test]
+    async fn a_state_update_goes_at_once_to_the_peers_that_are_online_and_to_no_other() {
+        let n = net(Duration::from_millis(200));
+        // `good` was heard a moment ago; `hung` never answered, so no connection to it is known.
+        n.cache.record(n.good, state_of("good"));
+        n.net.inner.agent.lock().unwrap().state.caps.labels.insert("background".to_owned());
+        n.net.announce_state(false).await.unwrap();
+        assert_eq!(n.script.calls_to(&n.good), 1, "one message");
+        assert_eq!(n.script.calls_to(&n.hung), 0, "a peer that is not connected is not woken for it");
+        let sent = n.script.sent.lock().unwrap();
+        assert!(sent[&n.good][0].caps.labels.contains("background"), "it carries the state as it is now");
+    }
+
+    #[tokio::test]
+    async fn a_state_update_does_not_wake_a_peer_that_sleeps() {
+        let n = net(Duration::from_millis(200));
+        // `good` was heard longer ago than the window in which its connection can still be open.
+        let idle = Arc::new(GossipCache::with_windows(Duration::from_millis(30), Duration::from_secs(600)));
+        idle.record(n.good, state_of("good"));
+        let slept = {
+            let (me, other) = (DeviceKey::generate().id(), n.good);
+            let settings = MachineSettings::from_toml("").unwrap();
+            let caps = Capabilities::gather_local(&settings, FormFactor::Desktop, &Mains);
+            let agent = Arc::new(Mutex::new(NodeAgent::new(NodeState::new("me", caps), settings)));
+            let (awards, _) = mpsc::unbounded_channel();
+            ContractNet::new(
+                me,
+                agent,
+                n.script.clone(),
+                PeerBook::new(vec![addr(other, 1)]),
+                idle.clone(),
+                awards,
+                Duration::from_millis(200),
+            )
+        };
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        assert_eq!(slept.push_state().await, 0);
+        assert_eq!(n.script.calls_to(&n.good), 0);
+    }
+
+    #[tokio::test]
+    async fn the_last_failed_dial_is_kept_as_one_line_until_the_peer_answers() {
+        let n = net(Duration::from_millis(100));
+        assert_eq!(n.net.last_failure(&n.hung), None);
+        let _gossip = n.net.spawn_gossip(Duration::from_millis(20));
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        let line = n.net.last_failure(&n.hung).expect("the dial failed");
+        assert!(line.contains("no answer from") && !line.contains('\n'), "{line}");
+        assert_eq!(n.net.last_failure(&n.good), None, "a peer that answers has no failure");
+    }
+
+    #[tokio::test]
+    async fn an_answer_to_any_call_is_a_sign_of_life() {
+        let n = net(Duration::from_millis(200));
+        n.cache.record(n.good, state_of("good"));
+        n.cache.mark_down(n.good);
+        assert_eq!(n.cache.entries()[0].presence, Presence::Offline);
+        n.net.call(&addr(n.good, 1), &Request::Cancel(TaskId(1))).await.unwrap();
+        assert_eq!(n.cache.entries()[0].presence, Presence::Online);
+    }
+
+    #[test]
+    fn two_devices_with_one_name_keep_an_entry_each() {
+        let cache = GossipCache::for_sleeping_connections();
+        let (first, second) = (DeviceKey::generate().id(), DeviceKey::generate().id());
+        let mut busy = state_of("tablet");
+        busy.running = 3;
+        cache.record(first, state_of("tablet"));
+        cache.record(second, busy);
+        let entries = cache.entries();
+        assert_eq!(entries.len(), 2, "the second did not overwrite the first");
+        assert_eq!(entries.iter().find(|h| h.device == first).unwrap().state.running, 0);
+        assert_eq!(entries.iter().find(|h| h.device == second).unwrap().state.running, 3);
+        assert_eq!(cache.members().len(), 2);
+        // Presence is a thing of the device, not of the name.
+        cache.mark_down(first);
+        assert_eq!(cache.presence_of_device(&first), Some(Presence::Offline));
+        assert_eq!(cache.presence_of_device(&second), Some(Presence::Online));
+        assert_eq!(cache.members().len(), 1);
+        cache.touch(first);
+        assert_eq!(cache.presence_of_device(&first), Some(Presence::Online));
+        assert!(cache.age_of(&first).is_some() && cache.age_of(&second).is_some());
+        // A rename replaces the name of the device and adds no entry.
+        cache.record(first, state_of("tablet-2"));
+        assert_eq!(cache.entries().len(), 2);
+        assert!(cache.entries().iter().any(|h| h.device == first && h.state.id.0 == "tablet-2"));
+    }
+
+    #[test]
+    fn an_award_goes_to_the_device_that_bid_when_two_share_a_name() {
+        let cache = GossipCache::for_sleeping_connections();
+        let (first, second) = (DeviceKey::generate().id(), DeviceKey::generate().id());
+        cache.record(first, state_of("tablet"));
+        cache.record(second, state_of("tablet"));
+        let node = state_of("tablet").id;
+        cache.learn_name(second, &node);
+        assert_eq!(cache.device_of(&node), Some(second));
+        cache.learn_name(first, &node);
+        assert_eq!(cache.device_of(&node), Some(first));
+        // The bidder went offline: any other reachable device with that name will do.
+        cache.mark_down(first);
+        assert_eq!(cache.device_of(&node), Some(second));
+        cache.mark_down(second);
+        assert_eq!(cache.device_of(&node), None);
     }
 }

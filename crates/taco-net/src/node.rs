@@ -14,7 +14,7 @@ use crate::access::Membership;
 use crate::config::{NetConfig, RelayChoice};
 use crate::error::{CLOSE_REFUSED, NetError, Result};
 use crate::peers::PeerAddr;
-use crate::presence::IDLE_CLOSE;
+use crate::presence::{Dials, IDLE_CLOSE};
 use crate::strategy::{PathStrategy, Paths};
 use crate::transport::{DynHandler, Handler, MAX_MESSAGE, Transport, decode_answer, encode_answer};
 
@@ -31,6 +31,7 @@ pub struct Node {
     endpoint: Endpoint,
     id: DeviceId,
     relay_enabled: bool,
+    dials: Arc<Dials>,
 }
 
 impl Node {
@@ -60,11 +61,16 @@ impl Node {
         #[cfg(not(target_arch = "wasm32"))]
         let builder = if config.paths == Paths::RelayOnly { builder.clear_ip_transports() } else { builder };
         let endpoint = customize(builder).bind().await.map_err(|e| NetError::Bind(e.to_string()))?;
-        Ok(Self { endpoint, id: key.id(), relay_enabled: config.relay != RelayChoice::None })
+        Ok(Self { endpoint, id: key.id(), relay_enabled: config.relay != RelayChoice::None, dials: Dials::new() })
     }
 
     pub fn id(&self) -> DeviceId {
         self.id
+    }
+
+    /// The dials in progress of every transport made by this node (see [`Dials`]).
+    pub fn dials(&self) -> Arc<Dials> {
+        self.dials.clone()
     }
 
     /// The address others can use to reach this node. With a relay configured it waits up to
@@ -82,7 +88,13 @@ impl Node {
 
     /// A calling transport for one service (ALPN) with the given path strategy.
     pub fn transport<S: PathStrategy>(&self, alpn: &'static [u8], strategy: S) -> IrohTransport<S> {
-        IrohTransport { endpoint: self.endpoint.clone(), alpn, strategy, slots: Arc::new(Slots::default()) }
+        IrohTransport {
+            endpoint: self.endpoint.clone(),
+            alpn,
+            strategy,
+            slots: Arc::new(Slots::default()),
+            dials: self.dials.clone(),
+        }
     }
 
     /// Starts describing the services this node offers. Devices outside `membership` are
@@ -109,6 +121,7 @@ pub struct IrohTransport<S> {
     alpn: &'static [u8],
     strategy: S,
     slots: Arc<Slots>,
+    dials: Arc<Dials>,
 }
 
 /// The connection of each peer, and what is needed to close the idle ones.
@@ -197,6 +210,8 @@ impl<S: PathStrategy> IrohTransport<S> {
             *held = None;
         }
         let addr = self.strategy.plan(peer)?;
+        // While the dial is going on the peer shows as "connecting" (after a moment, see `Dials`).
+        let _dialing = self.dials.begin(peer.device);
         let connecting = self.endpoint.connect(addr, self.alpn);
         let conn = n0_future::time::timeout(CONNECT_TIMEOUT, connecting)
             .await

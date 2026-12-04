@@ -109,6 +109,9 @@ impl Node {
                 agent.state.caps.labels.remove(taco_node::caps::PAUSED_LABEL);
             }
         }
+        // One message to the peers that are connected, so that they show the pause within seconds
+        // and not at the next idle round.
+        self.handles.net.announce_state(false);
         self.handles.log.say(if paused { "paused: no new tasks" } else { "resumed: taking tasks again" });
     }
 

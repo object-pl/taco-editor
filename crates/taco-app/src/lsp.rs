@@ -353,6 +353,9 @@ impl App {
         let mut message = None;
         let mut opened = false;
         let mut no_group = false;
+        // The server is being asked for and a device is being dialed (it slept): said once, below.
+        let mut waiting = false;
+        let mut settled = false;
         {
             let Some(live) = self.slots.get_mut(self.active).and_then(|s| s.live.as_mut()) else { return };
             let Some(lsp) = live.lsp.as_mut() else { return };
@@ -363,10 +366,12 @@ impl App {
                             lsp.program = label;
                         }
                         message = Some(format!("{} is ready", lsp.program));
+                        settled = true;
                         lsp.state = State::Ready { client: Box::new(client), child };
                         opened = true;
                     }
                     Ok(Err(e)) => {
+                        settled = true;
                         if e.kind() == std::io::ErrorKind::NotConnected {
                             // No group yet (the tablet before it is paired): ask again in a while, quietly.
                             self.lsp_retry = Some(cx.now() + 5.0);
@@ -377,6 +382,7 @@ impl App {
                         }
                     }
                     Err(TryRecvError::Empty) => {
+                        waiting = true;
                         let at = cx.now() + 0.25;
                         cx.request_frame_at(at);
                     }
@@ -427,6 +433,11 @@ impl App {
         }
         if no_group && let Some(live) = self.live_mut() {
             live.lsp = None;
+        }
+        if waiting {
+            self.say_connecting_once("lsp");
+        } else if settled {
+            self.connecting_over("lsp");
         }
         if let Some(m) = message {
             self.say(m);

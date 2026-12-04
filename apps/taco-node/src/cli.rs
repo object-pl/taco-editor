@@ -227,6 +227,7 @@ pub fn run_config(args: &Args) -> Result<RunConfig, String> {
         machine,
         gossip_interval: Duration::from_millis(gossip_ms),
         gossip_idle: None,
+        background: taco_net::presence::Background::Idle,
         session_remote: args.get("session-remote").map(str::to_owned),
         session_token: std::env::var("TACO_SESSION_TOKEN").ok().filter(|t| !t.is_empty()),
         peers_remote: args.get("peers-remote").map(str::to_owned),

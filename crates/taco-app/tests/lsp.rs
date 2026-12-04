@@ -185,3 +185,71 @@ rust = \"node:auto\"
     drop(app);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// A connector that waits for the test before it answers: a dial that takes its time.
+struct Gated {
+    inner: Arc<Scripted>,
+    gate: Mutex<std::sync::mpsc::Receiver<()>>,
+}
+
+impl LspConnector for Gated {
+    fn connect(&self, target: &LspTarget) -> std::io::Result<LspStream> {
+        self.gate.lock().unwrap().recv().unwrap();
+        self.inner.connect(target)
+    }
+}
+
+/// A group in which the device `beta` is being dialed.
+struct Dialing;
+
+impl taco_node::group::GroupConnector for Dialing {
+    fn view(&self) -> taco_node::group::GroupView {
+        let mut me = taco_node::group::DeviceView::named("alpha");
+        me.this = true;
+        me.online = true;
+        me.id = "aaaa1111".into();
+        let mut beta = taco_node::group::DeviceView::named("beta");
+        beta.id = "bbbb2222".into();
+        beta.idle = true;
+        beta.online = true;
+        beta.connecting = true;
+        taco_node::group::GroupView { group: "0123abcd".into(), devices: vec![me, beta], notes: Vec::new() }
+    }
+}
+
+#[test]
+fn a_language_server_on_a_device_that_slept_says_connecting_once_and_then_that_it_is_ready() {
+    let dir = std::env::temp_dir().join(format!("taco-lsp-connecting-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join(".taco")).unwrap();
+    std::fs::write(dir.join("Cargo.toml"), "[package]\nname = \"m\"\n").unwrap();
+    std::fs::write(dir.join(".taco/settings.toml"), "auto_save = false\n[lsp]\nrust = \"node:auto\"\n").unwrap();
+    let (mut ui, mut app) = new_app(false, vec![WorkspaceSpec::local(&dir).unwrap()], HostPaths::default());
+    ui.set_viewport(1280.0, 800.0, 1.0);
+    let (open_gate, gate) = std::sync::mpsc::channel();
+    app.set_group_connector(Arc::new(Dialing));
+    app.set_lsp_connector(Arc::new(Gated {
+        inner: Arc::new(Scripted { asked: Mutex::new(Vec::new()) }),
+        gate: Mutex::new(gate),
+    }));
+    let mut now = 0.0;
+    let status = |ui: &Ui| ui.accessibility().expect(Role::Status, "Status").value().unwrap_or("").to_owned();
+    frames(&mut ui, &mut app, &mut now, 8);
+    let said = status(&ui);
+    assert!(said.contains("Connecting to beta..."), "{said}");
+    // Looking again does not say it again: the line stays as it is and other lines still replace it.
+    frames(&mut ui, &mut app, &mut now, 8);
+    assert_eq!(status(&ui), said);
+    open_gate.send(()).unwrap();
+    let mut ready = false;
+    for _ in 0..200 {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        frames(&mut ui, &mut app, &mut now, 1);
+        if status(&ui).contains("is ready") {
+            ready = true;
+            break;
+        }
+    }
+    assert!(ready, "{}", status(&ui));
+    drop(app);
+    let _ = std::fs::remove_dir_all(dir);
+}

@@ -20,6 +20,7 @@
 
 pub mod agent_service;
 pub mod agents_client;
+pub mod attention;
 pub mod cli;
 pub mod executor;
 pub mod group_view;

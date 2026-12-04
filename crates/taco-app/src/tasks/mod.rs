@@ -595,6 +595,10 @@ impl App {
                 }
             }
         }
+        // Asking the group may have to dial a device that slept: the status bar says so once.
+        if self.tasks.run.as_ref().is_some_and(|r| r.place.is_none()) {
+            self.say_connecting_once("task");
+        }
         match done {
             Some(report) => self.finish_run(cx, report),
             None => cx.request_frame_at(cx.now() + 0.05),
@@ -648,6 +652,7 @@ impl App {
     }
 
     fn finish_run(&mut self, cx: &mut Cx, report: RunReport) {
+        self.connecting_over("task");
         // Whatever the stream still held, and the last scenario.
         let rest = self.tasks.run.as_mut().map(|r| r.stream.finish()).unwrap_or_default();
         self.on_items(rest);

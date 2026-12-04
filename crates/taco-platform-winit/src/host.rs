@@ -93,6 +93,7 @@ pub fn run<P: Platform + 'static>(
         frames: 0,
         exit_after,
         exit: false,
+        unfocused: false,
     };
     event_loop.run_app(&mut host).map_err(|e| PlatformError(e.to_string()))
 }
@@ -116,6 +117,8 @@ struct Host<P: Platform> {
     frames: u32,
     exit_after: Option<u32>,
     exit: bool,
+    /// The window lost the focus and has not got it back: the app was told `Paused`.
+    unfocused: bool,
 }
 
 /// The `Window` port over a winit window and its accessibility adapter.
@@ -406,7 +409,15 @@ impl<P: Platform> ApplicationHandler<UserEvent> for Host<P> {
         // forward the activity callbacks; a desktop window that loses focus is also a good
         // moment for a snapshot (spec 6).
         if let WindowEvent::Focused(false) = event {
+            self.unfocused = true;
             self.dispatch(event_loop, Event::Lifecycle(Lifecycle::Paused));
+        }
+        // The way back: without it the app would stay paused for good, and the node of this device
+        // (which follows the lifecycle) would never wake.
+        if let WindowEvent::Focused(true) = event
+            && std::mem::take(&mut self.unfocused)
+        {
+            self.dispatch(event_loop, Event::Lifecycle(Lifecycle::Resumed));
         }
         if let Some(e) = self.converter.convert(&event, scale) {
             self.dispatch(event_loop, e);

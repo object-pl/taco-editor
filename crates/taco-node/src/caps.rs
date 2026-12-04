@@ -110,6 +110,11 @@ fn run_text(program: &str, args: &[&str]) -> Option<String> {
 /// The label a node announces while the owner has paused it.
 pub const PAUSED_LABEL: &str = "paused";
 
+/// The label a node announces while it is in the background: the app of a tablet that is not on the
+/// screen, a desktop node none of whose editor windows is in the front. Gossip carries it, so the
+/// other devices show the node as idle at once and not when its silence has lasted long enough.
+pub const BACKGROUND_LABEL: &str = "background";
+
 /// The label a node announces for a work kind it excludes for every project. The exclusions travel
 /// in the labels, which gossip already carries, so the gossip format stays as it was and an older
 /// node in the group is still understood.
@@ -136,6 +141,11 @@ impl Capabilities {
     /// Whether the node announced that the owner paused it.
     pub fn paused(&self) -> bool {
         self.labels.contains(PAUSED_LABEL)
+    }
+
+    /// Whether the node announced that it is in the background.
+    pub fn background(&self) -> bool {
+        self.labels.contains(BACKGROUND_LABEL)
     }
 }
 

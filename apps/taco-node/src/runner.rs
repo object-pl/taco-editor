@@ -122,6 +122,10 @@ pub struct RunConfig {
     /// node of an app in the background does not gossip.
     pub gossip_interval: Duration,
     pub gossip_idle: Option<Duration>,
+    /// What the node does about gossip while its app is in the background: nothing (the default, an
+    /// app on a tablet) or one idle round at a time (the node of a desktop, which accepts tasks and
+    /// has to stay visible to the group).
+    pub background: taco_net::presence::Background,
     pub session_remote: Option<String>,
     pub session_token: Option<String>,
     /// The remote that holds `refs/taco/<group>/peers`; the session remote when `None`.
@@ -158,6 +162,7 @@ impl RunConfig {
             machine: MachineSettings::default(),
             gossip_interval: Duration::from_secs(2),
             gossip_idle: None,
+            background: taco_net::presence::Background::Silent,
             session_remote: None,
             session_token: None,
             peers_remote: None,
@@ -379,6 +384,8 @@ pub struct NodeHandles {
     pub announce_tx: mpsc::UnboundedSender<AnnounceRequest>,
     /// Where snapshots of projects come from by default, for language servers on other nodes.
     pub session_remote: Option<String>,
+    /// The dials in progress of this node's transports: a device shows as "connecting" while one lasts.
+    pub dials: Arc<taco_net::presence::Dials>,
     pub runtime: tokio::runtime::Handle,
 }
 
@@ -430,10 +437,13 @@ pub async fn run_with(
     ));
     let cores = caps.cores;
     let agent = Arc::new(Mutex::new(NodeAgent::new(NodeState::new(&config.name, caps), machine)));
-    let pace = Arc::new(match config.gossip_idle {
-        Some(idle) => Pace::new(config.gossip_interval).with_idle(idle),
-        None => Pace::new(config.gossip_interval),
-    });
+    let pace = Arc::new(
+        match config.gossip_idle {
+            Some(idle) => Pace::new(config.gossip_interval).with_idle(idle),
+            None => Pace::new(config.gossip_interval),
+        }
+        .with_background(config.background),
+    );
     let cache = Arc::new(GossipCache::for_sleeping_connections());
     let (awards_tx, mut awards_rx) = mpsc::unbounded_channel::<Awarded>();
     let (reports_tx, mut reports_rx) = mpsc::unbounded_channel::<TaskReport>();
@@ -594,6 +604,7 @@ pub async fn run_with(
             announce_tx,
             session_remote: config.session_remote.clone(),
             runtime: tokio::runtime::Handle::current(),
+            dials: node.dials(),
         }));
     }
 
