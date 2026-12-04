@@ -1,7 +1,15 @@
 //! Gossip and Contract Net over the network (spec 7): the second implementation of
 //! `taco_node::transport::Transport`, next to the in-process hub.
 //!
-//! One service ([`NODE_ALPN`]) carries four requests between admitted devices:
+//! One service ([`NODE_ALPN`]) carries these requests between admitted devices:
+//!
+//! - `Hello`: a node says where it can be reached and what it knows of the group (its signed
+//!   device list), and gets the same back: the addresses of the group's nodes it knows and its
+//!   own device list. It is how a device that just paired finds the other nodes without a
+//!   `peers.txt`, how the node that introduced it learns its address, and how the other nodes
+//!   learn that it is a member. The addresses are hints for dialing: a device is dialed by its
+//!   id, and who is a member is decided by the signed device list alone. A node of an earlier
+//!   version answers `Hello` with an error and is gossiped to as before.
 //!
 //! - `Gossip`: a node sends its own state (capabilities, load, warm caches) and gets the
 //!   other's back. Every node polls its peers on an interval, so the list of members is the
@@ -20,13 +28,13 @@
 //! therefore blocks on the async calls with a runtime handle, so the scheduler has to run on
 //! a thread that is not a runtime worker (`spawn_blocking`).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use taco_exec::{Task, TaskId, WorkKind};
-use taco_identity::DeviceId;
+use taco_identity::{DeviceId, GroupState};
 use taco_node::bid::{Announcement, Bid, NodeAgent};
 use taco_node::caps::NodeState;
 use taco_node::transport::{Transport as NodeTransport, TransportError};
@@ -35,6 +43,7 @@ use tokio::runtime::Handle;
 use tokio::sync::mpsc;
 use tokio::task::{JoinHandle, JoinSet};
 
+use crate::access::Membership;
 use crate::error::{NetError, Result};
 use crate::peers::PeerAddr;
 use crate::transport::{Handler, Transport};
@@ -53,6 +62,8 @@ enum Request {
     Done(TaskReport),
     Output(TaskOutput),
     Cancel(TaskId),
+    /// Added after the others: the variant numbers of the earlier requests do not change.
+    Hello(Hello),
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -61,6 +72,86 @@ enum Response {
     Bid(NodeId, Bid),
     Accepted,
     Ack,
+    Peers(Peers),
+}
+
+/// A node introducing itself.
+#[derive(Debug, Serialize, Deserialize)]
+struct Hello {
+    /// Where the sender can be reached. Only taken when it names the device the connection is from.
+    addr: PeerAddr,
+    /// The sender's `GroupState`, or nothing.
+    state: Vec<u8>,
+}
+
+/// The answer to a [`Hello`].
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct Peers {
+    peers: Vec<PeerAddr>,
+    state: Vec<u8>,
+}
+
+/// How many addresses a `Hello` answer carries.
+const MAX_PEERS: usize = 64;
+/// How long a node waits before it says hello to the same peer again with an unchanged device list.
+const REGREET: Duration = Duration::from_secs(300);
+
+type ChangeHook = Arc<dyn Fn(&GroupState) + Send + Sync>;
+
+/// The group as the networking code sees it: the device list a node checks and merges into,
+/// and what to do when a merge brought something new (the node saves it).
+#[derive(Clone)]
+pub struct GroupLink {
+    membership: Membership,
+    on_change: Option<ChangeHook>,
+}
+
+impl GroupLink {
+    pub fn new(membership: Membership) -> Self {
+        Self { membership, on_change: None }
+    }
+
+    /// Called with the merged state after a state from another device added something (a device,
+    /// a revocation). The node saves it to `group.state` there.
+    pub fn on_change(mut self, hook: impl Fn(&GroupState) + Send + Sync + 'static) -> Self {
+        self.on_change = Some(Arc::new(hook));
+        self
+    }
+
+    fn admits(&self, device: &DeviceId) -> bool {
+        self.membership.admits(device)
+    }
+
+    fn state_bytes(&self) -> Vec<u8> {
+        self.membership.snapshot().to_bytes().unwrap_or_default()
+    }
+
+    /// Merges a received `GroupState`. What does not verify, is of another group or is empty
+    /// changes nothing.
+    fn take(&self, bytes: &[u8]) {
+        let Ok(theirs) = GroupState::from_bytes(bytes) else { return };
+        let before = self.state_bytes();
+        if self.membership.merge(&theirs).is_err() {
+            return;
+        }
+        let after = self.membership.snapshot();
+        if after.to_bytes().unwrap_or_default() != before
+            && let Some(hook) = &self.on_change
+        {
+            hook(&after);
+        }
+    }
+}
+
+fn fingerprint(bytes: &[u8]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    bytes.hash(&mut h);
+    h.finish()
+}
+
+fn reachable(addr: &PeerAddr) -> bool {
+    addr.relay.is_some() || !addr.direct.is_empty()
 }
 
 /// How a task ended, as the node that ran it reports to the announcer.
@@ -178,21 +269,68 @@ impl GossipCache {
 }
 
 /// The devices this node calls. Addresses come from the peer list or a file; this node's own
-/// device may be listed and is skipped.
+/// device may be listed and is skipped. Addresses learned from a `Hello` or from the pairing
+/// (`peers.known`) are kept apart: they fill in devices that the list and the file do not have,
+/// and `replace` does not drop them.
 #[derive(Clone, Default)]
-pub struct PeerBook(Arc<RwLock<Vec<PeerAddr>>>);
+pub struct PeerBook(Arc<RwLock<Book>>);
+
+#[derive(Default)]
+struct Book {
+    set: Vec<PeerAddr>,
+    learned: Vec<Learned>,
+}
+
+struct Learned {
+    addr: PeerAddr,
+    /// The device said it itself (a `Hello` over its own connection), not somebody else.
+    direct: bool,
+}
 
 impl PeerBook {
     pub fn new(peers: Vec<PeerAddr>) -> Self {
-        Self(Arc::new(RwLock::new(peers)))
+        Self(Arc::new(RwLock::new(Book { set: peers, learned: Vec::new() })))
     }
 
+    fn read(&self) -> std::sync::RwLockReadGuard<'_, Book> {
+        self.0.read().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Replaces the addresses of the peer list and the file; learned ones stay.
     pub fn replace(&self, peers: Vec<PeerAddr>) {
-        *self.0.write().unwrap_or_else(|e| e.into_inner()) = peers;
+        self.0.write().unwrap_or_else(|e| e.into_inner()).set = peers;
     }
 
+    /// Remembers an address that was learned. One that the device gave itself replaces any other;
+    /// one that came from somebody else only replaces another of that kind. Returns whether the
+    /// book changed. An address without a relay or a direct address is not kept.
+    pub fn learn(&self, addr: PeerAddr, direct: bool) -> bool {
+        if !reachable(&addr) {
+            return false;
+        }
+        let mut book = self.0.write().unwrap_or_else(|e| e.into_inner());
+        match book.learned.iter_mut().find(|l| l.addr.device == addr.device) {
+            Some(known) if known.direct && !direct => false,
+            Some(known) if known.addr == addr && known.direct == direct => false,
+            Some(known) => {
+                *known = Learned { addr, direct };
+                true
+            }
+            None => {
+                book.learned.push(Learned { addr, direct });
+                true
+            }
+        }
+    }
+
+    /// The configured addresses, then the learned ones of devices that are not configured.
     pub fn all(&self) -> Vec<PeerAddr> {
-        self.0.read().unwrap_or_else(|e| e.into_inner()).clone()
+        let book = self.read();
+        let mut out = book.set.clone();
+        out.extend(
+            book.learned.iter().filter(|l| !book.set.iter().any(|s| s.device == l.addr.device)).map(|l| l.addr.clone()),
+        );
+        out
     }
 
     pub fn get(&self, device: &DeviceId) -> Option<PeerAddr> {
@@ -208,6 +346,7 @@ pub struct ContractService {
     reports: mpsc::UnboundedSender<TaskReport>,
     outputs: Option<mpsc::UnboundedSender<TaskOutput>>,
     cancels: Option<mpsc::UnboundedSender<TaskId>>,
+    introductions: Option<(PeerBook, GroupLink)>,
 }
 
 impl ContractService {
@@ -217,7 +356,7 @@ impl ContractService {
         awards: mpsc::UnboundedSender<Awarded>,
         reports: mpsc::UnboundedSender<TaskReport>,
     ) -> Self {
-        Self { agent, cache, awards, reports, outputs: None, cancels: None }
+        Self { agent, cache, awards, reports, outputs: None, cancels: None, introductions: None }
     }
 
     /// Where output chunks of tasks this node announced go. Without it they are dropped.
@@ -229,6 +368,14 @@ impl ContractService {
     /// Where requests to cancel a task running on this node go.
     pub fn with_cancels(mut self, cancels: mpsc::UnboundedSender<TaskId>) -> Self {
         self.cancels = Some(cancels);
+        self
+    }
+
+    /// Lets this node answer a `Hello`: it learns the sender's address into `peers`, takes in the
+    /// sender's device list through `group`, and answers with the peers it knows and its own list.
+    /// Without it a `Hello` is answered with nothing.
+    pub fn with_introductions(mut self, peers: PeerBook, group: GroupLink) -> Self {
+        self.introductions = Some((peers, group));
         self
     }
 }
@@ -269,6 +416,23 @@ impl Handler for ContractService {
                 }
                 Response::Ack
             }
+            Request::Hello(hello) => match &self.introductions {
+                None => Response::Peers(Peers::default()),
+                Some((book, group)) => {
+                    group.take(&hello.state);
+                    // The connection says who `from` is; an address for another device is not taken.
+                    if hello.addr.device == from && group.admits(&from) {
+                        book.learn(hello.addr, true);
+                    }
+                    let peers = book
+                        .all()
+                        .into_iter()
+                        .filter(|p| p.device != from && reachable(p) && group.admits(&p.device))
+                        .take(MAX_PEERS)
+                        .collect();
+                    Response::Peers(Peers { peers, state: group.state_bytes() })
+                }
+            },
         };
         encode(&response)
     }
@@ -283,6 +447,15 @@ struct Inner<T> {
     awards: mpsc::UnboundedSender<Awarded>,
     handle: Handle,
     call_timeout: Duration,
+    introducer: RwLock<Option<Introducer>>,
+    greeted: Mutex<HashMap<DeviceId, (Instant, u64)>>,
+}
+
+/// What a node needs to say hello: where it can be reached and the group it keeps.
+#[derive(Clone)]
+struct Introducer {
+    own: PeerAddr,
+    group: GroupLink,
 }
 
 /// The calling side, and the `Transport` the scheduler talks through. Cloning gives another
@@ -310,13 +483,76 @@ impl<T: Transport + 'static> ContractNet<T> {
         awards: mpsc::UnboundedSender<Awarded>,
         call_timeout: Duration,
     ) -> Self {
-        let inner = Inner { me, agent, transport, peers, cache, awards, handle: Handle::current(), call_timeout };
+        let inner = Inner {
+            me,
+            agent,
+            transport,
+            peers,
+            cache,
+            awards,
+            handle: Handle::current(),
+            call_timeout,
+            introducer: RwLock::new(None),
+            greeted: Mutex::new(HashMap::new()),
+        };
         Self { inner: Arc::new(inner) }
     }
 
     /// How many peers this node has an address for (itself not counted).
     pub fn peer_count(&self) -> usize {
         self.inner.peers.all().iter().filter(|p| p.device != self.inner.me).count()
+    }
+
+    /// Makes this node say hello to its peers (see the module comment): `own` is the address it
+    /// gives, `group` the device list it sends, merges what comes back into and checks the
+    /// addresses it learns against. Without it the node only gossips.
+    pub fn introduce_as(&self, own: PeerAddr, group: GroupLink) {
+        *self.inner.introducer.write().unwrap_or_else(|e| e.into_inner()) = Some(Introducer { own, group });
+    }
+
+    /// Says hello to `peer` unless it was said recently with the same device list. What comes
+    /// back is learned: the peer's device list, and the addresses of the group's nodes it knows.
+    /// An error that is not the peer's answer is tried again in the next round.
+    async fn greet(&self, peer: &PeerAddr) -> Result<()> {
+        let Some(intro) = self.inner.introducer.read().unwrap_or_else(|e| e.into_inner()).clone() else {
+            return Ok(());
+        };
+        let state = intro.group.state_bytes();
+        let stamp = fingerprint(&state);
+        let fresh = |greeted: &HashMap<DeviceId, (Instant, u64)>| {
+            greeted.get(&peer.device).is_some_and(|(at, seen)| *seen == stamp && at.elapsed() < REGREET)
+        };
+        if fresh(&self.inner.greeted.lock().unwrap_or_else(|e| e.into_inner())) {
+            return Ok(());
+        }
+        let hello = Request::Hello(Hello { addr: intro.own.clone(), state });
+        let outcome = match self.call(peer, &hello).await {
+            Ok(Response::Peers(theirs)) => {
+                intro.group.take(&theirs.state);
+                for addr in theirs.peers.into_iter().take(MAX_PEERS) {
+                    if addr.device != self.inner.me && intro.group.admits(&addr.device) {
+                        let direct = addr.device == peer.device;
+                        if self.inner.peers.learn(addr, direct) {
+                            tracing::debug!(via = %peer.device.short(), "learned the address of a peer");
+                        }
+                    }
+                }
+                Ok(())
+            }
+            Ok(_) => Ok(()),
+            // The peer answered with an error: it is a node of an earlier version, it does not know hello.
+            Err(NetError::Remote(_)) => Ok(()),
+            Err(e) => {
+                tracing::debug!(peer = %peer.device.short(), error = %e, "hello failed");
+                Err(e)
+            }
+        };
+        if outcome.is_ok() {
+            // The stamp of what was sent, not of the list now: the list may have changed while the
+            // call was on its way, and then the next round sends the newer one.
+            self.inner.greeted.lock().unwrap_or_else(|e| e.into_inner()).insert(peer.device, (Instant::now(), stamp));
+        }
+        outcome
     }
 
     /// Replaces the addresses this node calls.
@@ -341,7 +577,11 @@ impl<T: Transport + 'static> ContractNet<T> {
             let this = self.clone();
             let request = Request::Gossip(state.clone());
             calls.spawn(async move {
-                let answer = this.call(&peer, &request).await;
+                // A peer that cannot be reached for hello is not gossiped to this round either.
+                let answer = match this.greet(&peer).await {
+                    Ok(()) => this.call(&peer, &request).await,
+                    Err(e) => Err(e),
+                };
                 (peer, answer)
             });
         }
@@ -495,5 +735,168 @@ mod tests {
         let text = t.text();
         assert!(text.len() <= TAIL_BYTES);
         assert!(text.ends_with("line 1999\n"));
+    }
+
+    use taco_identity::{DeviceKey, GroupKey};
+    use taco_node::caps::{Capabilities, FormFactor, PowerProbe};
+    use taco_policy::{MachineSettings, PowerState};
+
+    struct Mains;
+    impl PowerProbe for Mains {
+        fn power(&self) -> PowerState {
+            PowerState::Mains
+        }
+    }
+
+    fn addr(device: DeviceId, port: u16) -> PeerAddr {
+        PeerAddr { device, relay: None, direct: vec![format!("192.0.2.7:{port}").parse().unwrap()] }
+    }
+
+    struct Fixture {
+        gk: GroupKey,
+        a: DeviceKey,
+        b: DeviceKey,
+        service: ContractService,
+        book: PeerBook,
+        group: Membership,
+        saved: Arc<Mutex<Vec<GroupState>>>,
+    }
+
+    fn service_with(book: &PeerBook, link: Option<GroupLink>) -> ContractService {
+        let settings = MachineSettings::from_toml("").unwrap();
+        let caps = Capabilities::gather_local(&settings, FormFactor::Desktop, &Mains);
+        let agent = Arc::new(Mutex::new(NodeAgent::new(NodeState::new("a", caps), settings)));
+        let (awards, _) = mpsc::unbounded_channel();
+        let (reports, _) = mpsc::unbounded_channel();
+        let service = ContractService::new(agent, Arc::new(GossipCache::new(Duration::from_secs(1))), awards, reports);
+        match link {
+            Some(link) => service.with_introductions(book.clone(), link),
+            None => service,
+        }
+    }
+
+    /// A service of device `a`, whose group has `a` only; `b` is a device that joins later.
+    fn fixture() -> Fixture {
+        let gk = GroupKey::generate();
+        let (a, b) = (DeviceKey::generate(), DeviceKey::generate());
+        let group = Membership::new(GroupState::create(&gk, &a, "a", 1).unwrap());
+        let book = PeerBook::default();
+        let saved: Arc<Mutex<Vec<GroupState>>> = Arc::default();
+        let link = {
+            let saved = saved.clone();
+            GroupLink::new(group.clone()).on_change(move |s| saved.lock().unwrap().push(s.clone()))
+        };
+        let service = service_with(&book, Some(link));
+        Fixture { gk, a, b, service, book, group, saved }
+    }
+
+    fn hello(addr: PeerAddr, state: Vec<u8>) -> Vec<u8> {
+        encode(&Request::Hello(Hello { addr, state })).unwrap()
+    }
+
+    fn answer(bytes: &[u8]) -> Peers {
+        match decode::<Response>(bytes).unwrap() {
+            Response::Peers(p) => p,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn learned_addresses_fill_gaps_and_the_list_wins() {
+        let (a, b) = (DeviceKey::generate().id(), DeviceKey::generate().id());
+        let book = PeerBook::new(vec![addr(a, 1)]);
+        assert!(book.learn(addr(a, 2), true));
+        assert!(book.learn(addr(b, 3), false));
+        assert_eq!(book.all().len(), 2);
+        assert_eq!(book.get(&a).unwrap().direct[0].port(), 1, "the configured address wins");
+        assert_eq!(book.get(&b).unwrap().direct[0].port(), 3);
+        // A replace drops the configured ones and keeps what was learned.
+        book.replace(vec![]);
+        assert_eq!(book.get(&a).unwrap().direct[0].port(), 2);
+        assert!(book.get(&b).is_some());
+    }
+
+    #[test]
+    fn what_a_device_said_itself_is_not_replaced_by_hearsay() {
+        let b = DeviceKey::generate().id();
+        let book = PeerBook::default();
+        assert!(book.learn(addr(b, 1), false));
+        assert!(book.learn(addr(b, 2), true));
+        assert!(!book.learn(addr(b, 3), false));
+        assert!(!book.learn(addr(b, 2), true), "nothing changed");
+        assert_eq!(book.get(&b).unwrap().direct[0].port(), 2);
+        assert!(!book.learn(PeerAddr::new(DeviceKey::generate().id()), true), "an address with no route is not kept");
+    }
+
+    #[tokio::test]
+    async fn a_hello_teaches_the_sender_and_answers_with_the_device_list() {
+        let f = fixture();
+        f.group.update(|s| s.add_device(&f.gk, f.b.id(), "b", 2)).unwrap();
+        let reply = answer(&f.service.handle(f.b.id(), hello(addr(f.b.id(), 4), Vec::new())).await.unwrap());
+        assert_eq!(f.book.get(&f.b.id()).unwrap().direct[0].port(), 4);
+        assert!(reply.peers.is_empty(), "the caller is not named to itself");
+        let theirs = GroupState::from_bytes(&reply.state).unwrap();
+        assert!(theirs.admits(&f.a.id()) && theirs.admits(&f.b.id()));
+    }
+
+    #[tokio::test]
+    async fn a_hello_answer_names_the_members_that_are_known_but_not_the_caller_or_strangers() {
+        let f = fixture();
+        let third = DeviceKey::generate();
+        f.group.update(|s| s.add_device(&f.gk, f.b.id(), "b", 2)).unwrap();
+        f.group.update(|s| s.add_device(&f.gk, third.id(), "c", 3)).unwrap();
+        let stranger = DeviceKey::generate().id();
+        f.book.learn(addr(third.id(), 5), false);
+        f.book.learn(addr(stranger, 6), false);
+        f.book.learn(addr(f.b.id(), 7), false);
+        let reply = answer(&f.service.handle(f.b.id(), hello(addr(f.b.id(), 8), Vec::new())).await.unwrap());
+        let ids: Vec<DeviceId> = reply.peers.iter().map(|p| p.device).collect();
+        assert_eq!(ids, [third.id()]);
+    }
+
+    #[tokio::test]
+    async fn an_address_for_another_device_is_not_taken() {
+        let f = fixture();
+        f.group.update(|s| s.add_device(&f.gk, f.b.id(), "b", 2)).unwrap();
+        let victim = DeviceKey::generate().id();
+        // The sender says that another device is at an address of its choosing.
+        f.service.handle(f.b.id(), hello(addr(victim, 1), Vec::new())).await.unwrap();
+        assert!(f.book.get(&victim).is_none() && f.book.get(&f.b.id()).is_none());
+    }
+
+    #[tokio::test]
+    async fn a_device_list_of_another_group_or_garbage_changes_nothing() {
+        let f = fixture();
+        f.group.update(|s| s.add_device(&f.gk, f.b.id(), "b", 2)).unwrap();
+        let before = f.group.snapshot().to_bytes().unwrap();
+        let other = GroupState::create(&GroupKey::generate(), &DeviceKey::generate(), "x", 9).unwrap();
+        f.service.handle(f.b.id(), hello(addr(f.b.id(), 1), other.to_bytes().unwrap())).await.unwrap();
+        f.service.handle(f.b.id(), hello(addr(f.b.id(), 1), vec![1, 2, 3])).await.unwrap();
+        assert_eq!(f.group.snapshot().to_bytes().unwrap(), before);
+        assert!(f.saved.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_new_device_list_is_handed_to_the_hook_once() {
+        let f = fixture();
+        f.group.update(|s| s.add_device(&f.gk, f.b.id(), "b", 2)).unwrap();
+        let third = DeviceKey::generate();
+        let mut newer = f.group.snapshot();
+        newer.add_device(&f.gk, third.id(), "c", 3).unwrap();
+        let bytes = newer.to_bytes().unwrap();
+        f.service.handle(f.b.id(), hello(addr(f.b.id(), 1), bytes.clone())).await.unwrap();
+        f.service.handle(f.b.id(), hello(addr(f.b.id(), 1), bytes)).await.unwrap();
+        assert!(f.group.admits(&third.id()));
+        let saved = f.saved.lock().unwrap();
+        assert_eq!(saved.len(), 1, "the second copy brought nothing");
+        assert!(saved[0].admits(&third.id()));
+    }
+
+    #[tokio::test]
+    async fn a_service_without_introductions_answers_a_hello_with_nothing() {
+        let b = DeviceKey::generate().id();
+        let plain = service_with(&PeerBook::default(), None);
+        let reply = answer(&plain.handle(b, hello(addr(b, 1), Vec::new())).await.unwrap());
+        assert!(reply.peers.is_empty() && reply.state.is_empty());
     }
 }

@@ -33,7 +33,7 @@ pub mod workspace;
 pub use access::Membership;
 pub use config::{NetConfig, RelayChoice};
 pub use contract::{
-    Awarded, ContractNet, ContractService, GossipCache, Heard, NODE_ALPN, PeerBook, TaskOutput, TaskReport,
+    Awarded, ContractNet, ContractService, GossipCache, GroupLink, Heard, NODE_ALPN, PeerBook, TaskOutput, TaskReport,
 };
 pub use error::NetError;
 pub use layers::{Compressed, Logged, Reconnecting};

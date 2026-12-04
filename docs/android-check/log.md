@@ -26,7 +26,7 @@ a fake crate only. Screenshots are the PNG files in this folder, taken with `adb
 | Remote shell from the tablet to the laptop's node | works, typing through Gboard | `09-remote-shell-on-laptop.png` |
 | Tasks on a node (`scripts/device-tasks-check.sh`) | works: `cargo test` ran on the laptop, output streamed, "why here" lists the tablet as excluded, the failed test is listed with `failed at src/lib.rs:16`, Ctrl+C stopped the long test after 0.4 s | `tasks/` |
 | Language server | the node answers; the demo has no session snapshot, so it says the node has no worktree | status bar |
-| Pairing without `peers.txt` | still needs an address of the other node (a line in `peers.txt`, a session remote or a relay); same on the desktop | log below |
+| Pairing without `peers.txt` | still needs an address of the other node (a line in `peers.txt`, a session remote or a relay); same on the desktop; since the pairing introductions (`peers.known`, hello between nodes) pairing hands over the introducer's address and its peers | log below |
 | Accessibility basics | the screen reader scenarios and the accessibility audit pass in the acceptance run; TalkBack by ear not done (low priority) | `acceptance-log.txt` |
 | Acceptance suite through the automation endpoint (`scripts/acceptance-android.sh`) | 374 steps pass in 36 of 39 scenarios; the 3 that fail are the `@agents-device` ones, which need a real agent on a node (`scripts/agents-devices.sh`) and are not part of a plain run | `acceptance-log.txt` |
 | Tray, window buttons, title bar, rounded outer corners | not applicable on Android | |

@@ -6,6 +6,9 @@
 //! group.state   the signed device list and revocations (public, safe to copy)
 //! peers.txt     bootstrap and override: one peer per line: <device id> addr=IP:PORT [relay=URL]
 //! self.addr     this device's own line for peers.txt, written by `run`
+//! peers.known   where the other nodes were last reached, same lines; written by `run` and by the
+//!               pairing of a new device (the introductions of the grant), read at start. Lowest
+//!               priority: the peer list and peers.txt win for a device they have
 //! machine.toml  optional machine settings (labels, exclusions, rules)
 //! relay         optional: `public`, `none` or the URL(s) of your own relay; `run --relay` wins
 //! work/         warm worktrees, one per project
@@ -159,6 +162,35 @@ impl GroupDir {
         text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')).map(parse_peer).collect()
     }
 
+    /// The peers in `peers.known`. A missing file is no peers; a line that does not parse is skipped,
+    /// since the file is written by machines and a half-written line should not stop a node.
+    pub fn read_known(&self) -> Vec<PeerAddr> {
+        let text = fs::read_to_string(self.file("peers.known")).unwrap_or_default();
+        text.lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty() && !l.starts_with('#'))
+            .filter_map(|l| parse_peer(l).ok())
+            .collect()
+    }
+
+    /// Replaces `peers.known`: written next to its name and renamed, so a device that reads it
+    /// (the pairing of another device) never sees half of it.
+    pub fn write_known(&self, peers: &[PeerAddr]) -> io::Result<()> {
+        let text: String = peers
+            .iter()
+            .map(|p| {
+                format!(
+                    "{}
+",
+                    peer_line(p)
+                )
+            })
+            .collect();
+        let tmp = self.file("peers.known.tmp");
+        fs::write(&tmp, text)?;
+        fs::rename(&tmp, self.file("peers.known"))
+    }
+
     pub fn write_self_addr(&self, addr: &PeerAddr) -> io::Result<()> {
         fs::write(self.file("self.addr"), format!("{}\n", peer_line(addr)))
     }
@@ -250,6 +282,30 @@ mod tests {
         assert_eq!(peer.direct.len(), 1);
         assert_eq!(peer_line(&peer), line);
         assert!(parse_peer("nothex addr=1.2.3.4:5").is_err());
+    }
+
+    #[test]
+    fn known_peers_round_trip_and_a_bad_line_is_skipped() {
+        let d = GroupDir::new(temp("known"));
+        fs::create_dir_all(d.path()).unwrap();
+        assert!(d.read_known().is_empty());
+        let a = PeerAddr::from_hints(DeviceKey::generate().id(), &["addr=192.0.2.5:4433".into()]);
+        let b = PeerAddr::from_hints(DeviceKey::generate().id(), &["relay=https://relay.example/".into()]);
+        d.write_known(&[a.clone(), b.clone()]).unwrap();
+        assert_eq!(d.read_known(), [a.clone(), b]);
+        fs::write(
+            d.path().join("peers.known"),
+            format!(
+                "garbage
+{}
+",
+                peer_line(&a)
+            ),
+        )
+        .unwrap();
+        assert_eq!(d.read_known(), [a]);
+        assert!(!d.path().join("peers.known.tmp").exists());
+        let _ = fs::remove_dir_all(d.path());
     }
 
     #[test]

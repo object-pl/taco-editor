@@ -6,6 +6,9 @@
 //! device.key   the secret of this device (hex), never printed
 //! group.key    the group's secret; the creator has it, and a device that joined got it in the grant
 //! group.state  the signed device list and revocations (public)
+//! peers.known  where the other nodes of the group were last reached, one line per device in the
+//!              form of `peers.txt`; written by the joining device from the introductions of the
+//!              grant and kept up to date by the node (`taco-node`), read by the node at start
 //! ```
 //!
 //! [`Identity`] is what a running app keeps: the device key, the group key when there is one and the
@@ -17,7 +20,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
-use taco_identity::{DeviceId, DeviceKey, GroupKey, GroupState};
+use taco_identity::{DeviceId, DeviceKey, GroupKey, GroupState, Introduction};
 use taco_session::IdentityCrypto;
 
 fn bad(message: impl Into<String>) -> io::Error {
@@ -123,6 +126,60 @@ impl GroupDir {
     pub fn save_state(&self, state: &GroupState) -> io::Result<()> {
         let bytes = state.to_bytes().map_err(|e| bad(e.to_string()))?;
         fs::write(self.file("group.state"), bytes)
+    }
+
+    /// The introductions of `peers.known`, `peers.txt` and `self.addr`: lines of a device id and
+    /// `relay=` / `addr=` hints. A missing file, a comment and a bad line are skipped.
+    fn read_introductions(&self, name: &str) -> Vec<Introduction> {
+        let Ok(text) = fs::read_to_string(self.file(name)) else { return Vec::new() };
+        text.lines()
+            .filter_map(Introduction::from_line)
+            .map(|mut i| {
+                i.hints.retain(|h| h.starts_with("relay=") || h.starts_with("addr="));
+                i
+            })
+            .filter(|i| !i.hints.is_empty())
+            .collect()
+    }
+
+    /// Where the other nodes were last reached (`peers.known`).
+    pub fn known_peers(&self) -> Vec<Introduction> {
+        self.read_introductions("peers.known")
+    }
+
+    /// Replaces `peers.known`. The file is written next to its name and renamed, so the node
+    /// that reads it never sees half of it.
+    pub fn save_known_peers(&self, list: &[Introduction]) -> io::Result<()> {
+        fs::create_dir_all(&self.path)?;
+        let text: String = list
+            .iter()
+            .map(|i| {
+                format!(
+                    "{}
+",
+                    i.to_line()
+                )
+            })
+            .collect();
+        let tmp = self.file("peers.known.tmp");
+        fs::write(&tmp, text)?;
+        fs::rename(&tmp, self.file("peers.known"))
+    }
+
+    /// What this device tells a device it enrolls: its own node (`self.addr`, written by the
+    /// node), then the nodes of `peers.txt` and of `peers.known`. Only devices that `state`
+    /// admits are named, `except` (the new device) is left out, and a device is named once, by
+    /// the first file that has it. The addresses are hints; the device list decides who is a member.
+    pub fn introductions(&self, state: &GroupState, except: &DeviceId) -> Vec<Introduction> {
+        let mut out: Vec<Introduction> = Vec::new();
+        for name in ["self.addr", "peers.txt", "peers.known"] {
+            for i in self.read_introductions(name) {
+                if &i.device != except && state.admits(&i.device) && !out.iter().any(|o| o.device == i.device) {
+                    out.push(i);
+                }
+            }
+        }
+        out
     }
 
     pub fn save_group_key(&self, key: &GroupKey) -> io::Result<()> {
@@ -234,6 +291,62 @@ mod tests {
         assert_eq!(loaded.members().len(), 2);
         assert!(loaded.group_key().is_none(), "the introducer keeps the group key");
         let _ = (fs::remove_dir_all(a.path()), fs::remove_dir_all(b.path()));
+    }
+
+    #[test]
+    fn introductions_name_admitted_devices_once_and_leave_out_the_new_one() {
+        let a = GroupDir::new(temp("intro"));
+        a.create_group("first").unwrap();
+        let (third, newcomer, stranger) =
+            (DeviceKey::generate().id(), DeviceKey::generate().id(), DeviceKey::generate().id());
+        a.enroll(third, "third").unwrap();
+        a.enroll(newcomer, "new").unwrap();
+        let me = a.load().unwrap();
+        let line = |d: &DeviceId, hint: &str| {
+            format!(
+                "{d} {hint}
+"
+            )
+        };
+        fs::write(
+            a.path().join("self.addr"),
+            line(&me.device_id(), "relay=https://relay.example/ addr=192.0.2.1:4000"),
+        )
+        .unwrap();
+        fs::write(
+            a.path().join("peers.txt"),
+            format!(
+                "# bootstrap
+{}{}",
+                line(&third, "addr=192.0.2.3:4003"),
+                line(&stranger, "addr=192.0.2.66:1")
+            ),
+        )
+        .unwrap();
+        a.save_known_peers(&[
+            Introduction::from_line(&line(&third, "addr=192.0.2.99:9")).unwrap(),
+            Introduction::from_line(&line(&newcomer, "addr=192.0.2.4:4004")).unwrap(),
+            Introduction::from_line(&line(&stranger, "addr=192.0.2.66:2")).unwrap(),
+        ])
+        .unwrap();
+        let state = me.state();
+        let got = a.introductions(&state.read().unwrap(), &newcomer);
+        let ids: Vec<DeviceId> = got.iter().map(|i| i.device).collect();
+        assert_eq!(ids, [me.device_id(), third], "{got:?}");
+        assert!(got[0].hints.iter().any(|h| h == "relay=https://relay.example/"));
+        assert_eq!(got[1].hints, ["addr=192.0.2.3:4003"], "peers.txt comes before peers.known");
+        assert!(!a.path().join("peers.known.tmp").exists());
+        let _ = fs::remove_dir_all(a.path());
+    }
+
+    #[test]
+    fn introductions_without_any_file_are_empty() {
+        let a = GroupDir::new(temp("intro-empty"));
+        a.create_group("first").unwrap();
+        let me = a.load().unwrap();
+        assert!(a.introductions(&me.state().read().unwrap(), &DeviceKey::generate().id()).is_empty());
+        assert!(a.known_peers().is_empty());
+        let _ = fs::remove_dir_all(a.path());
     }
 
     #[test]

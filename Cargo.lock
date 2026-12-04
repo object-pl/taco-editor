@@ -7215,6 +7215,7 @@ dependencies = [
  "taco-identity",
  "taco-net",
  "taco-node",
+ "taco-pair",
  "taco-policy",
  "taco-session",
  "tokio",
