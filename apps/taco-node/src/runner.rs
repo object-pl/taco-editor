@@ -14,7 +14,7 @@ use taco_agents::{AGENTS_ALPN, AgentHost};
 use taco_exec::{Command, SnapshotSource, Task, TaskId, WorkKind};
 use taco_identity::DeviceId;
 use taco_net::contract::{
-    Awarded, ContractNet, ContractService, GossipCache, NODE_ALPN, PeerBook, TaskOutput, TaskReport,
+    Awarded, ContractNet, ContractService, GossipCache, GroupLink, NODE_ALPN, PeerBook, TaskOutput, TaskReport,
 };
 use taco_net::lsp::LSP_ALPN;
 use taco_net::shell::SHELL_ALPN;
@@ -441,9 +441,31 @@ pub async fn run_with(
         host_config(&config.name, &config.machine, &config.group_dir.work_dir(), Arc::new(move || group.snapshot()))
             .map(AgentHost::start)
     };
+    // Where the other nodes are: peers.txt and the peer list on the remote fill `peers` (below);
+    // addresses learned from the pairing (peers.known) and from the hello of other nodes are kept
+    // next to them. A device list that came in by hello is merged into the live state and saved.
+    let peers = PeerBook::new(config.group_dir.read_peers()?);
+    for known in config.group_dir.read_known() {
+        if known.device != me && loaded.state.admits(&known.device) {
+            peers.learn(known, false);
+        }
+    }
+    let group_link = {
+        let live = shared_state.clone();
+        let dir = GroupDir::new(config.group_dir.path());
+        let log = log.clone();
+        GroupLink::new(membership.clone()).on_change(move |state| {
+            let _ = live.write().unwrap_or_else(|e| e.into_inner()).merge(state);
+            match dir.save_state(state) {
+                Ok(()) => log.say("group.state: a device list from another node was taken over"),
+                Err(e) => log.say(format!("group.state: not saved: {e}")),
+            }
+        })
+    };
     let service = ContractService::new(agent.clone(), cache.clone(), awards_tx.clone(), reports_tx.clone())
         .with_outputs(outputs_tx)
-        .with_cancels(cancels_tx);
+        .with_cancels(cancels_tx)
+        .with_introductions(peers.clone(), group_link.clone());
     let mut server = node
         .serve(membership.clone())
         .service(NODE_ALPN, Compressed(Logged::new("node", service)))
@@ -485,9 +507,10 @@ pub async fn run_with(
         2,
         Duration::from_millis(100),
     ));
-    let peers = PeerBook::new(config.group_dir.read_peers()?);
     let net =
         ContractNet::new(me, agent.clone(), wire, peers.clone(), cache.clone(), awards_tx, Duration::from_secs(3));
+    net.introduce_as(addr.clone(), group_link);
+    let known_book = peers.clone();
     let _gossip = net.spawn_gossip(config.gossip_interval);
     let (announce_tx, mut announce_rx) = mpsc::unbounded_channel::<AnnounceRequest>();
     let output_now: Arc<Mutex<OutputSink>> = Arc::new(Mutex::new(config.output.clone()));
@@ -541,6 +564,7 @@ pub async fn run_with(
         let poll = config.peers_poll;
         let own_addr = addr.clone();
         tokio::spawn(async move {
+            let mut last_known: Vec<PeerAddr> = Vec::new();
             let mut from_remote: Vec<PeerAddr> = Vec::new();
             let mut last_poll = None::<std::time::Instant>;
             let mut last_publish = None::<std::time::Instant>;
@@ -603,6 +627,19 @@ pub async fn run_with(
                 match group_dir.read_peers() {
                     Ok(file) => net.set_peers(merge_peers(from_remote.clone(), file)),
                     Err(e) => log.say(format!("peers.txt: {e}")),
+                }
+                // Where the other nodes were reached, for the next start of this node and for the
+                // introduction of a device that pairs with this one (peers.known).
+                let current: Vec<PeerAddr> = known_book
+                    .all()
+                    .into_iter()
+                    .filter(|p| p.device != me && live_membership.admits(&p.device))
+                    .collect();
+                if current != last_known {
+                    match group_dir.write_known(&current) {
+                        Ok(()) => last_known = current,
+                        Err(e) => log.say(format!("peers.known: {e}")),
+                    }
                 }
                 tokio::time::sleep(Duration::from_secs(1)).await;
             }

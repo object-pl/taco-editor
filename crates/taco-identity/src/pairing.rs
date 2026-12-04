@@ -7,6 +7,12 @@
 //!    [`JoinGrant`]: the updated state and the group key encrypted to the new device.
 //!
 //! The QR code carries a one-time token, never the group key. The code works once and expires.
+//!
+//! The grant can carry [`Introduction`]s after the grant itself: where the introducer's node and
+//! the other nodes it knows can be reached, so that the new device finds them without a
+//! `peers.txt`. They are hints for dialing, never a statement about membership. The bytes after
+//! the grant are ignored by a reader that does not know them, and a grant without them reads as
+//! no introductions, so old and new devices pair with each other.
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -96,6 +102,48 @@ impl Document for JoinRequest {
     const CONTEXT: &'static str = "taco/join-request/1";
 }
 
+/// Most introductions a grant carries; a longer list is cut.
+pub const MAX_INTRODUCTIONS: usize = 64;
+const MAX_HINTS: usize = 8;
+const MAX_HINT_LEN: usize = 256;
+
+/// Where a device of the group can be reached, as the introducer knows it: the device id and
+/// the address lines of `PeerAddr::to_hints` (`relay=URL`, `addr=IP:PORT`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Introduction {
+    pub device: DeviceId,
+    pub hints: Vec<String>,
+}
+
+impl Introduction {
+    /// The line form of `peers.txt`: the device id as hex, then the hints, separated by spaces.
+    pub fn to_line(&self) -> String {
+        let mut line = self.device.to_hex();
+        for hint in &self.hints {
+            line.push(' ');
+            line.push_str(hint);
+        }
+        line
+    }
+
+    /// Reads [`to_line`](Self::to_line). A line that is empty, a comment or not a device id is `None`.
+    pub fn from_line(line: &str) -> Option<Self> {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            return None;
+        }
+        let mut parts = line.split_whitespace();
+        let device: DeviceId = parts.next()?.parse().ok()?;
+        Some(Self { device, hints: parts.map(str::to_owned).collect() })
+    }
+
+    fn sane(mut self) -> Option<Self> {
+        self.hints.retain(|h| h.len() <= MAX_HINT_LEN && !h.contains(char::is_whitespace));
+        self.hints.truncate(MAX_HINTS);
+        (!self.hints.is_empty()).then_some(self)
+    }
+}
+
 /// The introducer's answer: the group state and the group key sealed to the new device.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct JoinGrant {
@@ -110,6 +158,25 @@ impl JoinGrant {
 
     pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
         postcard::from_bytes(bytes).map_err(|_| IdentityError::Malformed("join grant"))
+    }
+
+    /// The grant followed by `introductions` (at most [`MAX_INTRODUCTIONS`]).
+    pub fn to_bytes_with(&self, introductions: &[Introduction]) -> Result<Vec<u8>> {
+        let mut bytes = self.to_bytes()?;
+        let list: Vec<Introduction> = introductions.iter().take(MAX_INTRODUCTIONS).cloned().collect();
+        bytes.extend(postcard::to_stdvec(&list).map_err(|e| IdentityError::Encoding(e.to_string()))?);
+        Ok(bytes)
+    }
+
+    /// The grant and the introductions after it. A grant from an older introducer has none, and
+    /// bytes after the grant that do not read as introductions are none as well: the pairing
+    /// itself never fails because of them. Entries without a usable hint are dropped.
+    pub fn from_bytes_with(bytes: &[u8]) -> Result<(Self, Vec<Introduction>)> {
+        let (grant, rest) =
+            postcard::take_from_bytes::<Self>(bytes).map_err(|_| IdentityError::Malformed("join grant"))?;
+        let list = postcard::from_bytes::<Vec<Introduction>>(rest).unwrap_or_default();
+        let list = list.into_iter().take(MAX_INTRODUCTIONS).filter_map(Introduction::sane).collect();
+        Ok((grant, list))
     }
 
     /// The joining device's side: decrypts the group key and checks that the group is the one
@@ -242,6 +309,75 @@ mod tests {
         let (their_key, their_state) = grant.open(&joiner, &offer.group).unwrap();
         assert_eq!(their_key.id(), group_key.id());
         assert!(their_state.admits(&joiner.id()));
+    }
+
+    fn grant_for(joiner: &DeviceKey) -> (GroupKey, DeviceKey, JoinGrant) {
+        let (group_key, device, mut state, mut pairing) = introducer();
+        let request = pairing.offer().join_request(joiner, "tablet").unwrap();
+        let grant = pairing.accept(&group_key, &mut state, &request, 1010).unwrap();
+        (group_key, device, grant)
+    }
+
+    #[test]
+    fn a_grant_carries_introductions_and_an_old_reader_ignores_them() {
+        let joiner = DeviceKey::generate();
+        let (group_key, device, grant) = grant_for(&joiner);
+        let third = DeviceKey::generate();
+        let intros = vec![
+            Introduction {
+                device: device.id(),
+                hints: vec!["relay=https://relay.example".into(), "addr=192.0.2.1:4000".into()],
+            },
+            Introduction { device: third.id(), hints: vec!["addr=192.0.2.9:4001".into()] },
+        ];
+        let bytes = grant.to_bytes_with(&intros).unwrap();
+        let (back, got) = JoinGrant::from_bytes_with(&bytes).unwrap();
+        assert_eq!(got, intros);
+        assert!(back.open(&joiner, &group_key.id()).is_ok());
+        // A reader of the earlier format takes the grant and does not see the rest.
+        assert!(JoinGrant::from_bytes(&bytes).unwrap().open(&joiner, &group_key.id()).is_ok());
+    }
+
+    #[test]
+    fn a_grant_without_introductions_or_with_garbage_after_it_reads_as_none() {
+        let joiner = DeviceKey::generate();
+        let (group_key, _, grant) = grant_for(&joiner);
+        let plain = grant.to_bytes().unwrap();
+        assert!(JoinGrant::from_bytes_with(&plain).unwrap().1.is_empty());
+        let mut garbled = plain.clone();
+        garbled.extend([0xff; 9]);
+        let (g, none) = JoinGrant::from_bytes_with(&garbled).unwrap();
+        assert!(none.is_empty() && g.open(&joiner, &group_key.id()).is_ok());
+    }
+
+    #[test]
+    fn introductions_are_limited_and_cleaned() {
+        let joiner = DeviceKey::generate();
+        let (_, _, grant) = grant_for(&joiner);
+        let mut intros: Vec<Introduction> = (0..100)
+            .map(|i| Introduction {
+                device: DeviceKey::generate().id(),
+                hints: vec![format!("addr=192.0.2.1:{}", 4000 + i)],
+            })
+            .collect();
+        intros.push(Introduction { device: DeviceKey::generate().id(), hints: vec![] });
+        let (_, got) = JoinGrant::from_bytes_with(&grant.to_bytes_with(&intros).unwrap()).unwrap();
+        assert_eq!(got.len(), MAX_INTRODUCTIONS);
+        let spaced = Introduction { device: DeviceKey::generate().id(), hints: vec!["addr=1.2.3.4:5 relay=x".into()] };
+        let (_, got) = JoinGrant::from_bytes_with(&grant.to_bytes_with(&[spaced]).unwrap()).unwrap();
+        assert!(got.is_empty());
+    }
+
+    #[test]
+    fn introduction_lines_round_trip() {
+        let i = Introduction {
+            device: DeviceKey::generate().id(),
+            hints: vec!["relay=https://r.example".into(), "addr=192.0.2.1:1".into()],
+        };
+        assert_eq!(Introduction::from_line(&i.to_line()), Some(i));
+        assert_eq!(Introduction::from_line("# comment"), None);
+        assert_eq!(Introduction::from_line("nothex addr=1.2.3.4:5"), None);
+        assert_eq!(Introduction::from_line(""), None);
     }
 
     #[test]

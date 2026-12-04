@@ -14,7 +14,11 @@
 //! without an answer. Inside, the request is signed by the new device and carries the token; the
 //! answer starts with 1 and the grant, or with 0 and a message. The grant holds the group key
 //! encrypted to the new device's own key as well, a second layer that stays when the code leaks
-//! after the fact. Scanning the QR code with a camera is not wired on the tablet; typing the code
+//! after the fact. The grant is followed by the introductions: where the introducer's node and the
+//! nodes it knows can be reached (`GroupDir::introductions`, from `self.addr`, `peers.txt` and
+//! `peers.known`). The joining device keeps them in `peers.known`, which its node reads at start, so
+//! it finds the group without a `peers.txt`. An introducer of an earlier version sends the grant
+//! alone and an earlier joining device ignores the rest; both cases pair as before. Scanning the QR code with a camera is not wired on the tablet; typing the code
 //! is the way in for now.
 //!
 //! The network pairing of `taco-net` (iroh, relays) is the second implementation of the same
@@ -195,7 +199,11 @@ fn serve(
     dir.save_state(&next)?;
     *guard = next;
     let joined = request.verify().map_err(|e| bad(e.to_string()))?;
-    Ok((grant.to_bytes().map_err(|e| bad(e.to_string()))?, Joined { device: joined.device, name: joined.name }))
+    let introductions = dir.introductions(&guard, &joined.device);
+    Ok((
+        grant.to_bytes_with(&introductions).map_err(|e| bad(e.to_string()))?,
+        Joined { device: joined.device, name: joined.name },
+    ))
 }
 
 /// The joining device's side: sends the request named by `code` and saves what the grant brings
@@ -247,8 +255,15 @@ pub fn join_at(dir: &GroupDir, code: &str, name: &str, connect_to: Option<Socket
     })?;
     match answer.split_first() {
         Some((1, grant)) => {
-            let grant = JoinGrant::from_bytes(grant).map_err(|e| bad(e.to_string()))?;
+            let (grant, introductions) = JoinGrant::from_bytes_with(grant).map_err(|e| bad(e.to_string()))?;
             let (group_key, state) = grant.open(&device, &offer.group).map_err(|e| bad(e.to_string()))?;
+            // Only members are kept, and not this device. The node starts when `group.state`
+            // appears, so the addresses are written first.
+            let known: Vec<_> =
+                introductions.into_iter().filter(|i| i.device != device.id() && state.admits(&i.device)).collect();
+            if !known.is_empty() {
+                dir.save_known_peers(&known)?;
+            }
             dir.save_group_key(&group_key)?;
             dir.save_state(&state)?;
             Ok(state.members().map(|m| m.len()).unwrap_or(0))
@@ -306,6 +321,54 @@ mod tests {
         assert!(again.is_err());
         for d in ["a", "b", "c"] {
             let _ = fs::remove_dir_all(temp(d));
+        }
+    }
+
+    #[test]
+    fn the_joining_device_gets_the_addresses_of_the_introducer_and_of_its_peers() {
+        let a = GroupDir::new(temp("intro-a"));
+        let b = GroupDir::new(temp("intro-b"));
+        a.create_group("desktop").unwrap();
+        let (third, stranger) = (DeviceKey::generate().id(), DeviceKey::generate().id());
+        a.enroll(third, "laptop").unwrap();
+        let ident_a = a.load().unwrap();
+        let line = |d: &DeviceId, hint: &str| {
+            format!(
+                "{d} {hint}
+"
+            )
+        };
+        // What the node of the introducer has written: its own line and the peers it knows.
+        fs::write(a.path().join("self.addr"), line(&ident_a.device_id(), "addr=192.0.2.1:4000")).unwrap();
+        fs::write(
+            a.path().join("peers.known"),
+            format!("{}{}", line(&third, "addr=192.0.2.3:4003"), line(&stranger, "addr=192.0.2.66:1")),
+        )
+        .unwrap();
+        let host = PairHost::start(&ident_a, IpAddr::V4(Ipv4Addr::LOCALHOST), 0, 60).unwrap();
+        join(&b, host.code(), "tablet").unwrap();
+        let got = b.known_peers();
+        let ids: Vec<DeviceId> = got.iter().map(|i| i.device).collect();
+        assert_eq!(ids, [ident_a.device_id(), third], "the stranger is not a member: {got:?}");
+        assert_eq!(got[0].hints, ["addr=192.0.2.1:4000"]);
+        // The addresses do not make anyone a member: the device list is the one the grant carried.
+        assert_eq!(b.load().unwrap().members().len(), 3);
+        assert!(!b.load().unwrap().state().read().unwrap().admits(&stranger));
+        for d in [a.path(), b.path()] {
+            let _ = fs::remove_dir_all(d);
+        }
+    }
+
+    #[test]
+    fn an_introducer_without_a_node_still_pairs() {
+        let a = GroupDir::new(temp("intro-none-a"));
+        let b = GroupDir::new(temp("intro-none-b"));
+        a.create_group("desktop").unwrap();
+        let host = PairHost::start(&a.load().unwrap(), IpAddr::V4(Ipv4Addr::LOCALHOST), 0, 60).unwrap();
+        assert_eq!(join(&b, host.code(), "tablet").unwrap(), 2);
+        assert!(b.known_peers().is_empty());
+        for d in [a.path(), b.path()] {
+            let _ = fs::remove_dir_all(d);
         }
     }
 
