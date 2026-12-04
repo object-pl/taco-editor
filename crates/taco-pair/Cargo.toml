@@ -1,0 +1,12 @@
+[package]
+name = "taco-pair"
+description = "The device's identity folder and pairing on the local network, shared by the editor and the node's tray"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+taco-identity = { path = "../taco-identity" }
+taco-session = { path = "../taco-session" }

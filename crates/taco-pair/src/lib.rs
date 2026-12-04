@@ -1,0 +1,14 @@
+//! The device's identity folder and pairing on the local network (spec 11.1).
+//!
+//! - [`identity`]: the group directory on disk (`device.key`, `group.key`, `group.state`) and the
+//!   identity loaded from it.
+//! - [`migrate`]: takes the group of the old `identity` folder over into the group directory of the node.
+//! - [`pair`]: the introducer's listener ([`pair::PairHost`]) and the joining device's request
+//!   ([`pair::join`]).
+//!
+//! The editor (`taco-app`) and the tray of the node (`apps/taco-tray`) use the same code on the
+//! same folder, the group directory of the node, so a device is in one group.
+
+pub mod identity;
+pub mod migrate;
+pub mod pair;

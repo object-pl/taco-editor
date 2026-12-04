@@ -92,7 +92,7 @@ pub fn not_running(error: Option<&str>) -> MenuModel {
             tooltip: "Taco node: no group on this device yet".to_owned(),
             info: vec![
                 "No group on this device yet".to_owned(),
-                "Create one here, or join one from another device".to_owned(),
+                "Pair a device to create a group, or join one with its code".to_owned(),
             ],
         },
         Some(e) => MenuModel {
@@ -175,6 +175,8 @@ mod tests {
         let fresh = not_running(None);
         assert_eq!(fresh.info[0], "No group on this device yet");
         assert_eq!(fresh.tooltip, "Taco node: no group on this device yet");
+        assert!(fresh.info.iter().all(|l| !l.contains("enroll") && !l.contains("group.state")), "{:?}", fresh.info);
+        assert!(fresh.info[1].contains("Pair a device"), "{:?}", fresh.info);
         let failed = not_running(Some(&"x".repeat(300)));
         assert_eq!(failed.info[0], "The node did not start:");
         assert!(failed.info.iter().all(|l| l.chars().count() <= LINE_MAX), "{:?}", failed.info);

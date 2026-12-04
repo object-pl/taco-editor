@@ -34,6 +34,8 @@ pub(crate) struct GroupPanel {
     tree: Option<Entity<TreeState>>,
     /// Devices whose rows were opened once; a device the person closed stays closed.
     opened: BTreeSet<String>,
+    /// A line the host adds above the panel: why there is no node, or what was moved at the start.
+    pub(crate) note: Option<String>,
 }
 
 /// The id of a device's row; its name alone is not unique in a group.
@@ -189,6 +191,11 @@ fn nodes_of(view: &GroupView) -> Vec<TreeNode> {
 }
 
 impl App {
+    /// A line of the host above the devices (no node installed, a group that was not taken over).
+    pub fn set_group_note(&mut self, note: Option<String>) {
+        self.group.note = note;
+    }
+
     /// Gives the panel the way to the group's devices. Without one, the panel says what to do.
     pub fn set_group_connector(&mut self, connector: Arc<dyn GroupConnector>) {
         self.group.connector = Some(connector);
@@ -230,7 +237,7 @@ impl App {
 
     /// "2 of 3 online" for the header and the rail button, once the group has been read.
     pub(crate) fn group_counter(&self) -> Option<String> {
-        let v = self.group.view.as_ref()?;
+        let v = self.group.view.as_ref().filter(|v| !v.devices.is_empty())?;
         Some(format!("{} of {} online", v.online(), v.devices.len()))
     }
 
@@ -241,21 +248,39 @@ impl App {
             let note = text(s, t.ui_text(), t.text_muted).wrapped().access(Access::new(Role::Label).label(s));
             div().col().p(12.0).no_shrink().child(note)
         };
-        let (Some(view), Some(state)) = (&self.group.view, &self.group.tree) else {
+        // What the host and the link say about the state of the group, one line each.
+        let mut notes: Vec<String> = self.group.note.iter().cloned().collect();
+        if let Some(view) = &self.group.view {
+            notes.extend(view.notes.iter().cloned());
+        }
+        let notes_col = |cx_notes: &[String]| {
+            let mut col = div().col().no_shrink();
+            for n in cx_notes {
+                col = col.child(muted(n));
+            }
+            col
+        };
+        let in_a_group = self.group.view.as_ref().is_some_and(|v| !v.devices.is_empty());
+        let (Some(view), Some(state), true) = (&self.group.view, &self.group.tree, in_a_group) else {
             let command = |cx: &mut Cx, id: &'static str, label: &str, kind: ButtonKind| {
                 button(cx, Id::new("group").with(id), label, kind, move |cx| send(cx, q, Msg::Command(id)))
             };
             let pair = command(cx, "device.pair", "Pair a device", ButtonKind::Secondary);
             let join = command(cx, "device.join", "Join a group", ButtonKind::Secondary);
+            let explanation = if self.group.connector.is_none() {
+                "This device has no Taco node, so there is no group to list: the editor runs without a group. \
+                 The node comes with the Taco installer (the taco-node package); once it is installed, the editor \
+                 starts it and the devices appear here."
+            } else {
+                "This device is not in a group yet. To create one, choose \"Pair a device\" and show the code \
+                 to the next device. To join one, choose \"Join a group\" and type the pairing code of a device \
+                 that is in it. The devices appear here once the group exists."
+            };
             return div()
                 .col()
                 .gap(4.0)
-                .child(muted(
-                    "This device has no group node, so there is no group to list. \
-                     To create a group, choose \"Create a group on this device\" in the menu of the Taco tray icon. \
-                     To join one, pair with a device that is in it, or type the pairing code of one. \
-                     The devices appear here once the node of this device runs.",
-                ))
+                .child(notes_col(&notes))
+                .child(muted(explanation))
                 .child(div().row().gap(8.0).px(12.0).no_shrink().child(pair).child(join));
         };
         let roots = nodes_of(view);
@@ -269,7 +294,7 @@ impl App {
             t.row_height(),
         )
         .grow(1.0);
-        let mut col = div().col();
+        let mut col = div().col().child(notes_col(&notes));
         if view.devices.len() <= 1 {
             let pair = button(cx, Id::new("group-pair"), "Pair a device", ButtonKind::Secondary, move |cx| {
                 send(cx, q, Msg::Command("device.pair"))

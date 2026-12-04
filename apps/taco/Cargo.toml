@@ -25,9 +25,10 @@ taco-automation = { path = "../../crates/taco-automation", optional = true }
 taco-app = { path = "../../crates/taco-app" }
 taco-node = { path = "../../crates/taco-node" }
 taco-agents = { path = "../../crates/taco-agents" }
-# The app hosts a node of its own to reach language servers and agents on the group (src/node_link.rs).
+# The tablet hosts a node of its own to reach language servers and agents on the group (src/node_link.rs); a desktop talks to the tray (src/tray_link.rs).
 taco-net = { path = "../../crates/taco-net" }
 taco-node-runner = { path = "../taco-node" }
+taco-pair = { path = "../../crates/taco-pair" }
 taco-policy = { path = "../../crates/taco-policy" }
 taco-ui = { path = "../../crates/taco-ui" }
 taco-render = { path = "../../crates/taco-render" }

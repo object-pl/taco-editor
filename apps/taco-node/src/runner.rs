@@ -535,6 +535,8 @@ pub async fn run_with(
         let log = log.clone();
         let net = net.clone();
         let group_dir = GroupDir::new(config.group_dir.path());
+        let live_membership = membership.clone();
+        let live_state = shared_state.clone();
         let state = group_state.clone();
         let poll = config.peers_poll;
         let own_addr = addr.clone();
@@ -542,6 +544,7 @@ pub async fn run_with(
             let mut from_remote: Vec<PeerAddr> = Vec::new();
             let mut last_poll = None::<std::time::Instant>;
             let mut last_publish = None::<std::time::Instant>;
+            let mut state_file = StateFile::default();
             loop {
                 if let Some(remote) = &remote_peers {
                     if last_publish.is_none_or(|t| t.elapsed() >= Duration::from_secs(120)) {
@@ -583,6 +586,18 @@ pub async fn run_with(
                             }
                             Err(e) => log.say(format!("peer list: {e}")),
                         }
+                    }
+                }
+                // A device paired by the editor or by hand is written to group.state by someone else.
+                if let Some((next, loud)) = state_file.changed(&group_dir) {
+                    let merged = live_membership.merge(&next).is_ok()
+                        && live_state.write().unwrap_or_else(|e| e.into_inner()).merge(&next).is_ok();
+                    if loud || !merged {
+                        log.say(if merged {
+                            "group.state changed on disk: taken over"
+                        } else {
+                            "group.state changed on disk but does not belong to this group: ignored"
+                        });
                     }
                 }
                 match group_dir.read_peers() {
@@ -1123,5 +1138,28 @@ mod tests {
         let merged = merge_peers(vec![on_remote, only_remote.clone()], vec![in_file.clone()]);
         assert_eq!(merged.len(), 2);
         assert!(merged.contains(&in_file) && merged.contains(&only_remote));
+    }
+}
+
+/// Watches `group.state` for a copy written by another process (the editor's pairing). A file
+/// that is half written does not parse and is looked at again on the next pass.
+#[derive(Default)]
+struct StateFile {
+    seen: Option<(std::time::SystemTime, u64)>,
+}
+
+impl StateFile {
+    fn changed(&mut self, dir: &GroupDir) -> Option<(taco_identity::GroupState, bool)> {
+        let meta = std::fs::metadata(dir.path().join("group.state")).ok()?;
+        let stamp = (meta.modified().ok()?, meta.len());
+        if self.seen == Some(stamp) {
+            return None;
+        }
+        let bytes = std::fs::read(dir.path().join("group.state")).ok()?;
+        let state = taco_identity::GroupState::from_bytes(&bytes).ok()?;
+        let loud = self.seen.is_some();
+        self.seen = Some(stamp);
+        // The first look is the state this node started with, or a change made right after it.
+        Some((state, loud))
     }
 }

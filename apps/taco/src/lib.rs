@@ -11,7 +11,10 @@ use std::path::PathBuf;
 
 #[cfg(not(target_os = "android"))]
 mod logfile;
+#[cfg(target_os = "android")]
 mod node_link;
+#[cfg(not(target_os = "android"))]
+mod tray_link;
 
 use taco_app::{HostPaths, WorkspaceSpec};
 use taco_platform_winit::{Options, WindowIcon};
@@ -39,7 +42,7 @@ impl Launch {
         }
         let host = HostPaths {
             group: config_dir.as_ref().map(|d| d.join("group.toml")),
-            identity: config_dir.as_ref().map(|d| d.join("identity")),
+            identity: config_dir.as_ref().map(|d| d.join("node")),
             machine: config_dir.map(|d| d.join("machine.toml")),
         };
         let automation = std::env::var("TACO_AUTOMATION")
@@ -79,24 +82,60 @@ pub fn config_dir() -> Option<PathBuf> {
     std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config").join("taco"))
 }
 
-/// The group connection of this device, if it has a node: the connectors, and the node's group
-/// directory as the identity of the editor when the editor has none of its own (the key that
-/// signs a decision of the approval inbox is the device's, the same one the node uses).
+/// The group connection of this device: the connectors, and a sentence for the Group panel when
+/// something about the group needs saying.
+///
+/// One group per device: the editor's identity folder is the group directory of the node
+/// (`node/`). A group that an older version kept in `identity/` is taken over first
+/// (`taco_pair::migrate`). Then, on a desktop, the node is the tray process: the editor starts it if
+/// it is not running and talks to it over the local link (`tray_link`). The tablet has no tray and
+/// hosts the node in the app (`node_link`).
 type Linked = (taco_app::HostPaths, taco_app::Connectors);
 
-fn linked(mut host: taco_app::HostPaths) -> Linked {
-    let Some(link) = node_link::connect(&host) else { return (host, taco_app::Connectors::default()) };
-    if !host.identity.as_ref().is_some_and(|d| d.join("device.key").is_file()) {
-        host.identity = Some(link.identity.clone());
+fn linked(host: taco_app::HostPaths) -> Linked {
+    let mut note = adopt_old_identity(&host);
+    let mut connectors = taco_app::Connectors::default();
+    #[cfg(target_os = "android")]
+    if let Some(link) = node_link::connect(&host) {
+        connectors = taco_app::Connectors {
+            lsp: Some(link.lsp),
+            agents: Some(link.agents),
+            tasks: Some(link.tasks),
+            group: Some(link.group),
+            shell: Some(link.shell),
+            group_note: None,
+        };
     }
-    let connectors = taco_app::Connectors {
-        lsp: Some(link.lsp),
-        agents: Some(link.agents),
-        tasks: Some(link.tasks),
-        group: Some(link.group),
-        shell: Some(link.shell),
-    };
+    #[cfg(not(target_os = "android"))]
+    if let Some(dir) = &host.identity {
+        let (found, why) = tray_link::connect(dir);
+        connectors = found;
+        note = why.or(note);
+    }
+    connectors.group_note = note;
     (host, connectors)
+}
+
+/// Moves the group of the former `identity` folder to the node's folder; the sentence says what was
+/// left alone when the two folders hold different groups.
+fn adopt_old_identity(host: &taco_app::HostPaths) -> Option<String> {
+    let new = host.identity.as_deref()?;
+    let old = new.parent()?.join("identity");
+    match taco_pair::migrate::adopt(&old, new) {
+        Ok(taco_pair::migrate::Adopted::Nothing) => None,
+        Ok(taco_pair::migrate::Adopted::Moved) => {
+            log::info!("the group of {} now lives in {}", old.display(), new.display());
+            None
+        }
+        Ok(taco_pair::migrate::Adopted::Kept(note)) => {
+            log::warn!("{}: {note}", old.display());
+            Some(note)
+        }
+        Err(e) => {
+            log::error!("the group of {} was not taken over: {e}", old.display());
+            Some(format!("The group in the folder \"identity\" could not be taken over: {e}"))
+        }
+    }
 }
 
 /// The editor as an app for a platform host; `touch` makes rows and controls larger.
@@ -175,7 +214,7 @@ pub fn android_launch(app: &taco_platform_android::AndroidApp) -> Launch {
         host: HostPaths {
             group: Some(config.join("group.toml")),
             machine: Some(config.join("machine.toml")),
-            identity: Some(config.join("identity")),
+            identity: Some(config.join("node")),
         },
         automation,
     }

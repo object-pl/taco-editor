@@ -34,8 +34,9 @@ Both read the signed feed of this repository. Until the first `v*` tag exists th
 | `taco-agents` | implemented | ACP version 1 client behind a `Dialect` trait, agent processes in `agent/<name>` worktrees, status model, approvals inbox, the host that runs agents on a node (`AgentHost`), the wire service `taco/agents/1`, the review and acceptance of an agent's branch, `AgentsConnector` |
 | `taco-net` | implemented | iroh transport with decorators (compression, reconnection, logging), peer list, pairing, `RemoteWorkspace`, gossip, bidding, live output chunks and cancel requests over iroh (`ContractNet`), language servers on a node (`taco/lsp/1`: the `RemoteLsp` client, path rewriting, framing), `MirrorWorkspace` and `WorkspaceClient` for a client that cannot block, builds for wasm32 |
 | `taco-identity` | implemented | device and group keys, signed device list, revocation, age encryption to the group's devices, pairing and QR code |
+| `taco-pair` | implemented | the group folder on disk (`device.key`, `group.key`, `group.state`), pairing on the local network (`PairHost`, `join`) and the move of an old `identity/` folder into the node's folder; used by the editor and by the tray |
 | `taco-policy` | implemented | project policy, machine settings and exclusions, the bid filter chain, agent approval rules |
-| `apps/taco-node` | app | the node process `taco-node` and the library `taco_node_runner` behind it: answers bids, runs tasks on snapshots in warm worktrees and streams their output, takes the encrypted, signed peer list from `refs/taco/<group>/peers`, keeps session pushes going, runs language servers for other devices; `Node` hosts all of it on a thread with a status (headless binary and tray share it) |
+| `apps/taco-node` | app | the node process `taco-node` and the library `taco_node_runner` behind it: answers bids, runs tasks on snapshots in warm worktrees and streams their output, takes the encrypted, signed peer list from `refs/taco/<group>/peers`, keeps session pushes going, runs language servers for other devices; `Node` hosts all of it on a thread with a status (headless binary and tray share it); `ipc` is the local link by which the editor of a desktop reaches the node (loopback, secret in the group folder), `start` finds and starts the node program for the editor |
 | `apps/taco-tray` | app | `taco-tray`: the node as a tray process on Windows (icon, tooltip, menu, start at login), the same node headless elsewhere |
 | `apps/taco-web` | app | the web build (`wasm32-unknown-unknown`): `taco-app` as a client of a session on a node, pairing by code, the tree mirrored in memory, rust-analyzer from the node; `scripts/build-web.sh` makes the bundle, `docs/web.md` says how it works |
 | `spikes/text-area` | spike | winit window, wgpu, Rustaco text area (superseded by `taco-ui`, kept as the reference for the Android setup) |
@@ -45,7 +46,7 @@ A crate gets a trait only where the spec plans two implementations. Singletons a
 ## Running a task on another machine
 
 `taco-node` is the process every machine runs. Two machines in one group (`taco-node init` on the first,
-`taco-node device` and `taco-node enroll` for the second, then copy `group.state`) find each other through the signed
+`taco-node device` and `taco-node enroll` for the second, then copy `group.state`; on a desktop with the editor, "Device: Pair a device" and "Device: Join a group" do this instead, see "One node, one group per device") find each other through the signed
 peer list in `refs/taco/<group>/peers` on a git remote both can reach (`--peers-remote`), or through `peers.txt`.
 
 ```
@@ -77,10 +78,38 @@ Both machines print the "why here" record: who offered, who dropped out and why,
 hosts the same node as `taco-node run` and takes the same arguments; without `--group-dir` the group directory is the
 `node` folder of the Taco configuration folder (`%APPDATA%\Taco\node`, `TACO_CONFIG_DIR` overrides). While the folder holds no
 device, as on a fresh install, the tray shows no message box: it waits with "No group on this device yet" at the top of
-the menu and the command "Create a group on this device", which does what `taco-node init` does with the computer's name.
-To join an existing group instead, use `taco-node device` and `enroll` as before, copy `group.state` into the folder
-("Open the group folder") and pick "Start the node again". A start that fails for another reason also waits in the menu
-with the error and that command.
+the menu. "Pair a device" creates a group here and shows its code; "Join a group" enters the code of another device
+(see "One node, one group per device"). "Create a group on this device" makes a group without showing a code. The tray
+starts the node by itself as soon as `group.state` is in its folder, whoever wrote it. A start that fails for another
+reason also waits in the menu with the error and the command "Start the node again".
+
+### One node, one group per device
+
+On a desktop the tray process is the node of the device, and the only one. The editor does not host a node on a desktop (the
+Android app still does): when it starts and no tray answers, it starts the tray and connects to it.
+
+- **The local link.** The tray opens a TCP port on `127.0.0.1` only (never another address) and writes `ipc.json` in the
+  group folder, next to `device.key`, with the port and a secret that is new on every start of the tray (readable by the
+  user only on Unix; `%APPDATA%` is private to the user on Windows). A connection that does not open with the secret is closed
+  without an answer. Over it the editor reaches what a node gives it: language servers, agents, tasks, the group view,
+  shells on other nodes (`apps/taco-node/src/ipc.rs`; the agents use the encoding of `taco-agents`). The editor signs
+  its sessions and decisions with the device key it reads from the same folder.
+- **Finding and starting the tray.** The editor asks the link first. If nobody answers it starts `taco-tray.exe` and waits
+  up to five seconds. Where the program is: `TACO_TRAY_EXE`; a `taco-tray.exe` next to the editor (a build in `target/`);
+  the folder of the node package that the installer's `state.json` names (`%LOCALAPPDATA%ProgramsTacopackages	aco-node<version>`); the program of
+  the start-at-login entry. If none exists the node is not installed: the editor runs without a group and says so in the
+  status bar and in the Group panel. If the tray stops later, the editor starts it again within a few seconds, at most once in
+  15 seconds. A tray that was quit from its menu is therefore started again by a running editor.
+- **One group.** The editor's identity folder is the node's group folder (`%APPDATA%Taco
+ode`). "Device: Pair a device"
+  creates the group there when there is none, and a device that joins is enrolled in it; the node takes the new
+  `group.state` over from disk within a second. "Device: Join a group" writes the group into this folder, and a device
+  that is in a group refuses to join another (it would replace the keys). Nothing is copied by hand.
+- **Migration.** A group that an earlier version kept in `identity` moves to `node` at the start of the editor when `node`
+  holds none (a key `node` held without a group stays as `device.key.unused`). If both folders hold different groups the
+  group of `node` is used, `identity` is left alone, the log has a line and the Group panel a note. Both holding the
+  same group needs nothing.
+
 
 The icon is the Rustaco mark. The tooltip says how many peers are online and how many tasks run; the top of the menu lists
 the group, the peers that answered gossip, each running task with its command, how long it has run and why it is here
@@ -91,6 +120,8 @@ other devices. Commands:
 |---|---|
 | Pause accepting tasks | the node declines every announcement, with the owner as the reason in the "why here" of the announcer; tasks already running finish |
 | Start at login | writes or removes `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\TacoNode` with the path of this program and the arguments it was started with; off by default |
+| Pair a device (shows a code) | creates the group of this device if there is none, shows a code in a box and copies it to the clipboard; the code works once for five minutes |
+| Join a group (code from the clipboard) | asks once and joins the group of the pairing code that is on the clipboard; refused when this device is in a group |
 | Create a group on this device / Start the node again | only while the node is not running, see above |
 | Exclusions | opens `machine.toml` of the group directory in Notepad (a commented template is created if there is none); restart the tray after editing |
 | Open the group folder | opens the group directory in Explorer |
@@ -152,8 +183,7 @@ most, a machine that excludes `lsp` or is paused sends no offer), `"node:<name>"
 falls back to a local process when no node can be had or this device is the best place; on Android `node:auto` is the
 default once the app has a group connection, and the editor starts no local server. The editor reaches the group through an
 `LspConnector` (`taco-node`); the implementation over iroh is `Node::lsp_connector()` of `taco_node_runner`. The Android app hosts a
-node of its own when its configuration folder has `node/` (`device.key`, `group.state`, `peers.txt`, made with `taco-node` on another
-device); that node excludes every kind of work, so the tablet only gossips and asks.
+node of its own when its configuration folder has `node/` (`device.key`, `group.state`, `peers.txt`; the same folder as the pairing uses, so pairing the tablet gives it its node at the next start); that node excludes every kind of work, so the tablet only gossips and asks.
 
 Without an editor: `cargo run -p taco-node-runner --example lsp_probe -- --group-dir DIR --root PROJECT --file src/main.rs --node NAME`
 joins the group as a tablet-like device, opens the server on the node and prints the diagnostics it publishes.
@@ -244,7 +274,7 @@ adapter = "http"                                # "git" uses the git command lin
 token_env = "TACO_SESSION_TOKEN"                # the environment variable that holds the token
 ```
 
-The token is read from that environment variable and never shown or written; the platform keystore is still to do. The project must be a git checkout whose `HEAD` the remote has. The identity folder is `identity/` next to `machine.toml` (`device.key`, `group.key`, `group.state`, the layout of `apps/taco-node`).
+The token is read from that environment variable and never shown or written; the platform keystore is still to do. The project must be a git checkout whose `HEAD` the remote has. The identity folder is `node/` next to `machine.toml` (`device.key`, `group.key`, `group.state`), the group folder of the node of this device; an older `identity/` is moved there at the start.
 
 Palette commands: `Device: Pair a device (QR code)`, `Device: Join a group (type the pairing code)`, `Session: Open`, `Session: Take session`, `Session: Release session`, `Session: Open fork`, `Session: Snapshot now`, `Session: Show state`. The status bar shows the state (held, cut off, on a fork branch, released, offline), whether something waits to be pushed and the age of the last snapshot. When another device holds the session the editor asks: wait, take it (that device turns read-only and saves its work on a fork branch) or open a fork.
 
@@ -321,7 +351,7 @@ State is never told by colour alone. An online device has the "wifi" icon and th
 
 What a device takes travels in the labels of its gossip (`no:build`, `no:lsp`, `paused`), so the format of gossip did not change and an older node in the group is still understood. Only exclusions that hold for every project are announced; the exclusions for one project are known only for this device. The gossip also carries only how many tasks run on another device, not which.
 
-A device that hosts no node (a browser, or an editor without a group) has no list: the panel says so, names the tray command "Create a group on this device" and has buttons for `Device: Pair a device (QR code)` and `Device: Join a group`. A group with this device alone shows the pairing button under the list.
+A device that has no node (a browser, or a desktop where the node package is not installed) has no list: the panel says so and has buttons for `Device: Pair a device (QR code)` and `Device: Join a group`. A node that runs in no group yet shows the same buttons, and notes (a group that was not taken over, a tray that does not answer) appear above the list. A group with this device alone shows the pairing button under the list.
 
 ## A shell on another device
 

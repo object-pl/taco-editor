@@ -4,7 +4,7 @@
 //! the node's gossip cache, its group state and its settings.
 
 /// A task running on this device, as the panel lists it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct RunningView {
     pub kind: String,
     pub project: String,
@@ -13,7 +13,7 @@ pub struct RunningView {
 }
 
 /// One work kind and whether the device takes it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct AcceptView {
     pub kind: String,
     pub accepted: bool,
@@ -23,7 +23,7 @@ pub struct AcceptView {
 }
 
 /// One device of the group.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct DeviceView {
     pub name: String,
     /// The first characters of the device id.
@@ -100,11 +100,14 @@ impl DeviceView {
 }
 
 /// Every device of the group, this one first and then the others by name.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct GroupView {
     /// The first characters of the group id.
     pub group: String,
     pub devices: Vec<DeviceView>,
+    /// Plain sentences about the state of the link to the group, shown above the devices: no node
+    /// is running here, the device is in no group yet, the node was restarted.
+    pub notes: Vec<String>,
 }
 
 impl GroupView {

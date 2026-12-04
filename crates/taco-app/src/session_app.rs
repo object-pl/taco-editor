@@ -147,6 +147,8 @@ pub enum SessionAction {
 pub struct PairDialog {
     pub host: Result<PairHost, String>,
     pub joined: Option<Joined>,
+    /// The code as a picture, made once when the dialog opens.
+    pub qr: Option<taco_render::Image>,
 }
 
 pub struct JoinDialog {
@@ -901,7 +903,11 @@ impl App {
             // For scripts and device checks: the one-time code as a file, while the dialog is open.
             let _ = std::fs::write(path, h.code());
         }
-        self.dialog = Some(Dialog::Pair(PairDialog { host, joined: None }));
+        self.dialog = Some(Dialog::Pair(PairDialog {
+            qr: host.as_ref().ok().and_then(|h| h.qr()).and_then(pair::qr_image),
+            host,
+            joined: None,
+        }));
         cx.notify();
         // A device that was waiting for a group can start its session now.
         self.ensure_session();
@@ -1143,7 +1149,7 @@ impl App {
                                 left / 60,
                                 left % 60
                             )));
-                            if let Some(image) = host.qr() {
+                            if let Some(image) = &p.qr {
                                 let image = image.clone();
                                 body = body.child(
                                     canvas(move |rect: Rect, scene, _| scene.image(rect, &image))

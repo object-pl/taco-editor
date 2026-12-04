@@ -7036,6 +7036,7 @@ dependencies = [
  "taco-fake-lsp",
  "taco-identity",
  "taco-node",
+ "taco-pair",
  "taco-platform",
  "taco-platform-web",
  "taco-platform-windows",
@@ -7077,6 +7078,7 @@ dependencies = [
  "taco-net",
  "taco-node",
  "taco-node-runner",
+ "taco-pair",
  "taco-platform",
  "taco-platform-android",
  "taco-platform-windows",
@@ -7182,7 +7184,9 @@ dependencies = [
 name = "taco-node-runner"
 version = "0.0.0"
 dependencies = [
+ "rand 0.8.8",
  "rustaco-lsp",
+ "serde",
  "serde_json",
  "taco-agents",
  "taco-exec",
@@ -7192,6 +7196,15 @@ dependencies = [
  "taco-policy",
  "taco-session",
  "tokio",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "taco-pair"
+version = "0.0.0"
+dependencies = [
+ "taco-identity",
+ "taco-session",
 ]
 
 [[package]]
@@ -7326,6 +7339,8 @@ dependencies = [
  "png",
  "taco-node",
  "taco-node-runner",
+ "taco-pair",
+ "tokio",
  "tray-icon",
  "windows-sys 0.61.2",
 ]
