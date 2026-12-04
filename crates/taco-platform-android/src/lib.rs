@@ -43,6 +43,19 @@ pub fn install_device_names(app: &AndroidApp) {
     taco_pair::naming::install(Box::new(names::read(app)));
 }
 
+/// Hands `Settings.Secure.ANDROID_ID` to `taco_pair::machine`, which turns it into the hint that lets
+/// another device of the group recognize this one when it joins again with a new device key. Call it
+/// next to [`install_device_names`].
+pub fn install_machine_id(app: &AndroidApp) {
+    struct AndroidId(Option<String>);
+    impl taco_pair::machine::SystemMachine for AndroidId {
+        fn machine_id(&self) -> Option<String> {
+            self.0.clone()
+        }
+    }
+    taco_pair::machine::install(Box::new(AndroidId(names::android_id(app))));
+}
+
 /// Sends `log` to logcat. Idempotent; `run` calls it too, call it earlier to log from `android_main`
 /// before the loop starts.
 pub fn init_logger() {

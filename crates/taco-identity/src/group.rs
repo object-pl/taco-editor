@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{IdentityError, Result};
 use crate::keys::{DeviceId, DeviceKey, GroupId, GroupKey};
+use crate::machine::MachineHint;
 use crate::signed::{Document, Signed};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -58,6 +59,21 @@ impl Document for NameRecord {
     const CONTEXT: &'static str = "taco/device-name/1";
 }
 
+/// Which machine a device was added from, as the introducer saw it ([`MachineHint`]). Signed with
+/// the group key, so only a device that holds the group key can write one. It is a hint for the
+/// question "is this the device that was here before": it says nothing about membership.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MachineRecord {
+    pub group: GroupId,
+    pub device: DeviceId,
+    pub hint: MachineHint,
+    pub at: u64,
+}
+
+impl Document for MachineRecord {
+    const CONTEXT: &'static str = "taco/machine-record/1";
+}
+
 /// The longest device name, in characters.
 pub const MAX_NAME_CHARS: usize = 64;
 
@@ -89,6 +105,18 @@ pub struct GroupState {
     /// Name records, at most one per device (the newest), sorted by device. Last in the encoding:
     /// a node of an earlier version reads the bytes without them and ignores the rest.
     names: Vec<Signed<NameRecord>>,
+    /// Machine records, at most one per device (the newest), sorted by device. After the names for
+    /// the same reason: an earlier node ignores them (and drops them when it saves the state).
+    machines: Vec<Signed<MachineRecord>>,
+}
+
+/// The encoding before machine records existed.
+#[derive(Deserialize)]
+struct NamedState {
+    group: GroupId,
+    list: Signed<DeviceList>,
+    revocations: Vec<Signed<Revocation>>,
+    names: Vec<Signed<NameRecord>>,
 }
 
 /// The encoding before name records existed.
@@ -108,7 +136,13 @@ impl GroupState {
             version: 1,
             devices: vec![DeviceEntry { id: first.id(), name: name.to_owned(), added_at: now }],
         };
-        Ok(Self { group, list: Signed::sign(group_key, &list)?, revocations: Vec::new(), names: Vec::new() })
+        Ok(Self {
+            group,
+            list: Signed::sign(group_key, &list)?,
+            revocations: Vec::new(),
+            names: Vec::new(),
+            machines: Vec::new(),
+        })
     }
 
     pub fn group(&self) -> GroupId {
@@ -235,6 +269,89 @@ impl GroupState {
         Ok(())
     }
 
+    /// The machine hint recorded for a device, if there is a valid record.
+    pub fn machine_of(&self, id: &DeviceId) -> Option<MachineHint> {
+        let signed = self
+            .machines
+            .iter()
+            .find(|s| s.verify_from(self.group.as_bytes()).is_ok_and(|r| &r.device == id && r.group == self.group))?;
+        signed.verify().ok().map(|r| r.hint)
+    }
+
+    /// The member, other than those in `except`, that was added from the machine `hint` names. When
+    /// several were, the one added last. This is the question the introducer asks a device that
+    /// joins: "is that you again?".
+    pub fn same_machine(&self, hint: &MachineHint, except: &[DeviceId]) -> Option<DeviceEntry> {
+        self.members()
+            .ok()?
+            .into_iter()
+            .filter(|d| !except.contains(&d.id) && self.machine_of(&d.id).as_ref() == Some(hint))
+            .max_by_key(|d| d.added_at)
+    }
+
+    /// Records, with the group key, the machine a member is on. A newer record replaces an older one.
+    pub fn record_machine(&mut self, group_key: &GroupKey, id: DeviceId, hint: MachineHint, now: u64) -> Result<()> {
+        if group_key.id() != self.group {
+            return Err(IdentityError::WrongGroup);
+        }
+        if !self.list()?.devices.iter().any(|d| d.id == id) {
+            return Err(IdentityError::NotMember);
+        }
+        let held = self.machines.iter().filter_map(|s| s.verify().ok()).find(|r| r.device == id);
+        let at = now.max(held.map_or(0, |r| r.at + 1));
+        let record = MachineRecord { group: self.group, device: id, hint, at };
+        self.put_machine(Signed::sign(group_key, &record)?);
+        Ok(())
+    }
+
+    fn put_machine(&mut self, signed: Signed<MachineRecord>) {
+        let device = signed.verify().ok().map(|r| r.device);
+        self.machines.retain(|s| s.verify().ok().map(|r| r.device) != device);
+        self.machines.push(signed);
+        self.machines.sort_by_key(|s| s.verify().map(|r| *r.device.as_bytes()).unwrap_or([0; 32]));
+    }
+
+    /// Adds a device that joined from the machine `hint` names (when it sent one).
+    pub fn add_device_from(
+        &mut self,
+        group_key: &GroupKey,
+        id: DeviceId,
+        name: &str,
+        hint: Option<MachineHint>,
+        now: u64,
+    ) -> Result<()> {
+        let mut next = self.clone();
+        next.add_device(group_key, id, name, now)?;
+        if let Some(hint) = hint {
+            next.record_machine(group_key, id, hint, now)?;
+        }
+        *self = next;
+        Ok(())
+    }
+
+    /// A device that joins again from the machine of `old`: `old` is revoked by `by` and the new
+    /// device is added under the name `old` had, from the same machine. `by` is the introducer, a
+    /// device that is admitted and not `old` itself. Nothing changes when any step fails.
+    pub fn replace_device(
+        &mut self,
+        group_key: &GroupKey,
+        by: &DeviceKey,
+        old: DeviceId,
+        new: DeviceId,
+        hint: MachineHint,
+        now: u64,
+    ) -> Result<()> {
+        if old == by.id() || old == new {
+            return Err(IdentityError::Malformed("a device cannot replace itself"));
+        }
+        let name = self.name_of(&old).ok_or(IdentityError::NotMember)?;
+        let mut next = self.clone();
+        next.revoke(by, old, now)?;
+        next.add_device_from(group_key, new, &name, Some(hint), now)?;
+        *self = next;
+        Ok(())
+    }
+
     /// Revokes `target`. `by` must be an admitted device; it may revoke itself.
     pub fn revoke(&mut self, by: &DeviceKey, target: DeviceId, now: u64) -> Result<()> {
         if !self.admits(&by.id()) {
@@ -297,6 +414,23 @@ impl GroupState {
                 merged.put_name(signed.clone());
             }
         }
+        // Machine records: signed by the group key, for a device of the merged list, newer than the one held.
+        for signed in &other.machines {
+            let record = signed.verify_from(self.group.as_bytes())?;
+            if record.group != self.group {
+                return Err(IdentityError::WrongGroup);
+            }
+            let listed = merged_list.devices.iter().any(|d| d.id == record.device);
+            let newer = merged
+                .machines
+                .iter()
+                .filter_map(|s| s.verify().ok())
+                .find(|held| held.device == record.device)
+                .is_none_or(|held| record.at > held.at);
+            if listed && newer {
+                merged.put_machine(signed.clone());
+            }
+        }
         *self = merged;
         Ok(())
     }
@@ -329,13 +463,34 @@ impl GroupState {
     pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
         let state: Self = match postcard::from_bytes(bytes) {
             Ok(state) => state,
-            Err(_) => {
-                let old: LegacyState =
-                    postcard::from_bytes(bytes).map_err(|_| IdentityError::Malformed("group state"))?;
-                Self { group: old.group, list: old.list, revocations: old.revocations, names: Vec::new() }
-            }
+            Err(_) => match postcard::from_bytes::<NamedState>(bytes) {
+                Ok(old) => Self {
+                    group: old.group,
+                    list: old.list,
+                    revocations: old.revocations,
+                    names: old.names,
+                    machines: Vec::new(),
+                },
+                Err(_) => {
+                    let old: LegacyState =
+                        postcard::from_bytes(bytes).map_err(|_| IdentityError::Malformed("group state"))?;
+                    Self {
+                        group: old.group,
+                        list: old.list,
+                        revocations: old.revocations,
+                        names: Vec::new(),
+                        machines: Vec::new(),
+                    }
+                }
+            },
         };
         state.list()?;
+        for signed in &state.machines {
+            let record = signed.verify_from(state.group.as_bytes())?;
+            if record.group != state.group {
+                return Err(IdentityError::WrongGroup);
+            }
+        }
         for signed in &state.names {
             let record = signed.verify()?;
             if record.group != state.group {
@@ -563,5 +718,101 @@ mod name_tests {
         s.rename_self(&b, "kept", 5).unwrap();
         let again = GroupState::from_bytes(&s.to_bytes().unwrap()).unwrap();
         assert_eq!(again.name_of(&b.id()).as_deref(), Some("kept"));
+    }
+    fn hint(gk: &GroupKey, raw: &str) -> MachineHint {
+        MachineHint::derive(&gk.id(), raw).unwrap()
+    }
+
+    #[test]
+    fn a_machine_hint_finds_the_member_from_the_same_machine() {
+        let (gk, a, b, mut s) = trio();
+        let tablet = hint(&gk, "fake-tablet-id");
+        s.record_machine(&gk, b.id(), tablet, 210).unwrap();
+        assert_eq!(s.machine_of(&b.id()), Some(tablet));
+        assert_eq!(s.machine_of(&a.id()), None);
+        assert_eq!(s.same_machine(&tablet, &[]).map(|d| d.id), Some(b.id()));
+        assert!(s.same_machine(&tablet, &[b.id()]).is_none(), "the introducer and the joiner are left out");
+        assert!(s.same_machine(&hint(&gk, "fake-other-id"), &[]).is_none());
+    }
+
+    #[test]
+    fn a_replacement_revokes_the_old_key_and_keeps_its_name() {
+        let (gk, a, b, mut s) = trio();
+        let tablet = hint(&gk, "fake-tablet-id");
+        s.record_machine(&gk, b.id(), tablet, 210).unwrap();
+        let again = DeviceKey::generate();
+        s.replace_device(&gk, &a, b.id(), again.id(), tablet, 400).unwrap();
+        assert!(s.is_revoked(&b.id()) && !s.admits(&b.id()));
+        assert!(s.admits(&again.id()));
+        assert_eq!(s.name_of(&again.id()).as_deref(), Some("tablet"));
+        assert_eq!(s.machine_of(&again.id()), Some(tablet));
+        assert_eq!(s.members().unwrap().len(), 2, "the list did not grow");
+        // The old key stays out for good, and the revocation names the introducer.
+        assert!(s.add_device(&gk, b.id(), "tablet", 500).is_err());
+        let back = GroupState::from_bytes(&s.to_bytes().unwrap()).unwrap();
+        assert!(back.admits(&again.id()) && !back.admits(&b.id()));
+        assert_eq!(back.same_machine(&tablet, &[]).map(|d| d.id), Some(again.id()));
+    }
+
+    #[test]
+    fn a_replacement_that_cannot_work_changes_nothing() {
+        let (gk, a, b, mut s) = trio();
+        let tablet = hint(&gk, "fake-tablet-id");
+        let before = s.to_bytes().unwrap();
+        let new = DeviceKey::generate().id();
+        // The introducer is not replaced by itself, a stranger is not replaced, a stranger cannot replace.
+        assert!(s.replace_device(&gk, &a, a.id(), new, tablet, 400).is_err());
+        assert!(s.replace_device(&gk, &a, DeviceKey::generate().id(), new, tablet, 400).is_err());
+        assert!(s.replace_device(&gk, &DeviceKey::generate(), b.id(), new, tablet, 400).is_err());
+        assert!(s.replace_device(&GroupKey::generate(), &a, b.id(), new, tablet, 400).is_err());
+        assert_eq!(s.to_bytes().unwrap(), before);
+    }
+
+    #[test]
+    fn machine_records_travel_with_a_merge_and_only_for_listed_devices() {
+        let (gk, a, b, mut at_a) = trio();
+        let mut at_b = at_a.clone();
+        let tablet = hint(&gk, "fake-tablet-id");
+        at_a.record_machine(&gk, b.id(), tablet, 210).unwrap();
+        at_b.merge(&at_a).unwrap();
+        assert_eq!(at_b.machine_of(&b.id()), Some(tablet));
+        // A record signed by a device key, or for another group's key, does not load.
+        let forged = MachineRecord { group: at_a.group, device: a.id(), hint: tablet, at: 1 };
+        let mut bad = at_a.clone();
+        bad.machines.push(Signed::sign(&a, &forged).unwrap());
+        assert!(GroupState::from_bytes(&bad.to_bytes().unwrap()).is_err());
+        assert!(at_b.merge(&bad).is_err());
+    }
+
+    #[test]
+    fn a_state_with_names_but_without_machine_records_still_loads() {
+        let (gk, _a, b, mut s) = trio();
+        s.rename_self(&b, "kept", 5).unwrap();
+        let named = {
+            #[derive(Serialize)]
+            struct Old<'a> {
+                group: GroupId,
+                list: &'a Signed<DeviceList>,
+                revocations: &'a Vec<Signed<Revocation>>,
+                names: &'a Vec<Signed<NameRecord>>,
+            }
+            postcard::to_stdvec(&Old { group: s.group, list: &s.list, revocations: &s.revocations, names: &s.names })
+                .unwrap()
+        };
+        let loaded = GroupState::from_bytes(&named).unwrap();
+        assert_eq!(loaded.name_of(&b.id()).as_deref(), Some("kept"));
+        assert_eq!(loaded.machine_of(&b.id()), None);
+        // And an earlier reader takes the new encoding by ignoring what follows the names.
+        let mut with = loaded;
+        with.record_machine(&gk, b.id(), hint(&gk, "fake-tablet-id"), 9).unwrap();
+        let bytes = with.to_bytes().unwrap();
+        #[derive(Deserialize)]
+        struct Earlier {
+            _group: GroupId,
+            _list: Signed<DeviceList>,
+            _revocations: Vec<Signed<Revocation>>,
+            names: Vec<Signed<NameRecord>>,
+        }
+        assert_eq!(postcard::from_bytes::<Earlier>(&bytes).unwrap().names.len(), 1);
     }
 }

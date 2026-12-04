@@ -7277,6 +7277,7 @@ version = "0.0.0"
 dependencies = [
  "taco-identity",
  "taco-session",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

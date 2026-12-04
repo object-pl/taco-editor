@@ -31,7 +31,7 @@ use taco_ui::{Access, Cx, Element, Entity, Id, Role, canvas, div, text};
 
 use crate::app::{App, Buffer, BufferKind, Msg, send};
 use crate::identity::{GroupDir, device_name};
-use crate::pair::{self, Joined, PairHost};
+use crate::pair::{self, Joined, PairHost, ReplaceQuestion};
 use crate::panels::Panel;
 use crate::session::{Command, Event, SessionClient, SessionConfig};
 
@@ -142,6 +142,10 @@ pub enum SessionAction {
     Retry,
     Close,
     JoinSubmit,
+    /// The device that joins replaces the earlier entry of the same machine (the old key is revoked).
+    ReplaceOld,
+    /// The device that joins is added as a new one, and the earlier entry stays.
+    AddAsNew,
     /// Open the camera to read the pairing code from a QR code.
     ScanQr,
     /// Put the pairing code on the clipboard.
@@ -170,6 +174,9 @@ pub struct LeaveDialog {
 pub struct PairDialog {
     pub host: Result<PairHost, String>,
     pub joined: Option<Joined>,
+    /// A device that joins looks like an earlier member (same machine, new key); it waits for the
+    /// answer of the buttons "Replace" and "Add as new device".
+    pub question: Option<ReplaceQuestion>,
     /// The code as a picture, made once when the dialog opens.
     pub qr: Option<taco_render::Image>,
     /// The code was copied to the clipboard.
@@ -887,6 +894,8 @@ impl App {
             }
             SessionAction::Close => self.close_dialog(cx),
             SessionAction::JoinSubmit => self.submit_join(cx),
+            SessionAction::ReplaceOld => self.answer_replace(cx, true),
+            SessionAction::AddAsNew => self.answer_replace(cx, false),
             SessionAction::ScanQr => {
                 if self.services.scanning.is_none() {
                     self.services.want_scan = true;
@@ -994,15 +1003,38 @@ impl App {
             // For scripts and device checks: the one-time code as a file, while the dialog is open.
             let _ = std::fs::write(path, h.code());
         }
+        if let Ok(h) = &host {
+            // This dialog is watched, so it can ask about a device that is an earlier member again.
+            h.ask_to_replace(true);
+        }
         self.dialog = Some(Dialog::Pair(PairDialog {
             qr: host.as_ref().ok().and_then(|h| h.qr()).and_then(pair::qr_image),
             host,
             joined: None,
+            question: None,
             copied: false,
         }));
         cx.notify();
         // A device that was waiting for a group can start its session now.
         self.ensure_session();
+    }
+
+    /// The buttons of the question "this looks like an earlier device: replace it?".
+    fn answer_replace(&mut self, cx: &mut Cx, replace: bool) {
+        if let Some(Dialog::Pair(p)) = &mut self.dialog
+            && p.question.take().is_some()
+            && let Ok(h) = &p.host
+        {
+            h.answer(replace);
+            cx.notify();
+        }
+    }
+
+    /// How long ago the group panel last heard from the device the question names, if it knows.
+    fn last_heard(&self, device: &taco_identity::DeviceId) -> Option<u64> {
+        let hex = device.to_hex();
+        let view = self.group.view.as_ref()?;
+        view.devices.iter().find(|d| !d.this && hex.starts_with(&d.id)).and_then(|d| d.last_seen_secs)
     }
 
     fn open_join_dialog(&mut self, cx: &mut Cx) {
@@ -1146,13 +1178,23 @@ impl App {
                     && let Some(j) = h.joined()
                 {
                     p.joined = Some(j);
+                    p.question = None;
+                    cx.notify();
+                }
+                if let Ok(h) = &p.host
+                    && p.joined.is_none()
+                    && let Some(q) = h.question()
+                {
+                    p.question = Some(q);
+                    // Enter answers the question the way the dialog suggests: replace.
+                    cx.request_focus(Id::new("pair-replace"));
                     cx.notify();
                 }
                 let now = unix_now();
                 if let Ok(h) = &p.host {
-                    // The countdown on the dialog.
+                    // The countdown on the dialog, and a look for the question a few times a second.
                     if now <= h.expires_at() {
-                        let at = cx.now() + 1.0;
+                        let at = cx.now() + 0.25;
                         cx.request_frame_at(at);
                     }
                 }
@@ -1379,11 +1421,26 @@ impl App {
                 match &p.host {
                     Ok(host) => {
                         if let Some(j) = &p.joined {
-                            body = body.child(line(format!(
-                                "Device {} joined the group as \"{}\".",
-                                j.device.short(),
-                                j.name
-                            )));
+                            let mut said = format!("Device {} joined the group as \"{}\".", j.device.short(), j.name);
+                            if let Some(old) = &j.replaced {
+                                said.push_str(&format!(" It replaced \"{}\", whose key is revoked.", old.name));
+                            }
+                            body = body.child(line(said));
+                        } else if let Some(q) = &p.question {
+                            let seen = self
+                                .last_heard(&q.old.id)
+                                .map(|secs| format!(" (last seen {})", ago(secs)))
+                                .unwrap_or_default();
+                            body = body
+                                .child(line(format!(
+                                    "This looks like \"{}\"{seen}, which was in the group before.",
+                                    q.old.name
+                                )))
+                                .child(muted(format!(
+                                    "The device that joins is called \"{}\" and is on the same machine. Replace revokes \
+                                     the old key and keeps the name \"{}\". Add as new device keeps both.",
+                                    q.new_name, q.old.name
+                                )));
                         } else {
                             let left = host.expires_at().saturating_sub(unix_now());
                             body = body.child(muted(format!(
@@ -1419,7 +1476,22 @@ impl App {
                     }
                     Err(e) => body = body.child(line(format!("Cannot start pairing: {e}"))),
                 }
-                if p.host.is_ok() && p.joined.is_none() {
+                if p.host.is_ok() && p.joined.is_none() && p.question.is_some() {
+                    buttons.push(button(
+                        cx,
+                        Id::new("pair-replace"),
+                        "Replace",
+                        ButtonKind::Primary,
+                        act(SessionAction::ReplaceOld),
+                    ));
+                    buttons.push(button(
+                        cx,
+                        Id::new("pair-add-new"),
+                        "Add as new device",
+                        ButtonKind::Secondary,
+                        act(SessionAction::AddAsNew),
+                    ));
+                } else if p.host.is_ok() && p.joined.is_none() {
                     let label = if p.copied { "Copied" } else { "Copy code" };
                     buttons.push(button(
                         cx,
@@ -1430,7 +1502,9 @@ impl App {
                     ));
                 }
                 let close = Id::new("session-close");
-                buttons.push(button(cx, close, "Close", ButtonKind::Primary, act(SessionAction::Close)));
+                // While the question waits, Replace is the main button; closing cancels the pairing.
+                let kind = if p.question.is_some() { ButtonKind::Ghost } else { ButtonKind::Primary };
+                buttons.push(button(cx, close, "Close", kind, act(SessionAction::Close)));
             }
             Dialog::Leave(l) => {
                 title = "Leave this group";

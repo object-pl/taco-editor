@@ -2,6 +2,7 @@
 //!
 //! - [`identity`]: the group directory on disk (`device.key`, `group.key`, `group.state`) and the
 //!   identity loaded from it.
+//! - [`machine`]: which physical machine this is, as a hash for the introducer.
 //! - [`naming`]: what this device is called in the group.
 //! - [`migrate`]: takes the group of the old `identity` folder over into the group directory of the node.
 //! - [`pair`]: the introducer's listener ([`pair::PairHost`]) and the joining device's request
@@ -11,6 +12,7 @@
 //! same folder, the group directory of the node, so a device is in one group.
 
 pub mod identity;
+pub mod machine;
 pub mod migrate;
 pub mod naming;
 pub mod pair;

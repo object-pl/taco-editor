@@ -67,3 +67,20 @@ pub fn read(app: &AndroidApp) -> StaticNames {
     names.model = quietly(&mut env, |e| build_field(e, "MODEL"));
     names
 }
+
+/// `Settings.Secure.ANDROID_ID`: 64 bits the system keeps for this app signing key and this user
+/// across reinstalls and clearing the app's data; a factory reset changes it. It is read here and
+/// only ever leaves the device as a keyed hash (`taco_pair::machine`).
+pub fn android_id(app: &AndroidApp) -> Option<String> {
+    let vm = unsafe { JavaVM::from_raw(app.vm_as_ptr() as *mut _) }.ok()?;
+    let mut env = vm.attach_current_thread().ok()?;
+    let activity = unsafe { JObject::from_raw(app.activity_as_ptr() as *mut _) };
+    let resolver = match env.call_method(&activity, "getContentResolver", "()Landroid/content/ContentResolver;", &[]) {
+        Ok(v) => v.l().ok()?,
+        Err(_) => {
+            env.exception_clear().ok();
+            return None;
+        }
+    };
+    quietly(&mut env, |e| setting(e, &resolver, "android/provider/Settings$Secure", "android_id"))
+}

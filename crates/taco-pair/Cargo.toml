@@ -10,3 +10,6 @@ publish.workspace = true
 [dependencies]
 taco-identity = { path = "../taco-identity" }
 taco-session = { path = "../taco-session" }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Registry"] }
