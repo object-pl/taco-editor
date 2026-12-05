@@ -98,6 +98,8 @@ struct Peers {
 const MAX_PEERS: usize = 64;
 /// How long a node waits before it says hello to the same peer again with an unchanged device list.
 const REGREET: Duration = Duration::from_secs(300);
+/// How many times a gossip call sends its state again because the state changed meanwhile.
+const MAX_STATE_RESENDS: usize = 3;
 
 type ChangeHook = Arc<dyn Fn(&GroupState) + Send + Sync>;
 
@@ -729,19 +731,26 @@ impl<T: Transport + 'static> ContractNet<T> {
 
     /// One dial to `peer`: hello when due, then this node's state, and the state that comes back
     /// is recorded.
-    async fn gossip_once(&self, peer: &PeerAddr, state: &NodeState) -> Result<()> {
+    ///
+    /// The state is read when it is sent, not when the round started: the hello and the wait for the
+    /// connection can take long, and a state read before them would reach the peer after a newer one
+    /// that [`announce_state`](Self::announce_state) sent meanwhile, and replace it. If the state
+    /// changed while the call was on its way, it is sent again, so that the last state the peer
+    /// receives from this call is the newest.
+    async fn gossip_once(&self, peer: &PeerAddr) -> Result<()> {
         // A peer that cannot be reached for hello is not gossiped to this round either.
         self.greet(peer).await?;
-        match self.call(peer, &Request::Gossip(state.clone())).await? {
-            Response::State(theirs) => {
-                self.inner.cache.record(peer.device, theirs);
-                Ok(())
+        for _ in 0..MAX_STATE_RESENDS {
+            let state = lock_agent(&self.inner.agent).state.clone();
+            match self.call(peer, &Request::Gossip(state.clone())).await? {
+                Response::State(theirs) => self.inner.cache.record(peer.device, theirs),
+                _ => tracing::debug!(peer = %peer.device.short(), "unexpected answer to gossip"),
             }
-            _ => {
-                tracing::debug!(peer = %peer.device.short(), "unexpected answer to gossip");
-                Ok(())
+            if lock_agent(&self.inner.agent).state == state {
+                break;
             }
         }
+        Ok(())
     }
 
     fn health<R>(&self, device: DeviceId, f: impl FnOnce(&mut Health) -> R) -> R {
@@ -816,13 +825,11 @@ impl<T: Transport + 'static> ContractNet<T> {
     /// node's state and records the states that come back. Peers that do not answer are not
     /// refreshed.
     pub async fn gossip_round(&self) {
-        let state = lock_agent(&self.inner.agent).state.clone();
         let mut calls = JoinSet::new();
         for peer in self.inner.peers.all().into_iter().filter(|p| p.device != self.inner.me) {
             let this = self.clone();
-            let state = state.clone();
             calls.spawn(async move {
-                let outcome = this.gossip_once(&peer, &state).await;
+                let outcome = this.gossip_once(&peer).await;
                 (peer, outcome)
             });
         }
@@ -841,7 +848,6 @@ impl<T: Transport + 'static> ContractNet<T> {
     /// is not due again until its wait is over.
     fn gossip_tick(&self) {
         let now = Instant::now();
-        let state = lock_agent(&self.inner.agent).state.clone();
         for peer in self.inner.peers.all().into_iter().filter(|p| p.device != self.inner.me) {
             // A word from the peer (it dialed this node) is as good as an answer.
             let heard = self.inner.cache.age_of(&peer.device);
@@ -859,16 +865,15 @@ impl<T: Transport + 'static> ContractNet<T> {
                 continue;
             }
             let this = self.clone();
-            let state = state.clone();
-            self.inner.handle.spawn(async move { this.gossip_until_settled(peer, state).await });
+            self.inner.handle.spawn(async move { this.gossip_until_settled(peer).await });
         }
     }
 
     /// Dials a peer; when that fails, again after the backoff, until it answers or counts as down.
     /// Later dials of a down peer come from the ticks of the gossip loop, further and further apart.
-    async fn gossip_until_settled(&self, peer: PeerAddr, state: NodeState) {
+    async fn gossip_until_settled(&self, peer: PeerAddr) {
         loop {
-            match self.gossip_once(&peer, &state).await {
+            match self.gossip_once(&peer).await {
                 Ok(()) => {
                     self.health(peer.device, Health::succeeded);
                     return;
@@ -1243,6 +1248,8 @@ mod tests {
         calls: Mutex<HashMap<DeviceId, u32>>,
         /// The states the node sent in its gossip requests, per peer.
         sent: Mutex<HashMap<DeviceId, Vec<NodeState>>>,
+        /// Runs once, when the first gossip request arrives: the node changes its state while the call is on its way.
+        during_first_gossip: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     }
 
     impl Scripted {
@@ -1260,6 +1267,9 @@ mod tests {
             match decode::<Request>(&request)? {
                 Request::Gossip(state) => {
                     self.sent.lock().unwrap().entry(peer.device).or_default().push(state);
+                    if let Some(change) = self.during_first_gossip.lock().unwrap().take() {
+                        change();
+                    }
                     encode(&Response::State(self.states[&peer.device].clone()))
                 }
                 _ => encode(&Response::Peers(Peers::default())),
@@ -1269,6 +1279,7 @@ mod tests {
 
     struct Net {
         net: ContractNet<Arc<Scripted>>,
+        agent: Arc<Mutex<NodeAgent>>,
         script: Arc<Scripted>,
         cache: Arc<GossipCache>,
         good: DeviceId,
@@ -1282,6 +1293,7 @@ mod tests {
             hang: Mutex::new(vec![hung]),
             calls: Mutex::default(),
             sent: Mutex::default(),
+            during_first_gossip: Mutex::default(),
         });
         let settings = MachineSettings::from_toml("").unwrap();
         let caps = Capabilities::gather_local(&settings, FormFactor::Desktop, &Mains);
@@ -1290,14 +1302,14 @@ mod tests {
         let (awards, _) = mpsc::unbounded_channel();
         let net = ContractNet::new(
             me,
-            agent,
+            agent.clone(),
             script.clone(),
             PeerBook::new(vec![addr(good, 1), addr(hung, 2)]),
             cache.clone(),
             awards,
             call_timeout,
         );
-        Net { net, script, cache, good, hung }
+        Net { net, agent, script, cache, good, hung }
     }
 
     /// The root cause of the flapping laptop: one round waited for every peer, so a peer that did
@@ -1313,6 +1325,24 @@ mod tests {
         let heard = n.cache.age_of(&n.good).expect("the reachable peer was heard");
         assert!(heard < Duration::from_millis(200), "{heard:?}");
         assert!(n.cache.entries().iter().all(|h| h.presence == Presence::Online));
+    }
+
+    /// A gossip call that was on its way when the state changed (the app went to the background) must
+    /// not leave the older state as the last one the peer received: the call sends the new state again.
+    #[tokio::test]
+    async fn a_gossip_call_sends_the_state_again_when_it_changed_on_the_way() {
+        let n = net(Duration::from_secs(5));
+        let agent = n.agent.clone();
+        *n.script.during_first_gossip.lock().unwrap() = Some(Box::new(move || {
+            lock_agent(&agent).state.caps.labels.insert(taco_node::caps::BACKGROUND_LABEL.to_owned());
+        }));
+        n.net.gossip_once(&addr(n.good, 1)).await.unwrap();
+        let sent = n.script.sent.lock().unwrap()[&n.good].clone();
+        assert_eq!(sent.len(), 2, "the old state, then the new one");
+        assert!(!sent[0].caps.background() && sent[1].caps.background());
+        // Nothing changed during the second call: no third.
+        n.net.gossip_once(&addr(n.good, 1)).await.unwrap();
+        assert_eq!(n.script.sent.lock().unwrap()[&n.good].len(), 3);
     }
 
     #[tokio::test]
