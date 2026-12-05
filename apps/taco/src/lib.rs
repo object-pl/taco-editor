@@ -168,6 +168,9 @@ fn options() -> Options {
         title: "Taco".to_owned(),
         client_decorations: cfg!(windows),
         icon: taco_app::icon_rgba(ICON_SIDE).map(|rgba| WindowIcon { rgba, width: ICON_SIDE, height: ICON_SIDE }),
+        // Linux shells find the launcher of the window, and with it the icon, by this id: the installer names its
+        // desktop file `pl.taco.editor.desktop` and sets `StartupWMClass=pl.taco.editor`. It is the id of the Android app too.
+        app_id: Some("pl.taco.editor".to_owned()),
         ..Options::default()
     }
 }

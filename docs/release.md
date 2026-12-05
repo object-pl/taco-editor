@@ -17,9 +17,9 @@ dispatch needs the file there too. The scheduled run checks out `develop`.
 | Package | Target | Archive | Contents (at the top level, no wrapping folder) |
 |---|---|---|---|
 | `taco-editor` | `x86_64-pc-windows-msvc` | `taco-editor-<version>-x86_64-pc-windows-msvc.zip` | `taco.exe` |
-| `taco-editor` | `x86_64-unknown-linux-gnu` | `taco-editor-<version>-x86_64-unknown-linux-gnu.tar.zst` | `taco` |
+| `taco-editor` | `x86_64-unknown-linux-gnu` | `taco-editor-<version>-x86_64-unknown-linux-gnu.tar.zst` | `taco`, `share/icons/hicolor/<size>x<size>/apps/taco.png` (16 to 256 px) |
 | `taco-node` | `x86_64-pc-windows-msvc` | `taco-node-<version>-x86_64-pc-windows-msvc.zip` | `taco-tray.exe`, `taco-node.exe` |
-| `taco-node` | `x86_64-unknown-linux-gnu` | `taco-node-<version>-x86_64-unknown-linux-gnu.tar.zst` | `taco-node` |
+| `taco-node` | `x86_64-unknown-linux-gnu` | `taco-node-<version>-x86_64-unknown-linux-gnu.tar.zst` | `taco-tray`, `taco-node` |
 | `taco-agent` | `x86_64-pc-windows-msvc` | `taco-agent-<version>-x86_64-pc-windows-msvc.zip` | `taco-agent.exe` |
 | `taco-agent` | `x86_64-unknown-linux-gnu` | `taco-agent-<version>-x86_64-unknown-linux-gnu.tar.zst` | `taco-agent` |
 | `taco-android` | `aarch64-linux-android` | `taco-android-<version>-aarch64-linux-android.apk` | the signed APK (`pl.taco.editor`) |
@@ -40,6 +40,18 @@ names and the feed, and it is not written into the binaries yet.
 its own version, the one of the release. The workload `agents` holds only `taco-agent`: Kilo CLI and `node-runtime` were
 dropped on 2026-12-03, so the installer and the feed carry no Node.js. The installer writes the `[agents.kinds.taco]` entry
 of `machine.toml` for it (`docs/agents.md`, "Taco agent").
+
+What the Linux installer needs from the archives (the installer repository describes what it does with them): the editor
+archive holds the icons in the icon-theme layout, `share/icons/hicolor/<size>x<size>/apps/taco.png`, made from
+`assets/icons/rustaco.png` with `make-icon` of the installer repository (`cargo run -p make-icon -- assets/icons/rustaco.png
+assets/icons/hicolor --hicolor taco`, the mark centred in a transparent square, 16, 24, 32, 48, 64, 128 and 256 px) and committed
+in `assets/icons/hicolor`. The installer copies them to `~/.local/share/icons/hicolor`, writes
+`~/.local/share/applications/pl.taco.editor.desktop` (`Icon=taco`, `StartupWMClass=pl.taco.editor`, "Open with Taco"
+for folders) and links `~/.local/bin/taco`. `pl.taco.editor` is the application id that the editor window sets
+(`taco-platform-winit`, `Options::app_id`): Wayland shells match a window to its launcher by the file name, X11 shells by
+`StartupWMClass`. The node archive holds `taco-tray` next to `taco-node`; the installer starts the tray after an install and
+registers it for the login of the user in `~/.config/autostart/taco-tray.desktop`, the file the tray's own menu writes too.
+The Windows archives need no such files: the icon is in the `.exe`.
 
 ## Upstream packages
 

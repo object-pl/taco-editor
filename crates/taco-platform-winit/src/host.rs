@@ -41,6 +41,10 @@ pub struct Options {
     pub client_decorations: bool,
     /// The icon of the window and the taskbar entry.
     pub icon: Option<WindowIcon>,
+    /// Linux: the application id of the window (the Wayland `app_id`, the X11 class of `WM_CLASS`). Shells match it
+    /// to the desktop file of the same name (`<app_id>.desktop`) to give the window the icon and name of its
+    /// launcher. Other systems ignore it.
+    pub app_id: Option<String>,
 }
 
 /// An RGBA bitmap for the window icon.
@@ -59,6 +63,7 @@ impl Default for Options {
             exit_after_frames: None,
             client_decorations: false,
             icon: None,
+            app_id: None,
         }
     }
 }
@@ -333,6 +338,12 @@ impl<P: Platform> ApplicationHandler<UserEvent> for Host<P> {
                         }
                         Err(e) => log::warn!("window icon: {e}"),
                     }
+                }
+                // winit keeps one name for the Wayland app id and the X11 class; either extension trait sets it.
+                #[cfg(all(unix, not(target_os = "android"), not(target_os = "macos"), not(target_os = "ios")))]
+                if let Some(id) = &self.options.app_id {
+                    use winit::platform::wayland::WindowAttributesExtWayland as _;
+                    attributes = attributes.with_name(id.clone(), id.clone());
                 }
                 // A frameless window keeps the shadow and the border of the system.
                 #[cfg(windows)]
