@@ -7554,7 +7554,7 @@ dependencies = [
  "taco-node-runner",
  "taco-pair",
  "taco-platform",
- "taco-platform-windows",
+ "taco-platform-desktop",
  "taco-platform-winit",
  "taco-render",
  "taco-ui",
