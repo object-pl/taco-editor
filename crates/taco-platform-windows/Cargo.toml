@@ -14,6 +14,11 @@ taco-exec = { path = "../taco-exec" }
 arboard = { version = "3", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
-# The system folder dialog (File: Open folder...). Without the xdg-portal and wayland features there
-# is nothing to pull in beyond windows-sys on Windows. MIT.
+# The system folder dialog (File: Open folder...). On Windows it is the common item dialog, with
+# nothing to pull in beyond windows-sys. MIT.
 rfd = { version = "0.17", default-features = false }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# The same dialog on Linux through the XDG desktop portal (D-Bus loaded at run time, no GTK), with a
+# zenity fallback. MIT.
+rfd = { version = "0.17", default-features = false, features = ["xdg-portal"] }
