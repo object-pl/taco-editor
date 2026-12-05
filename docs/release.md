@@ -34,7 +34,8 @@ the C runtime statically. `scripts/package-release.sh` makes an archive from a c
 `release/packages.json` holds what the feed says besides the archives: title, licence, dependencies, an optional
 `version` (the pin of an upstream package, see below) and the workloads. A package without an archive in a run is left out of the feed, and so is a workload
 without packages. The workspace version is `0.0.0`; the version of a release is the one in the file
-names and the feed, and it is not written into the binaries yet.
+names and the feed. The editor binaries (`taco`, and the library of the APK) carry the version of their release, set by
+the build as `TACO_VERSION` (see "Updates from inside the editor"); a build without it is a development build.
 
 `taco-agent` is built from `crates/taco-agent` in the same two jobs as the editor and the node and is listed with
 its own version, the one of the release. The workload `agents` holds only `taco-agent`: Kilo CLI and `node-runtime` were
@@ -159,6 +160,34 @@ write access to this repository in the other one). A change of the installer tha
 The bootstrapper reads this repository's feed (stable or preview, the channel it was built for), installs the installer
 and opens the window, where the workloads and packages are chosen. `TacoSetup.exe` is not code-signed yet, so SmartScreen warns
 once. Stable downloads work from the first `v*` tag of both repositories on.
+
+## Updates from inside the editor
+
+The editor looks at the signed feed of its own channel and offers a newer version. Nothing is downloaded or installed
+without the person saying yes.
+
+- The crate is `crates/taco-update`, used by the editor on Android and on desktops. It reads
+  `https://github.com/object-pl/taco-editor/releases/download/feed/<channel>.json` and its `.sig`, and checks, in this
+  order: the Ed25519 signature over the exact bytes against the public key built in from `keys/release.pub`, `format`
+  1, `channel` (a stable file served as the preview feed is refused), and `expires`. Only then does it read the
+  package of the device (`taco-editor` for `x86_64-pc-windows-msvc` and `x86_64-unknown-linux-gnu`, `taco-android` for
+  `aarch64-linux-android`) and compare its version with the running one, in semver order.
+- The running version is `TACO_VERSION`, which the jobs `windows`, `linux` and `android` of `release.yml` set to the
+  version of the release. A version whose pre-release part starts with `preview` follows `preview.json`, any other
+  follows `stable.json`. A build without `TACO_VERSION` (a build from source) takes no updates.
+- The download is only from `https://github.com/object-pl/taco-editor/releases/download/<tag>/<file>`, goes to a
+  `.part` file, is counted and hashed while it is written, and is renamed only when its size and its SHA-256 equal the
+  `size` and `sha256` of the signed feed. A file that differs is deleted. The feed already carries both for every
+  archive, the APK included, so the feed format did not change for this.
+- The signed feed names only the key it was signed with. A key rotation (`--next-keys`, for the installer) does not
+  reach the editor: an editor release with the new key in `keys/release.pub` has to come out while the old key still
+  signs, or the editors in the field have to be updated by hand.
+- On a desktop the editor does not replace itself. It runs `taco-installer --channel <channel> update` through a
+  detached shell that waits until the editor has closed, because the installer refuses to replace a running editor.
+
+Tests: `cargo test -p taco-update` (versions and their order, a good and a tampered signature, a wrong channel, an
+expired feed, a wrong hash or size, an address outside the repository, cancelling, the desktop command and, with a
+stand-in installer, the whole desktop launch).
 
 ## Keys
 
