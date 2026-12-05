@@ -344,7 +344,10 @@ impl App {
                     self.say(format!("Taco {version} is available"));
                     self.updates.announced = Some(version);
                 }
-                self.updates.available = Some(update);
+                // An update that is under way keeps the version it started with.
+                if matches!(self.updates.stage, Stage::Idle) {
+                    self.updates.available = Some(update);
+                }
             }
             Ok(None) => {
                 if matches!(self.updates.stage, Stage::Idle) {
