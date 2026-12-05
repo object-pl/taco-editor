@@ -34,6 +34,16 @@ impl PeerAddr {
         Self { device, relay: None, direct: Vec::new() }
     }
 
+    /// Fills what this address lacks from `older` (the same device): the relay URL is the part
+    /// that outlives a change of network, and a path through the relay is the one that still
+    /// works when a direct address is stale or blocked by a firewall. Direct addresses are not
+    /// taken over; those of the newer address are the current ones.
+    pub fn keep_relay_of(&mut self, older: &PeerAddr) {
+        if self.relay.is_none() && self.device == older.device {
+            self.relay = older.relay.clone();
+        }
+    }
+
     /// The address as text lines, the form the pairing code carries: `relay=URL`, `addr=IP:PORT`.
     pub fn to_hints(&self) -> Vec<String> {
         let mut hints = Vec::new();

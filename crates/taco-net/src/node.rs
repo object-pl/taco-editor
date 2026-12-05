@@ -153,6 +153,23 @@ impl Node {
         peer
     }
 
+    /// The address as the endpoint knows it now, without waiting: the relay it is attached to and
+    /// its IP addresses. [`addr`](Self::addr) is this after a wait at the start; a node that says
+    /// its address later asks for this one, since the relay can come up after the wait ended and
+    /// the IP addresses change with the network. A part that is missing now is taken from `last`
+    /// (an address that has the relay, for example the one from the start).
+    pub fn current_addr(&self, last: &PeerAddr) -> PeerAddr {
+        let addr = self.endpoint.addr();
+        let mut peer = PeerAddr::new(self.id);
+        peer.direct = addr.ip_addrs().copied().collect();
+        peer.relay = addr.relay_urls().next().map(|url| url.to_string());
+        peer.keep_relay_of(last);
+        if peer.direct.is_empty() {
+            peer.direct = last.direct.clone();
+        }
+        peer
+    }
+
     /// A calling transport for one service (ALPN) with the given path strategy.
     pub fn transport<S: PathStrategy>(&self, alpn: &'static [u8], strategy: S) -> IrohTransport<S> {
         IrohTransport {
@@ -288,7 +305,16 @@ impl<S: PathStrategy> IrohTransport<S> {
             }
             *held = None;
         }
-        let addr = self.strategy.plan(peer)?;
+        let mut addr = self.strategy.plan(peer)?;
+        // A peer that is known by IP addresses only is also tried through this node's own relay:
+        // when the IP addresses are stale or a firewall blocks them, the relay is the way in, and
+        // devices of one group mostly share a relay (always, with a configured one).
+        if self.strategy.may_use_home_relay()
+            && addr.relay_urls().next().is_none()
+            && let Some(home) = self.endpoint.addr().relay_urls().next().cloned()
+        {
+            addr.addrs.insert(iroh::TransportAddr::Relay(home));
+        }
         // While the dial is going on the peer shows as "connecting" (after a moment, see `Dials`).
         let _dialing = self.dials.begin(peer.device);
         let connecting = self.endpoint.connect(addr, self.alpn);
