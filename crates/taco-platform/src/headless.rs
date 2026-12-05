@@ -110,6 +110,10 @@ pub struct HeadlessPlatform {
     pub qr_scanner: bool,
     /// The scans the app opened; a test keeps a clone to answer them.
     pub qr_scans: Rc<QrScans>,
+    /// Whether this platform hands packages to a system installer (Android); tests switch it on.
+    pub package_installer: bool,
+    /// The packages the app handed over and the state of the network and of the permission; a test keeps a clone.
+    pub installs: Rc<PackageInstalls>,
 }
 
 /// The camera scans of a [`HeadlessPlatform`]: how many were opened and the answer to the open one.
@@ -130,6 +134,28 @@ impl QrScans {
 
     pub fn is_open(&self) -> bool {
         self.open.borrow().is_some()
+    }
+}
+
+/// The package installer of a [`HeadlessPlatform`]: what the app handed over, and the conditions a test sets.
+#[derive(Default)]
+pub struct PackageInstalls {
+    /// The files the app handed to the installer, in order.
+    pub files: RefCell<Vec<PathBuf>>,
+    /// How often the permission screen was opened.
+    pub settings_opened: Cell<u32>,
+    /// The person has not allowed installs (the default is that they have).
+    pub denied: Cell<bool>,
+    /// The network is a metered one.
+    pub metered: Cell<bool>,
+    open: RefCell<Option<Sender<crate::InstallOutcome>>>,
+}
+
+impl PackageInstalls {
+    /// Sends what the system reports for the package that was handed over; it may report more than once (confirming,
+    /// then cancelled). Returns whether the app is still listening.
+    pub fn answer(&self, answer: crate::InstallOutcome) -> bool {
+        self.open.borrow().as_ref().is_some_and(|tx| tx.send(answer).is_ok())
     }
 }
 
@@ -166,6 +192,12 @@ impl HeadlessPlatform {
     /// A platform with a camera scanner; the test answers it through [`HeadlessPlatform::qr_scans`].
     pub fn with_qr_scanner(mut self) -> HeadlessPlatform {
         self.qr_scanner = true;
+        self
+    }
+
+    /// A platform with a system package installer; the test answers it through [`HeadlessPlatform::installs`].
+    pub fn with_package_installer(mut self) -> HeadlessPlatform {
+        self.package_installer = true;
         self
     }
 
@@ -225,6 +257,36 @@ impl Platform for HeadlessPlatform {
         let (tx, rx) = channel();
         self.qr_scans.opened.set(self.qr_scans.opened.get() + 1);
         *self.qr_scans.open.borrow_mut() = Some(tx);
+        Ok(rx)
+    }
+
+    fn network_is_metered(&mut self) -> bool {
+        self.installs.metered.get()
+    }
+
+    fn can_install_packages(&self) -> bool {
+        self.package_installer
+    }
+
+    fn install_permitted(&mut self) -> bool {
+        !self.installs.denied.get()
+    }
+
+    fn open_install_settings(&mut self) -> Result<(), PlatformError> {
+        if !self.package_installer {
+            return Err(PlatformError::unsupported("the install permission screen", "headless"));
+        }
+        self.installs.settings_opened.set(self.installs.settings_opened.get() + 1);
+        Ok(())
+    }
+
+    fn install_package(&mut self, file: &Path) -> Result<Receiver<crate::InstallOutcome>, PlatformError> {
+        if !self.package_installer {
+            return Err(PlatformError::unsupported("installing packages", "headless"));
+        }
+        let (tx, rx) = channel();
+        self.installs.files.borrow_mut().push(file.to_owned());
+        *self.installs.open.borrow_mut() = Some(tx);
         Ok(rx)
     }
 

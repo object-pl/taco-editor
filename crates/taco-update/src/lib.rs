@@ -23,7 +23,9 @@ pub mod version;
 
 pub use download::{DownloadError, Fetch, asset_name};
 pub use feed::{Build, FeedError, Update};
-pub use source::{CheckResult, Current, Download, DownloadEvent, HttpSource, UpdateSource};
+#[cfg(not(target_arch = "wasm32"))]
+pub use source::HttpSource;
+pub use source::{CheckResult, Current, Download, DownloadEvent, UpdateSource};
 pub use version::{Channel, Version};
 
 #[cfg(not(target_arch = "wasm32"))]

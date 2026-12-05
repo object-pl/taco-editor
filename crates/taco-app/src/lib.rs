@@ -44,6 +44,7 @@ pub mod syntax;
 mod tasks;
 pub mod terminal;
 mod termview;
+mod updates;
 pub mod user_themes;
 mod view;
 
@@ -58,6 +59,7 @@ pub use lsp::{FAKE_SERVER, LspHandle};
 pub use panels::{Panel, default_layout, layout_from_json, layout_to_json};
 pub use session_app::{Dialog, PairDialog, Phase, RestoreSummary, SessionAction, SessionSlot};
 pub use tasks::TaskMsg;
+pub use updates::{UpdateLauncher, UpdateMsg};
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -107,6 +109,8 @@ pub struct Connectors {
     /// A sentence for the group panel and the status bar: why the editor has no node, or what was left
     /// alone when the groups of two folders were found (`App::set_group_note`).
     pub group_note: Option<String>,
+    /// Where to look for updates and how to download them (`App::set_update_source`). `None`: no update notice.
+    pub updates: Option<std::sync::Arc<dyn taco_update::UpdateSource>>,
 }
 
 /// Like [`new_shell_with_lsp`], with the way to the agents of the group (`App::set_agents_connector`)
@@ -140,6 +144,9 @@ pub fn new_shell_with(touch: bool, specs: Vec<WorkspaceSpec>, host: HostPaths, c
     }
     if let Some(connector) = connectors.shell {
         app.set_shell_connector(connector);
+    }
+    if let Some(source) = connectors.updates {
+        app.set_update_source(source);
     }
     if let Some(note) = connectors.group_note {
         app.say(note.clone());

@@ -139,10 +139,69 @@ pub trait Platform {
         Err(PlatformError::unsupported("a QR scanner", self.name()))
     }
 
+    /// Whether the active network costs money by the byte (a mobile connection, a hotspot) as far as the system can
+    /// tell. The editor then leaves automatic update checks and downloads alone. `false` when the system does not say.
+    fn network_is_metered(&mut self) -> bool {
+        false
+    }
+
+    /// Whether [`Platform::install_package`] can hand an app package to the system's installer (Android).
+    fn can_install_packages(&self) -> bool {
+        false
+    }
+
+    /// Whether the person has allowed this app to install packages (on Android the setting "Install unknown apps").
+    /// `true` where the question does not exist.
+    fn install_permitted(&mut self) -> bool {
+        true
+    }
+
+    /// Opens the system screen where the person allows this app to install packages. An error where there is none.
+    fn open_install_settings(&mut self) -> Result<(), PlatformError> {
+        Err(PlatformError::unsupported("the install permission screen", self.name()))
+    }
+
+    /// Hands the package file at `file` to the system's installer. The system shows its own confirmation, which is the
+    /// person's consent. The channel carries what the system reports, in order: `Confirming` when its dialog is up, then
+    /// `Cancelled` or `Failed` if the person declines or it refuses. A successful installation replaces the running app,
+    /// so it is never reported. An error where there is no installer to call.
+    fn install_package(&mut self, _file: &Path) -> Result<Receiver<InstallOutcome>, PlatformError> {
+        Err(PlatformError::unsupported("installing packages", self.name()))
+    }
+
     /// Called once per loop turn. A platform whose soft keyboard keeps its own copy of the text
     /// (Android) reads it here, applies the difference through `ime` and writes back the caret
     /// and surrounding text after the document moved.
     fn sync_ime(&mut self, _ime: &mut dyn ImeClient) {}
+}
+
+/// What the system's package installer said to a package that was handed to it ([`Platform::install_package`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum InstallOutcome {
+    /// The system shows its confirmation; the person decides there.
+    Confirming,
+    /// The person has not allowed this app to install packages. The permission screen was opened.
+    NeedsPermission,
+    /// The person declined in the system's dialog.
+    Cancelled,
+    /// The system refused the package; the text says why.
+    Failed(String),
+}
+
+impl InstallOutcome {
+    /// The installer glue's report as text: `confirming`, `permission`, `cancelled` or `error:<why>`. Anything else
+    /// counts as a failure.
+    pub fn from_report(report: &str) -> InstallOutcome {
+        match report {
+            "confirming" => InstallOutcome::Confirming,
+            "permission" => InstallOutcome::NeedsPermission,
+            "cancelled" => InstallOutcome::Cancelled,
+            other => match other.strip_prefix("error:") {
+                Some(why) => InstallOutcome::Failed(why.trim().to_owned()),
+                None => InstallOutcome::Failed("the installer gave an answer that was not understood".into()),
+            },
+        }
+    }
 }
 
 impl QrScan {
@@ -176,5 +235,22 @@ mod tests {
         assert_eq!(QrScan::from_report("error: camera in use"), QrScan::Failed("camera in use".into()));
         assert!(matches!(QrScan::from_report("code:"), QrScan::Failed(_)));
         assert!(matches!(QrScan::from_report("whatever"), QrScan::Failed(_)));
+    }
+}
+
+#[cfg(test)]
+mod install_tests {
+    use super::*;
+
+    #[test]
+    fn the_installer_reports_map_to_outcomes() {
+        assert_eq!(InstallOutcome::from_report("confirming"), InstallOutcome::Confirming);
+        assert_eq!(InstallOutcome::from_report("permission"), InstallOutcome::NeedsPermission);
+        assert_eq!(InstallOutcome::from_report("cancelled"), InstallOutcome::Cancelled);
+        assert_eq!(
+            InstallOutcome::from_report("error: signatures differ"),
+            InstallOutcome::Failed("signatures differ".into())
+        );
+        assert!(matches!(InstallOutcome::from_report("whatever"), InstallOutcome::Failed(_)));
     }
 }

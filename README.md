@@ -528,6 +528,8 @@ Auto save is on by default (`auto_save = true`; `false` turns it off). A changed
 
 Settings are three TOML files and the more specific one wins: the group file (`group.toml`) and the machine file (`machine.toml`) in `%APPDATA%\Taco` or `~/.config/taco` (`TACO_CONFIG_DIR` overrides), and `.taco/settings.toml` in the workspace. Keys: `theme` (`light`, `dark`, `ember`, `tidewater`, `contrast-night`, `dune`, `parchment`, `contrast-day`, or the id of a theme file, see "Your own themes"; `high-contrast` still means Contrast Night; `docs/look.md`), `reduced_motion`, `auto_save` (default `true`), `editor.tab_size`, `files.exclude`, `terminal.shell`, `lsp.rust` (a program, `off`, `node:auto` or `node:<name>`). Settings commands open the files in tabs and apply them on save.
 
+Updates: the editor looks at the signed release feed of its channel at start and every six hours and shows "Taco 0.1.1 is available" with Update now and Later; nothing is downloaded or installed without a yes. `Settings > Check for updates` looks at once, and two check boxes keep `updates.check` (default `true`) and `updates.install` (default `false`, install at a safe moment without the question, read from `machine.toml` only) in the machine file. `docs/updates.md` has the flow on Android (the system's installer and its own confirmation) and on desktops (the Taco installer, started after the editor has closed).
+
 The language server for Rust is rust-analyzer when the workspace has a `Cargo.toml` and it is installed. On Android the editor starts no local language server: it asks a node (`lsp.rust = "node:auto"`, see "Language servers on a node") once it has a group connection, and says nothing when it has none. Syntax highlighting needs no server.
 
 ### Your own themes

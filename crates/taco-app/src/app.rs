@@ -173,6 +173,8 @@ pub enum Msg {
     Agents(crate::agents_panel::AgentsMsg),
     /// Open a shell on this node of the group (an item of the palette of devices).
     RemoteTerminal(String),
+    /// A button of the update notice or of an update dialog.
+    Update(crate::updates::UpdateMsg),
 }
 
 /// The message queue, an entity so closures can carry its handle.
@@ -401,6 +403,8 @@ pub struct App {
     pub(crate) recents: crate::recent::Recents,
     /// The folder dialog and the chord that opens it (see `folders`).
     pub(crate) folders: crate::folders::FolderState,
+    /// Updates: the feed, the notice, the steps after "Update now" (see `updates`).
+    pub(crate) updates: crate::updates::Updates,
 }
 
 /// Height of a terminal row and the font size behind it.
@@ -461,6 +465,7 @@ impl App {
             autosave: Default::default(),
             recents: Default::default(),
             folders: crate::folders::FolderState::new(cx),
+            updates: Default::default(),
         };
         app.load_host_settings();
         app.read_user_themes();
@@ -900,7 +905,7 @@ impl App {
         }
     }
 
-    fn save_all(&mut self, cx: &mut Cx) {
+    pub(crate) fn save_all(&mut self, cx: &mut Cx) {
         let ids: Vec<String> =
             self.live().map(|l| l.buffers.iter().map(|b| b.id.clone()).collect()).unwrap_or_default();
         let mut saved = 0;
@@ -1327,6 +1332,7 @@ impl App {
             "editor.unfold_all" => self.with_active_editor(cx, |e| e.view.unfold_all(e.doc.model())),
             c if self.session_command(cx, c) => {}
             c if self.agents_command(cx, c) => {}
+            c if self.update_command(cx, c) => {}
             "settings.open_project" => self.open_file(cx, PROJECT_SETTINGS),
             "settings.open_machine" => self.open_host_settings(cx, Layer::Machine),
             "settings.open_group" => self.open_host_settings(cx, Layer::Group),
@@ -1371,6 +1377,7 @@ impl App {
             Msg::CloseIn(pane, id) => self.close_tab(cx, &pane, &id),
             Msg::Command(id) => self.run_command(cx, id),
             Msg::RemoteTerminal(node) => self.open_remote_terminal(cx, node),
+            Msg::Update(m) => self.handle_update(cx, m),
             Msg::SetTheme(id) => self.set_setting(cx, Layer::Machine, "theme", Value::String(id.into())),
             Msg::PaletteOpen(mode) => self.open_palette(cx, mode),
             Msg::PaletteClose => self.close_palette(cx),

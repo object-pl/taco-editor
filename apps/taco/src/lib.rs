@@ -140,6 +140,7 @@ fn linked(host: taco_app::HostPaths) -> Linked {
             group: Some(link.group),
             shell: Some(link.shell),
             group_note: None,
+            updates: None,
         }
     };
     #[cfg(not(target_os = "android"))]
@@ -151,7 +152,15 @@ fn linked(host: taco_app::HostPaths) -> Linked {
         None => (taco_app::Connectors::default(), note),
     };
     connectors.group_note = note;
+    connectors.updates = update_source(&host);
     (host, connectors)
+}
+
+/// Where this build looks for updates: the release feed (`taco-update`), with downloads kept in `updates` next to the
+/// machine settings. A build without a release version (`TACO_VERSION`) has a source that offers nothing.
+fn update_source(host: &taco_app::HostPaths) -> Option<std::sync::Arc<dyn taco_update::UpdateSource>> {
+    let dir = host.machine.as_deref()?.parent()?.join("updates");
+    Some(std::sync::Arc::new(taco_update::HttpSource::new(dir)))
 }
 
 /// Moves the group of the former `identity` folder to the node's folder; the sentence says what was
