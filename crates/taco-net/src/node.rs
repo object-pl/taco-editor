@@ -306,11 +306,12 @@ impl<S: PathStrategy> IrohTransport<S> {
             *held = None;
         }
         let mut addr = self.strategy.plan(peer)?;
-        // A peer that is known by IP addresses only is also tried through this node's own relay:
-        // when the IP addresses are stale or a firewall blocks them, the relay is the way in, and
-        // devices of one group mostly share a relay (always, with a configured one).
+        // The relay of this node is always among the addresses tried. A relay only delivers to clients
+        // attached to it, and the one recorded for the peer can be stale (the peer switched its home
+        // relay, or the record came without one) while the IP addresses are blocked or stale too.
+        // Devices of one group share a relay by default and always with a configured one, so the
+        // relay of this node is where the peer is.
         if self.strategy.may_use_home_relay()
-            && addr.relay_urls().next().is_none()
             && let Some(home) = self.endpoint.addr().relay_urls().next().cloned()
         {
             addr.addrs.insert(iroh::TransportAddr::Relay(home));

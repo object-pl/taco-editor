@@ -34,9 +34,11 @@ run options:
                           under DIR/work, not here)
   --name NAME             name of this node in bids (default: the computer name)
   --bind IP:PORT          local address of the endpoint (default 0.0.0.0, random port)
-  --relay none|public|URL relays to use: the public ones (default), none, or the URL of your own relay
-                          (several separated by commas). Without it the file DIR/relay (same text) is read.|public|URL relays to use: the public ones (default), none, or the URL of your own relay
-                          (several separated by commas)
+  --relay none|public|public-nearest|URL
+                          public (default): one public relay, the same for all devices; public-nearest: the
+                          public relay with the lowest latency (devices may end up on different ones); none;
+                          or the URL of your own relay (several separated by commas). Without it the file
+                          DIR/relay (same text) is read.
   --paths auto|relay     auto (default): direct paths and the relay; relay: no IP transport at all, every
                           connection goes through the relay (needs a relay; for tests and for a network that
                           blocks UDP)

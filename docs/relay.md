@@ -11,21 +11,22 @@ that this metadata stays with the company.
 
 | Setting | Where | Meaning |
 |---|---|---|
-| `--relay public` | `taco-node run` | the public relays of the iroh project; the default |
+| `--relay public` | `taco-node run` | one public relay of the iroh project (`euc1`), the same for every device; the default |
+| `--relay public-nearest` | `taco-node run` | all public relays of the iroh project, each device on the one with the lowest latency; devices of a group can end up on different relays |
 | `--relay none` | `taco-node run` | no relay; direct paths only (a home network) |
 | `--relay https://relay.example.net/` | `taco-node run` | a relay of your own; several URLs separated by commas |
 | file `relay` in the group directory | `taco-node run` without `--relay`, and the node inside the Taco app | the same text as `--relay`; an empty file means `public` |
 | `network.relay` in `group.toml` or `machine.toml` | the node inside the Taco app, when there is no file `relay` | the same text; the machine's value wins over the group's |
 
 In the app the file is `<config folder>/node/relay`, and `network.relay` is a setting like the others, so
-the group's `group.toml` (shared by the devices of the group) can carry it. Without either the app's node uses no
-relay (the home network is enough, as before). `taco-node run --relay` wins over the file.
+the group's `group.toml` (shared by the devices of the group) can carry it. Without either the app's node uses the default `public`
+relay, as `taco-node` does (before 2026-12-05 it used none, so a tablet away from the home network reached nothing). `taco-node run --relay` wins over the file.
 
 The URL a node attaches to is part of its address. The pairing code carries it, the signed peer list
 publishes it (encrypted), and `peers.txt` lines may name it (`<device id> relay=URL`), so a device
 that joins with a code needs no relay setting of its own to reach the introducer.
 
-Decision: the default stays `public`. A URL written into the code as the default would send the
+Decision: the default stays `public`, which is one fixed public relay (`euc1`) and not the nearest of four. A relay only delivers to clients attached to it, so two devices that each pick the nearest one reach each other only when they pick the same, and on a link whose latency jitters (satellite, mobile) a device switches its relay every few seconds and the relay recorded in the address of the others is wrong half the time. A node also tries its own relay for every peer, next to the one recorded for the peer. A URL written into the code as the default would send the
 metadata of every installation through one company's server, and a relay costs bandwidth. A group
 that wants its own relay writes the URL into `network.relay` of its group settings, or into `relay` once per device
 (or into the `--relay` of the node's service).
