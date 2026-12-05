@@ -1,0 +1,42 @@
+{
+  "$schema": "https://json.schemastore.org/claude-code-settings.json",
+  "permissions": {
+    "deny": [
+      "Read(./crates/**)",
+      "Read(./apps/**)",
+      "Read(./spikes/**)",
+      "Read(./web/**)",
+      "Read(./tools/**)",
+      "Edit(./crates/**)",
+      "Write(./crates/**)",
+      "Edit(./apps/**)",
+      "Write(./apps/**)",
+      "Read(./.env)",
+      "Read(./.env.*)",
+      "Read(~/.ssh/**)"
+    ],
+    "allow": [
+      "Read(./tests/**)",
+      "Edit(./tests/features/**)",
+      "Write(./tests/features/**)",
+      "Edit(./tests/acceptance/**)",
+      "Write(./tests/acceptance/**)",
+      "Read(./docs/**)",
+      "Read(./AGENTS.md)",
+      "Read(./AGENTS.local.md)",
+      "Bash(cargo test -p taco-acceptance:*)",
+      "Bash(git add tests/:*)",
+      "Bash(git status:*)",
+      "Bash(git diff:*)",
+      "Bash(git log:*)",
+      "Bash(git commit --author=\"Test Agent <test-agent@object.pl>\":*)",
+      "Bash(multica issue:*)",
+      "mcp__dexio__read_page",
+      "mcp__dexio__search_pages",
+      "mcp__dexio__list_pages"
+    ],
+    "ask": [
+      "Bash(git push:*)"
+    ]
+  }
+}

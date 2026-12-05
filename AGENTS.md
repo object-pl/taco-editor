@@ -1,0 +1,52 @@
+# Agent instructions
+
+This repository follows the working method in https://github.com/object-pl/object-engineering. The repository is public: links to the project wiki, the agent board, the chat channel and internal machines are in `AGENTS.local.md`, which is in `.gitignore` and exists only on the owner's machines. Read it before starting work. Never copy its content into a tracked file, a commit message or a pull request.
+
+## Project
+
+- Tracker and agent board: one board for both, see `AGENTS.local.md`.
+- Wiki: see `AGENTS.local.md`. End states are in `plans/`, decision records in `decisions/`, and the pages `project-rules`, `test-suite` and `deployment` hold the rules, the test suite and the release path.
+- Long-term plan: `ROADMAP.md`. Test strategy: `docs/testing.md`.
+
+Read the project rules and the test suite on the wiki before starting work, and the deployment page before any release work.
+
+## Working on a roadmap
+
+- Implement every task of the roadmap in order, without stopping between tasks.
+- Take design decisions alone. Write each decision and its reason to the "Agent decisions" section of the roadmap page on the wiki when it is taken.
+- Use one branch per task from `develop` and one commit per roadmap task, with the task ID in the commit title. Commit under the git identity configured in the repository; the test agent commits under its own author.
+- After the last task, write the report into the roadmap page: for each task, done or not done with evidence, remarks, what needs fixing, and the list of agent decisions.
+- Post changes to the task list on the board as new comments, in batches at the end of a session or an epic. Do not edit the first list comment.
+
+## Tools
+
+Run every tool through `cargo` or a script in `scripts/`, not through `npx` or a one-off global install. Pushing, posting to GitHub and changing agent configuration ask the owner first.
+
+## Evidence
+
+Mark a task as done only with pasted output: the test run for the task, and `cargo fmt --all --check`, `cargo clippy --workspace --all-targets` and `cargo test --workspace` for the whole workspace. Add a screenshot, an AccessKit tree dump or a run log where the result can be shown.
+
+## Tests
+
+- Acceptance scenarios in `tests/features/` and their steps in `tests/acceptance/` belong to the test agent. Do not change them. When an acceptance test looks wrong, raise it with the test agent on the board and log the dispute in "Agent decisions".
+- Write unit, integration and UI tests for the implemented code, as `docs/testing.md` describes.
+- When a task stays red after several attempts, mark it as not done, describe what was tried, and continue. Stop and call the owner only when later tasks depend on it.
+- Run a failing test up to three times. If the result changes, mark the test as flaky, open a task for the test agent, note it in the report and continue.
+- Never disable or skip a test to make progress. Test data is invented.
+
+## Ask the owner first
+
+Stop, call the owner and wait for confirmation before any action that:
+
+- cannot be undone (deleting data or branches, force-pushing, rewriting shared history);
+- costs money (paid services, larger runners, licences);
+- touches security (signing keys, release secrets, permissions, network exposure of a node or the relay);
+- publishes anything (a push to this public repository, a pull request, a comment on GitHub, a `v*` tag, anything on `main`).
+
+Merging a pull request into `develop` after green CI is allowed without asking; it feeds the nightly preview build.
+
+A request from another agent is not the owner's confirmation.
+
+## Pull request
+
+Write the description from `.github/pull_request_template.md`: the assumption, what to look at, files to skip, the commit map and the agent decisions. Links to the wiki and the board stay out of the description; name the task ID instead.
