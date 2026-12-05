@@ -234,7 +234,7 @@ pub fn main(args: &[String]) -> ExitCode {
         icon: window_icon,
         ..Options::default()
     };
-    match taco_platform_windows::run(shell, options) {
+    match taco_platform_desktop::run(shell, options) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             log.say(format!("tray: the pairing window failed: {e}"));
