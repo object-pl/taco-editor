@@ -400,8 +400,9 @@ fn start_node(host: &HostPaths) -> Option<Node> {
     let read =
         |p: &Option<std::path::PathBuf>| p.as_ref().and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
     let settings = taco_app::settings::Settings::from_texts(&read(&host.group), &read(&host.machine));
-    // The home network is enough unless a relay is chosen: the file `relay` in the node's folder, else
-    // `network.relay` of the settings (`public`, `none` or the URL of a relay of your own).
+    // The relay: the file `relay` in the node's folder, else `network.relay` of the settings (`public`,
+    // `public-nearest`, `none` or the URL of a relay of your own). Without either the public relay is used:
+    // a tablet that is not on the home network reaches the other devices only through a relay.
     let chosen = match config.group_dir.relay_setting() {
         Ok(Some(choice)) => Some(choice),
         Ok(None) => settings.network_relay.as_deref().and_then(|text| match RelayChoice::parse(text) {
@@ -416,7 +417,7 @@ fn start_node(host: &HostPaths) -> Option<Node> {
             None
         }
     };
-    config.relay = chosen.unwrap_or(RelayChoice::None);
+    config.relay = chosen.unwrap_or_default();
     // The peer list on the session remote, when the settings name one: the repository is where the devices
     // find each other, so a tablet needs no address typed in.
     if let Some(remote) = settings.session_remote.clone() {

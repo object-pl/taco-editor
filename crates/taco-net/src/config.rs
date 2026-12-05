@@ -11,9 +11,17 @@ use crate::strategy::Paths;
 /// this at its own relay.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum RelayChoice {
-    /// The public relays operated by the iroh project.
+    /// One public relay of the iroh project, the same for every device: `euc1`, in Europe. A relay
+    /// only delivers to clients attached to it, so devices that pick their relay by latency (see
+    /// [`PublicNearest`](Self::PublicNearest)) cannot reach each other whenever two of them pick
+    /// different ones, and on a link with jitter (satellite, mobile) one device switches back and
+    /// forth. One fixed relay removes that. A group outside Europe, or one that has its own relay,
+    /// names it with [`Own`](Self::Own).
     #[default]
     Public,
+    /// All public relays of the iroh project; each device attaches to the one with the lowest
+    /// latency. Devices of one group can end up on different relays and miss each other.
+    PublicNearest,
     /// One or more relays of the user's own, for example `https://relay.example.com/`.
     Own(Vec<String>),
     /// No relay: direct connections only.
@@ -22,12 +30,13 @@ pub enum RelayChoice {
 
 impl RelayChoice {
     /// Reads the setting that `--relay` and the `relay` file of a group directory use: `public`,
-    /// `none`, or the URLs of relays of your own separated by commas or white space. Empty text is
+    /// `public-nearest`, `none`, or the URLs of relays of your own separated by commas or white space. Empty text is
     /// `public`. A URL that is not `http://` or `https://` is refused.
     pub fn parse(text: &str) -> Result<Self> {
         let text = text.trim();
         match text {
             "" | "public" => Ok(Self::Public),
+            "public-nearest" => Ok(Self::PublicNearest),
             "none" => Ok(Self::None),
             urls => {
                 let list: Vec<String> = urls
@@ -52,6 +61,7 @@ impl RelayChoice {
     pub fn to_setting(&self) -> String {
         match self {
             Self::Public => "public".into(),
+            Self::PublicNearest => "public-nearest".into(),
             Self::None => "none".into(),
             Self::Own(urls) => urls.join(","),
         }
@@ -86,7 +96,12 @@ impl NetConfig {
 
     pub(crate) fn relay_mode(&self) -> Result<RelayMode> {
         match &self.relay {
-            RelayChoice::Public => Ok(RelayMode::Default),
+            RelayChoice::Public => {
+                let url = format!("https://{}", iroh::defaults::prod::EU_RELAY_HOSTNAME);
+                let url = url.parse::<RelayUrl>().map_err(|e| NetError::Config(format!("relay url {url}: {e}")))?;
+                Ok(RelayMode::custom([url]))
+            }
+            RelayChoice::PublicNearest => Ok(RelayMode::Default),
             RelayChoice::None => Ok(RelayMode::Disabled),
             RelayChoice::Own(urls) => {
                 if urls.is_empty() {
@@ -107,9 +122,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn public_relays_are_the_default() {
+    fn the_default_is_one_public_relay_for_every_device() {
         assert_eq!(NetConfig::default().relay, RelayChoice::Public);
-        assert!(matches!(NetConfig::default().relay_mode().unwrap(), RelayMode::Default));
+        let RelayMode::Custom(map) = NetConfig::default().relay_mode().unwrap() else { panic!("one fixed relay") };
+        let urls: Vec<String> = map.urls::<Vec<_>>().iter().map(|u| u.to_string()).collect();
+        assert_eq!(urls, vec!["https://euc1-1.relay.n0.iroh.link./".to_string()]);
+    }
+
+    #[test]
+    fn the_nearest_public_relay_is_chosen_by_name() {
+        let choice = RelayChoice::parse("public-nearest").unwrap();
+        assert_eq!(choice, RelayChoice::PublicNearest);
+        assert_eq!(RelayChoice::parse(&choice.to_setting()).unwrap(), choice);
+        assert!(matches!(NetConfig::default().with_relay(choice).relay_mode().unwrap(), RelayMode::Default));
     }
 
     #[test]
