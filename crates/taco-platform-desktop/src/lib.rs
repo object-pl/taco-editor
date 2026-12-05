@@ -92,7 +92,13 @@ impl DesktopPlatform {
 
 impl Platform for DesktopPlatform {
     fn name(&self) -> &'static str {
-        if cfg!(windows) { "windows" } else { "desktop" }
+        if cfg!(windows) {
+            "windows"
+        } else if cfg!(target_os = "linux") {
+            "linux"
+        } else {
+            "desktop"
+        }
     }
 
     fn clipboard(&mut self) -> &mut dyn Clipboard {

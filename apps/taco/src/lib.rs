@@ -33,7 +33,7 @@ pub struct Launch {
 
 impl Launch {
     pub fn from_args(args: impl Iterator<Item = String>, config_dir: Option<PathBuf>) -> Launch {
-        let mut folders: Vec<PathBuf> = args.map(PathBuf::from).collect();
+        let mut folders: Vec<PathBuf> = args.map(|a| path_from_argument(&a)).collect();
         let machine = config_dir.as_ref().map(|d| d.join("machine.toml"));
         if folders.is_empty() {
             // No argument: the folder opened last, if it is still there. Not the current folder: a
@@ -67,6 +67,41 @@ impl Launch {
                 }
             })
             .collect()
+    }
+}
+
+/// A command-line argument as a path: a file manager passes `file:///home/me/a%20b` for "Open with"
+/// (`%U` in a `.desktop` file), a shell passes the path itself.
+fn path_from_argument(arg: &str) -> PathBuf {
+    let Some(rest) = arg.strip_prefix("file://") else { return PathBuf::from(arg) };
+    // `file://host/path` and `file:///path`: the path starts at the first slash after the host.
+    let path = &rest[rest.find('/').unwrap_or(rest.len())..];
+    let bytes = path.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let hex = |b: u8| (b as char).to_digit(16);
+        match (bytes[i], bytes.get(i + 1).copied().and_then(hex), bytes.get(i + 2).copied().and_then(hex)) {
+            (b'%', Some(h), Some(l)) => {
+                out.push((h * 16 + l) as u8);
+                i += 3;
+            }
+            (b, _, _) => {
+                out.push(b);
+                i += 1;
+            }
+        }
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStringExt;
+        PathBuf::from(std::ffi::OsString::from_vec(out))
+    }
+    #[cfg(not(unix))]
+    {
+        let text = String::from_utf8_lossy(&out).into_owned();
+        // `file:///C:/dir` carries the drive after a slash that is not part of the path.
+        PathBuf::from(text.strip_prefix('/').filter(|t| t.as_bytes().get(1) == Some(&b':')).unwrap_or(&text))
     }
 }
 
@@ -160,13 +195,15 @@ pub fn new_app(touch: bool, launch: Launch) -> impl taco_platform::App {
     taco_automation::host::Hosted::new(shell, config)
 }
 
-/// The window: the application draws its own title bar on Windows; the other hosts keep the
+/// The window: the application draws its own title bar on the desktop (Windows, and Linux under
+/// Wayland and X11 alike, where GNOME has no server-side frame); `TACO_SYSTEM_FRAME=1` keeps the
 /// frame of the system. Android ignores both the frame and the icon.
 fn options() -> Options {
     const ICON_SIDE: u32 = 256;
     Options {
         title: "Taco".to_owned(),
-        client_decorations: cfg!(windows),
+        client_decorations: !cfg!(target_os = "android")
+            && std::env::var_os("TACO_SYSTEM_FRAME").is_none_or(|v| v.is_empty() || v == "0"),
         icon: taco_app::icon_rgba(ICON_SIDE).map(|rgba| WindowIcon { rgba, width: ICON_SIDE, height: ICON_SIDE }),
         // Linux shells find the launcher of the window, and with it the icon, by this id: the installer names its
         // desktop file `pl.taco.editor.desktop` and sets `StartupWMClass=pl.taco.editor`. It is the id of the Android app too.
@@ -261,6 +298,18 @@ mod tests {
             recent.add(f.to_path_buf());
         }
         recent.save(&config.join("machine.toml")).unwrap();
+    }
+
+    #[test]
+    fn a_file_manager_uri_is_a_path() {
+        #[cfg(unix)]
+        {
+            assert_eq!(path_from_argument("file:///home/me/a%20b"), PathBuf::from("/home/me/a b"));
+            assert_eq!(path_from_argument("file://localhost/srv/z%C5%82o"), PathBuf::from("/srv/zło"));
+        }
+        #[cfg(windows)]
+        assert_eq!(path_from_argument("file:///C:/work/a%20b"), PathBuf::from("C:/work/a b"));
+        assert_eq!(path_from_argument("plain/dir"), PathBuf::from("plain/dir"));
     }
 
     #[test]

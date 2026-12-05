@@ -35,7 +35,7 @@ Windows laptop, the Android tablet, a Linux server):
 7. No data is lost in the cases the spec lists: a device cut off mid-session ends on a
    `fork/` branch, never with overwritten work.
 
-Out of alpha, as in the spec: the team (stage 2), Linux and macOS with a UI, iOS, undo
+Out of alpha, as in the spec: the team (stage 2), macOS with a UI (Linux: see "Linux desktop"), iOS, undo
 history in the session, builds on Android, A2A, remote debugging.
 
 ## Decisions
@@ -741,6 +741,13 @@ production changes and wait for the owner's consent.
 Check: the tablet in the background for 10 minutes with its endpoint closed; Wake on the laptop brings it to
 online within a few seconds, through FCM on the Galaxy Tab and the Xiaomi and through UnifiedPush on a device
 without Google.
+
+## Linux desktop (S, after alpha)
+
+The desktop platform crate (`taco-platform-desktop`) and the winit host are shared by Windows and Linux; the Linux editor is the same program with the Windows-only pieces behind `cfg(windows)`. The ROADMAP's "Linux with a UI" is therefore no longer a separate port. State on 2026-12-05, checked on a GNOME 50 Wayland laptop:
+
+- Done: File: Open folder... through the XDG desktop portal (`rfd`, no GTK) with the editor's own folder browser when there is no portal; the title bar and the window buttons drawn by the application on Wayland and X11 (maximize, minimize, edge resizing); `file://` arguments for "Open with"; the terminal on `$SHELL`; the clipboard (data-control on wlroots and KDE, Xwayland on GNOME); the settings in `$XDG_CONFIG_HOME/taco`; the editor starting the node (`taco-node` or `taco-tray`) and talking to it over `127.0.0.1` with `ipc.json` (mode 0600).
+- Not done: the folder dialog as a child of the editor window; IME checked with a real input method; reveal in the file manager (the editor has no such command yet); fractional scaling and mixed-DPI monitors checked on hardware (winit reports the scale; only 100% was seen); a Wayland-only session without a clipboard protocol (GNOME without Xwayland) has no clipboard; the desktop file and the installer are the packaging work (`docs/release.md`).
 
 ## Testing (cross-cutting)
 
