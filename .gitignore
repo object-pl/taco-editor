@@ -9,3 +9,9 @@ spikes/text-area/android/app/src/main/jniLibs/
 apps/gallery/android/app/src/main/jniLibs/
 # The web bundle (scripts/build-web.sh)
 /web/dist/
+
+# Links to internal systems; the repository is public (AGENTS.md)
+AGENTS.local.md
+mutants.out/
+mutants.out.old/
+mutants-pr.diff
