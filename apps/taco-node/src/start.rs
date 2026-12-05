@@ -84,6 +84,19 @@ pub fn locate(
     if let Some(p) = src.env_override.as_ref().filter(|p| is_file(p)) {
         return Some(p.clone());
     }
+    // An editor of the install starts the program from `<root>/stable`: the installer keeps the current
+    // version's program there, at a path that no update changes, so that what the firewall allowed once
+    // (inbound traffic to the program, by its path) stays allowed.
+    if let Some(own) = src.own_exe.as_deref() {
+        for root in src.roots.iter().filter(|r| own.starts_with(r.join("packages"))) {
+            for name in program_names() {
+                let p = root.join("stable").join(name);
+                if is_file(&p) {
+                    return Some(p);
+                }
+            }
+        }
+    }
     if let Some(dir) = src.own_exe.as_deref().and_then(Path::parent) {
         for name in program_names() {
             let p = dir.join(name);
@@ -345,6 +358,27 @@ mod tests {
         assert_eq!(find(&src, &files(&[&old]), &texts), None);
         // No state file, no guess.
         assert_eq!(find(&src, &files(&[&program]), &BTreeMap::new()), None);
+    }
+
+    #[test]
+    fn an_installed_editor_starts_the_program_of_the_stable_folder() {
+        let name = program_names()[0];
+        let stable = format!("/root/stable/{name}");
+        let sibling = format!("/root/packages/taco-editor/9/{name}");
+        let versioned = format!("/root/packages/taco-node/1.2.3/{name}");
+        let texts = BTreeMap::from([(PathBuf::from("/root/state.json"), STATE.to_owned())]);
+        let installed = Sources {
+            own_exe: Some("/root/packages/taco-editor/9/taco".into()),
+            roots: vec!["/root".into()],
+            ..Sources::default()
+        };
+        assert_eq!(find(&installed, &files(&[&stable, &sibling, &versioned]), &texts), Some(stable.clone().into()));
+        // Without the stable program the one next to the editor is used, as before.
+        assert_eq!(find(&installed, &files(&[&sibling, &versioned]), &texts), Some(sibling.clone().into()));
+        // A build outside the install keeps the program of its own build.
+        let build = Sources { own_exe: Some("/build/taco".into()), roots: vec!["/root".into()], ..Sources::default() };
+        let own = format!("/build/{name}");
+        assert_eq!(find(&build, &files(&[&stable, &own]), &texts), Some(own.into()));
     }
 
     #[test]

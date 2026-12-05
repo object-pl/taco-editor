@@ -283,8 +283,15 @@ async fn forward_output(
 
 /// Merges the peers of the remote list with the local file; the file wins for a device in both.
 pub fn merge_peers(remote: Vec<PeerAddr>, file: Vec<PeerAddr>) -> Vec<PeerAddr> {
-    let mut out: Vec<PeerAddr> = remote.into_iter().filter(|r| !file.iter().any(|f| f.device == r.device)).collect();
-    out.extend(file);
+    let mut out: Vec<PeerAddr> =
+        remote.iter().filter(|r| !file.iter().any(|f| f.device == r.device)).cloned().collect();
+    // The file wins, but a line with an IP only keeps the relay that the list has for the device.
+    out.extend(file.into_iter().map(|mut f| {
+        if let Some(r) = remote.iter().find(|r| r.device == f.device) {
+            f.keep_relay_of(r);
+        }
+        f
+    }));
     out
 }
 
@@ -580,7 +587,11 @@ pub async fn run_with(
     let net =
         ContractNet::new(me, agent.clone(), wire, peers.clone(), cache.clone(), awards_tx, Duration::from_secs(3))
             .with_pace(pace.clone());
-    net.introduce_as(addr.clone(), group_link);
+    {
+        // The address is asked for at every hello: the relay may come up after the wait at the start.
+        let (node, first) = (node.clone(), addr.clone());
+        net.introduce_with(move || node.current_addr(&first), group_link);
+    }
     let known_book = peers.clone();
     pace.boost(taco_net::presence::BOOST);
     let _gossip = net.spawn_paced_gossip();
@@ -638,9 +649,10 @@ pub async fn run_with(
         let live_state = shared_state.clone();
         let state = group_state.clone();
         let poll = config.peers_poll;
-        let own_addr = addr.clone();
+        let (own_node, first_addr) = (node.clone(), addr.clone());
         tokio::spawn(async move {
             let mut last_known: Vec<PeerAddr> = Vec::new();
+            let mut last_own = first_addr.clone();
             let mut from_remote: Vec<PeerAddr> = Vec::new();
             let mut last_poll = None::<std::time::Instant>;
             let mut last_publish = None::<std::time::Instant>;
@@ -649,7 +661,7 @@ pub async fn run_with(
                 if let Some(remote) = &remote_peers {
                     if last_publish.is_none_or(|t| t.elapsed() >= Duration::from_secs(120)) {
                         last_publish = Some(std::time::Instant::now());
-                        let (remote, state, own) = (remote.clone(), state.clone(), own_addr.clone());
+                        let (remote, state, own) = (remote.clone(), state.clone(), last_own.clone());
                         let result = tokio::task::spawn_blocking(move || {
                             let key = taco_identity::DeviceKey::from_secret_bytes(device_secret);
                             remote.publish(&key, &state, own, unix_secs())
@@ -703,6 +715,21 @@ pub async fn run_with(
                 match group_dir.read_peers() {
                     Ok(file) => net.set_peers(merge_peers(from_remote.clone(), file)),
                     Err(e) => log.say(format!("peers.txt: {e}")),
+                }
+                // This node's own address: the file that introduces a device that pairs with this one
+                // (self.addr) and the record in the peer list follow the relay and the IP addresses
+                // as the endpoint learns them, instead of staying as they were at the start.
+                let own_now = own_node.current_addr(&last_own);
+                if own_now != last_own {
+                    match group_dir.write_self_addr(&own_now) {
+                        Ok(()) => {
+                            log.say(format!("own address changed: {}", peer_line(&own_now)));
+                            last_own = own_now;
+                            // The new address goes to the peer list at the next turn.
+                            last_publish = None;
+                        }
+                        Err(e) => log.say(format!("self.addr: {e}")),
+                    }
                 }
                 // Where the other nodes were reached, for the next start of this node and for the
                 // introduction of a device that pairs with this one (peers.known).

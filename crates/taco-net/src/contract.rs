@@ -401,8 +401,13 @@ impl PeerBook {
         let mut book = self.0.write().unwrap_or_else(|e| e.into_inner());
         match book.learned.iter_mut().find(|l| l.addr.device == addr.device) {
             Some(known) if known.direct && !direct => false,
-            Some(known) if known.addr == addr && known.direct == direct => false,
             Some(known) => {
+                // An address that came without a relay does not make the device forget its relay.
+                let mut addr = addr;
+                addr.keep_relay_of(&known.addr);
+                if known.addr == addr && known.direct == direct {
+                    return false;
+                }
                 *known = Learned { addr, direct };
                 true
             }
@@ -417,6 +422,15 @@ impl PeerBook {
     pub fn all(&self) -> Vec<PeerAddr> {
         let book = self.read();
         let mut out = book.set.clone();
+        // A configured address with no relay (a `peers.txt` line with an IP) takes the relay that was
+        // learned for the device, so the relay is the way in when the IP is stale or blocked.
+        for configured in &mut out {
+            if configured.relay.is_none()
+                && let Some(learned) = book.learned.iter().find(|l| l.addr.device == configured.device)
+            {
+                configured.keep_relay_of(&learned.addr);
+            }
+        }
         out.extend(
             book.learned.iter().filter(|l| !book.set.iter().any(|s| s.device == l.addr.device)).map(|l| l.addr.clone()),
         );
@@ -564,7 +578,7 @@ struct Inner<T> {
 /// What a node needs to say hello: where it can be reached and the group it keeps.
 #[derive(Clone)]
 struct Introducer {
-    own: PeerAddr,
+    own: Arc<dyn Fn() -> PeerAddr + Send + Sync>,
     group: GroupLink,
 }
 
@@ -637,7 +651,16 @@ impl<T: Transport + 'static> ContractNet<T> {
     /// gives, `group` the device list it sends, merges what comes back into and checks the
     /// addresses it learns against. Without it the node only gossips.
     pub fn introduce_as(&self, own: PeerAddr, group: GroupLink) {
-        *self.inner.introducer.write().unwrap_or_else(|e| e.into_inner()) = Some(Introducer { own, group });
+        self.introduce_with(move || own.clone(), group);
+    }
+
+    /// Like [`introduce_as`](Self::introduce_as), with the address asked for at every hello: the
+    /// relay of the node and its IP addresses are known a while after the start and change with
+    /// the network, and a hello that carries a stale address leaves the others without the relay.
+    /// A changed address is said again at the next round, not after the usual wait.
+    pub fn introduce_with(&self, own: impl Fn() -> PeerAddr + Send + Sync + 'static, group: GroupLink) {
+        *self.inner.introducer.write().unwrap_or_else(|e| e.into_inner()) =
+            Some(Introducer { own: Arc::new(own), group });
     }
 
     /// Says hello to `peer` unless it was said recently with the same device list. What comes
@@ -648,14 +671,15 @@ impl<T: Transport + 'static> ContractNet<T> {
             return Ok(());
         };
         let state = intro.group.state_bytes();
-        let stamp = fingerprint(&state);
+        let own = (intro.own)();
+        let stamp = fingerprint(&state) ^ fingerprint(&own.to_hints().join("\n").into_bytes());
         let fresh = |greeted: &HashMap<DeviceId, (Instant, u64)>| {
             greeted.get(&peer.device).is_some_and(|(at, seen)| *seen == stamp && at.elapsed() < REGREET)
         };
         if fresh(&self.inner.greeted.lock().unwrap_or_else(|e| e.into_inner())) {
             return Ok(());
         }
-        let hello = Request::Hello(Hello { addr: intro.own.clone(), state });
+        let hello = Request::Hello(Hello { addr: own, state });
         let outcome = match self.call(peer, &hello).await {
             Ok(Response::Peers(theirs)) => {
                 intro.group.take(&theirs.state);
@@ -1101,6 +1125,35 @@ mod tests {
         assert!(!book.learn(addr(b, 2), true), "nothing changed");
         assert_eq!(book.get(&b).unwrap().direct[0].port(), 2);
         assert!(!book.learn(PeerAddr::new(DeviceKey::generate().id()), true), "an address with no route is not kept");
+    }
+
+    fn with_relay(mut a: PeerAddr) -> PeerAddr {
+        a.relay = Some("https://relay.example/".into());
+        a
+    }
+
+    #[test]
+    fn a_newer_address_without_a_relay_keeps_the_relay_that_was_known() {
+        let b = DeviceKey::generate().id();
+        let book = PeerBook::default();
+        assert!(book.learn(with_relay(addr(b, 1)), false));
+        // The device says itself, with a new IP address and without the relay (an early hello).
+        assert!(book.learn(addr(b, 2), true));
+        let got = book.get(&b).unwrap();
+        assert_eq!(got.direct[0].port(), 2, "the direct address is the new one");
+        assert_eq!(got.relay.as_deref(), Some("https://relay.example/"), "the relay is kept");
+        assert!(!book.learn(addr(b, 2), true), "nothing changed");
+    }
+
+    #[test]
+    fn a_configured_address_with_an_ip_only_takes_the_learned_relay() {
+        let b = DeviceKey::generate().id();
+        let book = PeerBook::new(vec![addr(b, 1)]);
+        assert!(book.get(&b).unwrap().relay.is_none());
+        book.learn(with_relay(addr(b, 2)), true);
+        let got = book.get(&b).unwrap();
+        assert_eq!(got.direct[0].port(), 1, "the configured IP address still wins");
+        assert_eq!(got.relay.as_deref(), Some("https://relay.example/"));
     }
 
     #[tokio::test]
