@@ -8,9 +8,7 @@
       "Read(./web/**)",
       "Read(./tools/**)",
       "Edit(./crates/**)",
-      "Write(./crates/**)",
       "Edit(./apps/**)",
-      "Write(./apps/**)",
       "Read(./.env)",
       "Read(./.env.*)",
       "Read(~/.ssh/**)"
@@ -18,9 +16,7 @@
     "allow": [
       "Read(./tests/**)",
       "Edit(./tests/features/**)",
-      "Write(./tests/features/**)",
       "Edit(./tests/acceptance/**)",
-      "Write(./tests/acceptance/**)",
       "Read(./docs/**)",
       "Read(./AGENTS.md)",
       "Read(./AGENTS.local.md)",
