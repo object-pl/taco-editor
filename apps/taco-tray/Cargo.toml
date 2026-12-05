@@ -1,6 +1,6 @@
 [package]
 name = "taco-tray"
-description = "The node as a tray process on Windows (decision D3), started at login; headless elsewhere"
+description = "The node as a tray process (decision D3): the notification area on Windows and Linux, started at login; headless where there is none"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -16,7 +16,17 @@ taco-node = { path = "../../crates/taco-node", version = "0.0.0" }
 taco-node-runner = { path = "../taco-node", version = "0.0.0" }
 taco-pair = { path = "../../crates/taco-pair", version = "0.0.0" }
 png = "0.18"
+# The pairing window: the kit and the desktop host of the editor (winit and wgpu, loaded at run time).
+taco-ui = { path = "../../crates/taco-ui", version = "0.0.0" }
+taco-render = { path = "../../crates/taco-render", version = "0.0.0" }
+taco-platform = { path = "../../crates/taco-platform", version = "0.0.0" }
+taco-platform-winit = { path = "../../crates/taco-platform-winit", version = "0.0.0" }
+taco-platform-windows = { path = "../../crates/taco-platform-windows", version = "0.0.0" }
 tokio = { workspace = true, features = ["signal"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# The tray icon as a StatusNotifierItem: D-Bus only (zbus), no GTK, no libappindicator. Unlicense.
+ksni = { version = "0.3", features = ["blocking"] }
 
 [target.'cfg(windows)'.dependencies]
 # 0.26 needs Rust 1.90; 0.27 and its muda need 1.92, above this workspace's 1.91.

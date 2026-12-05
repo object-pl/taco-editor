@@ -67,10 +67,46 @@ pub fn qr_pixels(matrix: &taco_pair::QrMatrix, scale: usize) -> (usize, Vec<u32>
 
 /// The question of the confirmation box that "Leave this group" asks.
 pub fn leave_text() -> String {
-    "Leave the group? The node of this device stops and the device forgets the group: the group key and the      device list are removed from this computer. The device key stays. Other devices of the group keep it and      show this one as offline until one of them removes it. A device that is alone in the group loses the      group for good: nothing else holds its key."
+    "Leave the group? The node of this device stops and the device forgets the group: the group key and the device list are removed from this computer. The device key stays. Other devices of the group keep it and show this one as offline until one of them removes it. A device that is alone in the group loses the group for good: nothing else holds its key."
         .to_owned()
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
+/// The text of the question that is asked when the device that joins looks like an earlier member. Yes is the
+/// default answer.
+pub fn replace_text(old_name: &str, new_name: &str) -> String {
+    format!(
+        "This looks like \"{old_name}\", which was in the group before.
+
+The device that joins is called \"{new_name}\" and is on the same machine. Replace it?
+
+Yes revokes the old key and keeps the name \"{old_name}\". No adds the device as a new one and keeps both."
+    )
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+/// What the pairing window says once a device has joined.
+pub fn joined_text(joined: &taco_pair::pair::Joined) -> String {
+    let replaced = joined
+        .replaced
+        .as_ref()
+        .map(|old| {
+            format!(
+                "
+It replaced \"{}\"; the key of that entry is revoked.",
+                old.name
+            )
+        })
+        .unwrap_or_default();
+    format!(
+        "The device \"{}\" joined the group.{replaced}
+
+You can close this window.",
+        joined.name
+    )
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
 /// The text next to the QR code of a pairing code.
 pub fn code_text(code: &str, copied: bool, minutes: u64) -> String {
     let mut text = format!(
@@ -84,7 +120,7 @@ pub fn code_text(code: &str, copied: bool, minutes: u64) -> String {
         text.push_str("The code is on the clipboard. ");
     }
     text.push_str(
-        "On the other device choose Join a group: in the editor on a tablet, Scan QR code reads the picture          above; in the editor on a desktop, Device: Join a group takes the code as text; in the tray menu,          Join a group takes the code from the clipboard. Keep this window open until that device has joined.",
+        "On the other device choose Join a group: in the editor on a tablet, Scan QR code reads the picture above; in the editor on a desktop, Device: Join a group takes the code as text; in the tray menu, Join a group takes the code from the clipboard. Keep this window open until that device has joined.",
     );
     text
 }

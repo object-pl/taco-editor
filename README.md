@@ -37,7 +37,7 @@ Both read the signed feed of this repository. Until the first `v*` tag exists th
 | `taco-pair` | implemented | the group folder on disk (`device.key`, `group.key`, `group.state`), pairing on the local network (`PairHost`, `join`) and the move of an old `identity/` folder into the node's folder; used by the editor and by the tray |
 | `taco-policy` | implemented | project policy, machine settings and exclusions, the bid filter chain, agent approval rules |
 | `apps/taco-node` | app | the node process `taco-node` and the library `taco_node_runner` behind it: answers bids, runs tasks on snapshots in warm worktrees and streams their output, takes the encrypted, signed peer list from `refs/taco/<group>/peers`, keeps session pushes going, runs language servers for other devices; `Node` hosts all of it on a thread with a status (headless binary and tray share it); `ipc` is the local link by which the editor of a desktop reaches the node (loopback, secret in the group folder), `start` finds and starts the node program for the editor |
-| `apps/taco-tray` | app | `taco-tray`: the node as a tray process on Windows (icon, tooltip, menu, start at login), the same node headless elsewhere |
+| `apps/taco-tray` | app | `taco-tray`: the node as a tray process on Windows and Linux (icon, tooltip, menu, start at login, pairing window), the same node headless where there is no notification area. The menu, what each command does and the node's lifecycle are shared (`menu`, `view`, `controller`); `win.rs` and `linux.rs` are the thin backends and `pairkit` is the pairing window drawn with the kit |
 | `apps/taco-web` | app | the web build (`wasm32-unknown-unknown`): `taco-app` as a client of a session on a node, pairing by code, the tree mirrored in memory, rust-analyzer from the node; `scripts/build-web.sh` makes the bundle, `docs/web.md` says how it works |
 | `spikes/text-area` | spike | winit window, wgpu, Rustaco text area (superseded by `taco-ui`, kept as the reference for the Android setup) |
 
@@ -74,7 +74,7 @@ in `machine.toml` (a tablet cannot set variables). The run over the real interne
 
 Both machines print the "why here" record: who offered, who dropped out and why, and how the offers scored.
 
-## The node in the tray (Windows)
+## The node in the tray (Windows and Linux)
 
 `taco-tray.exe` is the node of decision D3: a process started at login, with no console window in a release build. It
 hosts the same node as `taco-node run` and takes the same arguments; without `--group-dir` the group directory is the
@@ -121,12 +121,12 @@ other devices. Commands:
 | Item | What it does |
 |---|---|
 | Pause accepting tasks | the node declines every announcement, with the owner as the reason in the "why here" of the announcer; tasks already running finish |
-| Start at login | writes or removes `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\TacoNode` with the path of this program and the arguments it was started with; off by default |
+| Start at login | writes or removes the entry that starts this program with the arguments it was started with; off by default. Windows: `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\TacoNode`. Linux: `~/.config/autostart/taco-tray.desktop` (`$XDG_CONFIG_HOME/autostart`), whose `Exec=` is the path of the running program |
 | Pair a device (shows a code) | creates the group of this device if there is none, shows a code in a box and copies it to the clipboard; the code works once for five minutes |
 | Join a group (code from the clipboard) | asks once and joins the group of the pairing code that is on the clipboard; refused when this device is in a group |
 | Create a group on this device / Start the node again | only while the node is not running, see above |
-| Exclusions | opens `machine.toml` of the group directory in Notepad (a commented template is created if there is none); restart the tray after editing |
-| Open the group folder | opens the group directory in Explorer |
+| Exclusions | opens `machine.toml` of the group directory in Notepad, on Linux with `xdg-open` (a commented template is created if there is none); restart the tray after editing |
+| Open the group folder | opens the group directory in Explorer, on Linux with `xdg-open` |
 | Open log | opens `node.log` of the group directory (it rotates to `node.log.1` at 2 MB) |
 | Quit | stops the node (the session lease is released, language servers are killed) |
 
@@ -140,10 +140,22 @@ The tray has no console, so every program the node starts for itself (`git`, ver
 `CREATE_NO_WINDOW` (`taco_exec::quiet`). A console of its own, even a hidden one, opens a window when Windows Terminal is the
 default terminal, as the check in the test VM showed.
 
-### Linux: headless, as a systemd user unit
+### Linux: the tray, and headless without one
 
-The same node runs without a tray: `taco-node run` (or `taco-tray`, which does the same off Windows). A user unit
-`~/.config/systemd/user/taco-node.service` (documented here, installed by nobody):
+On Linux `taco-tray` shows the same icon and menu as on Windows, as a StatusNotifierItem over D-Bus (the `ksni` crate: no GTK and no libappindicator, so there is no native library to install). KDE, XFCE, Cinnamon and MATE have a host for it. GNOME has none of its own and needs the AppIndicator extension (`gnome-shell-extension-appindicator`, which many distributions ship and enable). When the session has no `org.kde.StatusNotifierWatcher` on the bus, or no session bus at all (a systemd user unit without a login), the program writes one line, `taco-tray: no notification area to show the icon in (...); running the node without a tray`, and runs the node headless exactly like `taco-node run`. The Group panel of the editor is the interface to the node then. Arguments, group folder (`$XDG_CONFIG_HOME/taco/node`, `TACO_CONFIG_DIR` overrides) and the local link of the editor are the same in both cases. One tray runs per group folder (a lock on `tray.lock` in it).
+
+What the menu asks of the desktop. All of it is optional, and each missing piece has a fallback:
+
+| Item | Needs |
+|---|---|
+| Pair a device | a display (X11 or Wayland) and Vulkan or GL, software rendering included. The window is `apps/taco-tray/src/pairkit.rs`, drawn with the kit, in a process of its own (`taco-tray pair-window --group-dir DIR`). Without one the tray says so and points to the Group panel of the editor |
+| Leave this group, Join a group, errors | `zenity` or `kdialog` for the boxes. Without one a desktop notification (`notify-send`) says what was needed, and a question is answered No |
+| Join a group | `wl-paste` (wl-clipboard), `xclip` or `xsel`, to read the code from the clipboard |
+| Exclusions, Open log, Open the group folder | `xdg-open` |
+
+The pairing window copies the code through the X11 clipboard (`arboard` without its Wayland feature), so under Wayland the session needs XWayland, which most have.
+
+A user unit for a machine without a desktop (`taco-node run` works as well; documented here, installed by nobody):
 
 ```
 [Unit]
@@ -280,7 +292,7 @@ The token is read from that environment variable and never shown or written; the
 
 Palette commands: `Device: Pair a device (QR code)`, `Device: Join a group (scan or type the pairing code)`, `Session: Open`, `Session: Take session`, `Session: Release session`, `Session: Open fork`, `Session: Snapshot now`, `Session: Show state`. The status bar shows the state (held, cut off, on a fork branch, released, offline), whether something waits to be pushed and the age of the last snapshot. When another device holds the session the editor asks: wait, take it (that device turns read-only and saves its work on a fork branch) or open a fork.
 
-Pairing: the first device runs "Pair a device", which creates the group if there is none and opens a window or dialog with the QR code and, under it, the code as text (`taco-pair:1:...`, one use, five minutes) and a "Copy code" button, while it listens on a TCP port of the local network. The QR code is drawn by the editor's Pair dialog on every platform and by the tray (`apps/taco-tray/src/pairwin.rs`, a small Win32 window with the picture, the text, "Copy code" and "Close"; the code is on the clipboard when it opens). The second device runs "Join a group". On a tablet the dialog has "Scan QR code": it opens the camera (`ScanActivity`, below), reads the QR code and joins at once, the same join as a typed code. Where there is no camera view the code is typed or pasted. `TACO_PAIR_HOST` and `TACO_PAIR_PORT` set the advertised address and port (a device behind a port forward), `TACO_PAIR_CODE_FILE` writes the code to a file for scripts.
+Pairing: the first device runs "Pair a device", which creates the group if there is none and opens a window or dialog with the QR code and, under it, the code as text (`taco-pair:1:...`, one use, five minutes) and a "Copy code" button, while it listens on a TCP port of the local network. The QR code is drawn by the editor's Pair dialog on every platform and by the tray (on Windows `apps/taco-tray/src/pairwin.rs`, a small Win32 window with the picture, the text, "Copy code" and "Close"; on Linux `apps/taco-tray/src/pairkit.rs`, the same content drawn with the kit, which Windows runs as well with `TACO_PAIR_WINDOW=kit` until it has been checked by hand there; the code is on the clipboard when either opens). The second device runs "Join a group". On a tablet the dialog has "Scan QR code": it opens the camera (`ScanActivity`, below), reads the QR code and joins at once, the same join as a typed code. Where there is no camera view the code is typed or pasted. `TACO_PAIR_HOST` and `TACO_PAIR_PORT` set the advertised address and port (a device behind a port forward), `TACO_PAIR_CODE_FILE` writes the code to a file for scripts.
 
 Scanning on Android: the camera screen is a small Java activity, `pl.taco.editor.ScanActivity` (`apps/taco/android/app/src/main/java/pl/taco/editor/ScanActivity.java`), not Rust, because the preview needs a `TextureView` and the runtime permission dialog belongs to an `Activity`; the main activity is a `GameActivity` that draws everything itself and has no place for a camera preview. The activity asks for `CAMERA` at run time when "Scan QR code" is pressed (the manifest marks the camera as not required, so the app installs on devices without one), shows a Camera2 preview and hands the Y plane of a frame, at most every 150 ms, to Rust through a native method (`apps/taco/src/android_scan.rs`). The decoder is Rust: `taco_identity::scan_luma` (`rqrr`, MIT) reads the frame and accepts only a text that `PairingOffer::decode` takes, so a QR code of anything else shows "That QR code is not a Taco pairing code." on the camera screen and the camera keeps looking. The answer travels back as one text (`code:...`, `cancelled`, `nocamera`, `denied`, `error:...`, `taco_platform::QrScan`), and the Join dialog shows one line for each failure: "Camera access is denied. Allow it for Taco in the Android settings, or type the code.", "This device has no camera. Type the code instead.", "The camera did not work: ... Type the code instead.". The typed path stays. Without a camera in reach a frame cannot be read here, so the device check covers the permission prompt (allow and deny), the preview and the frames reaching the decoder; the decoding itself is tested on rendered codes, scaled, low-contrast, padded and turned (`crates/taco-identity/src/qr.rs`).
 
