@@ -197,17 +197,6 @@ pub fn show(host: PairHost, text: &str, log: &Logger) {
     }
 }
 
-/// The text of the question box. Yes is the default button.
-fn replace_text(old_name: &str, new_name: &str) -> String {
-    format!(
-        "This looks like \"{old_name}\", which was in the group before.
-
-The device that joins is called          \"{new_name}\" and is on the same machine. Replace it?
-
-Yes revokes the old key and keeps the name          \"{old_name}\". No adds the device as a new one and keeps both."
-    )
-}
-
 fn set_text(window: HWND, text: &str) {
     let text = wide(text);
     unsafe {
@@ -286,7 +275,7 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, 
                         question.new_device.short(),
                         question.old.name
                     ));
-                    let text = replace_text(&question.old.name, &question.new_name);
+                    let text = pairing::replace_text(&question.old.name, &question.new_name);
                     // The box runs its own message loop, which delivers the timer to this window
                     // again; `asking` makes that one do nothing. The state is fetched anew after it.
                     let replace = ask_box("Taco: pair a device", &text);
@@ -309,25 +298,7 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, 
                         joined.device.short(),
                         joined.name
                     ));
-                    let replaced = joined
-                        .replaced
-                        .map(|old| {
-                            format!(
-                                "
-It replaced \"{}\"; the key of that entry is revoked.",
-                                old.name
-                            )
-                        })
-                        .unwrap_or_default();
-                    set_text(
-                        state.text,
-                        &format!(
-                            "The device \"{}\" joined the group.{replaced}
-
-You can close this window.",
-                            joined.name
-                        ),
-                    );
+                    set_text(state.text, &pairing::joined_text(&joined));
                 }
                 0
             }
