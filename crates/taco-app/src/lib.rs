@@ -73,7 +73,7 @@ pub fn new_app(touch: bool, specs: Vec<WorkspaceSpec>, host: HostPaths) -> (Ui, 
     (Ui::new(cx, commands::keymap(), "Taco"), app)
 }
 
-/// The application as an app for a platform host (`taco-platform-windows` or `-android`): the
+/// The application as an app for a platform host (`taco-platform-desktop` or `-android`): the
 /// shell carries the clipboard, the soft keyboard's view of the focused editor and the lifecycle,
 /// and each frame gives the application the platform's services (`App::service`).
 pub fn new_shell(touch: bool, specs: Vec<WorkspaceSpec>, host: HostPaths) -> UiShell {

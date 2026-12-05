@@ -22,7 +22,7 @@ taco-platform-winit = { path = "../../crates/taco-platform-winit" }
 log = "0.4"
 
 [target.'cfg(not(target_os = "android"))'.dependencies]
-taco-platform-windows = { path = "../../crates/taco-platform-windows" }
+taco-platform-desktop = { path = "../../crates/taco-platform-desktop" }
 
 [target.'cfg(target_os = "android")'.dependencies]
 taco-platform-android = { path = "../../crates/taco-platform-android" }
