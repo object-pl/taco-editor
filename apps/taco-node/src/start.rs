@@ -83,16 +83,16 @@ pub fn locate(
 ) -> Option<PathBuf> {
     if let Some(p) = src.env_override.as_ref().filter(|p| is_file(p)) {
         return Some(p.clone());
-        // An editor of the install starts the program from `<root>/stable`: the installer keeps the current
-        // version's program there, at a path that no update changes, so that what the firewall allowed once
-        // (inbound traffic to the program, by its path) stays allowed.
-        if let Some(own) = src.own_exe.as_deref() {
-            for root in src.roots.iter().filter(|r| own.starts_with(r.join("packages"))) {
-                for name in program_names() {
-                    let p = root.join("stable").join(name);
-                    if is_file(&p) {
-                        return Some(p);
-                    }
+    }
+    // An editor of the install starts the program from `<root>/stable`: the installer keeps the current
+    // version's program there, at a path that no update changes, so that what the firewall allowed once
+    // (inbound traffic to the program, by its path) stays allowed.
+    if let Some(own) = src.own_exe.as_deref() {
+        for root in src.roots.iter().filter(|r| own.starts_with(r.join("packages"))) {
+            for name in program_names() {
+                let p = root.join("stable").join(name);
+                if is_file(&p) {
+                    return Some(p);
                 }
             }
         }
