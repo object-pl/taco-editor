@@ -115,7 +115,8 @@ fn from_heard(h: &NodeHandles, name: &str, heard: &Heard) -> DeviceView {
     // Idle: the connection sleeps, or the device said it went to the background.
     d.idle = heard.online && (heard.presence == Presence::Idle || state.caps.background());
     d.connecting = h.dials.connecting(&heard.device);
-    d.failure = h.net.last_failure(&heard.device);
+    // A device that said it went to the background and closed its network does not answer: that is no failure.
+    d.failure = if heard.away { None } else { h.net.last_failure(&heard.device) };
     d.last_seen_secs = Some(heard.age.as_secs());
     d.asleep = state.asleep;
     d.paused = state.caps.paused();

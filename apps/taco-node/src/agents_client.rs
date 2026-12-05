@@ -60,6 +60,7 @@ impl AgentsConnector for NodeAgentsConnector {
         let device = h.cache.device_of(&id).ok_or_else(|| format!("no node named `{node}` answers in the group"))?;
         let peer = h.peers.get(&device).ok_or_else(|| format!("the address of `{node}` is not known"))?;
         let bytes = wire::encode_request(request).map_err(|e| e.to_string())?;
+        let _active = h.activity.begin("agent call");
         let wire_out = h.agents_wire.clone();
         let answer =
             h.runtime.block_on(async move { wire_out.call(&peer, bytes).await }).map_err(|e| format!("{node}: {e}"))?;

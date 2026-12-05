@@ -12,14 +12,16 @@ use tokio::task::JoinHandle;
 
 use crate::access::Membership;
 use crate::config::{NetConfig, RelayChoice};
-use crate::error::{CLOSE_REFUSED, NetError, Result};
+use crate::error::{BACKGROUND_REASON, CLOSE_BACKGROUND, CLOSE_REFUSED, NetError, Result};
 use crate::peers::PeerAddr;
-use crate::presence::{Dials, IDLE_CLOSE};
+use crate::presence::{Away, Dials, IDLE_CLOSE};
 use crate::strategy::{PathStrategy, Paths};
 use crate::transport::{DynHandler, Handler, MAX_MESSAGE, Transport, decode_answer, encode_answer};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
 const REAP_EVERY: Duration = Duration::from_secs(5);
+/// What a call says when this node closed its endpoint for the background.
+const CLOSED_FOR_BACKGROUND: &str = "the network was closed while the app was in the background";
 const CLOSE_NO_SERVICE: u32 = 404;
 const CLOSE_BAD_FRAME: u32 = 400;
 
@@ -32,6 +34,51 @@ pub struct Node {
     id: DeviceId,
     relay_enabled: bool,
     dials: Arc<Dials>,
+    away: Arc<Away>,
+    conns: Arc<Conns>,
+}
+
+/// The connections that are open, so that closing for the background can name the reason on each
+/// (closing the endpoint alone closes them with code 0 and no reason), and the watch for the
+/// reason on the connections that others close.
+struct Conns {
+    open: std::sync::Mutex<HashMap<usize, Connection>>,
+    away: Arc<Away>,
+    /// The node closed its endpoint for the background: calls that fail after that say so.
+    closed_for_background: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Conns {
+    fn new(away: Arc<Away>) -> Arc<Self> {
+        Arc::new(Self { open: Default::default(), away, closed_for_background: Default::default() })
+    }
+
+    /// Follows a connection until it closes. A peer that closes it with the reason `background` is marked away.
+    fn track(self: &Arc<Self>, conn: Connection, remote: DeviceId) {
+        self.open.lock().unwrap_or_else(|e| e.into_inner()).insert(conn.stable_id(), conn.clone());
+        let this = self.clone();
+        n0_future::task::spawn(async move {
+            let reason = conn.closed().await;
+            this.open.lock().unwrap_or_else(|e| e.into_inner()).remove(&conn.stable_id());
+            if let ConnectionError::ApplicationClosed(close) = reason
+                && u64::from(close.error_code) == u64::from(CLOSE_BACKGROUND)
+                && &close.reason[..] == BACKGROUND_REASON
+            {
+                this.away.mark(remote);
+            }
+        });
+    }
+
+    fn close_all(&self, code: u32, reason: &[u8]) {
+        let open: Vec<Connection> = self.open.lock().unwrap_or_else(|e| e.into_inner()).values().cloned().collect();
+        for conn in open {
+            conn.close(code.into(), reason);
+        }
+    }
+
+    fn background_closed(&self) -> bool {
+        self.closed_for_background.load(std::sync::atomic::Ordering::SeqCst)
+    }
 }
 
 impl Node {
@@ -61,7 +108,15 @@ impl Node {
         #[cfg(not(target_arch = "wasm32"))]
         let builder = if config.paths == Paths::RelayOnly { builder.clear_ip_transports() } else { builder };
         let endpoint = customize(builder).bind().await.map_err(|e| NetError::Bind(e.to_string()))?;
-        Ok(Self { endpoint, id: key.id(), relay_enabled: config.relay != RelayChoice::None, dials: Dials::new() })
+        let away = Away::new();
+        Ok(Self {
+            endpoint,
+            id: key.id(),
+            relay_enabled: config.relay != RelayChoice::None,
+            dials: Dials::new(),
+            conns: Conns::new(away.clone()),
+            away,
+        })
     }
 
     pub fn id(&self) -> DeviceId {
@@ -71,6 +126,18 @@ impl Node {
     /// The dials in progress of every transport made by this node (see [`Dials`]).
     pub fn dials(&self) -> Arc<Dials> {
         self.dials.clone()
+    }
+
+    /// The devices that closed a connection to this node with the reason `background`, for the gossip
+    /// cache (`GossipCache::with_away`).
+    pub fn away(&self) -> Arc<Away> {
+        self.away.clone()
+    }
+
+    /// Set when this node closed its endpoint for the background. It outlives the node: a terminal or a
+    /// stream that was open on it reads the flag to say why it ended, without holding the endpoint.
+    pub fn closed_for_background_flag(&self) -> Arc<std::sync::atomic::AtomicBool> {
+        self.conns.closed_for_background.clone()
     }
 
     /// The address others can use to reach this node. With a relay configured it waits up to
@@ -94,16 +161,27 @@ impl Node {
             strategy,
             slots: Arc::new(Slots::default()),
             dials: self.dials.clone(),
+            conns: self.conns.clone(),
         }
     }
 
     /// Starts describing the services this node offers. Devices outside `membership` are
     /// refused on every service unless it is added with [`ServerBuilder::open_service`].
     pub fn serve(&self, membership: Membership) -> ServerBuilder {
-        ServerBuilder { endpoint: self.endpoint.clone(), membership, routes: Vec::new() }
+        ServerBuilder { endpoint: self.endpoint.clone(), membership, routes: Vec::new(), conns: self.conns.clone() }
     }
 
     pub async fn close(&self) {
+        self.endpoint.close().await;
+    }
+
+    /// Closes every connection with the reason `background` (code [`CLOSE_BACKGROUND`]) and then the
+    /// endpoint: the peers see at once that this device went to sleep and is not gone (the close
+    /// frames are waited for), and the relay link ends with the endpoint. The node has to be built
+    /// again to be reachable: a new endpoint with the same key has new ports.
+    pub async fn close_for_background(&self) {
+        self.conns.closed_for_background.store(true, std::sync::atomic::Ordering::SeqCst);
+        self.conns.close_all(CLOSE_BACKGROUND, BACKGROUND_REASON);
         self.endpoint.close().await;
     }
 }
@@ -122,6 +200,7 @@ pub struct IrohTransport<S> {
     strategy: S,
     slots: Arc<Slots>,
     dials: Arc<Dials>,
+    conns: Arc<Conns>,
 }
 
 /// The connection of each peer, and what is needed to close the idle ones.
@@ -218,6 +297,7 @@ impl<S: PathStrategy> IrohTransport<S> {
             .map_err(|_| NetError::Connect { peer: peer.device.short(), reason: "timed out".into() })?
             .map_err(|e| NetError::Connect { peer: peer.device.short(), reason: e.to_string() })?;
         watch_paths(conn.clone(), peer.device, "to");
+        self.conns.track(conn.clone(), peer.device);
         *held = Some(conn.clone());
         if !self.slots.reaper.swap(true, std::sync::atomic::Ordering::SeqCst) {
             n0_future::task::spawn(reap(Arc::downgrade(&self.slots)));
@@ -256,7 +336,11 @@ impl<S: PathStrategy> Transport for IrohTransport<S> {
         }
         let slot = self.slots.slot(peer.device);
         let _busy = Busy::new(&slot);
-        let conn = self.connection(&slot, peer).await?;
+        let conn = match self.connection(&slot, peer).await {
+            Ok(conn) => conn,
+            Err(_) if self.conns.background_closed() => return Err(NetError::Io(CLOSED_FOR_BACKGROUND.into())),
+            Err(e) => return Err(e),
+        };
         let exchange = async {
             let (mut send, mut recv) = conn.open_bi().await.map_err(|e| e.to_string())?;
             send.write_all(&request).await.map_err(|e| e.to_string())?;
@@ -270,6 +354,9 @@ impl<S: PathStrategy> Transport for IrohTransport<S> {
                 // A refusal arrives as a closed connection. Give the close frame a moment.
                 if conn.close_reason().is_none() {
                     let _ = n0_future::time::timeout(Duration::from_millis(200), conn.closed()).await;
+                }
+                if self.conns.background_closed() {
+                    return Err(NetError::Io(CLOSED_FOR_BACKGROUND.into()));
                 }
                 Err(refused_by_peer(&conn).unwrap_or(NetError::Io(reason)))
             }
@@ -288,6 +375,7 @@ pub struct ServerBuilder {
     endpoint: Endpoint,
     membership: Membership,
     routes: Vec<Route>,
+    conns: Arc<Conns>,
 }
 
 impl ServerBuilder {
@@ -310,13 +398,15 @@ impl ServerBuilder {
         let routes = Arc::new(self.routes);
         let endpoint = self.endpoint;
         let membership = self.membership;
+        let conns = self.conns;
         let task = tokio::spawn(async move {
             while let Some(incoming) = endpoint.accept().await {
                 let routes = routes.clone();
                 let membership = membership.clone();
+                let conns = conns.clone();
                 tokio::spawn(async move {
                     match incoming.await {
-                        Ok(conn) => serve_connection(conn, routes, membership).await,
+                        Ok(conn) => serve_connection(conn, routes, membership, conns).await,
                         Err(e) => tracing::debug!(error = %e, "handshake failed"),
                     }
                 });
@@ -337,7 +427,7 @@ impl Drop for ServerHandle {
     }
 }
 
-async fn serve_connection(conn: Connection, routes: Arc<Vec<Route>>, membership: Membership) {
+async fn serve_connection(conn: Connection, routes: Arc<Vec<Route>>, membership: Membership, conns: Arc<Conns>) {
     let Ok(remote) = DeviceId::from_bytes(*conn.remote_id().as_bytes()) else {
         conn.close(CLOSE_BAD_FRAME.into(), b"bad device id");
         return;
@@ -347,6 +437,7 @@ async fn serve_connection(conn: Connection, routes: Arc<Vec<Route>>, membership:
         return;
     };
     watch_paths(conn.clone(), remote, "from");
+    conns.track(conn.clone(), remote);
     let refuse = |conn: &Connection| {
         tracing::debug!(peer = %remote.short(), "refused: not a member of the group");
         conn.close(CLOSE_REFUSED.into(), b"not a member of the group");

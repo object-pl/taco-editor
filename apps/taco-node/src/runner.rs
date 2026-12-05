@@ -386,6 +386,10 @@ pub struct NodeHandles {
     pub session_remote: Option<String>,
     /// The dials in progress of this node's transports: a device shows as "connecting" while one lasts.
     pub dials: Arc<taco_net::presence::Dials>,
+    /// The endpoint of this node: closed for the background by `Node::close_for_background`.
+    pub network: taco_net::Node,
+    /// What is going on for a person (shells, announced tasks); the network is not closed in the background while it is.
+    pub activity: Arc<crate::activity::Activity>,
     pub runtime: tokio::runtime::Handle,
 }
 
@@ -444,7 +448,8 @@ pub async fn run_with(
         }
         .with_background(config.background),
     );
-    let cache = Arc::new(GossipCache::for_sleeping_connections());
+    let cache = Arc::new(GossipCache::for_sleeping_connections().with_away(node.away()));
+    let activity = Arc::new(crate::activity::Activity::default());
     let (awards_tx, mut awards_rx) = mpsc::unbounded_channel::<Awarded>();
     let (reports_tx, mut reports_rx) = mpsc::unbounded_channel::<TaskReport>();
     let (outputs_tx, mut outputs_rx) = mpsc::unbounded_channel::<TaskOutput>();
@@ -605,6 +610,8 @@ pub async fn run_with(
             session_remote: config.session_remote.clone(),
             runtime: tokio::runtime::Handle::current(),
             dials: node.dials(),
+            network: node.clone(),
+            activity: activity.clone(),
         }));
     }
 
@@ -878,7 +885,9 @@ pub async fn run_with(
                 };
                 let hooks = Hooks { output: &sink, cancel: &cancel, placed: &placed };
                 let started = std::time::Instant::now();
+                let active = activity.begin("announced task");
                 let finished = ctx.announce(&spec, &mut reports_rx, &mut outputs_rx, &hooks).await;
+                drop(active);
                 *lock(&output_now) = config.output.clone();
                 let _ = events.send(LaunchEvent::Done(report_of(finished, started.elapsed())));
             }

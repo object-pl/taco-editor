@@ -30,6 +30,10 @@ struct Terminal {
     ended: bool,
     /// The event that follows the one just returned (a lost link is a line and then the end).
     pending: Option<TerminalEvent>,
+    /// Counts as activity until the terminal ends: the network stays open for it.
+    active: Option<crate::activity::ActiveGuard>,
+    /// Set when the network of this node was closed for the background; says why the link is gone.
+    closed_for_background: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl RemoteTerminal for Terminal {
@@ -52,10 +56,17 @@ impl RemoteTerminal for Terminal {
             ShellEvent::Output(bytes) => Some(TerminalEvent::Output(bytes)),
             ShellEvent::Exit(code) => {
                 self.ended = true;
+                self.active = None;
                 Some(TerminalEvent::Exit(code))
             }
             ShellEvent::Lost(why) => {
                 self.ended = true;
+                self.active = None;
+                let why = if self.closed_for_background.load(std::sync::atomic::Ordering::SeqCst) {
+                    "the network was closed while the app was in the background".to_owned()
+                } else {
+                    why
+                };
                 // The line goes into the terminal so that the person reads why it stopped.
                 let line = format!("\r\n[the link to {} was lost: {why}]\r\n", self.node);
                 self.pending = Some(TerminalEvent::Exit(-1));
@@ -67,6 +78,7 @@ impl RemoteTerminal for Terminal {
     fn kill(&mut self) -> io::Result<()> {
         // Dropping the shell closes it on the node.
         self.ended = true;
+        self.active = None;
         Ok(())
     }
 
@@ -87,6 +99,13 @@ impl ShellConnector for NodeShellConnector {
         let spec = OpenSpec { project: project.to_owned(), rows, cols };
         let shell = RemoteShell::open(h.runtime.clone(), h.shell_wire.clone(), peer, spec)?;
         h.log.say(format!("shell: opened on {node} ({}, in {})", shell.shell, shell.cwd));
-        Ok(Box::new(Terminal { shell, node: node.to_owned(), ended: false, pending: None }))
+        Ok(Box::new(Terminal {
+            shell,
+            node: node.to_owned(),
+            ended: false,
+            pending: None,
+            active: Some(h.activity.begin("remote shell")),
+            closed_for_background: h.network.closed_for_background_flag(),
+        }))
     }
 }

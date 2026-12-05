@@ -187,9 +187,19 @@ impl RemoteShell {
             .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "the shell has ended"))
     }
 
-    /// The next event, waiting at most `timeout`.
+    /// The next event, waiting at most `timeout`. When the pumps are gone without a word (the node of
+    /// this device stopped), the event is `Lost`.
     pub fn poll(&self, timeout: Duration) -> Option<ShellEvent> {
-        if timeout.is_zero() { self.events.try_recv().ok() } else { self.events.recv_timeout(timeout).ok() }
+        let next = if timeout.is_zero() {
+            self.events.try_recv().map_err(|e| matches!(e, mpsc::TryRecvError::Disconnected))
+        } else {
+            self.events.recv_timeout(timeout).map_err(|e| matches!(e, mpsc::RecvTimeoutError::Disconnected))
+        };
+        match next {
+            Ok(event) => Some(event),
+            Err(false) => None,
+            Err(true) => Some(ShellEvent::Lost("the node of this device stopped".to_owned())),
+        }
     }
 }
 
