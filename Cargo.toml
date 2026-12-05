@@ -19,6 +19,7 @@ members = [
     "crates/taco-net",
     "crates/taco-identity",
     "crates/taco-pair",
+    "crates/taco-update",
     "crates/taco-policy",
     "crates/taco-automation",
     "crates/taco-fake-lsp",

@@ -88,6 +88,8 @@ jobs:
     env:
       # The C runtime is linked in, so the programs start on a Windows without the VC++ redistributable.
       RUSTFLAGS: -C target-feature=+crt-static
+      # The version of the release, built into the editor (crates/taco-update): it decides the channel it updates from.
+      TACO_VERSION: ${{ needs.meta.outputs.version }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -117,6 +119,8 @@ jobs:
     needs: [meta, notices]
     # The oldest image still offered: the binaries need its glibc (2.35) or newer.
     runs-on: ubuntu-22.04
+    env:
+      TACO_VERSION: ${{ needs.meta.outputs.version }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -219,6 +223,8 @@ jobs:
           key: release
       - run: cargo install cargo-ndk --locked
       - name: Native library
+        env:
+          TACO_VERSION: ${{ needs.meta.outputs.version }}
         run: |
           export ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME"
           cargo ndk -t arm64-v8a -o apps/taco/android/app/src/main/jniLibs build --locked -p taco-editor --release
