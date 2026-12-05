@@ -15,6 +15,7 @@
 //! - Text events of GameActivity: lost by winit, so [`ime`] reads the keyboard's text buffer.
 //! - The camera: a small Java activity (`ScanActivity`) shows the preview and hands the frames to
 //!   Rust, which reads the QR code, see [`scan`].
+//! - Updates: the system's package installer takes the downloaded APK (`UpdateInstaller`, `UpdateReceiver`), see [`update`].
 
 #![cfg(target_os = "android")]
 
@@ -25,6 +26,7 @@ mod insets;
 mod intent;
 mod names;
 pub mod scan;
+pub mod update;
 
 use taco_platform::{App, Clipboard, FileWatcher, Insets, Platform, PlatformError, Pty, PtySpec};
 pub use taco_platform_winit::winit::platform::android::activity::AndroidApp;
@@ -151,6 +153,29 @@ impl Platform for AndroidPlatform {
 
     fn scan_qr(&mut self) -> Result<std::sync::mpsc::Receiver<taco_platform::QrScan>, PlatformError> {
         scan::start(&self.app)
+    }
+
+    fn network_is_metered(&mut self) -> bool {
+        update::metered(&self.app)
+    }
+
+    fn can_install_packages(&self) -> bool {
+        true
+    }
+
+    fn install_permitted(&mut self) -> bool {
+        update::permitted(&self.app)
+    }
+
+    fn open_install_settings(&mut self) -> Result<(), PlatformError> {
+        update::open_settings(&self.app)
+    }
+
+    fn install_package(
+        &mut self,
+        file: &std::path::Path,
+    ) -> Result<std::sync::mpsc::Receiver<taco_platform::InstallOutcome>, PlatformError> {
+        update::install(&self.app, file)
     }
 
     fn sync_ime(&mut self, client: &mut dyn taco_platform::ImeClient) {

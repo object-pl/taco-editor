@@ -238,9 +238,83 @@ mod tests {
     }
 }
 
+/// Where the reports of a platform's package installer go: one waiting channel at a time. A platform keeps one in a
+/// `static`, [`InstallReports::open`] when it hands a package over and [`InstallReports::report`] from the callback of the
+/// system. `Confirming` leaves the channel open for the person's answer; any other report ends it.
+pub struct InstallReports {
+    open: std::sync::Mutex<Option<std::sync::mpsc::Sender<InstallOutcome>>>,
+}
+
+impl InstallReports {
+    pub const fn new() -> InstallReports {
+        InstallReports { open: std::sync::Mutex::new(None) }
+    }
+
+    fn slot(&self) -> std::sync::MutexGuard<'_, Option<std::sync::mpsc::Sender<InstallOutcome>>> {
+        self.open.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// A new channel for the reports of the package that is handed over now; an earlier one is dropped.
+    pub fn open(&self) -> Receiver<InstallOutcome> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        *self.slot() = Some(tx);
+        rx
+    }
+
+    /// Ends the channel without a report (the package could not be handed over).
+    pub fn close(&self) {
+        self.slot().take();
+    }
+
+    /// Passes a report of the system (`InstallOutcome::from_report`) on. Ignored when nobody waits.
+    pub fn report(&self, text: &str) {
+        let outcome = InstallOutcome::from_report(text);
+        let last = outcome != InstallOutcome::Confirming;
+        let mut slot = self.slot();
+        if let Some(tx) = slot.as_ref() {
+            let _ = tx.send(outcome);
+        }
+        if last {
+            slot.take();
+        }
+    }
+}
+
+impl Default for InstallReports {
+    fn default() -> InstallReports {
+        InstallReports::new()
+    }
+}
+
 #[cfg(test)]
 mod install_tests {
     use super::*;
+
+    #[test]
+    fn confirming_keeps_the_channel_open_and_the_last_report_ends_it() {
+        let reports = InstallReports::new();
+        let rx = reports.open();
+        reports.report("confirming");
+        assert_eq!(rx.try_recv(), Ok(InstallOutcome::Confirming));
+        assert!(matches!(rx.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)), "still waiting for the person");
+        reports.report("cancelled");
+        assert_eq!(rx.try_recv(), Ok(InstallOutcome::Cancelled));
+        assert!(matches!(rx.try_recv(), Err(std::sync::mpsc::TryRecvError::Disconnected)), "the attempt is over");
+    }
+
+    #[test]
+    fn a_report_that_nobody_waits_for_is_ignored_and_a_new_attempt_replaces_the_old() {
+        let reports = InstallReports::new();
+        reports.report("cancelled");
+        let first = reports.open();
+        let second = reports.open();
+        reports.report("error: signatures differ");
+        assert!(matches!(first.try_recv(), Err(std::sync::mpsc::TryRecvError::Disconnected)));
+        assert_eq!(second.try_recv(), Ok(InstallOutcome::Failed("signatures differ".into())));
+        let third = reports.open();
+        reports.close();
+        assert!(matches!(third.try_recv(), Err(std::sync::mpsc::TryRecvError::Disconnected)));
+    }
 
     #[test]
     fn the_installer_reports_map_to_outcomes() {

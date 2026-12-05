@@ -2,6 +2,11 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <!-- The session remote (smart HTTP), pairing on the local network and the automation endpoint of test builds. -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Updates (docs/updates.md): the feed and the APK come over the network, which is not asked for on a metered one; the
+         system's package installer takes the downloaded APK. The permission to install is the person's, in the setting
+         "Install unknown apps" for Taco; the app explains it once and opens that screen. -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <!-- The camera reads the QR code of "Pair a device" (ScanActivity); asked at run time, only when "Scan QR code" is used. -->
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />
@@ -27,5 +32,9 @@
             android:exported="false"
             android:theme="@android:style/Theme.DeviceDefault.NoActionBar"
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|keyboard|navigation|uiMode" />
+        <!-- The answers of the package installer to an update (UpdateInstaller); only the system's PendingIntent reaches it. -->
+        <receiver
+            android:name=".UpdateReceiver"
+            android:exported="false" />
     </application>
 </manifest>
