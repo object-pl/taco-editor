@@ -30,7 +30,7 @@ iroh.workspace = true
 iroh-relay = { version = "1.5", default-features = false, features = ["server"] }
 tokio.workspace = true
 taco-platform = { path = "../../crates/taco-platform" }
-taco-platform-windows = { path = "../../crates/taco-platform-windows" }
+taco-platform-desktop = { path = "../../crates/taco-platform-desktop" }
 taco-automation = { path = "../../crates/taco-automation" }
 taco-web-driver = { path = "../web-driver" }
 # The Gherkin runner (MIT OR Apache-2.0). Default features are off: the `macros` feature pulls in

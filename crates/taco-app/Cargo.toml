@@ -41,7 +41,7 @@ fake-lsp = ["dep:taco-fake-lsp"]
 grammars = ["rustaco-syntax/rust", "rustaco-syntax/toml", "rustaco-syntax/json", "rustaco-syntax/markdown", "rustaco-syntax/yaml", "rustaco-syntax/bash", "rustaco-syntax/python", "rustaco-syntax/javascript", "rustaco-syntax/html", "rustaco-syntax/css"]
 
 [dev-dependencies]
-taco-platform-windows = { path = "../taco-platform-windows" }
+taco-platform-desktop = { path = "../taco-platform-desktop" }
 taco-fake-lsp = { path = "../taco-fake-lsp" }
 taco-automation = { path = "../taco-automation" }
 taco-platform-web = { path = "../taco-platform-web" }

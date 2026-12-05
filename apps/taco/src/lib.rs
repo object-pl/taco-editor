@@ -1,4 +1,4 @@
-//! The Taco editor as a program: `taco-app` on the platform crates (`taco-platform-windows` on
+//! The Taco editor as a program: `taco-app` on the platform crates (`taco-platform-desktop` on
 //! the desktop, `taco-platform-android` in the GameActivity), like the gallery.
 //!
 //! `taco folder...` opens the folders as workspaces; without an argument it opens the folder opened
@@ -179,7 +179,7 @@ pub fn run() {
         logfile::init(&dir);
     }
     let launch = Launch::from_args(std::env::args().skip(1), config_dir());
-    if let Err(e) = taco_platform_windows::run(new_app(false, launch), options()) {
+    if let Err(e) = taco_platform_desktop::run(new_app(false, launch), options()) {
         log::error!("{e}");
         eprintln!("{e}");
     }

@@ -1,6 +1,6 @@
 [package]
-name = "taco-platform-windows"
-description = "Windows implementation of taco-platform (also runs on other desktop systems, for development)"
+name = "taco-platform-desktop"
+description = "Desktop implementation of taco-platform: Windows and Linux (macOS builds, without a folder dialog)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

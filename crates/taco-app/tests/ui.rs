@@ -423,7 +423,7 @@ fn the_terminal_runs_a_program_on_the_local_pty() {
     let dir = project("terminal");
     let shell = if cfg!(windows) { "cmd.exe" } else { "sh" };
     dir.write(".taco/settings.toml", &format!("[terminal]\nshell = \"{shell}\"\n"));
-    let platform = Box::new(taco_platform_windows::WindowsPlatform::new());
+    let platform = Box::new(taco_platform_desktop::DesktopPlatform::new());
     let mut h = Harness::on(&[&dir.0], quiet_host(), platform);
     h.key("ctrl-j");
     assert!(h.tree().expect(Role::Terminal, "Terminal").is_focused(), "{}", h.tree().dump());
@@ -457,7 +457,7 @@ fn every_command_is_reachable_from_the_palette() {
 
 /// A harness on the real platform, so the file watcher is the system's.
 fn on_disk(dir: &TempDir) -> Harness {
-    Harness::on(&[&dir.0], quiet_host(), Box::new(taco_platform_windows::WindowsPlatform::new()))
+    Harness::on(&[&dir.0], quiet_host(), Box::new(taco_platform_desktop::DesktopPlatform::new()))
 }
 
 /// Runs frames until `done` holds; the watcher delivers from another thread.
@@ -1528,7 +1528,7 @@ fn host_in(tag: &str, machine: &str) -> (HostPaths, PathBuf) {
 const README: &str = "# Demo\n\nA small project.\n";
 
 fn on_disk_with(dir: &TempDir, host: HostPaths) -> Harness {
-    Harness::on(&[&dir.0], host, Box::new(taco_platform_windows::WindowsPlatform::new()))
+    Harness::on(&[&dir.0], host, Box::new(taco_platform_desktop::DesktopPlatform::new()))
 }
 
 #[test]

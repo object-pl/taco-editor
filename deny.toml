@@ -18,7 +18,7 @@ allow = [
     "CDLA-Permissive-2.0",
     # A public-domain dedication: pharos, async_io_stream and ws_stream_wasm, through iroh-relay. Permissive.
     "Unlicense",
-    # Boost Software License: permissive, MIT-like. clipboard-win and error-code, through arboard (taco-platform-windows clipboard).
+    # Boost Software License: permissive, MIT-like. clipboard-win and error-code, through arboard (taco-platform-desktop clipboard).
     "BSL-1.0",
     # MPL-2.0 is weak copyleft. Add it here only if a dependency forces it, and note which one.
 ]

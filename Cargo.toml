@@ -5,7 +5,7 @@ members = [
     "crates/taco-render",
     "crates/taco-platform",
     "crates/taco-platform-winit",
-    "crates/taco-platform-windows",
+    "crates/taco-platform-desktop",
     "crates/taco-platform-android",
     "crates/taco-platform-web",
     "crates/taco-app",

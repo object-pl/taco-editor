@@ -41,7 +41,7 @@ Rustaco pozostaje osobnym projektem i modułem do wyświetlania i edycji tekstu.
 | `taco-ui` | widgety, layout (taffy), tekst (cosmic-text lub parley), scena, drzewo dostępności | Composite, Flyweight |
 | `taco-render` | backendy renderowania na wgpu | Bridge |
 | `taco-platform` | trait `Platform`: okna, wejście, IME, schowek, dostępność, obserwator plików, PTY | Abstract Factory |
-| `taco-platform-windows`, `-android`, `-web` | implementacje `Platform` | Adapter |
+| `taco-platform-desktop`, `-android`, `-web` | implementacje `Platform` | Adapter |
 | `taco-app` | aplikacja edytora: workspace'y, panele, paleta komend, panel agentów | Mediator |
 | `taco-session` | model sesji, lease, migawki, port `SessionStore` i adapter gita (gix) | State, Memento |
 | `taco-node` | demon węzła: zdolności, licytacja, wykonywanie zadań, usługi długotrwałe | Strategy, Chain of Responsibility |
@@ -294,7 +294,7 @@ Reguły dla Rust:
 
 Etap 1, własne urządzenia:
 
-- `taco-ui` z `taco-platform-windows`, `-android`, `-web` i dostępnością;
+- `taco-ui` z `taco-platform-desktop`, `-android`, `-web` i dostępnością;
 - Rustaco zintegrowane jako element `taco-ui`, z obsługą dotyku;
 - sesja z lease i migawkami w gicie, rozwidlenia jako gałęzie;
 - grupa urządzeń, parowanie kodem QR, podpisy, szyfrowanie stanu sesji;

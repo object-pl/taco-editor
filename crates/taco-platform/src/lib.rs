@@ -1,6 +1,6 @@
 //! The platform ports: the services a host system provides to Taco.
 //!
-//! The core defines the traits and `taco-platform-windows`, `-android` and `-web` implement them
+//! The core defines the traits and `taco-platform-desktop`, `-android` and `-web` implement them
 //! as adapters (spec 3, 13). Nothing here is global: an `App` receives a [`Context`] with the
 //! platform and the window of the moment, and a test passes the [`headless`] implementation.
 //!

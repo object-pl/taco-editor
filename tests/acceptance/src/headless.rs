@@ -11,7 +11,7 @@ use taco_automation::protocol::Request;
 use taco_automation::{ActionKind, Target, Traversal, TreeSnapshot, Unit};
 use taco_platform::headless::HeadlessWindow;
 use taco_platform::{App, Context, Platform, UiShell};
-use taco_platform_windows::WindowsPlatform;
+use taco_platform_desktop::DesktopPlatform;
 
 use crate::driver::{Driver, DriverError, Profile, Result};
 
@@ -50,7 +50,7 @@ impl HeadlessDriver {
         let mut d = HeadlessDriver {
             profile: Profile { name: "headless", files: true },
             shell,
-            platform: Box::new(WindowsPlatform::new()),
+            platform: Box::new(DesktopPlatform::new()),
             window: HeadlessWindow::default(),
             now: 0.0,
             renderer: None,
@@ -70,7 +70,7 @@ impl HeadlessDriver {
         let mut d = HeadlessDriver {
             profile: Profile { name: "headless", files: true },
             shell,
-            platform: Box::new(WindowsPlatform::new()),
+            platform: Box::new(DesktopPlatform::new()),
             window: HeadlessWindow::default(),
             now: 0.0,
             renderer: None,

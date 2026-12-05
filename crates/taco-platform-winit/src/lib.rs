@@ -1,6 +1,6 @@
 //! What the native platforms share: the winit host and the `notify` file watcher.
 //!
-//! `taco-platform-windows` and `taco-platform-android` both run an [`taco_platform::App`] in a
+//! `taco-platform-desktop` and `taco-platform-android` both run an [`taco_platform::App`] in a
 //! winit event loop with a wgpu surface and an AccessKit adapter (UI Automation on Windows,
 //! the Android adapter on Android). They differ in the services behind
 //! [`taco_platform::Platform`] (clipboard, insets, soft keyboard, PTY), which each passes to

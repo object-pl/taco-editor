@@ -1,9 +1,9 @@
-//! The Windows implementation of `taco_platform::Platform`: the winit window with AccessKit's
-//! UI Automation adapter (from `taco-platform-winit`), the clipboard through `arboard`, ConPTY
+//! The desktop implementation of `taco_platform::Platform` (Windows and Linux): the winit window with AccessKit's
+//! adapter (from `taco-platform-winit`), the clipboard through `arboard`, ConPTY or a Unix PTY
 //! through `taco-exec` and file watching through `notify` (spec 3).
 //!
 //! Pattern: Adapter. The crate builds on the other desktop systems too, so development and CI
-//! on Linux compile it; only Windows is a supported target.
+//! on Linux run it; macOS builds without the folder dialog.
 
 use std::time::Duration;
 
@@ -80,17 +80,17 @@ impl Pty for ConPty {
 }
 
 #[derive(Default)]
-pub struct WindowsPlatform {
+pub struct DesktopPlatform {
     clipboard: SystemClipboard,
 }
 
-impl WindowsPlatform {
-    pub fn new() -> WindowsPlatform {
-        WindowsPlatform::default()
+impl DesktopPlatform {
+    pub fn new() -> DesktopPlatform {
+        DesktopPlatform::default()
     }
 }
 
-impl Platform for WindowsPlatform {
+impl Platform for DesktopPlatform {
     fn name(&self) -> &'static str {
         if cfg!(windows) { "windows" } else { "desktop" }
     }
@@ -132,7 +132,7 @@ impl Platform for WindowsPlatform {
 /// Runs `app` in a window until it closes.
 pub fn run(app: impl App + 'static, options: Options) -> Result<(), PlatformError> {
     let event_loop = taco_platform_winit::event_loop()?;
-    taco_platform_winit::run(event_loop, WindowsPlatform::new(), app, options)
+    taco_platform_winit::run(event_loop, DesktopPlatform::new(), app, options)
 }
 
 #[cfg(test)]
@@ -146,7 +146,7 @@ mod tests {
         } else {
             ("sh", vec!["-c".into(), "echo taco-pty-ok".into()])
         };
-        let mut platform = WindowsPlatform::new();
+        let mut platform = DesktopPlatform::new();
         let mut pty = platform.spawn_pty(&PtySpec { program: program.into(), args, ..PtySpec::default() }).unwrap();
         let mut text = String::new();
         let mut code = None;
@@ -165,7 +165,7 @@ mod tests {
 
     #[test]
     fn the_watcher_comes_from_the_platform() {
-        let mut platform = WindowsPlatform::new();
+        let mut platform = DesktopPlatform::new();
         let mut watcher = platform.file_watcher().unwrap();
         assert!(watcher.drain().is_empty());
     }

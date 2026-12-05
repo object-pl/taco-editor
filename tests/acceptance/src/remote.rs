@@ -17,7 +17,7 @@ use taco_automation::host::Hosted;
 use taco_automation::{ActionKind, Client, Config, Target, Traversal, TreeSnapshot, Unit};
 use taco_platform::headless::HeadlessWindow;
 use taco_platform::{App, Context};
-use taco_platform_windows::WindowsPlatform;
+use taco_platform_desktop::DesktopPlatform;
 
 use crate::driver::{Driver, DriverError, Profile, Result};
 
@@ -151,7 +151,7 @@ impl Loopback {
                 let mut app = Hosted::new(shell, Some(config));
                 let server = app.server().expect("the endpoint is bound");
                 tx.send((server.addr().to_string(), server.token().to_owned())).expect("the test is waiting");
-                let (mut platform, mut window) = (WindowsPlatform::new(), HeadlessWindow::default());
+                let (mut platform, mut window) = (DesktopPlatform::new(), HeadlessWindow::default());
                 let start = Instant::now();
                 while !flag.load(Ordering::Relaxed) {
                     let now = start.elapsed().as_secs_f64();
