@@ -98,12 +98,11 @@ Android app still does): when it starts and no tray answers, it starts the tray 
   its sessions and decisions with the device key it reads from the same folder.
 - **Finding and starting the tray.** The editor asks the link first. If nobody answers it starts `taco-tray.exe` and waits
   up to five seconds. Where the program is: `TACO_TRAY_EXE`; a `taco-tray.exe` next to the editor (a build in `target/`);
-  the folder of the node package that the installer's `state.json` names (`%LOCALAPPDATA%ProgramsTacopackages	aco-node<version>`); the program of
+  the folder of the node package that the installer's `state.json` names (`%LOCALAPPDATA%\Programs\Taco\packages\taco-node\<version>`); the program of
   the start-at-login entry. If none exists the node is not installed: the editor runs without a group and says so in the
   status bar and in the Group panel. If the tray stops later, the editor starts it again within a few seconds, at most once in
   15 seconds. A tray that was quit from its menu is therefore started again by a running editor.
-- **One group.** The editor's identity folder is the node's group folder (`%APPDATA%Taco
-ode`). "Device: Pair a device"
+- **One group.** The editor's identity folder is the node's group folder (`%APPDATA%\Taco\node`). "Device: Pair a device"
   creates the group there when there is none, and a device that joins is enrolled in it; the node takes the new
   `group.state` over from disk within a second. "Device: Join a group" writes the group into this folder, and a device
   that is in a group refuses to join another (it would replace the keys). Nothing is copied by hand.
