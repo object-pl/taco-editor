@@ -29,6 +29,7 @@ taco-agents = { path = "../../crates/taco-agents" }
 taco-net = { path = "../../crates/taco-net" }
 taco-node-runner = { path = "../taco-node" }
 taco-pair = { path = "../../crates/taco-pair" }
+taco-update = { path = "../../crates/taco-update" }
 taco-policy = { path = "../../crates/taco-policy" }
 taco-ui = { path = "../../crates/taco-ui" }
 taco-render = { path = "../../crates/taco-render" }

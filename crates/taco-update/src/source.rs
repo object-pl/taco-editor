@@ -3,14 +3,18 @@
 //! channel from the `feed` release of this repository over https, checks it ([`crate::feed::verify`]) and downloads
 //! the asset ([`crate::download::download`]) on a thread of its own.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, channel};
+use std::sync::mpsc::Receiver;
+#[cfg(not(target_arch = "wasm32"))]
+use std::{path::Path, sync::mpsc::channel};
 
 use ed25519_dalek::VerifyingKey;
 
-use crate::download::{Fetch, download};
+use crate::download::Fetch;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::download::download;
 use crate::feed::{Build, FeedError, Update, find_update, verify};
 use crate::version::{Channel, Version};
 
@@ -85,7 +89,8 @@ pub trait UpdateSource: Send + Sync {
     fn download(&self, update: &Update) -> Download;
 }
 
-/// The real source: https to GitHub releases, the key built into the program.
+/// The real source: https to GitHub releases, the key built into the program. Not in the browser build.
+#[cfg(not(target_arch = "wasm32"))]
 pub struct HttpSource {
     fetch: Arc<dyn Fetch>,
     key: VerifyingKey,
@@ -94,10 +99,10 @@ pub struct HttpSource {
     dir: PathBuf,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl HttpSource {
     /// The source of this program: its built-in version and key, the package of this platform. Files are downloaded
     /// into `dir`.
-    #[cfg(not(target_arch = "wasm32"))]
     pub fn new(dir: impl Into<PathBuf>) -> HttpSource {
         let key = crate::feed::parse_key(crate::feed::PUBLIC_KEY).expect("keys/release.pub is a public key");
         HttpSource::with(Arc::new(crate::net::UreqFetch::new()), key, Current::built(), Build::this(), dir)

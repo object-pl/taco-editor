@@ -98,6 +98,7 @@ impl App {
         self.apply_fs_events(cx);
         self.pump_session(cx);
         self.scan_service(cx, platform);
+        self.update_service(cx, platform);
         self.pump_tasks(cx);
         self.pump_agents(cx);
         self.pump_group(cx);

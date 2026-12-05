@@ -164,7 +164,7 @@ once. Stable downloads work from the first `v*` tag of both repositories on.
 ## Updates from inside the editor
 
 The editor looks at the signed feed of its own channel and offers a newer version. Nothing is downloaded or installed
-without the person saying yes.
+without the person saying yes; the editor's side is in `docs/updates.md`.
 
 - The crate is `crates/taco-update`, used by the editor on Android and on desktops. It reads
   `https://github.com/object-pl/taco-editor/releases/download/feed/<channel>.json` and its `.sig`, and checks, in this

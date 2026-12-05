@@ -19,6 +19,7 @@ taco-term = { path = "../taco-term" }
 taco-session = { path = "../taco-session" }
 taco-identity = { path = "../taco-identity" }
 taco-pair = { path = "../taco-pair" }
+taco-update = { path = "../taco-update" }
 rustaco-core.workspace = true
 rustaco-view.workspace = true
 rustaco-syntax.workspace = true

@@ -95,7 +95,11 @@ impl App {
         // 4 px of padding around the cards and 4 px between them. The top bar is the title bar of
         // a window without a system frame. Windows draws the 1 px border of such a window itself;
         // elsewhere a 1 px line lies in the outer px of the padding, and goes away when maximized.
-        let content = div().col().gap(GAP).p(GAP).grow(1.0).child(top).child(body);
+        let mut content = div().col().gap(GAP).p(GAP).grow(1.0).child(top);
+        if let Some(notice) = self.update_notice(cx) {
+            content = content.child(notice);
+        }
+        let content = content.child(body);
         let frame = div().id(Id::new("app")).key_context("App").col().bg(t.canvas).child(content);
         let own_border = cfg!(not(windows)) && chrome.client_decorations && !chrome.maximized;
         let mut root = if own_border { frame.border(t.line_strong) } else { frame }.access(access);
@@ -120,6 +124,8 @@ impl App {
             root = root.child(self.palette_popup(cx));
         }
         if let Some(dialog) = self.dialog_popup(cx) {
+            root = root.child(dialog);
+        } else if let Some(dialog) = self.update_dialog_popup(cx) {
             root = root.child(dialog);
         }
         root
@@ -739,6 +745,11 @@ impl App {
             items.extend(grouped_items(q, home, files));
             items.push(MenuItem::separator());
             items.extend(grouped_items(q, home, reload));
+            // Updates: look now, and the two standing choices as check boxes.
+            items.push(MenuItem::separator());
+            items.push(command_item(q, "updates.check"));
+            items.push(command_item(q, "updates.toggle_check").checked(self.settings.updates_check));
+            items.push(command_item(q, "updates.toggle_install").checked(self.settings.updates_install));
         } else {
             items.extend(grouped_items(q, home, ids));
         }

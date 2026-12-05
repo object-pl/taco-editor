@@ -84,6 +84,12 @@ pub struct Settings {
     /// (`network.relay`, the text of `taco-node --relay`). The file `relay` in the node's folder wins over it.
     /// Unset means the home network only.
     pub network_relay: Option<String>,
+    /// Look at the release feed at start and every few hours (`updates.check`). Off: only "Check for updates" looks.
+    pub updates_check: bool,
+    /// Install a newer version when one is found, at a safe moment, without the question (`updates.install`). This is
+    /// the standing consent of the person, so it is read from the machine file only: not from the group file, which
+    /// other devices write, and not from a project, which comes with a repository.
+    pub updates_install: bool,
 }
 
 impl Default for Settings {
@@ -101,6 +107,8 @@ impl Default for Settings {
             session_token_env: "TACO_SESSION_TOKEN".into(),
             session_token_file: None,
             network_relay: None,
+            updates_check: true,
+            updates_install: false,
         }
     }
 }
@@ -220,6 +228,18 @@ impl Settings {
                 _ => bad("network.relay", "public, none or a relay URL"),
             }
         }
+        if let Some(v) = get(table, "updates.check") {
+            match v.as_bool() {
+                Some(b) => s.updates_check = b,
+                None => bad("updates.check", "true or false"),
+            }
+        }
+        if let Some(v) = get(table, "updates.install") {
+            match v.as_bool() {
+                Some(b) => s.updates_install = b,
+                None => bad("updates.install", "true or false"),
+            }
+        }
         if let Some(v) = get(table, "session.token_file") {
             match v.as_str() {
                 Some(p) if !p.trim().is_empty() => s.session_token_file = Some(p.trim().to_owned()),
@@ -310,7 +330,14 @@ impl SettingsLayers {
     }
 
     pub fn resolved(&self) -> (Settings, Vec<String>) {
-        Settings::from_table(&self.merged())
+        let (mut s, problems) = Settings::from_table(&self.merged());
+        // A project file comes with a repository and must not switch on updates; the group file is written by other
+        // devices and must not give this one a standing consent. See `Settings::updates_install`.
+        let mut trusted = self.group.clone();
+        merge(&mut trusted, &self.machine);
+        s.updates_check = get(&trusted, "updates.check").and_then(Value::as_bool).unwrap_or(true);
+        s.updates_install = get(&self.machine, "updates.install").and_then(Value::as_bool).unwrap_or(false);
+        (s, problems)
     }
 
     /// The layer whose value is in effect for `path`.
@@ -452,6 +479,56 @@ adapter = \"ftp\"
         let err = l.set_text(Layer::Project, "theme = ").unwrap_err();
         assert!(err.starts_with("project settings"), "{err}");
         assert_eq!(l.resolved().0.theme, "contrast-night");
+    }
+
+    #[test]
+    fn updates_check_by_default_and_never_install_by_default() {
+        let s = SettingsLayers::new().resolved().0;
+        assert!(s.updates_check && !s.updates_install);
+    }
+
+    #[test]
+    fn the_standing_consent_to_install_is_read_from_the_machine_file_only() {
+        let mut l = SettingsLayers::new();
+        l.set_text(
+            Layer::Machine,
+            "[updates]
+install = true
+check = false
+",
+        )
+        .unwrap();
+        let s = l.resolved().0;
+        assert!(s.updates_install && !s.updates_check);
+        // The group file is written by other devices, a project file comes with a repository.
+        let mut l = SettingsLayers::new();
+        l.set_text(
+            Layer::Group,
+            "[updates]
+install = true
+",
+        )
+        .unwrap();
+        l.set_text(
+            Layer::Project,
+            "[updates]
+install = true
+check = false
+",
+        )
+        .unwrap();
+        let s = l.resolved().0;
+        assert!(!s.updates_install, "install comes from the machine file only");
+        assert!(s.updates_check, "a project cannot turn the check off either");
+        // The group file may turn the check off for every device.
+        l.set_text(
+            Layer::Group,
+            "[updates]
+check = false
+",
+        )
+        .unwrap();
+        assert!(!l.resolved().0.updates_check);
     }
 
     #[test]

@@ -7278,6 +7278,7 @@ dependencies = [
  "taco-session",
  "taco-term",
  "taco-ui",
+ "taco-update",
  "toml 1.2.3+spec-1.1.0",
  "unicode-width",
  "web-time",
@@ -7321,6 +7322,7 @@ dependencies = [
  "taco-policy",
  "taco-render",
  "taco-ui",
+ "taco-update",
 ]
 
 [[package]]

@@ -59,6 +59,7 @@ pub fn connect(dir: &Path) -> (Connectors, Option<String>) {
         group: Some(link.group),
         shell: Some(link.shell),
         group_note: None,
+        updates: None,
     };
     (connectors, outcome.note())
 }
