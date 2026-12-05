@@ -34,8 +34,10 @@ Android (`Platform::can_install_packages`):
 3. Files with unsaved changes are saved first when "auto_save" is on; with it off a dialog asks ("Save all and update" or
    Cancel). The session snapshot is taken as it is whenever the app goes to the background, which the system's
    confirmation causes.
-4. The file goes to the system's package installer (`Platform::install_package`). Android shows its own confirmation, which is the consent. Declining brings the notice
-   back. A successful installation replaces the running app; Taco has to be opened again.
+4. The file goes to the system's package installer (`Platform::install_package`; on Android a `PackageInstaller` session
+   made by `UpdateInstaller.java`, whose answers `UpdateReceiver.java` takes and `crates/taco-platform-android/src/update.rs`
+   passes on; the manifest has `REQUEST_INSTALL_PACKAGES` and `ACCESS_NETWORK_STATE`). Android shows its own confirmation,
+   which is the consent. Declining brings the notice back. A successful installation replaces the running app; Taco has to be opened again.
 
 Desktops (Windows, Linux), where the Taco installer manages the install:
 
@@ -45,6 +47,11 @@ Desktops (Windows, Linux), where the Taco installer manages the install:
    `taco-installer --channel <channel> update`, and the editor closes. The installer refuses to replace a running editor,
    which is why the editor does not call it directly. What the installer prints is in `update.log` next to
    `machine.toml`. The editor is not started again; the installer's shortcut or the launcher starts the new version.
+
+The APK has to be signed with the key of the installed app, or Android refuses it and the status line says why (for
+example "INSTALL_FAILED_UPDATE_INCOMPATIBLE"). A tablet with a debug-signed `pl.taco.editor` has to uninstall it once, as
+`docs/release.md` says; releases are signed with the release key, so updates from one release to the next install over
+each other and keep the data.
 
 ## Install updates without asking
 
@@ -72,5 +79,15 @@ install = false   # true: install at a safe moment without the question
   desktop flow (installer started with the right channel and log, closing, no installer, installer that does not start,
   unsaved files) and Install updates without asking (countdown, Cancel, unsaved file, Android, once per version,
   metered).
+- `cargo test -p taco-platform`: the installer's reports (confirming keeps the wait open, the last report ends it).
 - `cargo test -p taco-app settings`: the two settings and where they are read from.
 - The check, signature, versions and download: `cargo test -p taco-update`.
+- Not covered by a test, because they need a device: the `PackageInstaller` session, the permission screen and the system's
+  dialog. `javac --release 17 -Xlint:all` and the CI build of the APK check that the Java compiles and the library links.
+  By hand, on a tablet with a release-signed Taco that is older than the preview feed (`adb` is not needed):
+  1. Settings > Check for updates: the notice "Taco x is available" appears.
+  2. Update now: the dialog about "Install unknown apps" appears the first time; Open settings shows the screen of Taco;
+     allow it and go back; Update now again downloads and Android asks "Do you want to update this app?".
+  3. Decline: the notice comes back and the status line says the installation was cancelled. Accept: Android replaces the
+     app and Taco has to be opened again; the open folders, the group and the settings are still there.
+  4. With a file that has unsaved changes and auto save off, Update now asks "Save all and update" first.
