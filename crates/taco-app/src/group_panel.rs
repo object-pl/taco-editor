@@ -23,6 +23,7 @@ use taco_ui::{Access, Cx, Element, Entity, Id, Role, div, text};
 
 use crate::app::{App, Msg, send};
 use crate::icons::Icon;
+use taco_ui::icons::IconTone;
 
 /// How often the connector is asked while the panel is shown and while it is hidden.
 const POLL_SHOWN: f64 = 1.0;
@@ -94,17 +95,27 @@ impl DeviceState {
         }
     }
 
-    /// The icon from the kit's set. The kit has no icon of its own for idle and connecting yet, so
-    /// these two borrow the dots (waiting) and the link (a link being made); when it has, only this
-    /// function changes. The kit's tree draws a row icon in the text colour, so there is no colour
-    /// per state either: the roles meant for them are muted for idle and cue for connecting.
+    /// The icon from the kit's set: a moon for idle and a spinner for connecting.
     pub(crate) fn icon(self) -> Icon {
         match self {
             DeviceState::Online => Icon::Online,
-            DeviceState::Idle => Icon::Dots,
-            DeviceState::Connecting => Icon::References,
+            DeviceState::Idle => Icon::Idle,
+            DeviceState::Connecting => Icon::Connecting,
             DeviceState::Offline => Icon::Offline,
             DeviceState::Paused => Icon::Paused,
+        }
+    }
+
+    /// The colour role of the icon. The kit has no green or red role, so the state is read from
+    /// the icon and the word in the row name; the tone only adds to them: the text colour for
+    /// online, muted for idle, cue for connecting, disabled for offline, note for paused.
+    pub(crate) fn tone(self) -> IconTone {
+        match self {
+            DeviceState::Online => IconTone::Text,
+            DeviceState::Idle => IconTone::Muted,
+            DeviceState::Connecting => IconTone::Cue,
+            DeviceState::Offline => IconTone::Disabled,
+            DeviceState::Paused => IconTone::Note,
         }
     }
 }
@@ -112,6 +123,11 @@ impl DeviceState {
 /// The icon of a device's row: its state, never only its colour.
 fn state_icon(d: &DeviceView) -> Icon {
     DeviceState::of(d).icon()
+}
+
+/// The colour role of the icon of a device's row.
+fn state_tone(d: &DeviceView) -> IconTone {
+    DeviceState::of(d).tone()
 }
 
 /// The text of a device's row; this is also what a screen reader says for it.
@@ -248,7 +264,7 @@ fn nodes_of(view: &GroupView) -> Vec<TreeNode> {
                 .enumerate()
                 .map(|(i, line)| TreeNode::file(&format!("{k}/{i}"), &line))
                 .collect();
-            TreeNode::folder(&k, &device_label(d), children).with_icon(state_icon(d))
+            TreeNode::folder(&k, &device_label(d), children).with_icon_tone(state_icon(d), state_tone(d))
         })
         .collect()
 }
@@ -465,7 +481,7 @@ mod tests {
         d.idle = true;
         d.last_seen_secs = Some(185);
         assert_eq!(device_label(&d), "alpha, id 0a1b2c3d, tablet, idle, last seen 3 min ago");
-        assert_eq!(state_icon(&d), Icon::Dots, "reachable on demand, told apart from online");
+        assert_eq!(state_icon(&d), Icon::Idle, "reachable on demand, told apart from online");
         // The next word from it makes it online again; a failed wake-up makes it offline.
         d.idle = false;
         assert_eq!(device_label(&d), "alpha, id 0a1b2c3d, tablet, online");
@@ -578,6 +594,28 @@ mod tests {
         }
         for (i, a) in icons.iter().enumerate() {
             assert!(icons[i + 1..].iter().all(|b| a != b), "two states share an icon: {icons:?}");
+        }
+    }
+
+    #[test]
+    fn every_state_has_its_own_tone_and_the_tree_row_gets_it() {
+        let states = [
+            view_of("a", |d| d.online = true),
+            view_of("a", |d| (d.online, d.idle) = (true, true)),
+            view_of("a", |d| d.connecting = true),
+            view_of("a", |_| {}),
+            view_of("a", |d| (d.online, d.paused) = (true, true)),
+        ];
+        let tones: Vec<IconTone> = states.iter().map(state_tone).collect();
+        for (i, a) in tones.iter().enumerate() {
+            assert!(tones[i + 1..].iter().all(|b| a != b), "two states share a tone: {tones:?}");
+        }
+        assert_eq!(tones[1], IconTone::Muted);
+        assert_eq!(tones[2], IconTone::Cue);
+        for (d, tone) in states.iter().zip(&tones) {
+            let view = GroupView { devices: vec![d.clone()], ..GroupView::default() };
+            let nodes = nodes_of(&view);
+            assert_eq!((nodes[0].icon, nodes[0].icon_tone), (Some(state_icon(d)), *tone));
         }
     }
 
