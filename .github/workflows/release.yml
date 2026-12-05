@@ -131,7 +131,7 @@ jobs:
         with:
           name: notices
           path: notices
-      - run: cargo build --release --locked --bin taco --bin taco-node --bin taco-agent
+      - run: cargo build --release --locked --bin taco --bin taco-tray --bin taco-node --bin taco-agent
       - name: Archives
         run: |
           for package in taco-editor taco-node taco-agent; do
