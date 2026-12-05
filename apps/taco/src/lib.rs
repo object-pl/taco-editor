@@ -193,6 +193,7 @@ pub fn run() {
 pub fn android_launch(app: &taco_platform_android::AndroidApp) -> Launch {
     taco_platform_android::init_logger();
     taco_platform_android::install_device_names(app);
+    taco_platform_android::install_machine_id(app);
     let dir = |p: Option<std::path::PathBuf>| p.unwrap_or_else(|| PathBuf::from("."));
     let workspace = dir(app.external_data_path().map(|p| p.to_path_buf())).join("workspace");
     if let Err(e) = std::fs::create_dir_all(&workspace) {

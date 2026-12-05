@@ -887,3 +887,110 @@ fn an_empty_name_is_not_sent_and_a_refusal_keeps_the_dialog() {
     assert_eq!(r.error.as_deref(), Some("Renaming failed: machine.toml is read-only"));
     assert_eq!(*name.lock().unwrap(), "tablet", "nothing changed");
 }
+
+// ---- the same machine joins again with a new key ----
+
+/// The hint of the fake machine `raw` in the group of the code the joining device was given.
+fn fake_machine(
+    raw: &'static str,
+) -> impl FnOnce(&taco_identity::GroupId) -> Option<taco_identity::MachineHint> + Send {
+    move |group| taco_identity::MachineHint::derive(group, raw)
+}
+
+/// A device with a group and a tablet `Fake Tab S9` in it that came from the fake machine
+/// `fake-tablet`. The device shows no code yet.
+fn group_with_a_tablet(tag: &str) -> (Device, taco_identity::DeviceId) {
+    let device = plain_device(&format!("{tag}-intro"));
+    device.identity().create_group("intro").unwrap();
+    let host = taco_app::pair::PairHost::start(
+        &device.identity().load().unwrap(),
+        std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),
+        0,
+        300,
+    )
+    .unwrap();
+    let tablet = plain_device(&format!("{tag}-old"));
+    taco_app::pair::join_from(&tablet.identity(), host.code(), "Fake Tab S9", None, fake_machine("fake-tablet"))
+        .unwrap();
+    let id = tablet.identity().ensure_device().unwrap().id();
+    (device, id)
+}
+
+type Joining = std::thread::JoinHandle<std::io::Result<usize>>;
+
+/// The tablet again: a new key from the same machine, joining on a thread of its own because the
+/// introducer's dialog has to answer first.
+fn tablet_again(tag: &str, code: String, raw: &'static str) -> (Device, Joining) {
+    let device = plain_device(tag);
+    let dir = device.identity();
+    let joining = std::thread::spawn(move || taco_app::pair::join_from(&dir, &code, "Tablet", None, fake_machine(raw)));
+    (device, joining)
+}
+
+fn question_shown(h: &Harness) -> bool {
+    matches!(&h.app.dialog, Some(Dialog::Pair(p)) if p.question.is_some())
+}
+
+#[test]
+fn the_pair_dialog_asks_before_it_replaces_an_earlier_device_and_replace_is_the_default() {
+    let (intro, old_id) = group_with_a_tablet("replace");
+    let (mut a, _folder) = open_plain(&intro);
+    a.command("device.pair");
+    let (again, joining) = tablet_again("replace-again", dialog_code(&a), "fake-tablet");
+    a.wait("the question", 20, question_shown);
+    let tree = a.ui.accessibility();
+    tree.expect(Role::Button, "Replace");
+    tree.expect(Role::Button, "Add as new device");
+    assert!(
+        tree.find(Role::Button, "Replace").is_some_and(|n| n.is_focused()),
+        "the focus is on Replace: {:?}",
+        tree.focused().label()
+    );
+    let Some(Dialog::Pair(p)) = &a.app.dialog else { panic!("the pair dialog") };
+    let q = p.question.clone().unwrap();
+    assert_eq!((q.old.name.as_str(), q.old.id), ("Fake Tab S9", old_id));
+    assert_eq!(q.new_name, "Tablet");
+
+    a.click(Id::new("pair-replace"));
+    a.wait("the join", 20, |h| matches!(&h.app.dialog, Some(Dialog::Pair(p)) if p.joined.is_some()));
+    assert_eq!(joining.join().unwrap().unwrap(), 2);
+    let new_id = again.identity().ensure_device().unwrap().id();
+    let state = intro.identity().load().unwrap().state().read().unwrap().clone();
+    assert!(state.is_revoked(&old_id) && state.admits(&new_id));
+    assert_eq!(state.name_of(&new_id).as_deref(), Some("Fake Tab S9"), "the new key has the old name");
+    assert_eq!(state.members().unwrap().len(), 2);
+    let tree = a.ui.accessibility();
+    tree.expect(Role::Button, "Close");
+    assert!(tree.find(Role::Button, "Replace").is_none());
+}
+
+#[test]
+fn the_pair_dialog_adds_the_device_as_a_new_one_when_the_answer_is_no() {
+    let (intro, old_id) = group_with_a_tablet("keep");
+    let (mut a, _folder) = open_plain(&intro);
+    a.command("device.pair");
+    let (again, joining) = tablet_again("keep-again", dialog_code(&a), "fake-tablet");
+    a.wait("the question", 20, question_shown);
+    a.click(Id::new("pair-add-new"));
+    a.wait("the join", 20, |h| matches!(&h.app.dialog, Some(Dialog::Pair(p)) if p.joined.is_some()));
+    assert_eq!(joining.join().unwrap().unwrap(), 3);
+    let new_id = again.identity().ensure_device().unwrap().id();
+    let state = intro.identity().load().unwrap().state().read().unwrap().clone();
+    assert!(state.admits(&old_id) && state.admits(&new_id));
+    assert_eq!(state.name_of(&new_id).as_deref(), Some("Tablet"));
+}
+
+#[test]
+fn the_pair_dialog_asks_nothing_for_a_device_without_a_hint() {
+    let (intro, old_id) = group_with_a_tablet("nohint");
+    let (mut a, _folder) = open_plain(&intro);
+    a.command("device.pair");
+    // An earlier version sends no hint: the join goes through without a question.
+    let plain = plain_device("nohint-plain");
+    let dir = plain.identity();
+    let code = dialog_code(&a);
+    let joining = std::thread::spawn(move || taco_app::pair::join_from(&dir, &code, "plain", None, |_| None));
+    a.wait("the join", 20, |h| matches!(&h.app.dialog, Some(Dialog::Pair(p)) if p.joined.is_some()));
+    assert_eq!(joining.join().unwrap().unwrap(), 3);
+    assert!(intro.identity().load().unwrap().state().read().unwrap().admits(&old_id));
+}

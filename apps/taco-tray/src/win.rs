@@ -168,7 +168,7 @@ fn info_box(title: &str, text: &str) {
 }
 
 /// A question with Yes and No; true for Yes.
-fn ask_box(title: &str, text: &str) -> bool {
+pub(crate) fn ask_box(title: &str, text: &str) -> bool {
     let (title, text) = (wide(title), wide(text));
     unsafe { MessageBoxW(std::ptr::null_mut(), text.as_ptr(), title.as_ptr(), MB_YESNO | MB_ICONQUESTION) == IDYES }
 }

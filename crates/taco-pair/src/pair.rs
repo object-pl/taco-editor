@@ -27,12 +27,15 @@
 use std::io::{self, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream, ToSocketAddrs, UdpSocket};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver};
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, RwLock};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use taco_identity::{DeviceId, DeviceKey, GroupKey, GroupState, JoinGrant, JoinRequest, Pairing, PairingOffer, Signed};
+use taco_identity::{
+    DeviceEntry, DeviceId, DeviceKey, GroupKey, GroupState, JoinGrant, JoinRequest, MachineHint, Pairing, PairingOffer,
+    Signed,
+};
 
 use crate::identity::{GroupDir, Identity, unix_now};
 
@@ -40,6 +43,9 @@ use crate::identity::{GroupDir, Identity, unix_now};
 pub const CODE_TTL_SECS: u64 = 300;
 const MAX_FRAME: usize = 256 * 1024;
 const IO_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long the introducer waits for the answer to "replace the old entry?" before it adds the
+/// device as a new one. The joining device waits that long, and [`IO_TIMEOUT`] more, for its grant.
+pub const REPLACE_WAIT: Duration = Duration::from_secs(60);
 
 fn bad(message: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message.into())
@@ -81,6 +87,20 @@ pub fn lan_address() -> IpAddr {
 pub struct Joined {
     pub device: DeviceId,
     pub name: String,
+    /// The earlier entry of the same machine that the introducer replaced, if it did.
+    pub replaced: Option<DeviceEntry>,
+}
+
+/// The question the introducer asks when the device that wants to join looks like one that was in
+/// the group before: the same machine hint under a key that is not the new one. The joining device
+/// waits for [`PairHost::answer`] (at most [`REPLACE_WAIT`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReplaceQuestion {
+    pub new_device: DeviceId,
+    /// The name the joining device gave itself.
+    pub new_name: String,
+    /// The entry it would replace, with the name the group shows for it.
+    pub old: DeviceEntry,
 }
 
 /// The introducer's side of one pairing: a listener on its own thread.
@@ -89,6 +109,9 @@ pub struct PairHost {
     expires_at: u64,
     qr: Option<taco_identity::QrMatrix>,
     joined: Receiver<Joined>,
+    ask: Arc<AtomicBool>,
+    questions: Receiver<ReplaceQuestion>,
+    answers: Sender<bool>,
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
 }
@@ -113,11 +136,16 @@ impl PairHost {
         let expires_at = pairing.offer().expires_at;
         let qr = pairing.offer().to_qr().ok();
         let (tx, joined) = mpsc::channel();
+        let (ask_tx, questions) = mpsc::channel();
+        let (answers, answer_rx) = mpsc::channel();
+        let ask = Arc::new(AtomicBool::new(false));
+        let device_key = identity.device_key();
         let stop = Arc::new(AtomicBool::new(false));
         let state = identity.state();
         let dir = identity.dir().clone();
         let thread = {
             let stop = stop.clone();
+            let ask = ask.clone();
             std::thread::Builder::new().name("taco-pair".into()).spawn(move || {
                 let mut pairing = pairing;
                 while !stop.load(Ordering::Relaxed) && unix_now() <= expires_at {
@@ -130,7 +158,8 @@ impl PairHost {
                             // Not sealed with this code's key: not someone who was given the code.
                             // Nothing is answered, and the code stays usable.
                             let Ok(request) = offer.open_request(&request_frame) else { continue };
-                            let answer = serve(&request, &group_key, &state, &dir, &mut pairing);
+                            let asker = Asker { enabled: &ask, questions: &ask_tx, answers: &answer_rx, stop: &stop };
+                            let answer = serve(&request, &group_key, &device_key, &state, &dir, &mut pairing, &asker);
                             let reply = match &answer {
                                 Ok((grant, _)) => [&[1u8][..], grant].concat(),
                                 Err(e) => [&[0u8][..], e.to_string().as_bytes()].concat(),
@@ -151,7 +180,7 @@ impl PairHost {
                 }
             })?
         };
-        Ok(PairHost { code, expires_at, qr, joined, stop, thread: Some(thread) })
+        Ok(PairHost { code, expires_at, qr, joined, ask, questions, answers, stop, thread: Some(thread) })
     }
 
     /// The text of the pairing code.
@@ -173,6 +202,56 @@ impl PairHost {
     pub fn joined(&self) -> Option<Joined> {
         self.joined.try_recv().ok()
     }
+
+    /// Whether the host asks before it adds a device that looks like an earlier member (the same
+    /// machine under a new key). Off by default: a host nobody watches adds the device as a new one.
+    /// A window turns it on and then answers [`question`](Self::question) with [`answer`](Self::answer).
+    pub fn ask_to_replace(&self, on: bool) {
+        self.ask.store(on, Ordering::Relaxed);
+    }
+
+    /// The question waiting for an answer, once there is one. It is returned once.
+    pub fn question(&self) -> Option<ReplaceQuestion> {
+        self.questions.try_recv().ok()
+    }
+
+    /// Answers the question: `true` revokes the old entry and adds the device under its name,
+    /// `false` adds the device as a new one. An answer given while no question waits is dropped
+    /// when the next question comes.
+    pub fn answer(&self, replace: bool) {
+        let _ = self.answers.send(replace);
+    }
+}
+
+/// What `serve` needs to ask the person at the introducer.
+struct Asker<'a> {
+    enabled: &'a AtomicBool,
+    questions: &'a Sender<ReplaceQuestion>,
+    answers: &'a Receiver<bool>,
+    stop: &'a AtomicBool,
+}
+
+impl Asker<'_> {
+    /// Asks and waits. `Ok(false)` when nobody answers in time; an error when the host is closed
+    /// meanwhile (the pairing is over, and nothing is added).
+    fn replace(&self, question: ReplaceQuestion) -> io::Result<bool> {
+        while self.answers.try_recv().is_ok() {}
+        if self.questions.send(question).is_err() {
+            return Ok(false);
+        }
+        let started = Instant::now();
+        while started.elapsed() < REPLACE_WAIT {
+            if self.stop.load(Ordering::Relaxed) {
+                return Err(bad("the pairing was closed before the question was answered"));
+            }
+            match self.answers.recv_timeout(Duration::from_millis(100)) {
+                Ok(replace) => return Ok(replace),
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(false),
+            }
+        }
+        Ok(false)
+    }
 }
 
 impl Drop for PairHost {
@@ -187,22 +266,45 @@ impl Drop for PairHost {
 fn serve(
     bytes: &[u8],
     group_key: &GroupKey,
+    device_key: &DeviceKey,
     state: &Arc<RwLock<GroupState>>,
     dir: &GroupDir,
     pairing: &mut Pairing,
+    asker: &Asker<'_>,
 ) -> io::Result<(Vec<u8>, Joined)> {
     let request = Signed::<JoinRequest>::from_bytes(bytes).map_err(|e| bad(e.to_string()))?;
+    // A device that looks like an earlier member: ask first, with no lock held while the person decides.
+    let mut replace: Option<DeviceEntry> = None;
+    if asker.enabled.load(Ordering::Relaxed) {
+        let candidate = {
+            let guard = state.read().unwrap_or_else(|e| e.into_inner());
+            pairing.inspect(group_key, &guard, &request, unix_now())
+        };
+        // A request that fails the checks falls through to `accept`, which says why.
+        if let Ok(candidate) = candidate
+            && let Some(old) = candidate.same_machine
+        {
+            let question = ReplaceQuestion { new_device: candidate.device, new_name: candidate.name, old: old.clone() };
+            if asker.replace(question)? {
+                replace = Some(old);
+            }
+        }
+    }
     let mut guard = state.write().unwrap_or_else(|e| e.into_inner());
     // Work on a copy: the shared state changes only once the new list is on disk.
     let mut next = guard.clone();
-    let grant = pairing.accept(group_key, &mut next, &request, unix_now()).map_err(|e| bad(e.to_string()))?;
+    let grant = match &replace {
+        Some(old) => pairing.accept_replacing(group_key, device_key, &mut next, &request, old.id, unix_now()),
+        None => pairing.accept(group_key, &mut next, &request, unix_now()),
+    }
+    .map_err(|e| bad(e.to_string()))?;
     dir.save_state(&next)?;
     *guard = next;
     let joined = request.verify().map_err(|e| bad(e.to_string()))?;
     let introductions = dir.introductions(&guard, &joined.device);
     Ok((
         grant.to_bytes_with(&introductions).map_err(|e| bad(e.to_string()))?,
-        Joined { device: joined.device, name: joined.name },
+        Joined { device: joined.device, name: joined.name, replaced: replace },
     ))
 }
 
@@ -215,6 +317,20 @@ pub fn join(dir: &GroupDir, code: &str, name: &str) -> io::Result<usize> {
 /// [`join`] with the address to connect to given instead of the one in the code (`Some`), for
 /// a test that puts a recording proxy between the two devices.
 pub fn join_at(dir: &GroupDir, code: &str, name: &str, connect_to: Option<SocketAddr>) -> io::Result<usize> {
+    join_from(dir, code, name, connect_to, crate::machine::hint)
+}
+
+/// [`join_at`] with the machine hint given by `hint` (it gets the group id of the code) instead of
+/// read from this machine, for a test that is a device with a known machine. The hint is only a
+/// hint: the introducer may ask whether this device replaces an earlier member of the same machine,
+/// and the answer can take up to [`REPLACE_WAIT`].
+pub fn join_from(
+    dir: &GroupDir,
+    code: &str,
+    name: &str,
+    connect_to: Option<SocketAddr>,
+    hint: impl FnOnce(&taco_identity::GroupId) -> Option<MachineHint>,
+) -> io::Result<usize> {
     if dir.has_group() {
         return Err(bad("this device is already in a group; joining another would replace its keys and device list. \
              Move the group folder of this device away first if that is what you want"));
@@ -238,7 +354,7 @@ pub fn join_at(dir: &GroupDir, code: &str, name: &str, connect_to: Option<Socket
         }
     };
     let device: DeviceKey = dir.ensure_device()?;
-    let request = offer.join_request(&device, name).map_err(|e| bad(e.to_string()))?;
+    let request = offer.join_request_from(&device, name, hint(&offer.group)).map_err(|e| bad(e.to_string()))?;
     let mut stream = TcpStream::connect_timeout(&addr, IO_TIMEOUT)
         .map_err(|e| io::Error::new(e.kind(), format!("cannot reach {addr}: {e}")))?;
     stream.set_read_timeout(Some(IO_TIMEOUT))?;
@@ -246,6 +362,8 @@ pub fn join_at(dir: &GroupDir, code: &str, name: &str, connect_to: Option<Socket
     let request_frame =
         offer.seal_request(&request.to_bytes().map_err(|e| bad(e.to_string()))?).map_err(|e| bad(e.to_string()))?;
     write_frame(&mut stream, &request_frame)?;
+    // The introducer may ask a person whether this device replaces an earlier one.
+    stream.set_read_timeout(Some(REPLACE_WAIT + IO_TIMEOUT))?;
     // No answer at all, or one that does not open with the code's key, is not the device that
     // showed the code (or the code is wrong).
     let sealed = read_frame(&mut stream)
@@ -413,5 +531,140 @@ mod tests {
         assert!(join(&b, "taco-pair:1:!!!", "x").is_err());
         assert!(join(&b, "hello", "x").is_err());
         let _ = fs::remove_dir_all(temp("bad"));
+    }
+
+    // ---- the same machine joins again ----
+
+    const LOCAL: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
+
+    /// The hint of the fake machine `raw` in the group of a code.
+    fn machine(raw: &'static str) -> impl FnOnce(&taco_identity::GroupId) -> Option<MachineHint> {
+        move |group| MachineHint::derive(group, raw)
+    }
+
+    /// A group of `desktop` and a tablet `Fake Tab S9` from the fake machine `fake-tablet`.
+    fn group_with_a_tablet(tag: &str) -> (GroupDir, GroupDir, DeviceId) {
+        let a = GroupDir::new(temp(&format!("{tag}-a")));
+        let old = GroupDir::new(temp(&format!("{tag}-old")));
+        a.create_group("desktop").unwrap();
+        let host = PairHost::start(&a.load().unwrap(), LOCAL, 0, 60).unwrap();
+        join_from(&old, host.code(), "Fake Tab S9", None, machine("fake-tablet")).unwrap();
+        let id = old.ensure_device().unwrap().id();
+        (a, old, id)
+    }
+
+    /// The joining device on its own thread: it waits for the introducer's answer.
+    fn join_later(
+        dir: &GroupDir,
+        code: &str,
+        name: &'static str,
+        hint: impl FnOnce(&taco_identity::GroupId) -> Option<MachineHint> + Send + 'static,
+    ) -> JoinHandle<io::Result<usize>> {
+        let (dir, code) = (dir.clone(), code.to_owned());
+        std::thread::spawn(move || join_from(&dir, &code, name, None, hint))
+    }
+
+    fn wait_question(host: &PairHost) -> ReplaceQuestion {
+        for _ in 0..200 {
+            if let Some(q) = host.question() {
+                return q;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        panic!("no question was asked");
+    }
+
+    fn cleanup(tags: &[&str]) {
+        for t in tags {
+            let _ = fs::remove_dir_all(temp(t));
+        }
+    }
+
+    #[test]
+    fn the_same_machine_with_a_new_key_replaces_the_old_entry_when_the_introducer_says_yes() {
+        let (a, _old, old_id) = group_with_a_tablet("rep");
+        let ident = a.load().unwrap();
+        let host = PairHost::start(&ident, LOCAL, 0, 60).unwrap();
+        host.ask_to_replace(true);
+        let again = GroupDir::new(temp("rep-again"));
+        let joining = join_later(&again, host.code(), "Tablet", machine("fake-tablet"));
+        let q = wait_question(&host);
+        assert_eq!(q.old.id, old_id);
+        assert_eq!(q.old.name, "Fake Tab S9");
+        assert_eq!(q.new_name, "Tablet");
+        host.answer(true);
+        assert_eq!(joining.join().unwrap().unwrap(), 2, "the old tablet is replaced, not added to");
+        let joined = wait_joined(&host);
+        assert_eq!(joined.replaced.map(|e| e.id), Some(old_id));
+        let new_id = again.ensure_device().unwrap().id();
+        assert_eq!(joined.device, new_id);
+        // The state in memory, on the introducer's disk and on the new device agree.
+        for state in [ident.state().read().unwrap().clone(), a.load().unwrap().state().read().unwrap().clone()] {
+            assert!(state.is_revoked(&old_id) && !state.admits(&old_id));
+            assert!(state.admits(&new_id));
+            assert_eq!(state.name_of(&new_id).as_deref(), Some("Fake Tab S9"), "the new key takes the old name");
+        }
+        assert!(again.load().unwrap().state().read().unwrap().admits(&new_id));
+        cleanup(&["rep-a", "rep-old", "rep-again"]);
+    }
+
+    #[test]
+    fn the_introducer_can_say_no_and_the_device_is_added_as_a_new_one() {
+        let (a, _old, old_id) = group_with_a_tablet("no");
+        let host = PairHost::start(&a.load().unwrap(), LOCAL, 0, 60).unwrap();
+        host.ask_to_replace(true);
+        let again = GroupDir::new(temp("no-again"));
+        let joining = join_later(&again, host.code(), "Tablet", machine("fake-tablet"));
+        wait_question(&host);
+        host.answer(false);
+        assert_eq!(joining.join().unwrap().unwrap(), 3);
+        let joined = wait_joined(&host);
+        assert!(joined.replaced.is_none());
+        let state = a.load().unwrap().state().read().unwrap().clone();
+        assert!(state.admits(&old_id), "the old entry stays");
+        assert_eq!(state.name_of(&joined.device).as_deref(), Some("Tablet"));
+        cleanup(&["no-a", "no-old", "no-again"]);
+    }
+
+    #[test]
+    fn without_a_hint_or_with_another_machine_or_without_asking_nothing_is_asked() {
+        let (a, _old, old_id) = group_with_a_tablet("quiet");
+        let ident = a.load().unwrap();
+        // A device of an earlier version sends no hint.
+        let host = PairHost::start(&ident, LOCAL, 0, 60).unwrap();
+        host.ask_to_replace(true);
+        let plain = GroupDir::new(temp("quiet-plain"));
+        assert_eq!(join_from(&plain, host.code(), "plain", None, |_| None).unwrap(), 3);
+        assert!(host.question().is_none());
+        // Another machine.
+        let host = PairHost::start(&ident, LOCAL, 0, 60).unwrap();
+        host.ask_to_replace(true);
+        let other = GroupDir::new(temp("quiet-other"));
+        assert_eq!(join_from(&other, host.code(), "other", None, machine("fake-laptop")).unwrap(), 4);
+        assert!(host.question().is_none());
+        // The same machine, but the host does not ask (nobody watches it): added as a new device.
+        let host = PairHost::start(&ident, LOCAL, 0, 60).unwrap();
+        let same = GroupDir::new(temp("quiet-same"));
+        assert_eq!(join_from(&same, host.code(), "same", None, machine("fake-tablet")).unwrap(), 5);
+        assert!(host.question().is_none());
+        assert!(a.load().unwrap().state().read().unwrap().admits(&old_id));
+        cleanup(&["quiet-a", "quiet-old", "quiet-plain", "quiet-other", "quiet-same"]);
+    }
+
+    #[test]
+    fn closing_the_host_while_the_question_waits_ends_the_join_with_an_error() {
+        let (a, _old, old_id) = group_with_a_tablet("closed");
+        let host = PairHost::start(&a.load().unwrap(), LOCAL, 0, 60).unwrap();
+        host.ask_to_replace(true);
+        let again = GroupDir::new(temp("closed-again"));
+        let joining = join_later(&again, host.code(), "Tablet", machine("fake-tablet"));
+        wait_question(&host);
+        drop(host);
+        let result = joining.join().unwrap();
+        assert!(result.is_err(), "{result:?}");
+        assert!(!again.has_group());
+        let state = a.load().unwrap().state().read().unwrap().clone();
+        assert!(state.admits(&old_id) && state.members().unwrap().len() == 2, "nothing was added");
+        cleanup(&["closed-a", "closed-old", "closed-again"]);
     }
 }

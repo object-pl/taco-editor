@@ -104,7 +104,12 @@ impl GroupDir {
             d
         };
         let group_key = GroupKey::generate();
-        let state = GroupState::create(&group_key, &device, device_name, unix_now()).map_err(|e| bad(e.to_string()))?;
+        let now = unix_now();
+        let mut state = GroupState::create(&group_key, &device, device_name, now).map_err(|e| bad(e.to_string()))?;
+        // The machine this device is on, so that it is recognized when it joins again with a new key.
+        if let Some(hint) = crate::machine::hint(&group_key.id()) {
+            state.record_machine(&group_key, device.id(), hint, now).map_err(|e| bad(e.to_string()))?;
+        }
         write_secret(&self.file("group.key"), &group_key.secret_bytes())?;
         self.save_state(&state)
     }
