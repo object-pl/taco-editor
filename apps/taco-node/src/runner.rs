@@ -283,7 +283,8 @@ async fn forward_output(
 
 /// Merges the peers of the remote list with the local file; the file wins for a device in both.
 pub fn merge_peers(remote: Vec<PeerAddr>, file: Vec<PeerAddr>) -> Vec<PeerAddr> {
-    let mut out: Vec<PeerAddr> = remote.iter().filter(|r| !file.iter().any(|f| f.device == r.device)).cloned().collect();
+    let mut out: Vec<PeerAddr> =
+        remote.iter().filter(|r| !file.iter().any(|f| f.device == r.device)).cloned().collect();
     // The file wins, but a line with an IP only keeps the relay that the list has for the device.
     out.extend(file.into_iter().map(|mut f| {
         if let Some(r) = remote.iter().find(|r| r.device == f.device) {
