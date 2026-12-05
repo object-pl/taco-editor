@@ -7,6 +7,8 @@
 
 use std::time::Duration;
 
+mod folder_dialog;
+
 use taco_exec::Command;
 use taco_exec::pty::{PtyRun, RunEvent};
 use taco_platform::{App, Clipboard, FileWatcher, Platform, PlatformError, Pty, PtyEvent, PtySpec};
@@ -102,26 +104,18 @@ impl Platform for WindowsPlatform {
     }
 
     fn can_pick_folder(&self) -> bool {
-        cfg!(windows)
+        folder_dialog::available()
     }
 
-    #[cfg(windows)]
+    fn folder_roots(&self) -> Vec<std::path::PathBuf> {
+        folder_dialog::fallback_roots()
+    }
+
     fn pick_folder(
         &mut self,
         start: Option<&std::path::Path>,
     ) -> Result<std::sync::mpsc::Receiver<Option<std::path::PathBuf>>, PlatformError> {
-        let (tx, rx) = std::sync::mpsc::channel();
-        let start = start.filter(|s| s.is_dir()).map(std::path::Path::to_owned);
-        // The dialog waits for the person, so it runs on a thread of its own and the window keeps
-        // drawing; the app reads the answer from the channel.
-        std::thread::Builder::new().name("folder-dialog".into()).spawn(move || {
-            let mut dialog = rfd::FileDialog::new().set_title("Open folder");
-            if let Some(start) = start {
-                dialog = dialog.set_directory(start);
-            }
-            let _ = tx.send(dialog.pick_folder());
-        })?;
-        Ok(rx)
+        folder_dialog::pick(start)
     }
 
     fn spawn_pty(&mut self, spec: &PtySpec) -> Result<Box<dyn Pty>, PlatformError> {
