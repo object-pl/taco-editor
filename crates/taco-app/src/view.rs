@@ -35,6 +35,10 @@ const SEARCH_REST_STRENGTH: f32 = 0.5;
 /// Width of the palette.
 const PALETTE_WIDTH: f32 = 560.0;
 
+/// The room inside the frame of the top bar (40 px with a 1 px line round it). The menu titles and the
+/// drag region are as tall as this, so that no outline of a title lies on the frame.
+const TOP_BAR_INNER: f32 = 38.0;
+
 /// A menu item for a command: its action name without the category, which the menu or the
 /// submenu it is in already says. The palette shows the whole title.
 pub(crate) fn command_item(queue: taco_ui::Entity<crate::app::Queue>, id: &'static str) -> MenuItem {
@@ -135,6 +139,9 @@ impl App {
                 let anchor = cx.rect_of(id).unwrap_or_default();
                 send(cx, q, Msg::ShowMenu(kind, anchor));
             });
+            // On a touch screen the button is 40 px, taller than the 38 px inside the frame of the bar: its
+            // focus outline would lie under the frame lines. The title is as tall as the room it has.
+            entry = entry.h(TOP_BAR_INNER);
             // While a menu is open, the pointer over another title opens that menu.
             if open.is_some_and(|o| o != kind) {
                 entry = entry.on_hover_enter(move |cx| {
@@ -162,7 +169,7 @@ impl App {
             .row()
             .items_center()
             .gap(12.0)
-            .h(40.0)
+            .h(TOP_BAR_INNER + 2.0)
             .p(1.0)
             .pl(10.0)
             .pr(if chrome.client_decorations { 1.0 } else { 8.0 })
@@ -171,7 +178,7 @@ impl App {
             .border(t.line)
             .rounded([chrome.outer_radius(), chrome.outer_radius(), 0.0, 0.0], t.canvas)
             .child(start)
-            .child(drag_region("space", div().grow(1.0).h_full()).grow(1.0).h(38.0))
+            .child(drag_region("space", div().grow(1.0).h_full()).grow(1.0).h(TOP_BAR_INNER))
             .child(status);
         if chrome.client_decorations {
             let (label, kind) =

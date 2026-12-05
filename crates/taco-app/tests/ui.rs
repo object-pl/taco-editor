@@ -77,8 +77,12 @@ impl Harness {
     }
 
     fn on(folders: &[&Path], host: HostPaths, platform: Box<dyn Platform>) -> Harness {
+        Harness::build(folders, host, platform, false)
+    }
+
+    fn build(folders: &[&Path], host: HostPaths, platform: Box<dyn Platform>, touch: bool) -> Harness {
         let specs = folders.iter().map(|f| WorkspaceSpec::local(f).unwrap()).collect();
-        let (mut ui, app) = new_app(false, specs, host);
+        let (mut ui, app) = new_app(touch, specs, host);
         ui.set_viewport(1280.0, 800.0, 1.0);
         let mut h = Harness { ui, app, now: 0.0, platform };
         h.frames(4);
@@ -668,6 +672,21 @@ fn the_rounded_corner_is_on_whichever_card_is_in_the_bottom_right_corner() {
     h.frames(4);
     let editor = h.panel_rect(Panel::Editor);
     assert!(h.rounded().0.contains(&(editor, [0.0, 0.0, 6.0, 0.0])), "{:?}", h.rounded().0);
+}
+
+#[test]
+fn a_menu_title_lies_inside_the_frame_of_the_top_bar_with_a_mouse_and_with_a_finger() {
+    // Touch controls are 40 px; the bar has 38 px inside its 1 px frame. A title taller than that would have
+    // its focus outline under the frame lines, and only the two vertical sides would show.
+    for touch in [false, true] {
+        let dir = project(&format!("menu-frame-{touch}"));
+        let h = Harness::build(&[&dir.0], quiet_host(), Box::new(HeadlessPlatform::default()), touch);
+        let bar = h.ui.rect_of(Id::new("top-bar")).expect("the top bar");
+        for name in ["File", "View", "Go", "Settings"] {
+            let r = h.ui.rect_of(ids::menu_button(name)).expect("a menu title");
+            assert!(r.y >= bar.y + 1.0 && r.y + r.h <= bar.y + bar.h - 1.0, "{name} (touch {touch}): {r:?} in {bar:?}");
+        }
+    }
 }
 
 #[test]

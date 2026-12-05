@@ -6,7 +6,8 @@
 //! `terminal=command`, `problems`, `hc`, `touch`, `fold`, `type=text`, `nosidebar`, `frameless` (the
 //! window without a system title bar, as on Windows), `maximized` (with `frameless`),
 //! `corner=8` (with `frameless`: the radius of the rounded window corners, logical px),
-//! `hover=View` (the pointer over a menu title after `menu=` opened another menu).
+//! `hover=View` (the pointer over a menu title after `menu=` opened another menu), `focus=File` (the focus on a menu title,
+//! so its outline shows).
 
 use std::time::Duration;
 
@@ -128,6 +129,10 @@ fn main() {
         let r = ui.rect_of(ids::menu_button(m)).expect("the menu button");
         ui.pointer_move(r.x + r.w / 2.0, r.y + r.h / 2.0, Modifiers::NONE, false);
         frames!(4);
+    }
+    if let Some(m) = values("focus").first() {
+        ui.set_focus(Some(ids::menu_button(m)));
+        frames!(3);
     }
     let mut renderer = Renderer::headless().expect("a GPU adapter");
     let size = ((w * scale) as u32, (h * scale) as u32);
