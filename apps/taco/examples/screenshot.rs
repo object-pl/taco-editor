@@ -3,7 +3,7 @@
 //! `cargo run -p taco-editor --example screenshot -- out.png folder [width height scale] [flags]`
 //!
 //! Flags: `theme=<id>` (one of the eight themes), `open=src/main.rs` (repeatable), `palette`, `files=query`, `search=text`, `menu=File`,
-//! `terminal=command`, `problems`, `hc`, `touch`, `fold`, `type=text`, `nosidebar`, `frameless` (the
+//! `terminal=command`, `problems`, `panel=terminal` (the panel on the screen of the phone layout, a window narrower than 600 px such as `412 915 2.625 touch`; `menu=Menu` and `menu=Panels` open its two lists), `hc`, `touch`, `fold`, `type=text`, `nosidebar`, `frameless` (the
 //! window without a system title bar, as on Windows), `maximized` (with `frameless`),
 //! `corner=8` (with `frameless`: the radius of the rounded window corners, logical px),
 //! `hover=View` (the pointer over a menu title after `menu=` opened another menu), `focus=File` (the focus on a menu title,
@@ -115,13 +115,28 @@ fn main() {
         ui.text_input(&TextInput::Insert("view".into()));
         frames!(3);
     }
+    if let Some(id) = values("panel").first() {
+        // The phone layout (a window narrower than 600 px): the panel on the screen.
+        app.handle(&mut ui.cx, Msg::PhonePanel(id.clone()));
+        frames!(4);
+    }
     if let Some(m) = values("menu").first() {
         let kind = match m.as_str() {
             "View" => MenuKind::View,
             "Go" => MenuKind::Go,
+            "Settings" => MenuKind::Settings,
+            "Menu" => MenuKind::Menu,
+            "Panels" => MenuKind::Panels,
             _ => MenuKind::File,
         };
-        let anchor = ui.rect_of(ids::menu_button(kind.name())).expect("the menu button");
+        // On the phone layout the burger and the panel button stand for the titles.
+        let button = match kind {
+            MenuKind::Menu => ids::phone_menu_button(),
+            MenuKind::Panels => ids::phone_panel_button(),
+            _ if app.phone_mode() => ids::phone_menu_button(),
+            _ => ids::menu_button(kind.name()),
+        };
+        let anchor = ui.rect_of(button).expect("the menu button");
         app.handle(&mut ui.cx, Msg::ShowMenu(kind, anchor));
         frames!(4);
     }

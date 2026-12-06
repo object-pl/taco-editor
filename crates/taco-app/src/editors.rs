@@ -176,6 +176,9 @@ impl App {
 
     /// Whether any editor panel is shown.
     pub fn editors_open(&self, cx: &Cx) -> bool {
+        if self.phone.on {
+            return editor_number(&self.phone.panel).is_some();
+        }
         !self.editors_in_order(cx).is_empty()
     }
 
@@ -359,6 +362,7 @@ impl App {
         live.active_pane = pane.to_owned();
         live.pending_focus = Some((pane.to_owned(), 3));
         cx.update(&self.dock, |d, _| d.show(pane));
+        self.phone_follow(pane);
         self.sync_panes(cx);
         self.focus_pane(cx, pane);
         self.close_armed = None;
@@ -383,6 +387,9 @@ impl App {
         }
         let live = self.live_mut().expect("live");
         let pane_id = live.active().id.clone();
+        // A file that is opened is shown: on a phone its editor takes the screen.
+        self.phone_follow(&pane_id);
+        let live = self.live_mut().expect("live");
         let pane = live.pane_mut(&pane_id).expect("the active pane exists");
         if !pane.has(id) {
             pane.files.push(id.to_owned());

@@ -273,19 +273,42 @@ impl App {
         }
     }
 
+    /// Whether the panel is shown. In the phone layout that is the one panel on the screen.
     pub fn panel_open(&self, cx: &Cx, p: Panel) -> bool {
+        if self.phone.on {
+            return self.phone.panel == p.id();
+        }
+        self.dock_open(cx, p)
+    }
+
+    /// Whether the layout of the dock has the panel shown, whatever the window shows now: what a
+    /// session keeps, and what comes back when a narrow window grows again.
+    pub(crate) fn dock_open(&self, cx: &Cx, p: Panel) -> bool {
         cx.read(&self.dock, |d| d.layout.is_open(p.id()))
     }
 
-    /// Shows a panel (no focus change).
+    /// Shows a panel (no focus change). In the phone layout it is the panel on the screen.
     pub(crate) fn show_panel(&mut self, cx: &mut Cx, p: Panel) {
+        if self.phone.on {
+            self.phone.panel = p.id().to_owned();
+            cx.notify();
+            return;
+        }
         cx.update(&self.dock, |d, _| d.show(p.id()));
     }
 
-    /// Hides a panel; if the focus was inside it, the open file gets it.
+    /// Hides a panel; if the focus was inside it, the open file gets it. The phone layout has one
+    /// panel on the screen, so hiding it shows the editor (the explorer, when the editor was it).
     pub(crate) fn hide_panel(&mut self, cx: &mut Cx, p: Panel) {
         let inside = cx.focus_within(p.element());
-        cx.update(&self.dock, |d, _| d.hide(p.id()));
+        if self.phone.on {
+            if self.phone.panel == p.id() {
+                self.phone.panel = if p == Panel::Editor { Panel::Explorer } else { Panel::Editor }.id().to_owned();
+                cx.notify();
+            }
+        } else {
+            cx.update(&self.dock, |d, _| d.hide(p.id()));
+        }
         if inside && let Some(element) = self.active_editor_element(cx) {
             cx.request_focus(element);
         }

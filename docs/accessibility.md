@@ -217,6 +217,7 @@ it on.
 
 ## Known gaps
 
+- The phone layout has not been run with TalkBack. The swipe between panels is a gesture that TalkBack's own swipes (explore by touch) replace; the panel button and its list are the way a TalkBack user changes panel, and they have roles and labels (`Panel: Explorer`, a menu of check boxes).
 - Windows: AccessKit's adapter does not implement `GetVisibleRanges` (it returns nothing). NVDA reads the caret
   without it; a magnifier that follows the text may not.
 - A Narrator or JAWS user hears the invisible char at the end of a line as the synthesizer treats U+200B;

@@ -521,7 +521,7 @@ impl App {
         // panels sit is the business of each device (`layout.json`); what is open is part of the session.
         let open: Vec<&str> = Panel::ALL
             .into_iter()
-            .filter(|p| !matches!(p, Panel::References | Panel::Changes) && self.panel_open(cx, *p))
+            .filter(|p| !matches!(p, Panel::References | Panel::Changes) && self.dock_open(cx, *p))
             .map(Panel::id)
             .collect();
         // The editor panels and what is open in each. A session from before editor panels has no
