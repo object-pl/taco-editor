@@ -1047,18 +1047,27 @@ impl App {
             let waiting = snap.status == AgentStatus::WaitingForApproval;
             meta = meta
                 .child(text(&snap.name, t.ui_text().weight(600), t.text).no_shrink())
-                .child(text(status_word(&snap.status), t.small_mono(), if waiting { t.cue } else { t.text_muted }))
+                .child(
+                    text(status_word(&snap.status), t.small_mono(), if waiting { t.cue } else { t.text_muted })
+                        .no_shrink(),
+                )
                 .child(
                     div()
                         .row()
                         .items_center()
                         .gap(3.0)
+                        .no_shrink()
                         .child(extra_icon_sized(ExtraIcon::GitBranch, t.text_muted, SIZE_SMALL))
                         .child(text(&snap.branch, t.small_mono(), t.text_muted)),
                 )
-                .child(text(format!("on {node}"), t.small_mono(), t.text_muted));
+                .child(text(format!("@{node}"), t.small_mono(), t.text_muted).no_shrink());
             if let Some(tok) = &snap.tokens {
-                meta = meta.child(text(format!("{} tok", tok.spent), t.small_mono(), t.text_muted));
+                let tok_str = if tok.spent >= 1000 {
+                    format!("{:.1}k tok", tok.spent as f64 / 1000.0)
+                } else {
+                    format!("{} tok", tok.spent)
+                };
+                meta = meta.child(text(tok_str, t.small_mono(), t.text_muted).no_shrink());
             }
         }
         let detail_bar = div()

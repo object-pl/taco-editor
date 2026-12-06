@@ -259,25 +259,6 @@ impl App {
         row
     }
 
-    fn rail_button(
-        &self,
-        cx: &Cx,
-        id: Id,
-        label: &str,
-        kind: Icon,
-        active: bool,
-        badge: Option<(usize, bool)>,
-        on_press: impl Fn(&mut Cx) + 'static,
-    ) -> Element {
-        // The glyph is the text colour whether the button is on or off; the fill tells them apart.
-        let mut btn = icon_button(cx, id, label, 32.0, Some(active), icon(kind, cx.theme.text), on_press);
-        if let Some((count, accent)) = badge.filter(|(c, _)| *c > 0) {
-            let size = 32.0f32.max(cx.theme.control_height());
-            btn = btn.child(rail_badge(count, accent).absolute(size - 16.0, size - 13.0).hit_transparent());
-        }
-        btn
-    }
-
     /// The rail: one button for every panel, grouped into workspace, tools and agents, with Group
     /// apart at the bottom; on while the panel is shown, a press shows or hides it.
     fn rail(&self, cx: &Cx) -> Element {
@@ -305,7 +286,7 @@ impl App {
                 Panel::Agents => Some((self.pending_approvals_count(), true)),
                 _ => None,
             };
-            self.rail_button(cx, Id::new("rail").with(p.id()), &label, p.icon(), open, badge, move |cx| {
+            rail_button(cx, Id::new("rail").with(p.id()), &label, p.icon(), open, badge, move |cx| {
                 send(cx, q, Msg::TogglePanel(p))
             })
         };
@@ -431,7 +412,7 @@ impl App {
             cx,
             ids::search_input(),
             "Search in files",
-            &format!("Find in files...  {keys}"),
+            &format!("Find in files {keys}"),
             &live.search_input,
             hooks,
             look,
@@ -1106,7 +1087,7 @@ impl App {
             .px(10.0)
             .bg(t.raised)
             .no_shrink()
-            .child(text("↑↓ navigate   ↵ select   esc close", t.small_mono(), t.text_muted))
+            .child(text("↑↓ navigate   Enter select   Esc close", t.small_mono(), t.text_muted))
             .child(text(format!("{n} items"), t.small_mono(), t.text_muted));
         let content = div()
             .col()
@@ -1136,6 +1117,24 @@ fn drag_region(name: &str, child: Element) -> Element {
             cx.request_window(if p.clicks == 2 { WindowRequest::ToggleMaximize } else { WindowRequest::Drag });
         }
     })
+}
+
+fn rail_button(
+    cx: &Cx,
+    id: Id,
+    label: &str,
+    kind: Icon,
+    active: bool,
+    badge: Option<(usize, bool)>,
+    on_press: impl Fn(&mut Cx) + 'static,
+) -> Element {
+    // The glyph is the text colour whether the button is on or off; the fill tells them apart.
+    let mut btn = icon_button(cx, id, label, 32.0, Some(active), icon(kind, cx.theme.text), on_press);
+    if let Some((count, accent)) = badge.filter(|(c, _)| *c > 0) {
+        let size = 32.0f32.max(cx.theme.control_height());
+        btn = btn.child(rail_badge(count, accent).absolute(size - 16.0, size - 13.0).hit_transparent());
+    }
+    btn
 }
 
 /// A compact numeric badge in the bottom-right corner of a rail button; drawn directly onto the

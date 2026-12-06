@@ -137,20 +137,28 @@ impl AgentsConnector for DemoAgents {
                 since: 12,
             }]),
             AgentRequest::Approvals => AgentResponse::Approvals(Vec::new()),
-            AgentRequest::Activity { agent, .. } if agent == "fix-totals" => AgentResponse::Activity {
-                lines: vec![
-                    "Read src/main.rs (lines 1..42)".into(),
-                    "Edit src/main.rs (+4 -2)".into(),
-                    "Edit tests/totals.rs (+12 -0)".into(),
-                    "Waiting for approval: cargo test -p demo".into(),
-                ],
+            AgentRequest::Activity { agent, since } if agent == "fix-totals" => AgentResponse::Activity {
+                lines: if *since >= 4 {
+                    Vec::new()
+                } else {
+                    vec![
+                        "Read src/main.rs (lines 1..42)".into(),
+                        "Edit src/main.rs (+4 -2)".into(),
+                        "Edit tests/totals.rs (+12 -0)".into(),
+                        "Waiting for approval: cargo test -p demo".into(),
+                    ]
+                },
                 next: 4,
             },
-            AgentRequest::Activity { .. } => AgentResponse::Activity {
-                lines: vec![
-                    "Read src/util/mod.rs".into(),
-                    "Added module and function docstrings in src/util/mod.rs".into(),
-                ],
+            AgentRequest::Activity { since, .. } => AgentResponse::Activity {
+                lines: if *since >= 2 {
+                    Vec::new()
+                } else {
+                    vec![
+                        "Read src/util/mod.rs".into(),
+                        "Added module and function docstrings in src/util/mod.rs".into(),
+                    ]
+                },
                 next: 2,
             },
             _ => AgentResponse::Done,
