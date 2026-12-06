@@ -6,13 +6,13 @@ redistributing any Anthropic code?
 Answer: for the core loop, yes. `taco-agent-claude` (crate `crates/taco-agent-claude`, 1 750 lines of Rust without
 tests, no new dependency) streams a reply, reads files, turns an edit and a shell command into ACP permission
 requests, cancels a turn and resumes a session. It ran through Taco's real agents path (`AgentHost`, approvals inbox,
-signed decision, worktree, review, accept) on LAPTOP-MZ1. The adapter it would replace, `claude-agent-acp` 0.114.0,
+signed decision, worktree, review, accept) on the Linux laptop. The adapter it would replace, `claude-agent-acp` 0.114.0,
 is 61 900 lines of TypeScript and most of that is features the CLI offers no documented way to reach; section 5 lists
 them.
 
 | | |
 |---|---|
-| Claude Code tested | 2.1.311 (native install on LAPTOP-MZ1, signed in by its owner; the spike never signed in or out and changed no setting of it) |
+| Claude Code tested | 2.1.311 (native install on the Linux laptop, signed in by its owner; the spike never signed in or out and changed no setting of it) |
 | Adapter read for translation | `@agentclientprotocol/claude-agent-acp` 0.114.0, commit `75376d1`, Apache-2.0 |
 | Rust crate | `taco-agent-claude`, not part of any release build, not installed by anything |
 | Recommendation | both (section 7) |
@@ -78,7 +78,7 @@ TACO_CLAUDE_MODEL = "sonnet"
 
 ## 3. What was run
 
-All runs on LAPTOP-MZ1 (Linux), model alias `haiku` to keep the cost down, a fake crate with one function. About 25
+All runs on the Linux laptop (Linux), model alias `haiku` to keep the cost down, a fake crate with one function. About 25
 short turns in all. The CLI reported 0.003 to 0.006 USD per turn, so the total is estimated at about 0.1 USD.
 
 | Check | Result |

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Alpha criterion 3 on the tablet: `cargo test` of a fake crate runs on a node of the group, the
 # output streams back, Ctrl+C on the long test stops it, and the failed test is listed with its
-# line. Meant for LAPTOP-MZ1, which has the tablet on adb and is the node.
+# line. Meant for the Linux laptop, which has the tablet on adb and is the node.
 #
 #   scripts/device-tasks-check.sh [--no-build]
 #
@@ -13,6 +13,7 @@
 #   4. `taco-node run` here; the app started with the `config` and `automation` extras
 #   5. the `device_tasks` example of taco-acceptance drives the app and takes screenshots
 # Every adb call takes `flock ~/tablet.lock`. Only the package pl.taco.editor is touched.
+# HOST_IP (the LAN address of this host as the tablet reaches it) comes from the environment or scripts/devices.local.env.
 set -uo pipefail
 
 repo="$(cd "$(dirname "$0")/.." && pwd)"
@@ -23,7 +24,9 @@ cfg=/sdcard/Android/data/$pkg/files/cfg
 aport=7878
 rport=8321
 nport=2240
-host_ip="${HOST_IP:-192.168.68.126}"
+. "$repo/scripts/lib/devices.sh"
+devices_require HOST_IP || exit 1
+host_ip="$HOST_IP"
 adb() { flock "$HOME/tablet.lock" adb "$@"; }
 export PATH="$HOME/.cargo/bin:$PATH"
 if [ -d /home/linuxbrew/.linuxbrew/opt/openjdk@21 ]; then

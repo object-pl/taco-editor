@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The check of Taco over the real internet (docs/internet-check/README.md): a headless node on a
 # machine on another network (a VPS), another node on this machine, and the git remote that is the meeting
-# point of the group. Meant for LAPTOP-MZ1, which has the tablet on adb, a browser and ssh to the VPS.
+# point of the group. Meant for the Linux laptop, which has the tablet on adb, a browser and ssh to the VPS.
 #
 #   scripts/internet-check.sh install       copy taco-node to the VPS, make the group, push the demo crate
 #   scripts/internet-check.sh tasks [auto|relay]
@@ -21,7 +21,7 @@
 # log of what happened on stderr; the raw output of each run is kept in $WORK/ev.
 #
 # Environment (nothing has a default that names a real machine or account):
-#   VPS_SSH          how to reach the VPS as a user that may `sudo -u $VPS_USER`, e.g. root@host
+#   VPS_SSH          how to reach the VPS as a user that may `sudo -u $VPS_USER`, e.g. root@host (or in scripts/devices.local.env)
 #   GIT_REMOTE       https URL of the private test repository (the meeting point and the snapshot remote)
 #   TACO_SESSION_TOKEN  the token for GIT_REMOTE (never printed; written to a 0600 file on the VPS)
 #   VPS_USER         the unprivileged user the VPS node runs as (default taco-test; must exist)
@@ -35,7 +35,9 @@
 set -uo pipefail
 
 repo="$(cd "$(dirname "$0")/.." && pwd)"
-vps_ssh="${VPS_SSH:?VPS_SSH is not set}"
+. "$repo/scripts/lib/devices.sh"
+devices_require VPS_SSH || exit 1
+vps_ssh="$VPS_SSH"
 remote="${GIT_REMOTE:?GIT_REMOTE is not set}"
 : "${TACO_SESSION_TOKEN:?TACO_SESSION_TOKEN is not set}"
 vps_user="${VPS_USER:-taco-test}"

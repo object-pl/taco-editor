@@ -67,7 +67,7 @@ Two rules came out of the checks on Windows and explain choices that look odd in
 | Android | `scripts/a11y-android.sh`, `tests/acceptance/examples/a11y_android.rs`, `scripts/acceptance-android.sh` | `uiautomator dump` after each stage: EditText with the whole text, content description, focus, the live region, the completion options; the scenarios on the tablet |
 | Browser | `taco-aria-snapshot` (`tests/web-driver`), `taco_platform_web::aria::html_of` | the mirror pages of the flow read with the accessibility tree of Chromium (`Accessibility.getFullAXTree`: names, roles, states, text per line); in Firefox, which has no call for its tree, the roles and names are read from the DOM of the mirror |
 
-Results of the run of 2026-12-02 (LAPTOP-MZ1, Windows VM, Galaxy Tab A9+ with Android 16, after the line break and
+Results of the run of 2026-12-02 (the Linux laptop, Windows VM, Galaxy Tab A9+ with Android 16, after the line break and
 the window of the text area were changed) are in `docs/a11y-check/`; the run of 2026-12-01 is in the history of git:
 
 - `windows-uia.txt`: 52 checks of the UI Automation run, all true (the new one: the char after the caret at the end
@@ -84,9 +84,9 @@ the window of the text area were changed) are in `docs/a11y-check/`; the run of 
 cargo test -p taco-app --test screen_reader                  # the tree tests
 cargo test -p taco-acceptance --test acceptance              # all features, headless
 TACO_DRIVER=loopback cargo test -p taco-acceptance --test acceptance
-scripts/windows-vm-a11y.sh [--no-build] [--nvda]            # LAPTOP-MZ1: UI Automation, optionally NVDA
+scripts/windows-vm-a11y.sh [--no-build] [--nvda]            # the Linux laptop: UI Automation, optionally NVDA
 scripts/acceptance-windows-vm.sh                            # the features on the VM through the endpoint
-scripts/a11y-android.sh                                      # LAPTOP-MZ1: the tablet, uiautomator
+scripts/a11y-android.sh                                      # the Linux laptop: the tablet, uiautomator
 scripts/acceptance-android.sh                                # the features on the tablet
 TACO_ARIA_HTML_DIR=out cargo test -p taco-app --test screen_reader && cargo run -p taco-web-driver --bin taco-aria-snapshot -- out [--browser chromium|firefox]
 ```

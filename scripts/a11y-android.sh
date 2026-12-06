@@ -8,7 +8,7 @@
 #
 #   scripts/a11y-android.sh [--no-build]
 #
-# Meant for LAPTOP-MZ1, which has the tablet on adb. Results: target/a11y-android/<time>/ with the
+# Meant for the Linux laptop, which has the tablet on adb. Results: target/a11y-android/<time>/ with the
 # dumps of each stage and result.txt.
 set -euo pipefail
 

@@ -97,7 +97,7 @@ KILO_DISABLE_CODEBASE_INDEXING = "1"
     "local": {
       "npm": "@ai-sdk/openai-compatible",
       "name": "Local model",
-      "options": {"baseURL": "http://192.168.68.128:18301/v1", "apiKey": "none"},
+      "options": {"baseURL": "http://model.example:18301/v1", "apiKey": "none"},
       "models": {"qwen": {"name": "qwen", "tool_call": true}}
     }
   },
@@ -143,7 +143,7 @@ once the file lists a repository.
 ```toml
 [agents.kinds.taco]
 program = "/home/me/taco/taco-agent"
-args = ["--endpoint", "http://192.168.68.128:18301/v1", "--model", "qwen"]
+args = ["--endpoint", "http://model.example:18301/v1", "--model", "qwen"]
 ```
 
 For an endpoint that wants a key, the key goes into the environment of the kind, not into `args`:

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Runs the acceptance features against Taco in the Windows VM through the automation endpoint.
-# Meant for LAPTOP-MZ1 (see scripts/windows-vm/README.md for the VM and its ssh key).
+# Meant for the Linux laptop (see scripts/windows-vm/README.md for the VM and its ssh key).
 #
 #   scripts/acceptance-windows-vm.sh [--keep-running]
 #

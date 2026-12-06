@@ -17,3 +17,6 @@ mutants.out.old/
 mutants-pr.diff
 # Installed copies of agent-config/ (scripts/install-agent-config.sh)
 /.claude/
+
+# Machine-specific values of the device scripts (scripts/devices.example.env)
+scripts/devices.local.env

@@ -4,7 +4,7 @@
 #
 #   scripts/windows-vm-look.sh [--theme dark] [--scales "100 125 150"] [--no-build] [--keys] [--out DIR]
 #
-# Same host and VM as scripts/windows-vm-editor.sh (LAPTOP-MZ1, see scripts/windows-vm/README.md). The
+# Same host and VM as scripts/windows-vm-editor.sh (the Linux laptop, see scripts/windows-vm/README.md). The
 # VM is shared: the script takes ~/winvm.lock for its whole run, leaves the VM running and sets the
 # scaling back to 100% at the end. It starts and kills only its own copy of the program,
 # C:\taco\look\taco-look.exe, never `taco.exe` of another run.
