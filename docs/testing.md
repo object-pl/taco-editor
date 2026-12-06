@@ -11,7 +11,7 @@ projects (part B) is a roadmap phase, see `ROADMAP.md`, phase 4b.
 |-------|----------|--------|------|
 | Unit | `#[cfg(test)]` in each crate | one type or function, no I/O or a temporary folder | every PR |
 | Integration | `tests/` of a crate | several modules with real git (`git http-backend`), real iroh endpoints on loopback, real PTY and file watcher | every PR |
-| UI | `crates/taco-app/tests/ui.rs`, `apps/gallery/tests` | the application on synthetic events, asserted on the AccessKit tree (`A11yTree`); no window, no GPU, deterministic | every PR |
+| UI | `crates/taco-app/tests/ui.rs`, `crates/taco-app/tests/phone.rs`, `apps/gallery/tests` | the application on synthetic events, asserted on the AccessKit tree (`A11yTree`); no window, no GPU, deterministic | every PR |
 | Visual | `tests/visual/` (planned, see below) | an offscreen render of a few key screens against a reference image with a tolerance | every PR, where a GPU or a software rasterizer exists |
 | Acceptance | `tests/features/*.feature`, steps in `tests/acceptance` | one feature per alpha criterion and per key flow, in Gherkin, through the Driver port | headless on every PR, device drivers on demand and nightly |
 | Device runs | `scripts/windows-vm-*.sh`, `scripts/android-push.sh`, the acceptance suite with the remote driver | the real window, UI Automation, the tablet | manual or nightly on the Linux laptop, with a report and screenshots |
