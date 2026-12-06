@@ -143,20 +143,13 @@ pub(crate) fn device_label(d: &DeviceView) -> String {
         parts.push(f.clone());
     }
     if DeviceState::of(d) == DeviceState::Connecting {
-        // Reachable or not, the word is the same until the dial ends.
-        parts.push(match d.last_seen_secs {
-            Some(s) => format!("connecting..., last seen {}", ago(s)),
-            None => "connecting...".to_owned(),
-        });
+        // Reachable or not, the word is the same until the dial ends; "last seen" is for offline only.
+        parts.push("connecting...".to_owned());
         if d.paused {
             parts.push("paused".to_owned());
         }
     } else if d.online {
-        parts.push(match (d.idle, d.last_seen_secs) {
-            (true, Some(s)) => format!("online, idle, last seen {}", ago(s)),
-            (true, None) => "online, idle".to_owned(),
-            (false, _) => "online".to_owned(),
-        });
+        parts.push(if d.idle { "online, idle" } else { "online" }.to_owned());
         if d.asleep {
             parts.push("asleep".to_owned());
         }
@@ -482,7 +475,7 @@ mod tests {
         d.online = true;
         d.idle = true;
         d.last_seen_secs = Some(185);
-        assert_eq!(device_label(&d), "alpha, id 0a1b2c3d, tablet, online, idle, last seen 3 min ago");
+        assert_eq!(device_label(&d), "alpha, id 0a1b2c3d, tablet, online, idle");
         assert_eq!(state_icon(&d), Icon::Online, "reachable on demand, so shown as online");
         // The next word from it makes it online again; a failed wake-up makes it offline.
         d.idle = false;
@@ -549,7 +542,7 @@ mod tests {
         // The next action dials it: the row says so, reachable or not.
         let dialing = DeviceView { connecting: true, ..sleeping.clone() };
         assert_eq!(DeviceState::of(&dialing), DeviceState::Connecting);
-        assert_eq!(device_label(&dialing), "alpha, id 0a1b2c3d, tablet, connecting..., last seen 3 min ago");
+        assert_eq!(device_label(&dialing), "alpha, id 0a1b2c3d, tablet, connecting...");
         // The dial succeeds: online, as the next message from it makes it.
         let up = DeviceView { connecting: false, idle: false, ..dialing.clone() };
         assert_eq!(DeviceState::of(&up), DeviceState::Online);
