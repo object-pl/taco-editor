@@ -215,6 +215,7 @@ impl App {
     }
 
     /// The rail: one button for every panel, on while the panel is shown; a press shows or hides it.
+    /// The Group button stands apart from the others, at the bottom of the rail.
     fn rail(&self, cx: &Cx) -> Element {
         let t = &cx.theme;
         let q = self.queue;
@@ -230,6 +231,9 @@ impl App {
             .border(t.line)
             .rounded([0.0, 0.0, 0.0, cx.chrome().outer_radius()], t.canvas);
         for p in Panel::ALL {
+            if p == Panel::Group {
+                rail = rail.child(div().grow(1.0));
+            }
             // The Editor button stands for every editor panel: on while any is shown.
             let open = if p == Panel::Editor { self.editors_open(cx) } else { self.panel_open(cx, p) };
             // A panel that has something to say says it in the label of its button, shown or not.
