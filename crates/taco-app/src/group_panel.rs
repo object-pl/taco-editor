@@ -19,11 +19,11 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use taco_node::group::{DeviceView, GroupConnector, GroupView};
-use taco_ui::widgets::{ButtonKind, TreeCallbacks, TreeNode, TreeState, button, tree};
+use taco_ui::widgets::{ButtonKind, PanelHeader, TreeCallbacks, TreeNode, TreeState, button, tree};
 use taco_ui::{Access, Cx, Element, Entity, Id, Role, div, text};
 
 use crate::app::{App, Msg, send};
-use crate::icons::Icon;
+use crate::icons::{Icon, SIZE_SMALL, icon_sized};
 use taco_ui::icons::IconTone;
 
 /// How often the connector is asked while the panel is shown and while it is hidden.
@@ -321,6 +321,25 @@ impl App {
         Some(format!("{online} of {total} online"))
     }
 
+    pub(crate) fn group_parts(&self, cx: &mut Cx) -> (PanelHeader, Element) {
+        let t = cx.theme.clone();
+        let q = self.queue;
+        let mut header = PanelHeader::new("Group").icon(icon_sized(Icon::Group, t.text, SIZE_SMALL));
+        if let Some(c) = self.group_counter() {
+            header = header.counter(c);
+        }
+        if self.group.view.as_ref().is_some_and(|v| !v.devices.is_empty()) {
+            let pair = button(cx, Id::new("group-header-pair"), "Pair", ButtonKind::Secondary, move |cx| {
+                send(cx, q, Msg::Command("device.pair"))
+            });
+            let join = button(cx, Id::new("group-header-join"), "Join", ButtonKind::Ghost, move |cx| {
+                send(cx, q, Msg::Command("device.join"))
+            });
+            header = header.action(pair).action(join);
+        }
+        (header, self.group_body(cx))
+    }
+
     pub(crate) fn group_body(&self, cx: &mut Cx) -> Element {
         let t = cx.theme.clone();
         let q = self.queue;
@@ -389,7 +408,18 @@ impl App {
         let rename = button(cx, Id::new("group-rename"), "Rename this device", ButtonKind::Secondary, move |cx| {
             send(cx, q, Msg::Command("device.rename"))
         });
-        col.child(list).child(div().row().gap(8.0).px(12.0).py(8.0).no_shrink().child(rename).child(leave))
+        col.child(list).child(div().h(1.0).bg(t.line).no_shrink()).child(
+            div()
+                .row()
+                .items_center()
+                .justify_between()
+                .gap(8.0)
+                .px(12.0)
+                .py(6.0)
+                .no_shrink()
+                .child(rename)
+                .child(leave),
+        )
     }
 
     /// The devices that are being connected to now, by the last look at the group: a connection that

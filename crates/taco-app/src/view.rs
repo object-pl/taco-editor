@@ -646,20 +646,8 @@ impl App {
                 };
                 (header, self.tests_body(cx))
             }
-            Panel::Agents => {
-                let header = match self.agents_counter() {
-                    Some(c) => header.counter(c),
-                    None => header,
-                };
-                (header, self.agents_body(cx))
-            }
-            Panel::Group => {
-                let header = match self.group_counter() {
-                    Some(c) => header.counter(c),
-                    None => header,
-                };
-                (header, self.group_body(cx))
-            }
+            Panel::Agents => self.agents_parts(cx),
+            Panel::Group => self.group_parts(cx),
         }
     }
 

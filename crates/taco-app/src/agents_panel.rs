@@ -35,18 +35,19 @@ use taco_ui::{Access, Cx, Element, Entity, Id, Role, div, text};
 
 use crate::app::{App, Msg, send};
 use crate::features::spans_of;
-use crate::icons::{Icon, SIZE_SMALL, icon_sized};
+use crate::icons::{ExtraIcon, Icon, SIZE_SMALL, extra_icon_sized, icon_sized};
 use crate::panels::Panel;
 
 /// How often the nodes are asked.
 const POLL: f64 = 1.0;
-const ACTIVITY_SHOWN: usize = 3;
+const ACTIVITY_SHOWN: usize = 16;
 
 /// What a widget of the panel asks of the application.
 #[derive(Clone, Debug)]
 pub enum AgentsMsg {
     Decide { node: String, id: u64, allow: bool },
     Proposal { node: String, id: u64 },
+    ToggleCreate,
     CycleNode,
     CycleKind,
     CycleRepo,
@@ -145,6 +146,8 @@ pub(crate) struct AgentsPanel {
     review: Option<Review>,
     /// The panel was open when a review took its room; it comes back when the review closes.
     reopen: bool,
+    /// Whether the "+ New" creation bar is expanded while agents are already running.
+    creating: bool,
 }
 
 impl Default for AgentsPanel {
@@ -164,6 +167,7 @@ impl Default for AgentsPanel {
             activity: None,
             review: None,
             reopen: false,
+            creating: false,
         }
     }
 }
@@ -443,6 +447,7 @@ impl App {
         match msg {
             AgentsMsg::Decide { node, id, allow } => self.decide(&node, id, allow),
             AgentsMsg::Proposal { node, id } => self.open_proposal(cx, &node, id),
+            AgentsMsg::ToggleCreate => self.agents.creating = !self.agents.creating,
             AgentsMsg::CycleNode => {
                 let names: Vec<String> = self.agents.nodes.iter().map(|n| n.name.clone()).collect();
                 self.agents.form.node = match &self.agents.form.node {
@@ -613,6 +618,7 @@ impl App {
         let spec = StartSpec { name: name.clone(), kind, repo: repo.clone(), base: String::new(), task };
         clear(cx, &name_state);
         clear(cx, &task_state);
+        self.agents.creating = false;
         self.agents_say(format!("starting {name} in {repo}..."), false);
         self.agents.spawn(move |conn| {
             let node = match pinned {
@@ -737,6 +743,24 @@ impl App {
         (working > 0).then(|| format!("Agents: {working} working"))
     }
 
+    pub(crate) fn agents_parts(&self, cx: &mut Cx) -> (PanelHeader, Element) {
+        let t = cx.theme.clone();
+        let q = self.queue;
+        let mut header = PanelHeader::new("Agents").icon(icon_sized(Icon::Agents, t.text, SIZE_SMALL));
+        if let Some(c) = self.agents_counter() {
+            header = header.counter(c);
+        }
+        if self.agents.connector.is_some() && !self.agents.rows().is_empty() {
+            let label = if self.agents.creating { "Close new" } else { "+ New" };
+            let kind = if self.agents.creating { ButtonKind::Ghost } else { ButtonKind::Secondary };
+            let toggle = button(cx, Id::new("agent-new-toggle"), label, kind, move |cx| {
+                send(cx, q, Msg::Agents(AgentsMsg::ToggleCreate))
+            });
+            header = header.action(toggle);
+        }
+        (header, self.agents_body(cx))
+    }
+
     pub(crate) fn agents_body(&self, cx: &mut Cx) -> Element {
         let t = cx.theme.clone();
         let q = self.queue;
@@ -750,58 +774,66 @@ impl App {
         let Some(w) = self.agents.widgets.as_ref() else { return div() };
         let row = |h: f32| div().row().items_center().gap(8.0).px(12.0).h(h).no_shrink();
         let control = t.control_height();
-
-        // The start row.
-        let (kinds, repos) = self.agents.choices();
-        let kind = kinds.get(self.agents.form.kind % kinds.len().max(1)).cloned().unwrap_or_else(|| "none".into());
-        let repo = repos.get(self.agents.form.repo % repos.len().max(1)).cloned().unwrap_or_else(|| "none".into());
-        let node = self.agents.form.node.clone().unwrap_or_else(|| "auto".into());
+        let rows = Rc::new(self.agents.rows());
         let msg = |m: AgentsMsg| move |cx: &mut Cx| send(cx, q, Msg::Agents(m.clone()));
-        let on_start = InputHooks {
-            on_submit: Some(Rc::new(move |cx, _| send(cx, q, Msg::Agents(AgentsMsg::Start)))),
-            ..InputHooks::default()
-        };
-        let start = row(control + 8.0)
-            .child(div().w(140.0).no_shrink().child(input(
-                cx,
-                Id::new("agent-name"),
-                "Agent name",
-                "Name",
-                &w.name,
-                InputHooks::default(),
-            )))
-            .child(div().grow(1.0).child(input(
-                cx,
-                Id::new("agent-task"),
-                "Task for the agent",
-                "Task for the agent",
-                &w.task,
-                on_start,
-            )))
-            .child(button(
-                cx,
-                Id::new("agent-node"),
-                &format!("Node: {node}"),
-                ButtonKind::Secondary,
-                msg(AgentsMsg::CycleNode),
-            ))
-            .child(button(
-                cx,
-                Id::new("agent-kind"),
-                &format!("Agent: {kind}"),
-                ButtonKind::Secondary,
-                msg(AgentsMsg::CycleKind),
-            ))
-            .child(button(
-                cx,
-                Id::new("agent-repo"),
-                &format!("Repository: {repo}"),
-                ButtonKind::Secondary,
-                msg(AgentsMsg::CycleRepo),
-            ))
-            .child(button(cx, Id::new("agent-start"), "Start agent", ButtonKind::Primary, msg(AgentsMsg::Start)));
 
-        let mut col = div().col().gap(4.0).py(4.0).child(start);
+        let mut col =
+            div().col().gap(if rows.is_empty() { 4.0 } else { 0.0 }).py(if rows.is_empty() { 4.0 } else { 0.0 });
+
+        // The start row: always open while no agent runs, collapsible behind "+ New" once agents exist.
+        if rows.is_empty() || self.agents.creating {
+            let (kinds, repos) = self.agents.choices();
+            let kind = kinds.get(self.agents.form.kind % kinds.len().max(1)).cloned().unwrap_or_else(|| "none".into());
+            let repo = repos.get(self.agents.form.repo % repos.len().max(1)).cloned().unwrap_or_else(|| "none".into());
+            let node = self.agents.form.node.clone().unwrap_or_else(|| "auto".into());
+            let on_start = InputHooks {
+                on_submit: Some(Rc::new(move |cx, _| send(cx, q, Msg::Agents(AgentsMsg::Start)))),
+                ..InputHooks::default()
+            };
+            let start = row(control + 8.0)
+                .child(div().w(140.0).no_shrink().child(input(
+                    cx,
+                    Id::new("agent-name"),
+                    "Agent name",
+                    "Name",
+                    &w.name,
+                    InputHooks::default(),
+                )))
+                .child(div().grow(1.0).child(input(
+                    cx,
+                    Id::new("agent-task"),
+                    "Task for the agent",
+                    "Task for the agent",
+                    &w.task,
+                    on_start,
+                )))
+                .child(button(
+                    cx,
+                    Id::new("agent-node"),
+                    &format!("Node: {node}"),
+                    ButtonKind::Secondary,
+                    msg(AgentsMsg::CycleNode),
+                ))
+                .child(button(
+                    cx,
+                    Id::new("agent-kind"),
+                    &format!("Agent: {kind}"),
+                    ButtonKind::Secondary,
+                    msg(AgentsMsg::CycleKind),
+                ))
+                .child(button(
+                    cx,
+                    Id::new("agent-repo"),
+                    &format!("Repository: {repo}"),
+                    ButtonKind::Secondary,
+                    msg(AgentsMsg::CycleRepo),
+                ))
+                .child(button(cx, Id::new("agent-start"), "Start agent", ButtonKind::Primary, msg(AgentsMsg::Start)));
+            col = col.child(start);
+            if !rows.is_empty() {
+                col = col.child(div().h(1.0).bg(t.line).no_shrink());
+            }
+        }
 
         // The approval inbox: what waits for a person, most useful first. Every request has its
         // row, built even when clipped; more than three scroll with the wheel or a finger.
@@ -832,7 +864,7 @@ impl App {
                 }
             }
             let requests = pending.clone();
-            let rows = (0..pending.len()).map(|i| {
+            let req_rows = (0..pending.len()).map(|i| {
                 let (node, p) = &requests[i];
                 let what =
                     if p.paths.is_empty() { p.title.clone() } else { format!("{} ({})", p.title, p.paths.join(", ")) };
@@ -842,6 +874,7 @@ impl App {
                 let id = p.id;
                 let mut line = row(control + 8.0)
                     .bg(t.selection)
+                    .child(extra_icon_sized(ExtraIcon::Warning, t.accent, SIZE_SMALL))
                     .child(text(&p.agent, t.ui_text().weight(600), t.text).no_shrink())
                     .child(
                         text(
@@ -875,98 +908,18 @@ impl App {
                 .h(view)
                 .no_shrink()
                 .clip()
-                .child(div().col().w_full().no_shrink().mt(-offset).children(rows))
+                .child(div().col().w_full().no_shrink().mt(-offset).children(req_rows))
                 .on_scroll(move |cx, _dx, dy| {
                     cx.update(&scrolled, |o, _| *o = (*o + dy).clamp(0.0, (content - view).max(0.0)));
                 });
             col = col.child(inbox);
+            if !rows.is_empty() {
+                col = col.child(div().h(1.0).bg(t.line).no_shrink());
+            }
         }
 
-        // The agents of all nodes.
-        let rows = Rc::new(self.agents.rows());
-        let source = rows.clone();
-        let table = if rows.is_empty() {
-            let why = match self.agents.nodes.iter().find_map(|n| n.error.clone()) {
-                Some(e) => format!("A node did not answer: {e}"),
-                None if self.agents.nodes.is_empty() => "No node of the group hosts agents yet.".to_owned(),
-                None => "No agent runs. Name one above and start it.".to_owned(),
-            };
-            div().col().p(12.0).child(text(why, t.ui_text(), t.text_muted).wrapped())
-        } else {
-            list(
-                cx,
-                Id::new("agents-list"),
-                "Agents",
-                &w.list,
-                rows.len(),
-                t.row_height() * 2.0 - 4.0,
-                move |cx, i, _| {
-                    let t = &cx.theme;
-                    let (node, a) = &source[i];
-                    let status = status_word(&a.status);
-                    let mut facts = Vec::new();
-                    if let Some(task) = &a.task {
-                        facts.push(short(task, 70));
-                    }
-                    facts.push(format!("{} changed files", a.changed_files.len()));
-                    if let Some(tokens) = &a.tokens {
-                        facts.push(format!("{} tokens", tokens.spent));
-                    }
-                    if let Some(cost) = &a.cost {
-                        facts.push(format!("{:.3} {}", cost.amount, cost.currency));
-                    }
-                    let waiting = a.status == AgentStatus::WaitingForApproval;
-                    RowContent {
-                        element: div()
-                            .col()
-                            .px(12.0)
-                            .grow(1.0)
-                            .justify_center()
-                            .child(
-                                div()
-                                    .row()
-                                    .gap(12.0)
-                                    .child(text(&a.name, t.ui_text().weight(600), t.text))
-                                    .child(text(format!("on {node}"), t.ui_text(), t.text_muted))
-                                    .child(text(&status, t.ui_text(), if waiting { t.cue } else { t.text_muted }))
-                                    .child(text(&a.branch, t.code_text().line_height(16.0), t.text_muted)),
-                            )
-                            .child(text(facts.join("   "), t.code_text().line_height(16.0), t.text_muted)),
-                        label: format!("{} on {node}, {status}, {} changed files", a.name, a.changed_files.len()),
-                    }
-                },
-                None,
-            )
-            .grow(1.0)
-        };
-        col = col.child(div().col().grow(1.0).child(table));
-
-        // The controls of the selected agent and its latest activity.
+        // Latest activity lines of the selected agent.
         let selected = self.agents.selected(cx);
-        let on_prompt = InputHooks {
-            on_submit: Some(Rc::new(move |cx, _| send(cx, q, Msg::Agents(AgentsMsg::Prompt)))),
-            ..InputHooks::default()
-        };
-        let controls = row(control + 8.0)
-            .child(div().grow(1.0).child(input(
-                cx,
-                Id::new("agent-prompt"),
-                "Prompt for the selected agent",
-                "Prompt for the selected agent",
-                &w.prompt,
-                on_prompt,
-            )))
-            .child(button(cx, Id::new("agent-send"), "Send prompt", ButtonKind::Secondary, msg(AgentsMsg::Prompt)))
-            .child(button(cx, Id::new("agent-cancel"), "Cancel turn", ButtonKind::Ghost, msg(AgentsMsg::Cancel)))
-            .child(button(cx, Id::new("agent-stop"), "Stop agent", ButtonKind::Ghost, msg(AgentsMsg::Stop)))
-            .child(button(
-                cx,
-                Id::new("agent-review"),
-                "Review changes",
-                ButtonKind::Secondary,
-                msg(AgentsMsg::Review),
-            ));
-        col = col.child(controls);
         let mut lines: Vec<String> = Vec::new();
         if let (Some((node, snap)), Some((n, a, _, log))) = (&selected, &self.agents.activity)
             && n == node
@@ -975,18 +928,228 @@ impl App {
             let from = log.len().saturating_sub(ACTIVITY_SHOWN);
             lines.extend(log[from..].iter().map(|l| short(l, 160)));
         }
-        if let Some((m, error)) = &self.agents.message {
+        if let Some((m, _)) = &self.agents.message {
             lines.push(m.clone());
-            let _ = error;
         }
-        let tone = if self.agents.message.as_ref().is_some_and(|(_, e)| *e) { t.note } else { t.text_muted };
+        let tone = if self.agents.message.as_ref().is_some_and(|(_, e)| *e) { t.note } else { t.text };
+
+        let on_prompt = InputHooks {
+            on_submit: Some(Rc::new(move |cx, _| send(cx, q, Msg::Agents(AgentsMsg::Prompt)))),
+            ..InputHooks::default()
+        };
+
+        if rows.is_empty() {
+            let why = match self.agents.nodes.iter().find_map(|n| n.error.clone()) {
+                Some(e) => format!("A node did not answer: {e}"),
+                None if self.agents.nodes.is_empty() => "No node of the group hosts agents yet.".to_owned(),
+                None => "No agent runs. Name one above and start it.".to_owned(),
+            };
+            let empty = div().col().p(12.0).grow(1.0).child(text(why, t.ui_text(), t.text_muted).wrapped());
+            let controls = row(control + 8.0)
+                .child(div().grow(1.0).child(input(
+                    cx,
+                    Id::new("agent-prompt"),
+                    "Prompt for the selected agent",
+                    "Prompt for the selected agent",
+                    &w.prompt,
+                    on_prompt,
+                )))
+                .child(button(cx, Id::new("agent-send"), "Send prompt", ButtonKind::Secondary, msg(AgentsMsg::Prompt)))
+                .child(button(cx, Id::new("agent-cancel"), "Cancel turn", ButtonKind::Ghost, msg(AgentsMsg::Cancel)))
+                .child(button(cx, Id::new("agent-stop"), "Stop agent", ButtonKind::Ghost, msg(AgentsMsg::Stop)))
+                .child(button(
+                    cx,
+                    Id::new("agent-review"),
+                    "Review changes",
+                    ButtonKind::Secondary,
+                    msg(AgentsMsg::Review),
+                ));
+            let log = div()
+                .col()
+                .px(12.0)
+                .no_shrink()
+                .children(lines.iter().map(|l| text(l, t.code_text().line_height(16.0), tone)))
+                .access(Access::new(Role::Status).label("Agent activity").value(lines.join(" | ")));
+            return col.child(empty).child(controls).child(log);
+        }
+
+        // Master-detail split when agents are running: compact agent list alongside the selected
+        // agent's header, scrollable activity feed and prompt composer.
+        let wide = cx.rect_of(Panel::Agents.element()).is_none_or(|r| r.w >= 540.0);
+        let source = rows.clone();
+        let master = list(
+            cx,
+            Id::new("agents-list"),
+            "Agents",
+            &w.list,
+            rows.len(),
+            t.row_height() * 2.0,
+            move |cx, i, _| {
+                let t = &cx.theme;
+                let (node, a) = &source[i];
+                let status = status_word(&a.status);
+                let badge = match &a.status {
+                    AgentStatus::Working | AgentStatus::Starting => icon_sized(Icon::Connecting, t.accent, SIZE_SMALL),
+                    AgentStatus::WaitingForApproval => extra_icon_sized(ExtraIcon::Warning, t.cue, SIZE_SMALL),
+                    AgentStatus::Idle => icon_sized(Icon::Check, t.text_muted, SIZE_SMALL),
+                    AgentStatus::Error(_) => icon_sized(Icon::Close, t.note, SIZE_SMALL),
+                    AgentStatus::Stopped => icon_sized(Icon::Paused, t.disabled, SIZE_SMALL),
+                };
+                let summary = a.task.as_deref().map_or_else(|| status.clone(), |s| short(s, 34));
+                let files_n = a.changed_files.len();
+                RowContent {
+                    element: div()
+                        .col()
+                        .px(10.0)
+                        .grow(1.0)
+                        .justify_center()
+                        .gap(2.0)
+                        .child(
+                            div()
+                                .row()
+                                .items_center()
+                                .justify_between()
+                                .gap(6.0)
+                                .child(div().row().items_center().gap(6.0).child(badge).child(text(
+                                    &a.name,
+                                    t.ui_text().weight(600),
+                                    t.text,
+                                )))
+                                .child(text(format!("@{node}"), t.small_mono(), t.text_muted)),
+                        )
+                        .child(
+                            div()
+                                .row()
+                                .items_center()
+                                .justify_between()
+                                .gap(6.0)
+                                .pl(18.0)
+                                .child(text(summary, t.ui_text(), t.text_muted))
+                                .child(text(
+                                    format!("±{files_n}"),
+                                    t.small_mono(),
+                                    if files_n > 0 { t.cue } else { t.text_muted },
+                                )),
+                        ),
+                    label: format!("{} on {node}, {status}, {} changed files", a.name, files_n),
+                }
+            },
+            None,
+        );
+        let master_pane = if wide {
+            div().col().w(260.0).no_shrink().child(master.grow(1.0))
+        } else {
+            div().col().h(120.0).no_shrink().child(master.grow(1.0))
+        };
+
+        let mut meta = div().row().items_center().gap(8.0).clip();
+        if let Some((node, snap)) = &selected {
+            let waiting = snap.status == AgentStatus::WaitingForApproval;
+            meta = meta
+                .child(text(&snap.name, t.ui_text().weight(600), t.text).no_shrink())
+                .child(text(status_word(&snap.status), t.small_mono(), if waiting { t.cue } else { t.text_muted }))
+                .child(
+                    div()
+                        .row()
+                        .items_center()
+                        .gap(3.0)
+                        .child(extra_icon_sized(ExtraIcon::GitBranch, t.text_muted, SIZE_SMALL))
+                        .child(text(&snap.branch, t.small_mono(), t.text_muted)),
+                )
+                .child(text(format!("on {node}"), t.small_mono(), t.text_muted));
+            if let Some(tok) = &snap.tokens {
+                meta = meta.child(text(format!("{} tok", tok.spent), t.small_mono(), t.text_muted));
+            }
+        }
+        let detail_bar = div()
+            .row()
+            .items_center()
+            .justify_between()
+            .gap(8.0)
+            .px(10.0)
+            .py(4.0)
+            .bg(t.raised)
+            .no_shrink()
+            .child(meta.grow(1.0))
+            .child(
+                div()
+                    .row()
+                    .items_center()
+                    .gap(4.0)
+                    .no_shrink()
+                    .child(button(
+                        cx,
+                        Id::new("agent-review"),
+                        "Review changes",
+                        ButtonKind::Secondary,
+                        msg(AgentsMsg::Review),
+                    ))
+                    .child(button(
+                        cx,
+                        Id::new("agent-cancel"),
+                        "Cancel turn",
+                        ButtonKind::Ghost,
+                        msg(AgentsMsg::Cancel),
+                    ))
+                    .child(button(cx, Id::new("agent-stop"), "Stop agent", ButtonKind::Ghost, msg(AgentsMsg::Stop))),
+            );
+
+        let feed_children: Vec<Element> = if lines.is_empty() {
+            vec![text("No activity yet.", t.ui_text(), t.text_muted)]
+        } else {
+            lines
+                .iter()
+                .map(|l| {
+                    div()
+                        .row()
+                        .gap(6.0)
+                        .child(text("›", t.code_text().line_height(16.0), t.text_muted).no_shrink())
+                        .child(text(l, t.code_text().line_height(16.0), tone))
+                })
+                .collect()
+        };
         let log = div()
             .col()
-            .px(12.0)
-            .no_shrink()
-            .children(lines.iter().map(|l| text(l, t.code_text().line_height(16.0), tone)))
+            .gap(2.0)
+            .px(10.0)
+            .py(6.0)
+            .grow(1.0)
+            .clip()
+            .children(feed_children)
             .access(Access::new(Role::Status).label("Agent activity").value(lines.join(" | ")));
-        col.child(log)
+
+        let prompt_bar = div()
+            .row()
+            .items_center()
+            .gap(6.0)
+            .px(8.0)
+            .py(6.0)
+            .no_shrink()
+            .child(div().grow(1.0).child(input(
+                cx,
+                Id::new("agent-prompt"),
+                "Prompt for the selected agent",
+                "Prompt for the selected agent",
+                &w.prompt,
+                on_prompt,
+            )))
+            .child(button(cx, Id::new("agent-send"), "Send prompt", ButtonKind::Secondary, msg(AgentsMsg::Prompt)));
+
+        let detail_pane = div()
+            .col()
+            .grow(1.0)
+            .child(detail_bar)
+            .child(div().h(1.0).bg(t.line).no_shrink())
+            .child(log)
+            .child(div().h(1.0).bg(t.line).no_shrink())
+            .child(prompt_bar);
+
+        let split = if wide {
+            div().row().grow(1.0).child(master_pane).child(div().w(1.0).bg(t.line).no_shrink()).child(detail_pane)
+        } else {
+            div().col().grow(1.0).child(master_pane).child(div().h(1.0).bg(t.line).no_shrink()).child(detail_pane)
+        };
+        col.child(split)
     }
 
     /// The review of an agent's branch (or of a proposed edit) instead of the editor.
