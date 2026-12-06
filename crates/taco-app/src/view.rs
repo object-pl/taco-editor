@@ -16,7 +16,7 @@ use std::rc::Rc;
 use taco_render::{Color, Rect};
 use taco_ui::widgets::{
     ButtonKind, DockPanel, GAP, InputHooks, InputLook, MenuEdges, MenuItem, PanelHeader, RowContent, TabsLook,
-    TreeCallbacks, button, dialog, dock_rounded, editor_slot_with, icon_button, input, input_with, list, menu_with,
+    TreeCallbacks, button, dialog, dock_rounded, editor_slot_with, icon_button, input_with, list, menu_with,
     status_region, tabs_in, tree,
 };
 use taco_ui::{Access, Button, Cx, Element, Id, PointerPhase, Role, Side, WindowRequest, canvas, div, text};
@@ -33,7 +33,7 @@ use crate::termview::terminal_view;
 const SEARCH_REST_STRENGTH: f32 = 0.5;
 
 /// Width of the palette.
-const PALETTE_WIDTH: f32 = 560.0;
+const PALETTE_WIDTH: f32 = 480.0;
 
 /// The room inside the frame of the top bar (40 px with a 1 px line round it). The menu titles and the
 /// drag region are as tall as this, so that no outline of a title lies on the frame.
@@ -1043,25 +1043,47 @@ impl App {
             })),
             on_escape: Some(Rc::new(move |cx| send(cx, q, Msg::PaletteClose))),
         };
-        let field = input(cx, ids::palette_input(), title, placeholder, &self.palette_input, hooks);
+        let field = input_with(
+            cx,
+            ids::palette_input(),
+            title,
+            placeholder,
+            &self.palette_input,
+            hooks,
+            InputLook {
+                icon: Some(icon_sized(Icon::Search, t.text_muted, SIZE_SMALL)),
+                mono_placeholder: false,
+                strength: 1.0,
+            },
+        );
         let source = items.clone();
+        let is_commands = mode == PaletteMode::Commands;
         let results = list(
             cx,
             ids::palette_list(),
             "Results",
             &self.palette_list,
             n,
-            t.row_height(),
+            t.row_height() + 2.0,
             move |cx, i, _| {
                 let t = &cx.theme;
                 let item = &source[i];
-                let mut row = div().row().items_center().justify_between().gap(16.0).px(8.0).grow(1.0).child(text(
+                let mut row = div().row().items_center().justify_between().gap(12.0).px(10.0).grow(1.0).child(text(
                     &item.label,
                     t.ui_text(),
                     t.text,
                 ));
                 if let Some(d) = &item.detail {
-                    row = row.child(text(d, t.code_text().line_height(16.0), t.text_muted));
+                    let detail_el = if is_commands {
+                        div().px(5.0).py(1.0).bg(t.raised).border(t.line).no_shrink().child(text(
+                            d,
+                            t.small_mono(),
+                            t.text_muted,
+                        ))
+                    } else {
+                        div().no_shrink().child(text(d, t.small_mono(), t.text_muted))
+                    };
+                    row = row.child(detail_el);
                 }
                 RowContent {
                     element: row,
@@ -1075,7 +1097,17 @@ impl App {
             Some(Rc::new(move |cx, i| send(cx, q, Msg::PaletteRun(Some(i))))),
         );
         // A fixed height for ten rows, so the dialog does not move while the list shrinks as the query narrows.
-        let height = 10.0 * t.row_height();
+        let height = 10.0 * (t.row_height() + 2.0);
+        let footer = div()
+            .row()
+            .items_center()
+            .justify_between()
+            .h(22.0)
+            .px(10.0)
+            .bg(t.raised)
+            .no_shrink()
+            .child(text("↑↓ navigate   ↵ select   esc close", t.small_mono(), t.text_muted))
+            .child(text(format!("{n} items"), t.small_mono(), t.text_muted));
         let content = div()
             .col()
             .w(PALETTE_WIDTH)
@@ -1085,7 +1117,9 @@ impl App {
                 div().h(height).px(12.0).items_center().child(text("No matches.", t.ui_text(), t.text_muted))
             } else {
                 div().h(height).child(results.grow(1.0))
-            });
+            })
+            .child(div().h(1.0).bg(t.line).no_shrink())
+            .child(footer);
         let dismiss: Rc<dyn Fn(&mut Cx)> = Rc::new(move |cx| send(cx, q, Msg::PaletteClose));
         dialog(cx, ids::palette(), title, dismiss, content)
     }

@@ -39,9 +39,9 @@ use crate::session::{Command, Event, SessionClient, SessionConfig};
 const UI_CHECK: f64 = 0.2;
 /// How often a waiting device asks again whether the session is free, in seconds.
 const WAIT_RETRY: f64 = 2.0;
-const DIALOG_WIDTH: f32 = 560.0;
+const DIALOG_WIDTH: f32 = 480.0;
 /// Characters of the pairing code per line in the dialog.
-const CODE_LINE: usize = 44;
+const CODE_LINE: usize = 28;
 
 /// Where the session of a workspace stands, as far as the UI tells.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1445,34 +1445,40 @@ impl App {
                         } else {
                             let left = host.expires_at().saturating_sub(unix_now());
                             body = body.child(muted(format!(
-                                "On the other device run \"Join a group\" and scan the QR code or type the code. It \
-                                     works once and expires in {} min {} s.",
+                                "On the other device run \"Join a group\" and scan the QR code or enter the one-time \
+                                 code below (expires in {} min {} s).",
                                 left / 60,
                                 left % 60
                             )));
+                            let mut side_by_side = div().row().items_center().gap(14.0);
                             if let Some(image) = &p.qr {
                                 let image = image.clone();
-                                body = body.child(
-                                    canvas(move |rect: Rect, scene, _| scene.image(rect, &image))
-                                        .size(216.0, 216.0)
-                                        .no_shrink()
-                                        .access(Access::new(Role::Image).label("Pairing QR code")),
+                                side_by_side = side_by_side.child(
+                                    div().border(t.line).no_shrink().child(
+                                        canvas(move |rect: Rect, scene, _| scene.image(rect, &image))
+                                            .size(144.0, 144.0)
+                                            .no_shrink()
+                                            .access(Access::new(Role::Image).label("Pairing QR code")),
+                                    ),
                                 );
                             }
                             let code = host.code();
                             let mut block = div()
                                 .col()
                                 .gap(2.0)
+                                .p(10.0)
+                                .grow(1.0)
+                                .bg(t.raised)
+                                .border(t.line)
+                                .child(text("ONE-TIME CODE", t.label_text(), t.text_muted))
+                                .child(div().h(2.0))
                                 .access(Access::new(Role::Group).label("Pairing code").value(code.to_owned()));
                             let chars: Vec<char> = code.chars().collect();
                             for chunk in chars.chunks(CODE_LINE) {
-                                block = block.child(text(
-                                    chunk.iter().collect::<String>(),
-                                    t.code_text().line_height(16.0),
-                                    t.text,
-                                ));
+                                block = block.child(text(chunk.iter().collect::<String>(), t.small_mono(), t.text));
                             }
-                            body = body.child(block);
+                            side_by_side = side_by_side.child(block);
+                            body = body.child(side_by_side);
                         }
                     }
                     Err(e) => body = body.child(line(format!("Cannot start pairing: {e}"))),
@@ -1626,7 +1632,10 @@ impl App {
             }
         }
         // The kit's dialog: a header with the title and a close button, centred in the window.
-        let content = div().col().child(body).child(div().row().gap(8.0).px(16.0).pb(16.0).children(buttons));
+        let content =
+            div().col().w(DIALOG_WIDTH).child(body).child(div().h(1.0).bg(t.line).no_shrink()).child(
+                div().row().items_center().justify_end().gap(8.0).px(16.0).py(10.0).bg(t.raised).children(buttons),
+            );
         let dismiss: Rc<dyn Fn(&mut Cx)> = Rc::new(move |cx| send(cx, q, Msg::Session(SessionAction::Close)));
         Some(taco_ui::widgets::dialog(cx, Id::new("session-dialog"), title, dismiss, content))
     }
