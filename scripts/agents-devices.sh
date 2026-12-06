@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The check of alpha criterion 4 on real devices: an agent works on a node, its permission request
 # arrives on the tablet or in the Windows VM, the change is reviewed in the diff view and accepted.
-# Meant for LAPTOP-MZ1 (see scripts/acceptance-android.sh and scripts/windows-vm/README.md for the
+# Meant for the Linux laptop (see scripts/acceptance-android.sh and scripts/windows-vm/README.md for the
 # devices). Everything lives in $AGENTS_RUN (default ~/agents-ui-run): a fake crate, a group of
 # three devices (the node `mz1`, `tablet`, `vm`), the worktrees of the agents and the logs.
 #
@@ -19,7 +19,7 @@
 #                                              approval inbox, Tab to the clipped ones, two screenshots
 #
 # Taco agent: the agent kind `taco` is `taco-agent` of this repository, built by `setup` and started by the node. It talks to
-# $TACO_ENDPOINT (default http://192.168.68.128:18301/v1; from LAPTOP-MZ1 use an ssh forward through the model's host and
+# $TACO_ENDPOINT (from scripts/devices.local.env; from the Linux laptop use an ssh forward through the model's host and
 # set TACO_ENDPOINT=http://127.0.0.1:<port>/v1), model id $TACO_MODEL (default qwen). `AGENT=taco` runs
 # tests/features/agent_devices_taco.feature (tag @agents-device-taco, screenshots `taco-agents-*`).
 #
@@ -34,7 +34,7 @@
 #
 # Kilo: the agent kind `kilo` starts `kilo acp` of Kilo CLI (MIT), version $KILO_VERSION, installed from
 # `@kilocode/cli` into $AGENTS_RUN/kilo by `setup`. It talks to one local OpenAI-compatible model (no account, no
-# cloud provider): $KILO_BASE_URL (default http://192.168.68.128:18301/v1), model id $KILO_MODEL (default qwen).
+# cloud provider): $KILO_BASE_URL (from scripts/devices.local.env), model id $KILO_MODEL (default qwen).
 # Its settings, data and cache live in $AGENTS_RUN/kilo, not in the user's home; telemetry, session upload and
 # updates are off. Kilo asks before it edits or runs a command (`permission` in its config).
 set -uo pipefail
@@ -45,10 +45,16 @@ tgt="${CARGO_TARGET_DIR:-$repo/target}"
 node="$tgt/debug/taco-node"
 port="${AGENTS_NODE_PORT:-7391}"
 KILO_VERSION="${KILO_VERSION:-7.4.22}"
-KILO_BASE_URL="${KILO_BASE_URL:-http://192.168.68.128:18301/v1}"
+. "$repo/scripts/lib/devices.sh"
+devices_load || exit 1
+case "${AGENT:-claude}" in
+    kilo) devices_require KILO_BASE_URL || exit 1 ;;
+    taco) devices_require TACO_ENDPOINT || exit 1 ;;
+esac
+KILO_BASE_URL="${KILO_BASE_URL:-}"
 KILO_MODEL="${KILO_MODEL:-qwen}"
 aport="${AGENTS_ADB_PORT:-7879}"; wport="${AGENTS_VM_PORT:-17879}"
-TACO_ENDPOINT="${TACO_ENDPOINT:-http://192.168.68.128:18301/v1}"
+TACO_ENDPOINT="${TACO_ENDPOINT:-}"
 TACO_MODEL="${TACO_MODEL:-qwen}"
 case "${AGENT:-claude}" in
     kilo) tag=@agents-device-kilo ;;

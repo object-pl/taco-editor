@@ -1,5 +1,5 @@
 relay=https://taco-relay.object.pl/ (iroh-relay 1.5.0 on the company VPS, behind Caddy on 443, QUIC address discovery on UDP 7842)
-run=2026-12-03, from LAPTOP-MZ1 (debug build of develop at a6cfa9e), the VPS node of the check (release build, same source), tablet app 0.0.0-preview.20261203.12
+run=2026-12-03, from the Linux laptop (debug build of develop at a6cfa9e), the VPS node of the check (release build, same source), tablet app 0.0.0-preview.20261203.12
 mode=auto
 exit=0
 ran_on=vps

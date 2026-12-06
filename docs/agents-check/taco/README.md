@@ -10,8 +10,8 @@ What was run, on what, and what came out. The commands are `scripts/agents-devic
 |---|---|
 | Agent | `taco-agent` from the branch `night/taco-agent`, kind `taco` in `machine.toml` |
 | Model | vLLM on a machine of the home network, model id `qwen` (Qwen3.8-Flash-Next, 409600 tokens of context), no key |
-| Endpoint | `http://192.168.68.128:18301/v1`. LAPTOP-MZ1 did not reach that port, so the run used an ssh port forward to it (`ssh dgx-mz1 -L 28301:127.0.0.1:18301`) and `TACO_ENDPOINT=http://127.0.0.1:28301/v1`. Only the HTTP endpoint was used; no model was loaded, unloaded or restarted. |
-| Node | headless `taco-node` on LAPTOP-MZ1 hosting the agent, a probe (`agents_probe`) as the second device of the group |
+| Endpoint | the model server of the GPU machine on the LAN. The Linux laptop did not reach that port, so the run used an ssh port forward to it (`ssh <gpu-machine> -L 28301:127.0.0.1:18301`) and `TACO_ENDPOINT=http://127.0.0.1:28301/v1`. Only the HTTP endpoint was used; no model was loaded, unloaded or restarted. |
+| Node | headless `taco-node` on the Linux laptop hosting the agent, a probe (`agents_probe`) as the second device of the group |
 | Options | `--context-tokens 65536 --command-timeout 120`, thinking left on |
 
 `machine.toml` entry written by `setup`:
@@ -22,7 +22,7 @@ program = ".../target/debug/taco-agent"
 args = ["--endpoint", "http://127.0.0.1:28301/v1", "--model", "qwen", "--context-tokens", "65536", "--command-timeout", "120"]
 ```
 
-## Headless runs on LAPTOP-MZ1
+## Headless runs on the Linux laptop
 
 The probe plays the tablet: it lists the requests that wait, signs the decision with its device key and sends it
 over `taco/agents/1`, like the tablet does. Raw logs: `real-r1.log` (`scripts/agents-taco-check.sh edit r1`) and
@@ -42,7 +42,7 @@ writing its first calls, so it depends on what else the machine is doing.
 
 ## Windows 11 VM
 
-`tests/features/agent_devices_taco.feature` (tag `@agents-device-taco`) ran in the VM `taco-win11` against the node on LAPTOP-MZ1 with `AGENT=taco scripts/agents-devices.sh windows` (taco.exe cross-built with `cargo xwin`, driven through the automation endpoint). One scenario, 20 steps, all passed: the request of the agent arrived in the VM (`Agents: 1 request to answer`), Show diff displayed the proposed test (11 lines added after `is_even`), Allow once let the edit land in the worktree on `agent/taco-...`, Review changes listed `src/lib.rs` in the diff view, and Accept changes merged the branch into `main`. The agent was started before the run with `scripts/agents-devices.sh agent taco` and the task "Add a unit test for the function add in src/lib.rs. Only edit src/lib.rs. Do not run any commands." From the first screenshot to the merge the feature took 4 seconds (the file times of the screenshots; the model had finished its first request before the feature began).
+`tests/features/agent_devices_taco.feature` (tag `@agents-device-taco`) ran in the VM `taco-win11` against the node on the Linux laptop with `AGENT=taco scripts/agents-devices.sh windows` (taco.exe cross-built with `cargo xwin`, driven through the automation endpoint). One scenario, 20 steps, all passed: the request of the agent arrived in the VM (`Agents: 1 request to answer`), Show diff displayed the proposed test (11 lines added after `is_even`), Allow once let the edit land in the worktree on `agent/taco-...`, Review changes listed `src/lib.rs` in the diff view, and Accept changes merged the branch into `main`. The agent was started before the run with `scripts/agents-devices.sh agent taco` and the task "Add a unit test for the function add in src/lib.rs. Only edit src/lib.rs. Do not run any commands." From the first screenshot to the merge the feature took 4 seconds (the file times of the screenshots; the model had finished its first request before the feature began).
 
 Screenshots: `vm-1-request-arrives.png`, `vm-2-proposed-edit.png`, `vm-3-agent-idle.png`, `vm-4-review-in-the-diff-view.png`, `vm-5-accepted.png`.
 
@@ -56,9 +56,9 @@ forward as before.
 | Check | Where | Result |
 |---|---|---|
 | Feed | preview feed of run 47028331689 | `taco-agent` is listed for both targets (2.2 MB Linux, 2.3 MB Windows) in the workload `agents`; `taco-feed verify --pub keys/release.pub` accepts the signature (7 packages); the sha256 of the downloaded Linux archive equals the feed's. The archive holds `taco-agent`, `LICENSE` and `THIRD-PARTY-NOTICES.txt`. |
-| Installer, Linux | LAPTOP-MZ1, `taco-installer` of `night/taco-agent-package`, isolated `HOME` | `install --package taco-node --package taco-agent --taco-endpoint ... --taco-model qwen --taco-context-tokens 65536` wrote `[agents.kinds.taco]` into both `machine.toml` files and kept the hand-written `[agents]` table. The node started from the installed `taco-node` logged `hosting agents for the group (taco/agents/1)`. |
+| Installer, Linux | the Linux laptop, `taco-installer` of `night/taco-agent-package`, isolated `HOME` | `install --package taco-node --package taco-agent --taco-endpoint ... --taco-model qwen --taco-context-tokens 65536` wrote `[agents.kinds.taco]` into both `machine.toml` files and kept the hand-written `[agents]` table. The node started from the installed `taco-node` logged `hosting agents for the group (taco/agents/1)`. |
 | Installer, Windows | VM `taco-win11`, `taco-installer.exe` of the same branch (`--root`, own `TACO_CONFIG_DIR`) | The same install exited 0 and wrote the entry with `program = 'C:\...\taco-agent.exe'`. The installed `taco-node.exe` logged `hosting agents ...`. The installed `taco-agent.exe`, started with the arguments of the entry, answered "ready" from the real model in 1.3 s over ACP (`initialize`, `session/new`, `session/prompt`, stop reason `end_turn`, 1291 tokens). Log: `tablet/vm-install-run.log`. |
-| Tablet | Galaxy Tab (SM-X210) with the preview APK `0.0.0-preview.20261203.13` installed by `taco-installer android install`; the node on LAPTOP-MZ1 started from the installed packages | The Agents panel showed `Agent: taco` and `Repository: demo`, the kind that the installer wrote. The session was started on the tablet; the request, the diff, the answer and the review were done on the tablet. Timings below. |
+| Tablet | Galaxy Tab (SM-X210) with the preview APK `0.0.0-preview.20261203.13` installed by `taco-installer android install`; the node on the Linux laptop started from the installed packages | The Agents panel showed `Agent: taco` and `Repository: demo`, the kind that the installer wrote. The session was started on the tablet; the request, the diff, the answer and the review were done on the tablet. Timings below. |
 
 Tablet timings (seconds from tapping "Start agent", `tablet/tablet-run.log`; the screen was driven through the
 accessibility tree with `scripts/tablet-ui.py`, because the release APK has no automation endpoint):
@@ -70,7 +70,7 @@ accessibility tree with `scripts/tablet-ui.py`, because the release APK has no a
 | Allow once to "idle, 1 changed files" | 6.0 s |
 | Review changes open, then Accept changes and Confirm merge | 55.8 s in total, the status line says `accepted: merged agent/tablet2 into main as 26fa4026 (1 files)` |
 
-The demo crate on LAPTOP-MZ1 has the merge commit and the new test (`test_add`, three assertions) in `src/lib.rs`.
+The demo crate on the Linux laptop has the merge commit and the new test (`test_add`, three assertions) in `src/lib.rs`.
 Screenshots: `tablet/tablet-1-form-filled.png` to `tablet/tablet-6-accepted.png`.
 
 What the run showed:

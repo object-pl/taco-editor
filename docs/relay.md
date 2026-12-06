@@ -136,7 +136,7 @@ limit (`limits.client.rx`, 2 MB/s, bursts of 8 MB) and the connection rate limit
 owner watches the usage. Content stays end-to-end encrypted, the relay sees device ids, packet sizes and timing. A device id list
 (`access.allowlist`) can be added later at the price of a restart for every new device.
 
-Checked on 2026-12-03 (`docs/internet-check/company-relay/`): `cargo test` from LAPTOP-MZ1 on a VPS node and from the Taco app on
+Checked on 2026-12-03 (`docs/internet-check/company-relay/`): `cargo test` from the Linux laptop on a VPS node and from the Taco app on
 the tablet, both ways of a session handover, and the web build in headless Chromium, all with this relay on both sides. Every
 node logged `path to <device>: relay relay:https://taco-relay.object.pl/`; in auto mode the call moved to `direct` within 0.2 s,
 and the addresses a node published included its router's public address with a port that is not its local one, which a node learns

@@ -14,7 +14,7 @@ projects (part B) is a roadmap phase, see `ROADMAP.md`, phase 4b.
 | UI | `crates/taco-app/tests/ui.rs`, `apps/gallery/tests` | the application on synthetic events, asserted on the AccessKit tree (`A11yTree`); no window, no GPU, deterministic | every PR |
 | Visual | `tests/visual/` (planned, see below) | an offscreen render of a few key screens against a reference image with a tolerance | every PR, where a GPU or a software rasterizer exists |
 | Acceptance | `tests/features/*.feature`, steps in `tests/acceptance` | one feature per alpha criterion and per key flow, in Gherkin, through the Driver port | headless on every PR, device drivers on demand and nightly |
-| Device runs | `scripts/windows-vm-*.sh`, `scripts/android-push.sh`, the acceptance suite with the remote driver | the real window, UI Automation, the tablet | manual or nightly on LAPTOP-MZ1, with a report and screenshots |
+| Device runs | `scripts/windows-vm-*.sh`, `scripts/android-push.sh`, the acceptance suite with the remote driver | the real window, UI Automation, the tablet | manual or nightly on the Linux laptop, with a report and screenshots |
 | Agent runs | an agent (Claude Code) on the MCP server `taco-mcp` | exploratory checks and written checklists on a real app | on demand |
 
 A level answers one kind of question. A parser bug is a unit test. A handover that needs a git
@@ -159,7 +159,7 @@ a second tab or window. The unit tests (`cargo test -p taco-web-driver`) check t
 notation without a browser.
 
 The browser scenarios are not part of `cargo test --workspace`: they need the things above and are
-skipped where `TACO_DRIVER` is not `browser`. They ran on LAPTOP-MZ1 for this phase (the numbers are in
+skipped where `TACO_DRIVER` is not `browser`. They ran on the Linux laptop for this phase (the numbers are in
 `ROADMAP.md`); a nightly job there is the place for them.
 
 ### Encrypted traffic
@@ -282,7 +282,7 @@ the structure, and screenshots decide only what the tree cannot.
 
 - Every pull request, CI on Linux and Windows: unit, integration, UI, headless acceptance and
   the loopback run. Time added by acceptance is in the CI notes below.
-- Device runs, manual or nightly on LAPTOP-MZ1: the acceptance suite with the remote driver
+- Device runs, manual or nightly on the Linux laptop: the acceptance suite with the remote driver
   against the app on the tablet (`adb forward`) and in the Windows VM, plus the scripts in
   `scripts/`. Each run writes a report folder with the console log, a screenshot per scenario
   and the tree of every failed scenario. Tablet access takes `flock ~/tablet.lock`.
@@ -308,7 +308,7 @@ retried to turn red into green.
 
 ## Device scripts
 
-Both scripts are for LAPTOP-MZ1 (they use its adb, its libvirt VM and its Rust targets), take
+Both scripts are for the Linux laptop (they use its adb, its libvirt VM and its Rust targets), take
 the device lock where one exists and write a report folder under `target/`.
 
 - `scripts/acceptance-android.sh`: builds the APK with `--features automation`, installs it,
@@ -371,7 +371,7 @@ A window on a Windows desktop works the same way: start `taco.exe` built with th
 The Linux and Windows jobs run `cargo test --workspace`, which includes the acceptance
 harness (`taco-acceptance`, `harness = false`) with the headless driver. The loopback run
 is a second invocation of the same test binary with `TACO_DRIVER=loopback`, with nothing to
-rebuild. Measured on LAPTOP-MZ1 (Linux, warm cache): the headless run takes 9 seconds and the
+rebuild. Measured on the Linux laptop (Linux, warm cache): the headless run takes 9 seconds and the
 loopback run 8 seconds, 18 scenarios each. The first build adds the `cucumber` dependency
 tree (about 40 small crates) and the three new crates to the cached build.
 

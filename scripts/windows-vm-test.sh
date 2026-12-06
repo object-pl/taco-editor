@@ -5,7 +5,7 @@
 #
 # Needs: the VM from scripts/windows-vm-setup.sh, cargo-xwin (cargo install cargo-xwin --locked),
 # the target x86_64-pc-windows-msvc, and lld-link on PATH (a symlink to rust-lld works).
-# Run it on the host that holds the VM (LAPTOP-MZ1), not on a machine that reaches it over ssh.
+# Run it on the host that holds the VM (the Linux laptop), not on a machine that reaches it over ssh.
 #
 # Steps:
 #   1. cargo xwin build --release --target x86_64-pc-windows-msvc (the real Windows target), with a

@@ -5,7 +5,7 @@
 #
 #   scripts/windows-vm-shots.sh --steps steps.txt [--theme dark] [--scale 100] [--no-build] [--out DIR]
 #
-# Same host, VM and lock as scripts/windows-vm-look.sh (LAPTOP-MZ1, scripts/windows-vm/README.md): the
+# Same host, VM and lock as scripts/windows-vm-look.sh (the Linux laptop, scripts/windows-vm/README.md): the
 # script holds ~/winvm.lock for the whole run, waits while another Taco program runs in the VM,
 # starts and kills only its own copy, C:\taco\ui\taco-ui.exe, and sets the scaling back to 100%.
 # The project it opens is made up here (fake data). Results: <out>/<name>.png for each `shot`.

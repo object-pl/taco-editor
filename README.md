@@ -243,9 +243,9 @@ outside, and what is not done yet: `docs/web.md`.
 ```
 scripts/build-web.sh                  # web/dist; needs wasm-bindgen 0.2.130 and a clang for wasm32
 taco-node init --group-dir G
-taco-node run --group-dir G --relay http://192.168.1.10:3340 \
+taco-node run --group-dir G --relay http://192.0.2.10:3340 \
     --web-workspace demo=/path/to/project --web-listen 0.0.0.0:8099 --web-assets web/dist --web-pair-secs 3600
-# open http://192.168.1.10:8099/ and paste the code from G/pair.code
+# open http://192.0.2.10:8099/ and paste the code from G/pair.code
 ```
 
 `scripts/web-session.sh` starts a relay and a node on a fake project, `scripts/web-smoke.sh` runs headless Firefox and Chrome
@@ -376,7 +376,7 @@ A device that has no node (a browser, or a desktop where the node package is not
 
 ### Device names
 
-A device is called what its system calls it, in this order: the name the owner chose (`[device] name` in the `machine.toml` of the node), on Android the device name of the system (`Settings.Global` `device_name`, shown in Settings, About tablet, Device name), then `Settings.Secure` `bluetooth_name`, then make and model (`Build.MANUFACTURER`, `Build.MODEL`, as `Samsung SM-X200`), on a desktop the computer name in lower case (`COMPUTERNAME`, so `laptop-mz2`), and last the form factor (`tablet`, `device`). The choice is `taco_pair::naming`; the Android reader is `taco-platform-android` and sits behind the trait `SystemNames`, so the order is tested without a device. The name is used when the device creates or joins a group and by the node as its name in gossip.
+A device is called what its system calls it, in this order: the name the owner chose (`[device] name` in the `machine.toml` of the node), on Android the device name of the system (`Settings.Global` `device_name`, shown in Settings, About tablet, Device name), then `Settings.Secure` `bluetooth_name`, then make and model (`Build.MANUFACTURER`, `Build.MODEL`, as `Samsung SM-X200`), on a desktop the computer name in lower case (`COMPUTERNAME`, so `laptop-x1`), and last the form factor (`tablet`, `device`). The choice is `taco_pair::naming`; the Android reader is `taco-platform-android` and sits behind the trait `SystemNames`, so the order is tested without a device. The name is used when the device creates or joins a group and by the node as its name in gossip.
 
 Where the name is kept. The group list (`group.state`) is signed with the group key and holds the name a device had when it was added. A device that is renamed later, or that was added under a generic name by an earlier version, does not need the group key to correct it: it signs a name record (`NameRecord`, context `taco/device-name/1`: group, device, name, time) with its own device key and keeps it in `group.state` next to the revocations. The record rides inside the `GroupState` that the hello of PR #66 already exchanges, so every node that hears it merges it and saves the state, and a node that later hears the list of another node passes it on. A record counts only when it verifies, its signer is the device it names, that device is in the signed list, the name is clean (no control characters, 1 to 64 characters) and it is newer than the one held. The newest record of a device wins, in any order of merging, so the nodes end with identical bytes. Membership does not move: the device list, its version and the revocations are exactly what the group key and the members signed, and a record never adds, removes or revokes anyone. A device cannot rename another because it cannot sign for it; a record signed by a stranger is dropped. The record is appended last in the encoding, so a node of an earlier version still reads the state and ignores the names (it shows the old name until it is updated), and a state saved by an earlier version loads as before.
 

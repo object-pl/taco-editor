@@ -3,7 +3,7 @@
 Galaxy Tab A9+ (SM-X210, Android 16, 1200 x 1920, Gboard), a debug build of the branch `claude/android-parity`
 with the `automation` feature, installed with `TACO_VERSION_CODE=1001` after `adb uninstall pl.taco.editor`
 (the preview build of 3 December was release signed; the debug key cannot replace it). The group was made on
-LAPTOP-MZ1 with `crates/taco-pair/examples/pair_probe.rs`; its node ran there as `taco-node run`. Fake names and
+the Linux laptop with `crates/taco-pair/examples/pair_probe.rs`; its node ran there as `taco-node run`. Fake names and
 a fake crate only. Screenshots are the PNG files in this folder, taken with `adb exec-out screencap`.
 
 | Feature | Result | Evidence |

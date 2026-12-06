@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Taco's own agent with a real model and no device: the agents probe plays the tablet. Meant for LAPTOP-MZ1,
+# Taco's own agent with a real model and no device: the agents probe plays the tablet. Meant for the Linux laptop,
 # after `AGENT=taco scripts/agents-devices.sh setup` and `... node start` (see docs/agents.md, "Taco agent").
 #
 #   scripts/agents-taco-check.sh edit NAME   a unit test for `add`: the edit request, Allow once, review, accept

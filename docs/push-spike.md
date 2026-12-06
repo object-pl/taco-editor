@@ -78,7 +78,7 @@ delete of both.
 
 | Where | Adapter | Result |
 |---|---|---|
-| Local bare repository served by `git http-backend` (git 2.56 on LAPTOP-MZ1, Fedora) | `HttpStore` | pass; `git fsck --strict` of the server repository is clean |
+| Local bare repository served by `git http-backend` (git 2.56 on the Linux laptop, Fedora) | `HttpStore` | pass; `git fsck --strict` of the server repository is clean |
 | Same | `GitCliStore` | pass; fsck clean |
 | Same, on the Windows laptop (git 2.55) | both | pass |
 | Local server with `receive.advertiseAtomic=false` | `HttpStore` | refuses to write: "the server does not offer atomic" |
@@ -99,7 +99,7 @@ Forgejo with the new adapter.
 
 ## Android build
 
-`cargo ndk -t arm64-v8a -P 26 build -p taco-session --release` with NDK 27.2 on LAPTOP-MZ1
+`cargo ndk -t arm64-v8a -P 26 build -p taco-session --release` with NDK 27.2 on the Linux laptop
 builds in about 30 s from a clean `target/`, including `ring` (C code). The example binary
 `crates/taco-session/examples/push_check.rs` is 3.4 MB, unstripped, and is what ran on the
 tablet.
