@@ -37,7 +37,7 @@ const PALETTE_WIDTH: f32 = 480.0;
 
 /// The room inside the frame of the top bar (40 px with a 1 px line round it). The menu titles and the
 /// drag region are as tall as this, so that no outline of a title lies on the frame.
-const TOP_BAR_INNER: f32 = 38.0;
+pub(crate) const TOP_BAR_INNER: f32 = 38.0;
 
 /// A menu item for a command: its action name without the category, which the menu or the
 /// submenu it is in already says. The palette shows the whole title.
@@ -83,12 +83,17 @@ impl App {
         let t = cx.theme.clone();
         let q = self.queue;
 
-        let top = self.top_bar(cx);
-        let rail = self.rail(cx);
-        let panels = self.dock_panels(cx);
-        // On a window the system rounds, the outermost corners of the cards follow it (docs/look.md).
-        let work = dock_rounded(cx, App::dock_id(), &self.dock, panels, cx.chrome().outer_radius());
-        let body = div().row().gap(GAP).child(rail).child(work.grow(1.0)).grow(1.0);
+        // A narrow window is the phone layout: one panel, a burger and a panel button (`phone`).
+        let (top, body) = if self.update_phone_mode(cx) {
+            (self.phone_top_bar(cx), self.phone_body(cx).grow(1.0))
+        } else {
+            let top = self.top_bar(cx);
+            let rail = self.rail(cx);
+            let panels = self.dock_panels(cx);
+            // On a window the system rounds, the outermost corners of the cards follow it (docs/look.md).
+            let work = dock_rounded(cx, App::dock_id(), &self.dock, panels, cx.chrome().outer_radius());
+            (top, div().row().gap(GAP).child(rail).child(work.grow(1.0)).grow(1.0))
+        };
 
         let chrome = cx.chrome();
         let access = Access::new(Role::Group).label("Taco");
@@ -268,17 +273,7 @@ impl App {
         let make_btn = |p: Panel| {
             // The Editor button stands for every editor panel: on while any is shown.
             let open = if p == Panel::Editor { self.editors_open(cx) } else { self.panel_open(cx, p) };
-            // A panel that has something to say says it in the label of its button, shown or not.
-            let note = match p {
-                Panel::Tests => self.tests_counter(),
-                Panel::Agents => self.agents_counter(),
-                Panel::Group => self.group_counter(),
-                _ => None,
-            };
-            let label = match note {
-                Some(note) => format!("{}, {note}", p.title()),
-                None => p.title().to_owned(),
-            };
+            let label = self.panel_label(p);
             let badge = match p {
                 Panel::Changes => Some((self.changes_count(cx), false)),
                 Panel::Problems => Some((self.live().map_or(0, |l| l.problems.len()), false)),
@@ -316,10 +311,25 @@ impl App {
         rail.access(Access::new(Role::Toolbar).label("Views").orientation(taco_ui::Orientation::Vertical))
     }
 
+    /// The label of a panel's button in the rail and of its item in the list of the phone layout. A
+    /// panel that has something to say says it in the label, shown or not.
+    pub(crate) fn panel_label(&self, p: Panel) -> String {
+        let note = match p {
+            Panel::Tests => self.tests_counter(),
+            Panel::Agents => self.agents_counter(),
+            Panel::Group => self.group_counter(),
+            _ => None,
+        };
+        match note {
+            Some(note) => format!("{}, {note}", p.title()),
+            None => p.title().to_owned(),
+        }
+    }
+
     // ---- side bar ----
 
     /// Escape inside a panel sends `msg`: the focus goes back to the open file (the explorer ends a search first).
-    fn escape_sends(&self, msg: Msg) -> Rc<dyn Fn(&mut Cx, &taco_ui::Keystroke) -> bool> {
+    pub(crate) fn escape_sends(&self, msg: Msg) -> Rc<dyn Fn(&mut Cx, &taco_ui::Keystroke) -> bool> {
         let q = self.queue;
         Rc::new(move |cx, key| {
             let plain = !key.mods.ctrl && !key.mods.alt && !key.mods.shift && !key.mods.meta;
@@ -579,7 +589,7 @@ impl App {
     }
 
     /// The header and the body of a panel. The dock adds the handle and the "..." menu to the header.
-    fn panel_parts(&self, cx: &mut Cx, p: Panel) -> (PanelHeader, Element) {
+    pub(crate) fn panel_parts(&self, cx: &mut Cx, p: Panel) -> (PanelHeader, Element) {
         let t = cx.theme.clone();
         let header = PanelHeader::new(p.title()).icon(icon_sized(p.icon(), t.text, SIZE_SMALL));
         match p {
@@ -643,7 +653,7 @@ impl App {
     /// An editor panel (`pane` is its id): a header like the other panels, the tabs and the open
     /// file below it. A review of an agent's branch takes the place of the file in the first
     /// editor, with its own title and buttons.
-    fn editor_parts(&self, cx: &mut Cx, pane: &str) -> (PanelHeader, Element) {
+    pub(crate) fn editor_parts(&self, cx: &mut Cx, pane: &str) -> (PanelHeader, Element) {
         let t = cx.theme.clone();
         let header = PanelHeader::new(&pane_title(pane)).icon(icon_sized(Icon::Code, t.text, SIZE_SMALL));
         if pane == "editor"
@@ -864,7 +874,7 @@ impl App {
 
     /// The status line at the right end of the top bar: what happens is announced; what is merely
     /// true is not (see `status_region`).
-    fn status_line(&self, cx: &mut Cx) -> Element {
+    pub(crate) fn status_line(&self, cx: &mut Cx) -> Element {
         let slot = self.active_slot();
         let mut left = Vec::new();
         if let Some(active) = self.active_buffer_id(cx) {
@@ -896,7 +906,25 @@ impl App {
 
     fn menu_popup(&self, cx: &mut Cx, kind: MenuKind, anchor: Rect) -> Element {
         let q = self.queue;
+        let dismiss: Rc<dyn Fn(&mut Cx)> = Rc::new(move |cx| send(cx, q, Msg::CloseMenu));
+        // The two lists of the phone layout: the four menus under the burger, the panels under the panel button.
+        if matches!(kind, MenuKind::Menu | MenuKind::Panels) {
+            let items = if kind == MenuKind::Menu { self.phone_menu_items(anchor) } else { self.phone_panel_items() };
+            let edges = MenuEdges::default();
+            return menu_with(
+                cx,
+                ids::menu(),
+                kind.name(),
+                &self.menu_state,
+                anchor,
+                Side::Below,
+                items,
+                dismiss,
+                edges,
+            );
+        }
         let ids_of: &[&'static str] = match kind {
+            MenuKind::Menu | MenuKind::Panels => &[],
             MenuKind::File => &["file.save", "file.save_all", "file.close", "diff.saved"],
             // Panels, Editor and Theme are submenus made in `menu_items`; these two stay items.
             MenuKind::View => &["search.open", "view.reset_layout"],
@@ -906,12 +934,13 @@ impl App {
             }
         };
         let items = self.menu_items(cx, kind, ids_of);
-        let dismiss: Rc<dyn Fn(&mut Cx)> = Rc::new(move |cx| send(cx, q, Msg::CloseMenu));
+        let phone = self.phone.on;
         let neighbour = |step: usize| {
             let i = (MENUS.iter().position(|k| *k == kind).unwrap_or(0) + step) % MENUS.len();
             let (next, id) = (MENUS[i], ids::menu_button(MENUS[i].name()));
             move |cx: &mut Cx| {
-                let anchor = cx.rect_of(id).unwrap_or_default();
+                // The phone layout has no titles: the menus open under the burger.
+                let anchor = if phone { anchor } else { cx.rect_of(id).unwrap_or_default() };
                 send(cx, q, Msg::ShowMenu(next, anchor));
             }
         };
@@ -932,6 +961,7 @@ impl App {
             MenuKind::View => Some("View"),
             MenuKind::Go => None,
             MenuKind::Settings => Some("Settings"),
+            MenuKind::Menu | MenuKind::Panels => None,
         };
         let mut items = Vec::new();
         match kind {
@@ -951,7 +981,7 @@ impl App {
                 items.push(MenuItem::submenu("Editor", editor.to_vec()));
                 items.extend(grouped_items(q, home, &["theme.choose", "theme.toggle_contrast", "theme.toggle_motion"]));
             }
-            MenuKind::Go | MenuKind::Settings => {}
+            MenuKind::Go | MenuKind::Settings | MenuKind::Menu | MenuKind::Panels => {}
         }
         // A one-item group would be a submenu of one: in the View menu Find in files is an item.
         if kind == MenuKind::View {
@@ -1107,11 +1137,11 @@ impl App {
 }
 
 /// The four menus of the top bar, left to right.
-const MENUS: [MenuKind; 4] = [MenuKind::File, MenuKind::View, MenuKind::Go, MenuKind::Settings];
+pub(crate) const MENUS: [MenuKind; 4] = [MenuKind::File, MenuKind::View, MenuKind::Go, MenuKind::Settings];
 
 /// A part of the top bar that moves the window when pressed and maximizes it on a double click,
 /// in a window without a system title bar.
-fn drag_region(name: &str, child: Element) -> Element {
+pub(crate) fn drag_region(name: &str, child: Element) -> Element {
     div().id(Id::new("top-drag").with(name)).row().items_center().child(child).on_pointer(|cx, p| {
         if p.phase == PointerPhase::Down && p.button == Button::Primary && cx.chrome().client_decorations {
             cx.request_window(if p.clicks == 2 { WindowRequest::ToggleMaximize } else { WindowRequest::Drag });
@@ -1162,7 +1192,14 @@ fn rail_badge(count: usize, accent: bool) -> Element {
 }
 
 /// A square button of the window frame (minimize, maximize or restore, close).
-fn window_button(cx: &Cx, name: &str, label: &str, kind: Icon, danger: bool, request: WindowRequest) -> Element {
+pub(crate) fn window_button(
+    cx: &Cx,
+    name: &str,
+    label: &str,
+    kind: Icon,
+    danger: bool,
+    request: WindowRequest,
+) -> Element {
     let t = &cx.theme;
     // Windows 11 colours the close button red under the pointer; a light theme gets a pale red so
     // that the ink stays readable. The glyph is the cross, so the meaning is not the colour.

@@ -3,7 +3,7 @@
 //! `cargo run -p taco-editor --example screenshot -- out.png folder [width height scale] [flags]`
 //!
 //! Flags: `theme=<id>` (one of the eight themes), `open=src/main.rs` (repeatable), `palette`, `files=query`, `search=text`, `menu=File`,
-//! `panel=<id>` (repeatable: `group`, `agents`, `tests`, `tasks`, `changes`, `problems`, `references`, `terminal`),
+//! `panel=<id>` (repeatable on desktop, or the shown panel on a phone window narrower than 600 px such as `412 915 2.625 touch`; `menu=Menu` and `menu=Panels` open its two lists),
 //! `dialog=pair|join|rename|leave`, `junit=path`, `git`, `demo` (fake group and agents data),
 //! `terminal=command`, `problems`, `hc`, `touch`, `fold`, `type=text`, `nosidebar`, `frameless` (the
 //! window without a system title bar, as on Windows), `maximized` (with `frameless`),
@@ -258,14 +258,21 @@ fn main() {
         frames!(3);
     }
     for id in values("panel") {
-        if let Some(p) = Panel::from_id(&id) {
+        if app.phone_mode() {
+            app.handle(&mut ui.cx, Msg::PhonePanel(id.clone()));
+            frames!(4);
+            if id == "terminal" {
+                std::thread::sleep(Duration::from_millis(600));
+                frames!(4);
+            }
+        } else if let Some(p) = Panel::from_id(&id) {
             app.handle(&mut ui.cx, Msg::TogglePanel(p));
             frames!(4);
-            if flag("demo") {
-                for _ in 0..8 {
-                    std::thread::sleep(Duration::from_millis(25));
-                    frames!(1);
-                }
+        }
+        if flag("demo") {
+            for _ in 0..8 {
+                std::thread::sleep(Duration::from_millis(25));
+                frames!(1);
             }
         }
     }
@@ -323,9 +330,18 @@ fn main() {
             "View" => MenuKind::View,
             "Go" => MenuKind::Go,
             "Settings" => MenuKind::Settings,
+            "Menu" => MenuKind::Menu,
+            "Panels" => MenuKind::Panels,
             _ => MenuKind::File,
         };
-        let anchor = ui.rect_of(ids::menu_button(kind.name())).expect("the menu button");
+        // On the phone layout the burger and the panel button stand for the titles.
+        let button = match kind {
+            MenuKind::Menu => ids::phone_menu_button(),
+            MenuKind::Panels => ids::phone_panel_button(),
+            _ if app.phone_mode() => ids::phone_menu_button(),
+            _ => ids::menu_button(kind.name()),
+        };
+        let anchor = ui.rect_of(button).expect("the menu button");
         app.handle(&mut ui.cx, Msg::ShowMenu(kind, anchor));
         frames!(4);
     }
