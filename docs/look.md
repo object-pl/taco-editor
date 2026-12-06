@@ -293,7 +293,7 @@ The top bar is 40 px with, from the left, a burger button (three thin lines, lab
 panel on the screen (label "Panel: Explorer", a caret after the name) and the status line. The Taco mark, the rail and the four menu titles are not
 shown. The burger opens a list of File, View, Go and Settings, and a choice opens that menu, the same one the titles of the desktop open,
 under the burger (Left and Right still go to the neighbour menu). The panel button opens a menu of every panel in the order of the rail
-(Explorer, Editor, Terminal, Problems, Tasks, Test explorer, Agents, Group, Source control, References), with the notes of the rail in the
+(Explorer, Editor, Terminal, Problems, Tasks, Test explorer, Agents, Source control, References, Group), with the notes of the rail in the
 labels and a check mark on the one on the screen; the editors made by splitting follow the Editor in it.
 
 One panel fills the window under the bar, as a card with the header of the panel. The Editor panel is the editor with its tabs and the open file, and opening a file (the tree, the
