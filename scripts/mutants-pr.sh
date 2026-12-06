@@ -17,8 +17,13 @@ fi
 cargo mutants --in-diff mutants-pr.diff --no-shuffle || true
 
 python3 - "$threshold" <<'PY'
-import json, sys
+import json, os, sys
 threshold = float(sys.argv[1])
+# A diff that only touches test code inside source files gives cargo-mutants nothing
+# to mutate; it then prints "No mutants to filter" and writes no outcomes file.
+if not os.path.exists("mutants.out/outcomes.json"):
+    print("No mutants in the changed code.")
+    sys.exit(0)
 outcomes = json.load(open("mutants.out/outcomes.json"))
 caught = outcomes.get("caught", 0)
 missed = outcomes.get("missed", 0)
