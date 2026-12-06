@@ -7,13 +7,44 @@
 //! window without a system title bar, as on Windows), `maximized` (with `frameless`),
 //! `corner=8` (with `frameless`: the radius of the rounded window corners, logical px),
 //! `hover=View` (the pointer over a menu title after `menu=` opened another menu), `focus=File` (the focus on a menu title,
-//! so its outline shows).
+//! so its outline shows), `update` or `update=<version>` (shows the update notice under the top bar).
 
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::sync::mpsc::{Receiver, channel};
 use std::time::Duration;
 
 use taco_app::{HostPaths, MenuKind, Msg, PaletteMode, WorkspaceSpec, ids, new_app};
 use taco_render::Renderer;
 use taco_ui::{Button, Keystroke, Modifiers, TextInput, WindowChrome};
+use taco_update::{Channel, CheckResult, Current, Download, Update, UpdateSource, Version};
+
+struct ShotUpdate(String);
+
+impl UpdateSource for ShotUpdate {
+    fn current(&self) -> Option<Current> {
+        Some(Current::new(Version::parse("0.1.0").expect("version")))
+    }
+
+    fn check(&self) -> Receiver<CheckResult> {
+        let (tx, rx) = channel();
+        let version = Version::parse(&self.0).expect("a release version");
+        let _ = tx.send(Ok(Some(Update {
+            version,
+            channel: Channel::Preview,
+            notes: "https://example.test/notes".into(),
+            url: "https://example.test/taco".into(),
+            sha256: "0".repeat(64),
+            size: 1000,
+        })));
+        rx
+    }
+
+    fn download(&self, _: &Update) -> Download {
+        let (_tx, rx) = channel();
+        Download::new(rx, Arc::new(AtomicBool::new(false)))
+    }
+}
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -38,6 +69,11 @@ fn main() {
     };
     let spec = WorkspaceSpec::local(&folder).expect("a folder");
     let (mut ui, mut app) = new_app(flag("touch"), vec![spec], host);
+    if let Some(version) =
+        values("update").first().cloned().or_else(|| flag("update").then(|| "0.1.1-preview.20261206.46".into()))
+    {
+        app.set_update_source(Arc::new(ShotUpdate(version)));
+    }
     let mut platform = taco_platform_desktop::DesktopPlatform::new();
     ui.set_viewport(w, h, scale);
     let mut now = 0.0;
