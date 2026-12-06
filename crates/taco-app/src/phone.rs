@@ -447,6 +447,16 @@ mod tests {
     }
 
     #[test]
+    fn the_distance_counts_from_exactly_48_px_and_another_finger_lifting_ends_nothing() {
+        assert_eq!(swipe(&[(-SWIPE_DISTANCE, 0.0)]), [1]);
+        assert_eq!(swipe(&[(-SWIPE_DISTANCE, SWIPE_DISTANCE / 2.0)]), [1]);
+        let mut tracker = SwipeTracker::default();
+        tracker.feed(&touch(TouchPhase::Start, 10.0, 100.0));
+        tracker.feed(&Touch { id: 2, phase: TouchPhase::End, x: 0.0, y: 0.0 });
+        assert_eq!(tracker.feed(&touch(TouchPhase::Move, 10.0 - SWIPE_DISTANCE, 100.0)), Some(1));
+    }
+
+    #[test]
     fn a_second_finger_is_ignored() {
         let mut tracker = SwipeTracker::default();
         tracker.feed(&touch(TouchPhase::Start, 10.0, 100.0));

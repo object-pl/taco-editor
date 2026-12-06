@@ -374,3 +374,101 @@ impl Harness {
         self.frames(4);
     }
 }
+
+// ---- the edges of the rules ----
+
+#[test]
+fn the_bar_is_40_px_and_the_app_knows_the_panel_on_the_screen() {
+    let dir = project("bar");
+    let h = Harness::phone(&dir);
+    assert_eq!(h.ui.rect_of(Id::new("top-bar")).unwrap().h, 40.0);
+    assert_eq!(h.app.phone_panel(), "explorer");
+    assert!(h.app.panel_open(&h.ui.cx, Panel::Explorer));
+    assert!(!h.app.panel_open(&h.ui.cx, Panel::Terminal));
+}
+
+#[test]
+fn a_change_of_height_alone_keeps_the_height_the_window_had() {
+    let dir = project("halfpx");
+    let mut h = Harness::sized(&dir.0, (1280.0, 800.0), false);
+    // The height of the window at this width is kept: 300 px high is the desktop with a keyboard up.
+    h.resize(1280.0, 300.0);
+    assert!(!h.app.phone_mode());
+    // A change of a whole px is a new window: its height counts.
+    h.resize(1282.0, 300.0);
+    assert!(h.app.phone_mode());
+}
+
+#[test]
+fn an_unknown_panel_changes_nothing() {
+    let dir = project("unknown");
+    let mut h = Harness::phone(&dir);
+    h.app.handle(&mut h.ui.cx, taco_app::Msg::PhonePanel("nonsense".into()));
+    h.frames(3);
+    assert_eq!(h.app.phone_panel(), "explorer");
+    h.app.handle(&mut h.ui.cx, taco_app::Msg::PhonePanel("problems".into()));
+    h.frames(3);
+    assert_eq!(h.app.phone_panel(), "problems");
+}
+
+#[test]
+fn an_editor_made_by_splitting_is_a_panel_after_the_editor() {
+    let dir = project("split");
+    let mut h = Harness::phone(&dir);
+    h.app.handle(&mut h.ui.cx, taco_app::Msg::Open("src/main.rs".into()));
+    h.frames(3);
+    h.app.run_command(&mut h.ui.cx, "view.split_right");
+    h.frames(4);
+    h.tap(ids::phone_panel_button());
+    let labels: Vec<String> =
+        h.tree().by_role(Role::MenuItemCheckBox).iter().filter_map(|n| n.label().map(str::to_owned)).collect();
+    let at = labels.iter().position(|l| l == "Editor").expect("Editor");
+    assert_eq!(labels.get(at + 1).map(String::as_str), Some("Editor 2"), "{labels:?}");
+    let row = h.row("Editor 2");
+    h.tap(row);
+    assert_eq!(h.panel_label(), "Panel: Editor 2");
+}
+
+#[test]
+fn on_a_touch_screen_a_panel_change_leaves_the_soft_keyboard_down_and_otherwise_takes_the_focus() {
+    for touch in [true, false] {
+        let dir = project(&format!("focus-{touch}"));
+        let mut h = Harness::sized(&dir.0, (412.0, 915.0), touch);
+        h.app.handle(&mut h.ui.cx, taco_app::Msg::Open("src/main.rs".into()));
+        h.frames(3);
+        h.app.handle(&mut h.ui.cx, taco_app::Msg::PhonePanel("explorer".into()));
+        h.frames(3);
+        h.app.handle(&mut h.ui.cx, taco_app::Msg::PhonePanel("editor".into()));
+        h.frames(6);
+        let focused = h.tree().find(Role::MultilineTextInput, "src/main.rs").is_some_and(|n| n.is_focused());
+        assert_eq!(focused, !touch, "touch {touch}\n{}", h.tree().dump());
+    }
+}
+
+#[test]
+fn going_to_the_terminal_starts_it_and_escape_stays_there() {
+    let dir = project("term");
+    let mut h = Harness::sized(&dir.0, (412.0, 915.0), false);
+    h.app.handle(&mut h.ui.cx, taco_app::Msg::PhonePanel("terminal".into()));
+    h.frames(10);
+    assert!(h.app.live().is_some_and(|l| l.terminal.is_some()));
+    h.key("escape");
+    assert_eq!(h.panel_label(), "Panel: Terminal");
+}
+
+#[test]
+fn escape_in_the_explorer_ends_a_search_and_in_another_panel_goes_back_to_the_file() {
+    let dir = project("escape");
+    let mut h = Harness::sized(&dir.0, (412.0, 915.0), false);
+    h.app.handle(&mut h.ui.cx, taco_app::Msg::Open("src/main.rs".into()));
+    h.frames(3);
+    h.app.handle(&mut h.ui.cx, taco_app::Msg::PhonePanel("explorer".into()));
+    h.frames(3);
+    h.key("ctrl-shift-f");
+    h.key("escape");
+    assert_eq!(h.panel_label(), "Panel: Explorer");
+    h.app.handle(&mut h.ui.cx, taco_app::Msg::PhonePanel("tasks".into()));
+    h.frames(4);
+    h.key("escape");
+    assert_eq!(h.panel_label(), "Panel: Editor", "{}", h.tree().dump());
+}
