@@ -8,11 +8,12 @@
 //!
 //! The panel is a tree: one row for each device, which opens into lines for what it takes, what
 //! it refuses, its hardware, its tasks, its warm projects and its language servers. A device
-//! that answers has a "wifi" icon and the word "online"; one whose connection sleeps has the dots icon
-//! and "idle" with the time it was last heard from; one that is being dialed has the link icon and
-//! "connecting..."; one that does not answer has a crossed icon and "offline" with the time it was last
-//! heard from; a paused node has the pause icon and the word "paused". The words are also the
-//! accessible name of the row. No state is told by colour.
+//! that answers has a "wifi" icon and the word "online"; one whose connection sleeps is reachable on
+//! demand, so it keeps the wifi icon and reads "online, idle" with the time it was last heard from;
+//! one that is being dialed has the spinner and "connecting..."; one that does not answer has a
+//! crossed icon and "offline" with the time it was last heard from; a paused node has the pause icon
+//! and the word "paused". The words are also the accessible name of the row. No state is told by
+//! colour.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -95,11 +96,12 @@ impl DeviceState {
         }
     }
 
-    /// The icon from the kit's set: a moon for idle and a spinner for connecting.
+    /// The icon from the kit's set. An idle device is reachable on demand, so it has the icon of an
+    /// online one; the word "idle" in the row tells the two apart.
     pub(crate) fn icon(self) -> Icon {
         match self {
             DeviceState::Online => Icon::Online,
-            DeviceState::Idle => Icon::Idle,
+            DeviceState::Idle => Icon::Online,
             DeviceState::Connecting => Icon::Connecting,
             DeviceState::Offline => Icon::Offline,
             DeviceState::Paused => Icon::Paused,
@@ -108,11 +110,11 @@ impl DeviceState {
 
     /// The colour role of the icon. The kit has no green or red role, so the state is read from
     /// the icon and the word in the row name; the tone only adds to them: the text colour for
-    /// online, muted for idle, cue for connecting, disabled for offline, note for paused.
+    /// online and idle, cue for connecting, disabled for offline, note for paused.
     pub(crate) fn tone(self) -> IconTone {
         match self {
             DeviceState::Online => IconTone::Text,
-            DeviceState::Idle => IconTone::Muted,
+            DeviceState::Idle => IconTone::Text,
             DeviceState::Connecting => IconTone::Cue,
             DeviceState::Offline => IconTone::Disabled,
             DeviceState::Paused => IconTone::Note,
@@ -141,20 +143,13 @@ pub(crate) fn device_label(d: &DeviceView) -> String {
         parts.push(f.clone());
     }
     if DeviceState::of(d) == DeviceState::Connecting {
-        // Reachable or not, the word is the same until the dial ends.
-        parts.push(match d.last_seen_secs {
-            Some(s) => format!("connecting..., last seen {}", ago(s)),
-            None => "connecting...".to_owned(),
-        });
+        // Reachable or not, the word is the same until the dial ends; "last seen" is for offline only.
+        parts.push("connecting...".to_owned());
         if d.paused {
             parts.push("paused".to_owned());
         }
     } else if d.online {
-        parts.push(match (d.idle, d.last_seen_secs) {
-            (true, Some(s)) => format!("idle, last seen {}", ago(s)),
-            (true, None) => "idle".to_owned(),
-            (false, _) => "online".to_owned(),
-        });
+        parts.push(if d.idle { "online, idle" } else { "online" }.to_owned());
         if d.asleep {
             parts.push("asleep".to_owned());
         }
@@ -480,8 +475,8 @@ mod tests {
         d.online = true;
         d.idle = true;
         d.last_seen_secs = Some(185);
-        assert_eq!(device_label(&d), "alpha, id 0a1b2c3d, tablet, idle, last seen 3 min ago");
-        assert_eq!(state_icon(&d), Icon::Idle, "reachable on demand, told apart from online");
+        assert_eq!(device_label(&d), "alpha, id 0a1b2c3d, tablet, online, idle");
+        assert_eq!(state_icon(&d), Icon::Online, "reachable on demand, so shown as online");
         // The next word from it makes it online again; a failed wake-up makes it offline.
         d.idle = false;
         assert_eq!(device_label(&d), "alpha, id 0a1b2c3d, tablet, online");
@@ -547,7 +542,7 @@ mod tests {
         // The next action dials it: the row says so, reachable or not.
         let dialing = DeviceView { connecting: true, ..sleeping.clone() };
         assert_eq!(DeviceState::of(&dialing), DeviceState::Connecting);
-        assert_eq!(device_label(&dialing), "alpha, id 0a1b2c3d, tablet, connecting..., last seen 3 min ago");
+        assert_eq!(device_label(&dialing), "alpha, id 0a1b2c3d, tablet, connecting...");
         // The dial succeeds: online, as the next message from it makes it.
         let up = DeviceView { connecting: false, idle: false, ..dialing.clone() };
         assert_eq!(DeviceState::of(&up), DeviceState::Online);
@@ -580,9 +575,12 @@ mod tests {
 
     #[test]
     fn every_state_has_its_own_icon_and_a_word_in_the_row_name() {
+        // Idle is online with a sleeping connection: it shares the online icon and adds a word.
+        let idle = view_of("a", |d| (d.online, d.idle) = (true, true));
+        assert!(device_label(&idle).contains("online, idle"), "{}", device_label(&idle));
+        assert_eq!(state_icon(&idle), Icon::Online);
         let states = [
             ("online", view_of("a", |d| d.online = true)),
-            ("idle", view_of("a", |d| (d.online, d.idle) = (true, true))),
             ("connecting...", view_of("a", |d| d.connecting = true)),
             ("offline", view_of("a", |_| {})),
             ("paused", view_of("a", |d| (d.online, d.paused) = (true, true))),
@@ -599,19 +597,20 @@ mod tests {
 
     #[test]
     fn every_state_has_its_own_tone_and_the_tree_row_gets_it() {
+        let idle = view_of("a", |d| (d.online, d.idle) = (true, true));
+        assert_eq!(state_tone(&idle), IconTone::Text, "idle looks like online");
         let states = [
             view_of("a", |d| d.online = true),
-            view_of("a", |d| (d.online, d.idle) = (true, true)),
             view_of("a", |d| d.connecting = true),
             view_of("a", |_| {}),
             view_of("a", |d| (d.online, d.paused) = (true, true)),
+            idle,
         ];
         let tones: Vec<IconTone> = states.iter().map(state_tone).collect();
-        for (i, a) in tones.iter().enumerate() {
-            assert!(tones[i + 1..].iter().all(|b| a != b), "two states share a tone: {tones:?}");
+        for (i, a) in tones[..4].iter().enumerate() {
+            assert!(tones[i + 1..4].iter().all(|b| a != b), "two states share a tone: {tones:?}");
         }
-        assert_eq!(tones[1], IconTone::Muted);
-        assert_eq!(tones[2], IconTone::Cue);
+        assert_eq!(tones[1], IconTone::Cue);
         for (d, tone) in states.iter().zip(&tones) {
             let view = GroupView { devices: vec![d.clone()], ..GroupView::default() };
             let nodes = nodes_of(&view);
