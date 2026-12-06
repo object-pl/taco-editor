@@ -210,8 +210,8 @@ impl App {
         active: bool,
         on_press: impl Fn(&mut Cx) + 'static,
     ) -> Element {
-        let t = &cx.theme;
-        icon_button(cx, id, label, 32.0, Some(active), icon(kind, if active { t.cue } else { t.text }), on_press)
+        // The glyph is the text colour whether the button is on or off; the fill tells them apart.
+        icon_button(cx, id, label, 32.0, Some(active), icon(kind, cx.theme.text), on_press)
     }
 
     /// The rail: one button for every panel, on while the panel is shown; a press shows or hides it.
