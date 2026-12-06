@@ -40,6 +40,10 @@ impl App {
         self.remote.connector = Some(connector);
     }
 
+    pub(crate) fn has_shell_connector(&self) -> bool {
+        self.remote.connector.is_some()
+    }
+
     /// The devices a shell can be opened on, and for the others why not.
     fn shell_candidates(&self) -> (Vec<(String, String)>, Vec<String>) {
         let mut ok = Vec::new();

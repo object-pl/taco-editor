@@ -21,14 +21,15 @@ use rustaco_core::{Edit, Rope};
 #[cfg(feature = "grammars")]
 use taco_render::Color;
 use taco_ui::widgets::{
-    DiffHandles, DiffModel, HunkAction, ListState, RowContent, Spans, Tab, TabsLook, TabsState, diff_view, list,
-    tabs_in,
+    DiffHandles, DiffModel, HunkAction, ListState, PanelHeader, RowContent, Spans, Tab, TabsLook, TabsState, diff_view,
+    icon_button, list, tabs_in,
 };
 use taco_ui::{Cx, Element, Entity, Id, Theme, div, text};
 
 use super::{EditorExt, ExtMsg};
 use crate::app::{App, Msg, ids, send};
 use crate::gitcli::{self, Entry};
+use crate::icons::{ExtraIcon, Icon, SIZE_SMALL, extra_icon_sized, icon_sized};
 use crate::panels::Panel;
 #[cfg(feature = "grammars")]
 use crate::syntax::{language_id, style_table};
@@ -457,7 +458,34 @@ impl App {
     /// The title of the changes panel.
     pub(crate) fn changes_title(&self, cx: &Cx) -> Option<String> {
         let live = self.live()?;
-        cx.read(&live.ext, |s| s.changes.as_ref().map(|c| format!("Changes {}", c.entries.len())))
+        let branch = self.workspace_root().and_then(gitcli::branch);
+        let count = cx.read(&live.ext, |s| s.changes.as_ref().map(|c| c.entries.len()));
+        match (branch, count) {
+            (Some(b), Some(n)) => Some(format!("{b} · {n} changes")),
+            (Some(b), None) => Some(b),
+            (None, Some(n)) => Some(format!("Changes {n}")),
+            (None, None) => None,
+        }
+    }
+
+    pub(crate) fn changes_parts(&self, cx: &mut Cx) -> (PanelHeader, Element) {
+        let t = cx.theme.clone();
+        let q = self.queue;
+        let refresh = icon_button(
+            cx,
+            Id::new("changes-refresh"),
+            "Refresh changes",
+            24.0,
+            None,
+            extra_icon_sized(ExtraIcon::Refresh, t.text_muted, SIZE_SMALL),
+            move |cx| send(cx, q, Msg::Command("git.changes")),
+        );
+        let mut header =
+            PanelHeader::new("Source control").icon(icon_sized(Icon::Changes, t.text, SIZE_SMALL)).action(refresh);
+        if let Some(title) = self.changes_title(cx) {
+            header = header.counter(title);
+        }
+        (header, self.changes_body(cx))
     }
 
     pub(crate) fn changes_body(&self, cx: &mut Cx) -> Element {
@@ -496,15 +524,48 @@ impl App {
                 let t = &cx.theme;
                 let e = &source[i];
                 let what = e.describe();
+                let (letter, staged) = e.badge();
+                let (dir, file) = e.path.rsplit_once('/').unwrap_or(("", e.path.as_str()));
+                let badge_color = if staged {
+                    t.cue
+                } else if e.untracked() {
+                    t.text_muted
+                } else {
+                    t.note
+                };
+                let mut left =
+                    div().row().items_center().gap(8.0).grow(1.0).clip().child(text(file, t.ui_text(), t.text));
+                if !dir.is_empty() {
+                    left = left.child(text(dir, t.small_mono(), t.text_muted));
+                }
                 RowContent {
                     element: div()
                         .row()
                         .items_center()
+                        .justify_between()
                         .gap(12.0)
-                        .px(8.0)
+                        .px(10.0)
                         .grow(1.0)
-                        .child(text(&what, t.code_text().line_height(16.0), t.text_muted).w(110.0).no_shrink())
-                        .child(text(&e.path, t.ui_text(), t.text).grow(1.0)),
+                        .child(left)
+                        .child(
+                            div()
+                                .row()
+                                .items_center()
+                                .gap(8.0)
+                                .no_shrink()
+                                .child(text(&what, t.small_mono(), t.text_muted))
+                                .child(
+                                    div()
+                                        .row()
+                                        .items_center()
+                                        .justify_center()
+                                        .w(18.0)
+                                        .h(16.0)
+                                        .bg(t.raised)
+                                        .border(t.line)
+                                        .child(text(letter.to_string(), t.small_mono().weight(600), badge_color)),
+                                ),
+                        ),
                     label: format!("{what}: {}", e.path),
                 }
             },

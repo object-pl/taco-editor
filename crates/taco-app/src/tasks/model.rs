@@ -5,6 +5,7 @@
 use std::collections::{BTreeMap, HashMap};
 
 use taco_exec::testevents::{TestEvent, TestStatus};
+use taco_ui::icons::{Icon, IconTone};
 use taco_ui::widgets::TreeNode;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -407,18 +408,21 @@ impl Model {
                 let c = &cases[i];
                 let time = c.seconds.map(|s| format!("  {s:.2} s")).unwrap_or_default();
                 let label = format!("{}  {}{time}", c.status.word(), c.leaf);
+                let (icon, tone) = status_icon(c.status);
                 if c.steps.is_empty() {
-                    out.push(TreeNode::file(&format!("t:{i}"), &label));
+                    out.push(TreeNode::file(&format!("t:{i}"), &label).with_icon_tone(icon, tone));
                 } else {
                     let steps = c
                         .steps
                         .iter()
                         .enumerate()
                         .map(|(k, s)| {
+                            let (si, st) = status_icon(s.status);
                             TreeNode::file(&format!("s:{i}:{k}"), &format!("{}  {}", s.status.word(), s.text))
+                                .with_icon_tone(si, st)
                         })
                         .collect();
-                    out.push(TreeNode::folder(&format!("t:{i}"), &label, steps));
+                    out.push(TreeNode::folder(&format!("t:{i}"), &label, steps).with_icon_tone(icon, tone));
                 }
             }
             out
@@ -436,6 +440,16 @@ impl Model {
             }
         }
         out
+    }
+}
+
+fn status_icon(status: Status) -> (Icon, IconTone) {
+    match status {
+        Status::Passed => (Icon::Check, IconTone::Cue),
+        Status::Failed => (Icon::Close, IconTone::Note),
+        Status::Running => (Icon::Connecting, IconTone::Cue),
+        Status::Ignored => (Icon::Paused, IconTone::Disabled),
+        Status::NotRun => (Icon::Minimize, IconTone::Disabled),
     }
 }
 

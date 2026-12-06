@@ -156,6 +156,8 @@ pub enum Msg {
     PaneCommand(String, &'static str),
     OpenHit(usize),
     OpenProblem(usize),
+    /// Toggle showing errors (`true`) or warnings (`false`) in the Problems panel.
+    ToggleProblemFilter(bool),
     SwitchWorkspace(usize),
     /// Open this folder as a workspace, or switch to it when it is open already.
     OpenFolder(PathBuf),
@@ -244,6 +246,8 @@ pub struct Live {
     pub search_list: Entity<ListState>,
     pub search_case_sensitive: bool,
     pub problems_list: Entity<ListState>,
+    pub problems_errors: bool,
+    pub problems_warnings: bool,
     pub results: SearchResults,
     pub problems: Vec<Problem>,
     pub terminal: Option<Rc<RefCell<TerminalSession>>>,
@@ -265,6 +269,8 @@ impl Live {
             search_list: cx.new_entity(ListState::default()),
             search_case_sensitive: false,
             problems_list: cx.new_entity(ListState::default()),
+            problems_errors: true,
+            problems_warnings: true,
             results: SearchResults::default(),
             problems: Vec::new(),
             terminal: None,
@@ -1446,6 +1452,17 @@ impl App {
             Msg::OpenProblem(i) => {
                 if let Some(p) = self.live().and_then(|l| l.problems.get(i)).cloned() {
                     self.open_at(cx, &p.path, p.line, p.column);
+                }
+            }
+            Msg::ToggleProblemFilter(errors) => {
+                if let Some(live) = self.live_mut() {
+                    if errors {
+                        live.problems_errors = !live.problems_errors;
+                    } else {
+                        live.problems_warnings = !live.problems_warnings;
+                    }
+                    let list = live.problems_list;
+                    cx.update(&list, |l, _| l.selected = Some(0));
                 }
             }
             Msg::SwitchWorkspace(i) => self.switch_workspace(cx, i),

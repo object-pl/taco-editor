@@ -606,24 +606,44 @@ impl App {
             Panel::Editor => self.editor_parts(cx, "editor"),
             Panel::Terminal => {
                 // The terminal needs Escape for the programs in it; F6 leaves it.
+                let q = self.queue;
                 let session = self.live().and_then(|l| l.terminal.as_ref());
                 let machine = session.and_then(|s| s.borrow().machine.clone());
-                let header = match machine {
+                let mut header = match machine {
                     Some(m) => {
                         PanelHeader::new(&format!("Terminal on {m}")).icon(icon_sized(p.icon(), t.text, SIZE_SMALL))
                     }
-                    None => header,
+                    None => header.counter("sh"),
                 };
+                if self.has_shell_connector() {
+                    let remote_btn = icon_button(
+                        cx,
+                        Id::new("terminal-remote"),
+                        "New terminal on device",
+                        24.0,
+                        None,
+                        icon_sized(Icon::Server, t.text_muted, SIZE_SMALL),
+                        move |cx| send(cx, q, Msg::Command("terminal.remote")),
+                    );
+                    header = header.action(remote_btn);
+                }
+                let restart_btn = icon_button(
+                    cx,
+                    Id::new("terminal-restart"),
+                    "Restart terminal",
+                    24.0,
+                    None,
+                    extra_icon_sized(ExtraIcon::Refresh, t.text_muted, SIZE_SMALL),
+                    move |cx| send(cx, q, Msg::Command("terminal.new")),
+                );
+                header = header.action(restart_btn);
                 let body = match session {
                     Some(session) => terminal_view(cx, session, self.cell),
                     None => self.terminal_missing(cx),
                 };
                 (header, body)
             }
-            Panel::Problems => {
-                let n = self.live().map_or(0, |l| l.problems.len());
-                (header.counter(format!("{n} problems")), self.problems_body(cx))
-            }
+            Panel::Problems => self.problems_parts(cx),
             Panel::References => {
                 let header = match self.references_title(cx) {
                     Some(title) => header.counter(title),
@@ -631,21 +651,9 @@ impl App {
                 };
                 (header, self.references_body(cx))
             }
-            Panel::Changes => {
-                let header = match self.changes_title(cx) {
-                    Some(title) => header.counter(title),
-                    None => header,
-                };
-                (header, self.changes_body(cx))
-            }
-            Panel::Tasks => (header, self.tasks_body(cx)),
-            Panel::Tests => {
-                let header = match self.tests_counter() {
-                    Some(c) => header.counter(c),
-                    None => header,
-                };
-                (header, self.tests_body(cx))
-            }
+            Panel::Changes => self.changes_parts(cx),
+            Panel::Tasks => self.tasks_parts(cx),
+            Panel::Tests => self.tests_parts(cx),
             Panel::Agents => self.agents_parts(cx),
             Panel::Group => self.group_parts(cx),
         }
@@ -742,6 +750,53 @@ impl App {
         (header.counter(active).action(diff_btn).action(split_btn), strip)
     }
 
+    fn problems_parts(&self, cx: &mut Cx) -> (PanelHeader, Element) {
+        let t = cx.theme.clone();
+        let q = self.queue;
+        let (total, err_n, warn_n, show_err, show_warn) = self.live().map_or((0, 0, 0, true, true), |l| {
+            let errs = l.problems.iter().filter(|p| p.error).count();
+            (l.problems.len(), errs, l.problems.len() - errs, l.problems_errors, l.problems_warnings)
+        });
+        let filter_pill =
+            |id: &'static str, label: &str, active: bool, glyph: ExtraIcon, color: Color, n: usize, is_err: bool| {
+                div()
+                    .id(Id::new(id))
+                    .focusable()
+                    .key_context("Button")
+                    .row()
+                    .items_center()
+                    .gap(4.0)
+                    .h(22.0)
+                    .px(6.0)
+                    .no_shrink()
+                    .bg(if active { t.selection } else { Color::TRANSPARENT })
+                    .hover_bg(if active { t.selection } else { t.hover })
+                    .focus_ring(t.focus)
+                    .child(extra_icon_sized(glyph, color, SIZE_SMALL))
+                    .child(text(n.to_string(), t.small_mono(), if active { t.text } else { t.text_muted }))
+                    .on_click(move |cx, _| send(cx, q, Msg::ToggleProblemFilter(is_err)))
+                    .on_action("button::press", move |cx| send(cx, q, Msg::ToggleProblemFilter(is_err)))
+                    .access(Access::new(Role::Button).label(label).toggled(active))
+            };
+        let err_btn =
+            filter_pill("problems-filter-errors", "Show errors", show_err, ExtraIcon::XCircle, t.note, err_n, true);
+        let warn_btn = filter_pill(
+            "problems-filter-warnings",
+            "Show warnings",
+            show_warn,
+            ExtraIcon::Warning,
+            t.text_muted,
+            warn_n,
+            false,
+        );
+        let header = PanelHeader::new("Problems")
+            .icon(icon_sized(Icon::Problems, t.text, SIZE_SMALL))
+            .counter(format!("{total} problems"))
+            .action(err_btn)
+            .action(warn_btn);
+        (header, self.problems_body(cx))
+    }
+
     fn problems_body(&self, cx: &mut Cx) -> Element {
         let t = cx.theme.clone();
         let q = self.queue;
@@ -749,8 +804,19 @@ impl App {
         if live.problems.is_empty() {
             return div().col().p(12.0).child(text("No problems have been reported.", t.ui_text(), t.text_muted));
         }
-        let rows = Rc::new(live.problems.clone());
+        let filtered: Vec<(usize, crate::app::Problem)> = live
+            .problems
+            .iter()
+            .cloned()
+            .enumerate()
+            .filter(|(_, p)| if p.error { live.problems_errors } else { live.problems_warnings })
+            .collect();
+        if filtered.is_empty() {
+            return div().col().p(12.0).child(text("No matching problems.", t.ui_text(), t.text_muted));
+        }
+        let rows = Rc::new(filtered);
         let source = rows.clone();
+        let click_rows = rows.clone();
         list(
             cx,
             ids::problems(),
@@ -760,29 +826,34 @@ impl App {
             t.row_height(),
             move |cx, i, _| {
                 let t = &cx.theme;
-                let p = &source[i];
+                let (_, p) = &source[i];
                 let kind = if p.error { "error" } else { "warning" };
+                let sev_icon = if p.error {
+                    extra_icon_sized(ExtraIcon::XCircle, t.note, SIZE_SMALL)
+                } else {
+                    extra_icon_sized(ExtraIcon::Warning, t.text_muted, SIZE_SMALL)
+                };
                 RowContent {
                     element: div()
                         .row()
                         .items_center()
-                        .gap(12.0)
-                        .px(8.0)
+                        .gap(8.0)
+                        .px(10.0)
                         .grow(1.0)
+                        .child(sev_icon)
                         .child(
-                            text(kind, t.code_text().line_height(16.0), if p.error { t.note } else { t.text_muted })
-                                .w(56.0),
+                            text(kind, t.small_mono(), if p.error { t.note } else { t.text_muted }).w(52.0).no_shrink(),
                         )
                         .child(text(&p.message, t.ui_text(), t.text).grow(1.0))
-                        .child(text(
-                            format!("{}:{}", p.path, p.line + 1),
-                            t.code_text().line_height(16.0),
-                            t.text_muted,
-                        )),
+                        .child(text(format!("{}:{}", p.path, p.line + 1), t.small_mono(), t.text_muted).no_shrink()),
                     label: format!("{kind}: {}, {} line {}", p.message, p.path, p.line + 1),
                 }
             },
-            Some(Rc::new(move |cx, i| send(cx, q, Msg::OpenProblem(i)))),
+            Some(Rc::new(move |cx, i| {
+                if let Some((orig, _)) = click_rows.get(i) {
+                    send(cx, q, Msg::OpenProblem(*orig));
+                }
+            })),
         )
         .grow(1.0)
     }
