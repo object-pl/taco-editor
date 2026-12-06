@@ -174,6 +174,15 @@ fn command_preview(def: &config::TaskDef) -> String {
     }
 }
 
+/// Below this panel height a stacked Test explorer drops the details pane until a test is selected.
+const SHORT_PANEL: f32 = 420.0;
+
+/// The height of the details pane under the tree: 150 px, or less in a short panel so that the tree
+/// keeps most of the room.
+fn detail_height(panel_h: Option<f32>) -> f32 {
+    panel_h.map_or(150.0, |h| (h * 0.3).clamp(60.0, 150.0))
+}
+
 impl App {
     fn tasks_status_text(&self) -> String {
         let s: &TasksState = &self.tasks;
@@ -439,7 +448,10 @@ impl App {
         let t = cx.theme.clone();
         let q = self.queue;
         let running = self.tasks.running();
-        let wide = cx.rect_of(Panel::Tests.element()).is_none_or(|r| r.w >= 540.0);
+        let panel = cx.rect_of(Panel::Tests.element());
+        let wide = panel.is_none_or(|r| r.w >= 540.0);
+        // A short panel (stacked with another one) keeps its room for the tree.
+        let short = panel.is_some_and(|r| r.h < SHORT_PANEL);
 
         let summary = if self.tasks.model.is_empty() {
             "No tests found yet. Run all, or Refresh to read the project's files.".to_owned()
@@ -495,6 +507,11 @@ impl App {
             row.child(div().grow(1.0))
                 .child(div().row().items_center().gap(12.0).clip().child(summary_el).child(status_el))
         } else {
+            let status_rows = if short {
+                div().row().items_center().gap(12.0).clip().child(summary_el).child(status_el)
+            } else {
+                div().col().gap(2.0).clip().child(summary_el).child(status_el)
+            };
             let mut row1 = div().row().items_center().gap(4.0).child(run_all).child(run_failed).child(refresh);
             if running {
                 row1 = row1.child(button(cx, Id::new("task-stop"), "Stop", ButtonKind::Primary, move |cx| {
@@ -502,16 +519,7 @@ impl App {
                 }));
             }
             let row2 = div().row().items_center().gap(4.0).child(run_sel).child(run_caret).child(open_src);
-            div()
-                .col()
-                .gap(4.0)
-                .px(8.0)
-                .py(4.0)
-                .bg(t.raised)
-                .no_shrink()
-                .child(row1)
-                .child(row2)
-                .child(div().col().gap(2.0).clip().child(summary_el).child(status_el))
+            div().col().gap(4.0).px(8.0).py(4.0).bg(t.raised).no_shrink().child(row1).child(row2).child(status_rows)
         };
 
         let filter = input_with(
@@ -566,15 +574,15 @@ impl App {
         );
 
         let detail = self.detail_of(cx, selected.as_deref());
-        let detail_pane = if wide {
-            div().col().w(420.0).no_shrink().bg(t.paper).child(detail)
-        } else {
-            div().col().h(150.0).no_shrink().bg(t.paper).child(detail)
-        };
-
         let split = if wide {
+            let detail_pane = div().col().w(420.0).no_shrink().bg(t.paper).child(detail);
             div().row().grow(1.0).child(left_col).child(div().w(1.0).bg(t.line).no_shrink()).child(detail_pane)
+        } else if short && selected.is_none() {
+            // Nothing to show below the tree yet: the tree takes the whole height.
+            div().col().grow(1.0).child(left_col)
         } else {
+            let height = detail_height(panel.map(|r| r.h));
+            let detail_pane = div().col().h(height).no_shrink().bg(t.paper).child(detail);
             div().col().grow(1.0).child(left_col).child(div().h(1.0).bg(t.line).no_shrink()).child(detail_pane)
         };
         div().col().child(bar).child(div().h(1.0).bg(t.line).no_shrink()).child(split)
@@ -584,5 +592,18 @@ impl App {
     pub(crate) fn tests_counter(&self) -> Option<String> {
         let n = self.tasks.model.counts();
         (n.failed > 0).then(|| format!("{} failed", n.failed))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_details_pane_shrinks_with_a_short_panel() {
+        assert_eq!(detail_height(None), 150.0);
+        assert_eq!(detail_height(Some(1000.0)), 150.0);
+        assert_eq!(detail_height(Some(300.0)), 90.0);
+        assert_eq!(detail_height(Some(100.0)), 60.0);
     }
 }
