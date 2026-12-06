@@ -291,6 +291,10 @@ fn main() {
         frames!(4);
         app.handle(&mut ui.cx, Msg::Tasks(TaskMsg::TestsOpen("t:1".into())));
         frames!(3);
+        if app.phone_mode() {
+            app.handle(&mut ui.cx, Msg::PhonePanel("tests".into()));
+            frames!(3);
+        }
     }
     if let Some(cmd) = values("terminal").first() {
         app.handle(&mut ui.cx, Msg::TogglePanel(Panel::Terminal));

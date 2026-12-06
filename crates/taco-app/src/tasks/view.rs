@@ -441,52 +441,78 @@ impl App {
         let running = self.tasks.running();
         let wide = cx.rect_of(Panel::Tests.element()).is_none_or(|r| r.w >= 540.0);
 
-        let mut bar = div().row().items_center().gap(4.0).px(8.0).py(4.0).bg(t.raised).no_shrink();
-        bar = bar.child(button(cx, Id::new("tests-run-all"), "Run all", ButtonKind::Primary, move |cx| {
-            send(cx, q, Msg::Tasks(TaskMsg::TestsRunAll))
-        }));
-        let secondary: [(&str, &str, TaskMsg); 4] = [
-            ("tests-run-failed", "Rerun failed", TaskMsg::TestsRunFailed),
-            ("tests-run-caret", "Run at caret", TaskMsg::TestsRunAtCaret),
-            ("tests-run-selected", "Run selected", TaskMsg::TestsRunSelected),
-            ("tests-refresh", "Refresh", TaskMsg::TestsRefresh),
-        ];
-        for (id, label, msg) in secondary {
-            bar = bar.child(button(cx, Id::new(id), label, ButtonKind::Secondary, move |cx| {
-                send(cx, q, Msg::Tasks(msg.clone()))
-            }));
-        }
-        bar = bar.child(button(cx, Id::new("tests-open"), "Open source", ButtonKind::Ghost, move |cx| {
-            send(cx, q, Msg::Tasks(TaskMsg::TestsOpenSelected))
-        }));
-        if running {
-            bar = bar.child(button(cx, Id::new("task-stop"), "Stop", ButtonKind::Primary, move |cx| {
-                send(cx, q, Msg::Tasks(TaskMsg::Stop))
-            }));
-        }
         let summary = if self.tasks.model.is_empty() {
             "No tests found yet. Run all, or Refresh to read the project's files.".to_owned()
         } else {
             self.tasks.model.summary()
         };
         let run_status = self.tasks_status_text();
-        bar = bar.child(div().grow(1.0)).child(
-            div()
+        let summary_el = div()
+            .child(text(&summary, t.small_mono(), t.text))
+            .access(Access::new(Role::Status).label("Test summary").value(summary).live(Live::Polite));
+        let status_el = div()
+            .child(text(&run_status, t.small_mono(), t.text_muted))
+            .access(Access::new(Role::Status).label("Task status").value(run_status).live(Live::Polite));
+
+        let run_all = button(cx, Id::new("tests-run-all"), "Run all", ButtonKind::Primary, move |cx| {
+            send(cx, q, Msg::Tasks(TaskMsg::TestsRunAll))
+        });
+        let run_failed = button(cx, Id::new("tests-run-failed"), "Rerun failed", ButtonKind::Secondary, move |cx| {
+            send(cx, q, Msg::Tasks(TaskMsg::TestsRunFailed))
+        });
+        let run_caret = button(cx, Id::new("tests-run-caret"), "Run at caret", ButtonKind::Secondary, move |cx| {
+            send(cx, q, Msg::Tasks(TaskMsg::TestsRunAtCaret))
+        });
+        let run_sel = button(cx, Id::new("tests-run-selected"), "Run selected", ButtonKind::Secondary, move |cx| {
+            send(cx, q, Msg::Tasks(TaskMsg::TestsRunSelected))
+        });
+        let refresh = button(cx, Id::new("tests-refresh"), "Refresh", ButtonKind::Secondary, move |cx| {
+            send(cx, q, Msg::Tasks(TaskMsg::TestsRefresh))
+        });
+        let open_src = button(cx, Id::new("tests-open"), "Open source", ButtonKind::Ghost, move |cx| {
+            send(cx, q, Msg::Tasks(TaskMsg::TestsOpenSelected))
+        });
+        let bar = if wide {
+            let mut row = div()
                 .row()
                 .items_center()
-                .gap(12.0)
-                .clip()
-                .child(
-                    div()
-                        .child(text(&summary, t.small_mono(), t.text))
-                        .access(Access::new(Role::Status).label("Test summary").value(summary).live(Live::Polite)),
-                )
-                .child(
-                    div()
-                        .child(text(&run_status, t.small_mono(), t.text_muted))
-                        .access(Access::new(Role::Status).label("Task status").value(run_status).live(Live::Polite)),
-                ),
-        );
+                .gap(4.0)
+                .px(8.0)
+                .py(4.0)
+                .bg(t.raised)
+                .no_shrink()
+                .child(run_all)
+                .child(run_failed)
+                .child(run_caret)
+                .child(run_sel)
+                .child(refresh)
+                .child(open_src);
+            if running {
+                row = row.child(button(cx, Id::new("task-stop"), "Stop", ButtonKind::Primary, move |cx| {
+                    send(cx, q, Msg::Tasks(TaskMsg::Stop))
+                }));
+            }
+            row.child(div().grow(1.0))
+                .child(div().row().items_center().gap(12.0).clip().child(summary_el).child(status_el))
+        } else {
+            let mut row1 = div().row().items_center().gap(4.0).child(run_all).child(run_failed).child(refresh);
+            if running {
+                row1 = row1.child(button(cx, Id::new("task-stop"), "Stop", ButtonKind::Primary, move |cx| {
+                    send(cx, q, Msg::Tasks(TaskMsg::Stop))
+                }));
+            }
+            let row2 = div().row().items_center().gap(4.0).child(run_sel).child(run_caret).child(open_src);
+            div()
+                .col()
+                .gap(4.0)
+                .px(8.0)
+                .py(4.0)
+                .bg(t.raised)
+                .no_shrink()
+                .child(row1)
+                .child(row2)
+                .child(div().col().gap(2.0).clip().child(summary_el).child(status_el))
+        };
 
         let filter = input_with(
             cx,

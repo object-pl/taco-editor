@@ -776,6 +776,7 @@ impl App {
         let control = t.control_height();
         let rows = Rc::new(self.agents.rows());
         let msg = |m: AgentsMsg| move |cx: &mut Cx| send(cx, q, Msg::Agents(m.clone()));
+        let narrow_phone = self.phone.on && cx.rect_of(Id::new("app")).is_some_and(|r| r.w < 640.0);
 
         let mut col =
             div().col().gap(if rows.is_empty() { 4.0 } else { 0.0 }).py(if rows.is_empty() { 4.0 } else { 0.0 });
@@ -790,45 +791,67 @@ impl App {
                 on_submit: Some(Rc::new(move |cx, _| send(cx, q, Msg::Agents(AgentsMsg::Start)))),
                 ..InputHooks::default()
             };
-            let start = row(control + 8.0)
-                .child(div().w(140.0).no_shrink().child(input(
-                    cx,
-                    Id::new("agent-name"),
-                    "Agent name",
-                    "Name",
-                    &w.name,
-                    InputHooks::default(),
-                )))
-                .child(div().grow(1.0).child(input(
-                    cx,
-                    Id::new("agent-task"),
-                    "Task for the agent",
-                    "Task for the agent",
-                    &w.task,
-                    on_start,
-                )))
-                .child(button(
-                    cx,
-                    Id::new("agent-node"),
-                    &format!("Node: {node}"),
-                    ButtonKind::Secondary,
-                    msg(AgentsMsg::CycleNode),
-                ))
-                .child(button(
-                    cx,
-                    Id::new("agent-kind"),
-                    &format!("Agent: {kind}"),
-                    ButtonKind::Secondary,
-                    msg(AgentsMsg::CycleKind),
-                ))
-                .child(button(
-                    cx,
-                    Id::new("agent-repo"),
-                    &format!("Repository: {repo}"),
-                    ButtonKind::Secondary,
-                    msg(AgentsMsg::CycleRepo),
-                ))
-                .child(button(cx, Id::new("agent-start"), "Start agent", ButtonKind::Primary, msg(AgentsMsg::Start)));
+            let name_in = input(cx, Id::new("agent-name"), "Agent name", "Name", &w.name, InputHooks::default());
+            let task_in =
+                input(cx, Id::new("agent-task"), "Task for the agent", "Task for the agent", &w.task, on_start);
+            let node_btn = button(
+                cx,
+                Id::new("agent-node"),
+                &format!("Node: {node}"),
+                ButtonKind::Secondary,
+                msg(AgentsMsg::CycleNode),
+            );
+            let kind_btn = button(
+                cx,
+                Id::new("agent-kind"),
+                &format!("Agent: {kind}"),
+                ButtonKind::Secondary,
+                msg(AgentsMsg::CycleKind),
+            );
+            let repo_btn = button(
+                cx,
+                Id::new("agent-repo"),
+                &format!("Repository: {repo}"),
+                ButtonKind::Secondary,
+                msg(AgentsMsg::CycleRepo),
+            );
+            let start_btn =
+                button(cx, Id::new("agent-start"), "Start agent", ButtonKind::Primary, msg(AgentsMsg::Start));
+            let start = if narrow_phone {
+                div()
+                    .col()
+                    .gap(6.0)
+                    .px(10.0)
+                    .py(6.0)
+                    .no_shrink()
+                    .child(
+                        div()
+                            .row()
+                            .items_center()
+                            .gap(6.0)
+                            .child(div().w(110.0).no_shrink().child(name_in))
+                            .child(div().grow(1.0).child(task_in)),
+                    )
+                    .child(
+                        div()
+                            .row()
+                            .items_center()
+                            .gap(4.0)
+                            .child(node_btn)
+                            .child(kind_btn)
+                            .child(repo_btn)
+                            .child(div().grow(1.0))
+                            .child(start_btn),
+                    )
+            } else {
+                row(control + 8.0)
+                    .child(div().w(140.0).no_shrink().child(name_in))
+                    .child(div().grow(1.0).child(task_in))
+                    .child(node_btn)
+                    .child(kind_btn)
+                    .child(repo_btn)
+                    .child(start_btn)
+            };
             col = col.child(start);
             if !rows.is_empty() {
                 col = col.child(div().h(1.0).bg(t.line).no_shrink());
@@ -840,7 +863,7 @@ impl App {
         let pending = Rc::new(self.agents.pending());
         if !pending.is_empty() {
             const SHOWN: usize = 3;
-            let row_h = control + 12.0;
+            let row_h = if narrow_phone { control * 2.0 + 18.0 } else { control + 12.0 };
             let (content, view) = (row_h * pending.len() as f32, row_h * pending.len().min(SHOWN) as f32);
             let max_offset = (content - view).max(0.0);
             let mut offset = cx.read(&w.requests, |o| *o).clamp(0.0, max_offset);
@@ -872,35 +895,70 @@ impl App {
                 let label = format!("Approval request: {} asks {}.{warning}", p.agent, what);
                 let (n1, n2, n3) = (node.clone(), node.clone(), node.clone());
                 let id = p.id;
-                let mut line = row(control + 8.0)
-                    .bg(t.selection)
-                    .child(extra_icon_sized(ExtraIcon::Warning, t.accent, SIZE_SMALL))
-                    .child(text(&p.agent, t.ui_text().weight(600), t.text).no_shrink())
-                    .child(
-                        text(
-                            format!("asks: {what}{warning}"),
-                            t.ui_text(),
-                            if p.outside_worktree { t.note } else { t.text },
-                        )
-                        .grow(1.0),
-                    );
-                if !p.edits.is_empty() {
-                    line = line.child(button(
-                        cx,
-                        Id::new("req-diff").with(id),
-                        "Show diff",
-                        ButtonKind::Ghost,
-                        move |cx| send(cx, q, Msg::Agents(AgentsMsg::Proposal { node: n3.clone(), id })),
-                    ));
-                }
-                line = line
-                    .child(button(cx, Id::new("req-allow").with(id), "Allow once", ButtonKind::Primary, move |cx| {
+                let diff_btn = (!p.edits.is_empty()).then(|| {
+                    button(cx, Id::new("req-diff").with(id), "Show diff", ButtonKind::Ghost, move |cx| {
+                        send(cx, q, Msg::Agents(AgentsMsg::Proposal { node: n3.clone(), id }))
+                    })
+                });
+                let allow_btn =
+                    button(cx, Id::new("req-allow").with(id), "Allow once", ButtonKind::Primary, move |cx| {
                         send(cx, q, Msg::Agents(AgentsMsg::Decide { node: n1.clone(), id, allow: true }))
-                    }))
-                    .child(button(cx, Id::new("req-reject").with(id), "Reject", ButtonKind::Secondary, move |cx| {
+                    });
+                let reject_btn =
+                    button(cx, Id::new("req-reject").with(id), "Reject", ButtonKind::Secondary, move |cx| {
                         send(cx, q, Msg::Agents(AgentsMsg::Decide { node: n2.clone(), id, allow: false }))
-                    }));
-                div().h(row_h).no_shrink().child(line.access(Access::new(Role::Group).label(label)))
+                    });
+                let item = if narrow_phone {
+                    let mut btns = div().row().items_center().justify_end().gap(6.0);
+                    if let Some(d) = diff_btn {
+                        btns = btns.child(d);
+                    }
+                    btns = btns.child(allow_btn).child(reject_btn);
+                    div()
+                        .col()
+                        .w_full()
+                        .gap(4.0)
+                        .px(10.0)
+                        .py(6.0)
+                        .bg(t.selection)
+                        .child(
+                            div()
+                                .row()
+                                .items_center()
+                                .gap(6.0)
+                                .clip()
+                                .child(extra_icon_sized(ExtraIcon::Warning, t.accent, SIZE_SMALL))
+                                .child(text(&p.agent, t.ui_text().weight(600), t.text).no_shrink())
+                                .child(
+                                    text(
+                                        format!("asks: {what}{warning}"),
+                                        t.ui_text(),
+                                        if p.outside_worktree { t.note } else { t.text },
+                                    )
+                                    .grow(1.0),
+                                ),
+                        )
+                        .child(btns)
+                        .access(Access::new(Role::Group).label(label))
+                } else {
+                    let mut line = row(control + 8.0)
+                        .bg(t.selection)
+                        .child(extra_icon_sized(ExtraIcon::Warning, t.accent, SIZE_SMALL))
+                        .child(text(&p.agent, t.ui_text().weight(600), t.text).no_shrink())
+                        .child(
+                            text(
+                                format!("asks: {what}{warning}"),
+                                t.ui_text(),
+                                if p.outside_worktree { t.note } else { t.text },
+                            )
+                            .grow(1.0),
+                        );
+                    if let Some(d) = diff_btn {
+                        line = line.child(d);
+                    }
+                    line.child(allow_btn).child(reject_btn).access(Access::new(Role::Group).label(label))
+                };
+                div().h(row_h).no_shrink().child(item)
             });
             let scrolled = w.requests;
             let inbox = div()
@@ -945,25 +1003,33 @@ impl App {
                 None => "No agent runs. Name one above and start it.".to_owned(),
             };
             let empty = div().col().p(12.0).grow(1.0).child(text(why, t.ui_text(), t.text_muted).wrapped());
-            let controls = row(control + 8.0)
-                .child(div().grow(1.0).child(input(
-                    cx,
-                    Id::new("agent-prompt"),
-                    "Prompt for the selected agent",
-                    "Prompt for the selected agent",
-                    &w.prompt,
-                    on_prompt,
-                )))
-                .child(button(cx, Id::new("agent-send"), "Send prompt", ButtonKind::Secondary, msg(AgentsMsg::Prompt)))
-                .child(button(cx, Id::new("agent-cancel"), "Cancel turn", ButtonKind::Ghost, msg(AgentsMsg::Cancel)))
-                .child(button(cx, Id::new("agent-stop"), "Stop agent", ButtonKind::Ghost, msg(AgentsMsg::Stop)))
-                .child(button(
-                    cx,
-                    Id::new("agent-review"),
-                    "Review changes",
-                    ButtonKind::Secondary,
-                    msg(AgentsMsg::Review),
-                ));
+            let prompt_in = div().grow(1.0).child(input(
+                cx,
+                Id::new("agent-prompt"),
+                "Prompt for the selected agent",
+                "Prompt for the selected agent",
+                &w.prompt,
+                on_prompt,
+            ));
+            let send_btn =
+                button(cx, Id::new("agent-send"), "Send prompt", ButtonKind::Secondary, msg(AgentsMsg::Prompt));
+            let cancel_btn =
+                button(cx, Id::new("agent-cancel"), "Cancel turn", ButtonKind::Ghost, msg(AgentsMsg::Cancel));
+            let stop_btn = button(cx, Id::new("agent-stop"), "Stop agent", ButtonKind::Ghost, msg(AgentsMsg::Stop));
+            let review_btn =
+                button(cx, Id::new("agent-review"), "Review changes", ButtonKind::Secondary, msg(AgentsMsg::Review));
+            let controls = if narrow_phone {
+                div()
+                    .col()
+                    .gap(6.0)
+                    .px(10.0)
+                    .py(6.0)
+                    .no_shrink()
+                    .child(div().row().items_center().gap(6.0).child(prompt_in).child(send_btn))
+                    .child(div().row().items_center().gap(4.0).child(cancel_btn).child(stop_btn).child(review_btn))
+            } else {
+                row(control + 8.0).child(prompt_in).child(send_btn).child(cancel_btn).child(stop_btn).child(review_btn)
+            };
             let log = div()
                 .col()
                 .px(12.0)
@@ -1070,38 +1136,29 @@ impl App {
                 meta = meta.child(text(tok_str, t.small_mono(), t.text_muted).no_shrink());
             }
         }
-        let detail_bar = div()
+        let action_btns = div()
             .row()
             .items_center()
-            .justify_between()
-            .gap(8.0)
-            .px(10.0)
-            .py(4.0)
-            .bg(t.raised)
+            .gap(4.0)
             .no_shrink()
-            .child(meta.grow(1.0))
-            .child(
-                div()
-                    .row()
-                    .items_center()
-                    .gap(4.0)
-                    .no_shrink()
-                    .child(button(
-                        cx,
-                        Id::new("agent-review"),
-                        "Review changes",
-                        ButtonKind::Secondary,
-                        msg(AgentsMsg::Review),
-                    ))
-                    .child(button(
-                        cx,
-                        Id::new("agent-cancel"),
-                        "Cancel turn",
-                        ButtonKind::Ghost,
-                        msg(AgentsMsg::Cancel),
-                    ))
-                    .child(button(cx, Id::new("agent-stop"), "Stop agent", ButtonKind::Ghost, msg(AgentsMsg::Stop))),
-            );
+            .child(button(cx, Id::new("agent-review"), "Review changes", ButtonKind::Secondary, msg(AgentsMsg::Review)))
+            .child(button(cx, Id::new("agent-cancel"), "Cancel turn", ButtonKind::Ghost, msg(AgentsMsg::Cancel)))
+            .child(button(cx, Id::new("agent-stop"), "Stop agent", ButtonKind::Ghost, msg(AgentsMsg::Stop)));
+        let detail_bar = if wide {
+            div()
+                .row()
+                .items_center()
+                .justify_between()
+                .gap(8.0)
+                .px(10.0)
+                .py(4.0)
+                .bg(t.raised)
+                .no_shrink()
+                .child(meta.grow(1.0))
+                .child(action_btns)
+        } else {
+            div().col().gap(4.0).px(10.0).py(4.0).bg(t.raised).no_shrink().child(meta).child(action_btns)
+        };
 
         let feed_children: Vec<Element> = if lines.is_empty() {
             vec![text("No activity yet.", t.ui_text(), t.text_muted)]

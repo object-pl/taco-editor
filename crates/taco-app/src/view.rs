@@ -32,8 +32,13 @@ use crate::termview::terminal_view;
 /// How much of its strength the find-in-files field has at rest.
 const SEARCH_REST_STRENGTH: f32 = 0.5;
 
-/// Width of the palette.
+/// Maximum width of the palette; clamped to the viewport on narrow phone screens.
 const PALETTE_WIDTH: f32 = 480.0;
+
+/// Width of a centered modal dialog, clamped so it stays inside narrow phone viewports.
+pub(crate) fn modal_width(cx: &Cx, max_w: f32) -> f32 {
+    cx.rect_of(Id::new("app")).map_or(max_w, |r| (r.w - 24.0).max(260.0).min(max_w))
+}
 
 /// The room inside the frame of the top bar (40 px with a 1 px line round it). The menu titles and the
 /// drag region are as tall as this, so that no outline of a title lies on the frame.
@@ -707,8 +712,21 @@ impl App {
         // step quieter. With one editor there is nothing to tell apart.
         let several = live.panes.len() > 1;
         let is_active = live.active().id == pane;
-        let status = (is_active || !several)
-            .then(|| text(self.editor_status(cx, &active).join(" · "), t.small_mono(), t.text_muted));
+        let narrow = cx.rect_of(Id::new("app")).is_some_and(|r| r.w < 520.0);
+        let status = (is_active || !several).then(|| {
+            let full = self.editor_status(cx, &active);
+            let shown = if narrow && full.len() >= 2 {
+                let dirty = self.dirty_count(cx);
+                if dirty > 0 {
+                    format!("{} · {} · {dirty}*", full[0], full[1])
+                } else {
+                    format!("{} · {}", full[0], full[1])
+                }
+            } else {
+                full.join(" · ")
+            };
+            text(shown, t.small_mono(), t.text_muted)
+        });
         let look = TabsLook {
             quiet: several && !is_active,
             label: if pane == "editor" {
@@ -738,7 +756,20 @@ impl App {
             extra_icon_sized(ExtraIcon::Columns, t.text_muted, SIZE_SMALL),
             move |cx| send(cx, q, Msg::PaneCommand(split_pane.clone(), "view.split_right")),
         );
-        (header.counter(active).action(diff_btn).action(split_btn), strip)
+        let mut header = header.counter(active).action(diff_btn).action(split_btn);
+        if self.phone.on && pane != "editor" {
+            let close_pane = pane.to_owned();
+            header = header.action(icon_button(
+                cx,
+                Id::new("editor-close").with(pane),
+                "Close panel",
+                24.0,
+                None,
+                icon_sized(Icon::Close, t.text_muted, SIZE_SMALL),
+                move |cx| send(cx, q, Msg::PaneCommand(close_pane.clone(), "view.close_editor")),
+            ));
+        }
+        (header, strip)
     }
 
     fn problems_parts(&self, cx: &mut Cx) -> (PanelHeader, Element) {
@@ -1107,8 +1138,11 @@ impl App {
             },
             Some(Rc::new(move |cx, i| send(cx, q, Msg::PaletteRun(Some(i))))),
         );
-        // A fixed height for ten rows, so the dialog does not move while the list shrinks as the query narrows.
-        let height = 10.0 * (t.row_height() + 2.0);
+        // Up to ten rows, clamped on short landscape phone screens so the dialog never overflows.
+        let row_h = t.row_height() + 2.0;
+        let max_h = cx.rect_of(Id::new("app")).map_or(10.0 * row_h, |r| (r.h - 150.0).max(3.0 * row_h));
+        let height = (10.0 * row_h).min(max_h);
+        let width = modal_width(cx, PALETTE_WIDTH);
         let footer = div()
             .row()
             .items_center()
@@ -1121,7 +1155,7 @@ impl App {
             .child(text(format!("{n} items"), t.small_mono(), t.text_muted));
         let content = div()
             .col()
-            .w(PALETTE_WIDTH)
+            .w(width)
             .child(div().p(8.0).child(field.grow(1.0)))
             .child(div().h(1.0).bg(t.line).no_shrink())
             .child(if n == 0 {

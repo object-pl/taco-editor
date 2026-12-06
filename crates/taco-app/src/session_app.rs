@@ -1328,7 +1328,8 @@ impl App {
         let act = move |a: SessionAction| move |cx: &mut Cx| send(cx, q, Msg::Session(a));
         let line = |s: String| text(&s, t.ui_text(), t.text).wrapped();
         let muted = |s: String| text(&s, t.ui_text(), t.text_muted).wrapped();
-        let mut body = div().col().gap(12.0).p(16.0).w(DIALOG_WIDTH);
+        let width = crate::view::modal_width(cx, DIALOG_WIDTH);
+        let mut body = div().col().gap(12.0).p(16.0).w(width);
         let mut buttons: Vec<Element> = Vec::new();
         let title: &str;
         match dialog {
@@ -1450,7 +1451,12 @@ impl App {
                                 left / 60,
                                 left % 60
                             )));
-                            let mut side_by_side = div().row().items_center().gap(14.0);
+                            let stack = width < 430.0;
+                            let mut side_by_side = if stack {
+                                div().col().items_center().gap(12.0)
+                            } else {
+                                div().row().items_center().gap(14.0)
+                            };
                             if let Some(image) = &p.qr {
                                 let image = image.clone();
                                 side_by_side = side_by_side.child(
@@ -1467,12 +1473,16 @@ impl App {
                                 .col()
                                 .gap(2.0)
                                 .p(10.0)
-                                .grow(1.0)
                                 .bg(t.raised)
                                 .border(t.line)
                                 .child(text("ONE-TIME CODE", t.label_text(), t.text_muted))
                                 .child(div().h(2.0))
                                 .access(Access::new(Role::Group).label("Pairing code").value(code.to_owned()));
+                            if stack {
+                                block = block.w_full();
+                            } else {
+                                block = block.grow(1.0);
+                            }
                             let chars: Vec<char> = code.chars().collect();
                             for chunk in chars.chunks(CODE_LINE) {
                                 block = block.child(text(chunk.iter().collect::<String>(), t.small_mono(), t.text));
@@ -1633,7 +1643,7 @@ impl App {
         }
         // The kit's dialog: a header with the title and a close button, centred in the window.
         let content =
-            div().col().w(DIALOG_WIDTH).child(body).child(div().h(1.0).bg(t.line).no_shrink()).child(
+            div().col().w(width).child(body).child(div().h(1.0).bg(t.line).no_shrink()).child(
                 div().row().items_center().justify_end().gap(8.0).px(16.0).py(10.0).bg(t.raised).children(buttons),
             );
         let dismiss: Rc<dyn Fn(&mut Cx)> = Rc::new(move |cx| send(cx, q, Msg::Session(SessionAction::Close)));

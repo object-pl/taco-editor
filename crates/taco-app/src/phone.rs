@@ -26,6 +26,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use taco_render::Color;
 use taco_ui::widgets::{MenuItem, icon_button, panel_with};
 use taco_ui::{Access, Cx, Element, Id, Role, Touch, TouchPhase, div, text};
 
@@ -283,17 +284,21 @@ impl App {
         })
     }
 
-    /// The top bar of the phone layout: the burger, the button with the name of the panel, and the
-    /// status line in the rest.
+    /// The top bar of the phone layout: the burger, the button with the name of the panel, the
+    /// status line, and compact badges for pending agent approvals and the device group.
     pub(crate) fn phone_top_bar(&self, cx: &mut Cx) -> Element {
         let t = cx.theme.clone();
         let q = self.queue;
         let chrome = cx.chrome();
+        let burger_open = self.menu.is_some_and(|(k, _)| k != MenuKind::Panels);
         let menu_id = ids::phone_menu_button();
-        let menu = icon_button(cx, menu_id, "Menu", TOP_BAR_INNER, None, burger(t.text), move |cx| {
+        let mut menu = icon_button(cx, menu_id, "Menu", TOP_BAR_INNER, None, burger(t.text), move |cx| {
             let anchor = cx.rect_of(menu_id).unwrap_or_default();
             send(cx, q, Msg::ShowMenu(MenuKind::Menu, anchor));
         });
+        if burger_open {
+            menu = menu.bg(t.selection);
+        }
 
         let current = self.phone_current();
         let title = App::phone_title(&current);
@@ -314,14 +319,17 @@ impl App {
             .h(TOP_BAR_INNER)
             .px(10.0)
             .no_shrink()
-            .hover_bg(t.hover)
+            .bg(if open { t.selection } else { Color::TRANSPARENT })
+            .hover_bg(if open { t.selection } else { t.hover })
             .focus_ring(t.focus)
             .child(icon(kind, t.text))
-            .child(text(&title, t.ui_text(), t.text))
+            .child(text(&title, t.ui_text().weight(500), t.text))
             .child(icon_sized(Icon::CaretDown, t.text_muted, SIZE_SMALL))
             .on_click(move |cx, _| press(cx))
             .on_action("button::press", move |cx| press(cx))
             .access(Access::new(Role::Button).label(format!("Panel: {title}")).has_popup().expanded(open));
+
+        let badges = self.phone_badges(cx);
 
         // The status line is where a swipe on the bar is caught; on a window with its own frame it also moves the window.
         let swipe = self.swipe_handler();
@@ -339,12 +347,14 @@ impl App {
             .border(t.line)
             .rounded([chrome.outer_radius(), chrome.outer_radius(), 0.0, 0.0], t.canvas)
             .child(menu)
+            .child(div().w(1.0).h(20.0).bg(t.line).no_shrink())
             .child(panels)
-            .child(drag_region("space", status).grow(1.0).h(TOP_BAR_INNER));
+            .child(drag_region("space", status).grow(1.0).h(TOP_BAR_INNER))
+            .child(badges);
         if chrome.client_decorations {
             let (label, kind) =
                 if chrome.maximized { ("Restore", Icon::Restore) } else { ("Maximize", Icon::Maximize) };
-            bar = bar.child(div().w(8.0).no_shrink()).child(
+            bar = bar.child(div().w(4.0).no_shrink()).child(
                 div()
                     .row()
                     .no_shrink()
@@ -361,6 +371,60 @@ impl App {
             );
         }
         bar.access(Access::new(Role::Toolbar).label("Application bar"))
+    }
+
+    fn phone_badges(&self, cx: &Cx) -> Element {
+        let t = &cx.theme;
+        let q = self.queue;
+        let mut row = div().row().items_center().gap(4.0).no_shrink();
+        let waiting = self.pending_approvals_count();
+        if waiting > 0 {
+            let word = if waiting == 1 { "approval" } else { "approvals" };
+            row = row.child(
+                div()
+                    .id(Id::new("top-approvals"))
+                    .focusable()
+                    .key_context("Button")
+                    .row()
+                    .items_center()
+                    .gap(4.0)
+                    .h(26.0)
+                    .px(6.0)
+                    .no_shrink()
+                    .bg(t.accent)
+                    .hover_bg(t.accent_hover)
+                    .focus_ring(t.focus)
+                    .child(icon_sized(Icon::Agents, t.on_accent, SIZE_SMALL))
+                    .child(text(waiting.to_string(), t.small_mono(), t.on_accent))
+                    .on_click(move |cx, _| send(cx, q, Msg::ShowPanel(Panel::Agents)))
+                    .on_action("button::press", move |cx| send(cx, q, Msg::ShowPanel(Panel::Agents)))
+                    .access(Access::new(Role::Button).label(format!("{waiting} pending agent {word}"))),
+            );
+        }
+        if let Some((online, total)) = self.group_counts() {
+            row = row.child(
+                div()
+                    .id(Id::new("top-group"))
+                    .focusable()
+                    .key_context("Button")
+                    .row()
+                    .items_center()
+                    .gap(4.0)
+                    .h(26.0)
+                    .px(6.0)
+                    .no_shrink()
+                    .bg(t.raised)
+                    .hover_bg(t.raised_hover)
+                    .border(t.line)
+                    .focus_ring(t.focus)
+                    .child(icon_sized(Icon::Group, t.text_muted, SIZE_SMALL))
+                    .child(text(format!("{online}/{total}"), t.small_mono(), t.text))
+                    .on_click(move |cx, _| send(cx, q, Msg::ShowPanel(Panel::Group)))
+                    .on_action("button::press", move |cx| send(cx, q, Msg::ShowPanel(Panel::Group)))
+                    .access(Access::new(Role::Button).label(format!("Devices: {online} of {total} online"))),
+            );
+        }
+        row
     }
 
     /// The panel on the screen: a card with the header and the body of the panel, and the two swipe strips over the body.
@@ -390,7 +454,9 @@ impl App {
             strip.on_touch(move |cx, touch| swipe(cx, touch))
         };
         let body = div().col().child(body.grow(1.0)).child(strip(false)).child(strip(true));
-        let card = panel_with(cx, taco_ui::widgets::dock_panel_id(App::dock_id(), &id), header, body);
+        let outer = cx.chrome().outer_radius();
+        let card = panel_with(cx, taco_ui::widgets::dock_panel_id(App::dock_id(), &id), header, body)
+            .rounded([0.0, 0.0, outer, outer], cx.theme.canvas);
         match on_key {
             Some(on_key) => card.on_key(move |cx, key| on_key(cx, key)),
             None => card,

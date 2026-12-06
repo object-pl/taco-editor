@@ -472,3 +472,119 @@ fn escape_in_the_explorer_ends_a_search_and_in_another_panel_goes_back_to_the_fi
     h.key("escape");
     assert_eq!(h.panel_label(), "Panel: Editor", "{}", h.tree().dump());
 }
+
+#[test]
+fn a_split_editor_has_a_close_button_on_the_phone() {
+    let dir = project("split-close");
+    let mut h = Harness::phone(&dir);
+    h.app.handle(&mut h.ui.cx, taco_app::Msg::Open("src/main.rs".into()));
+    h.frames(3);
+    h.app.run_command(&mut h.ui.cx, "view.split_right");
+    h.frames(4);
+    assert_eq!(h.panel_label(), "Panel: Editor 2");
+    h.tap(Id::new("editor-close").with("editor-2"));
+    assert_eq!(h.panel_label(), "Panel: Editor");
+}
+
+#[test]
+fn dialogs_and_the_palette_fit_inside_portrait_and_landscape_phone_windows() {
+    for (w, h_px) in [(412.0, 915.0), (915.0, 412.0)] {
+        let dir = project(&format!("fit-{w}x{h_px}"));
+        let mut host = quiet_host();
+        host.identity = Some(dir.0.join("identity"));
+        let specs = vec![WorkspaceSpec::local(&dir.0).unwrap()];
+        let (mut ui, app) = new_app(true, specs, host);
+        ui.set_viewport(w, h_px, 1.0);
+        let mut h = Harness { ui, app, now: 0.0, platform: Box::new(HeadlessPlatform::default()) };
+        h.frames(4);
+
+        h.app.run_command(&mut h.ui.cx, "palette.open");
+        h.frames(4);
+        let r = h.ui.rect_of(ids::palette()).expect("palette");
+        assert!(r.x >= 0.0 && r.right() <= w && r.y >= 0.0 && r.bottom() <= h_px, "{r:?} in {w}x{h_px}");
+        h.key("escape");
+        h.app.run_command(&mut h.ui.cx, "device.join");
+        h.frames(4);
+        let d = h.ui.rect_of(Id::new("session-dialog")).expect("join dialog");
+        assert!(d.x >= 0.0 && d.right() <= w && d.y >= 0.0 && d.bottom() <= h_px, "{d:?} in {w}x{h_px}");
+        assert!(h.ui.audit_accessibility().is_empty(), "{:?}", h.ui.audit_accessibility());
+    }
+}
+
+#[test]
+fn the_group_badge_on_the_phone_bar_jumps_to_the_group_panel() {
+    struct TwoDevices;
+    impl taco_node::group::GroupConnector for TwoDevices {
+        fn view(&self) -> taco_node::group::GroupView {
+            let mut a = taco_node::group::DeviceView::named("alpha");
+            a.id = "aaaa1111".into();
+            a.this = true;
+            a.online = true;
+            let mut b = taco_node::group::DeviceView::named("beta");
+            b.id = "bbbb2222".into();
+            taco_node::group::GroupView { group: "demo".into(), devices: vec![a, b], notes: Vec::new() }
+        }
+    }
+
+    let dir = project("phone-badge");
+    let mut h = Harness::phone(&dir);
+    h.app.set_group_connector(std::sync::Arc::new(TwoDevices));
+    h.frames(4);
+    h.tap(Id::new("top-group"));
+    assert_eq!(h.panel_label(), "Panel: Group");
+    assert!(h.ui.audit_accessibility().is_empty(), "{:?}", h.ui.audit_accessibility());
+}
+
+#[test]
+fn approval_request_buttons_fit_inside_a_portrait_phone_window() {
+    use taco_agents::model::EditPreview;
+    use taco_agents::{AgentRequest, AgentResponse, AgentsConnector, NodeInfo, PendingView};
+
+    struct OneApproval;
+    impl AgentsConnector for OneApproval {
+        fn nodes(&self) -> Vec<String> {
+            vec!["beta".into()]
+        }
+        fn call(&self, node: &str, request: &AgentRequest) -> Result<AgentResponse, String> {
+            Ok(match request {
+                AgentRequest::Info => AgentResponse::Info(NodeInfo {
+                    node: node.to_owned(),
+                    repos: vec!["demo".into()],
+                    kinds: vec!["claude".into()],
+                }),
+                AgentRequest::List => AgentResponse::Agents(Vec::new()),
+                AgentRequest::Approvals => AgentResponse::Approvals(vec![PendingView {
+                    id: 1,
+                    nonce: 1,
+                    agent: "fix-totals".into(),
+                    title: "cargo test -p demo".into(),
+                    kind: "execute".into(),
+                    paths: vec!["tests/totals.rs".into()],
+                    outside_worktree: false,
+                    options: Vec::new(),
+                    edits: vec![EditPreview::new("tests/totals.rs", Some("a\n"), "b\n")],
+                    since: 1,
+                }]),
+                _ => AgentResponse::Done,
+            })
+        }
+        fn place(&self, _repo: &str) -> Result<String, String> {
+            Ok("beta".into())
+        }
+    }
+
+    let dir = project("phone-approvals");
+    let mut h = Harness::phone(&dir);
+    h.app.set_agents_connector(std::sync::Arc::new(OneApproval));
+    for _ in 0..8 {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        h.frames(1);
+    }
+    h.tap(Id::new("top-approvals"));
+    assert_eq!(h.panel_label(), "Panel: Agents");
+    for btn in ["req-diff", "req-allow", "req-reject"] {
+        let r = h.ui.rect_of(Id::new(btn).with(1u64)).expect(btn);
+        assert!(r.x >= 0.0 && r.right() <= 412.0, "{btn} out of bounds: {r:?}");
+    }
+    assert!(h.ui.audit_accessibility().is_empty(), "{:?}", h.ui.audit_accessibility());
+}

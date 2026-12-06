@@ -635,7 +635,8 @@ impl App {
         let q = self.queue;
         let act = move |m: UpdateMsg| move |cx: &mut Cx| send(cx, q, Msg::Update(m));
         let line = |s: &str| text(s, t.ui_text(), t.text).wrapped().access(Access::new(Role::Label).label(s));
-        let mut body = div().col().gap(12.0).p(16.0).w(DIALOG_WIDTH);
+        let width = crate::view::modal_width(cx, DIALOG_WIDTH);
+        let mut body = div().col().gap(12.0).p(16.0).w(width);
         let mut buttons: Vec<Element> = Vec::new();
         let title: &str;
         match dialog {
@@ -700,7 +701,7 @@ impl App {
             }
         }
         let content =
-            div().col().w(DIALOG_WIDTH).child(body).child(div().h(1.0).bg(t.line).no_shrink()).child(
+            div().col().w(width).child(body).child(div().h(1.0).bg(t.line).no_shrink()).child(
                 div().row().items_center().justify_end().gap(8.0).px(16.0).py(10.0).bg(t.raised).children(buttons),
             );
         let dismiss: Rc<dyn Fn(&mut Cx)> = Rc::new(move |cx| send(cx, q, Msg::Update(UpdateMsg::CloseDialog)));
