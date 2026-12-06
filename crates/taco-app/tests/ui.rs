@@ -2921,7 +2921,7 @@ fn a_row_says_idle_connecting_and_offline_in_words_a_screen_reader_reads() {
     // The accessible name of each row names its state; no state is told by colour or icon alone.
     for name in [
         "alpha (this device), id aaaa1111, laptop, online",
-        "epsilon, id eeee5555, laptop, idle, last seen 3 min ago",
+        "epsilon, id eeee5555, laptop, online, idle, last seen 3 min ago",
         "zeta, id ffff6666, server, connecting..., last seen 11 min ago",
         "eta, id 99990000, tablet, offline, last seen 4 min ago",
         "delta, id dddd4444, tablet, online, paused",
