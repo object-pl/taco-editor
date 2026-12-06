@@ -26,7 +26,7 @@ mod folders;
 pub mod fs;
 mod gitcli;
 mod group_panel;
-mod icons;
+pub mod icons;
 pub mod identity;
 mod logo;
 mod lsp;

@@ -37,18 +37,18 @@ pub enum Panel {
 }
 
 impl Panel {
-    /// In the order of the rail.
+    /// In the order of the rail: workspace, development tools, AI, and Group apart at the bottom.
     pub const ALL: [Panel; 10] = [
         Panel::Explorer,
         Panel::Editor,
+        Panel::Changes,
         Panel::Terminal,
         Panel::Problems,
         Panel::Tasks,
         Panel::Tests,
+        Panel::References,
         Panel::Agents,
         Panel::Group,
-        Panel::Changes,
-        Panel::References,
     ];
 
     /// The id in the layout and in the layout file.

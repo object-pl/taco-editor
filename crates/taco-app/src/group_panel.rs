@@ -309,10 +309,16 @@ impl App {
         cx.notify();
     }
 
+    /// `(online, total)` once the group has been read and is non-empty.
+    pub(crate) fn group_counts(&self) -> Option<(usize, usize)> {
+        let v = self.group.view.as_ref().filter(|v| !v.devices.is_empty())?;
+        Some((v.online(), v.devices.len()))
+    }
+
     /// "2 of 3 online" for the header and the rail button, once the group has been read.
     pub(crate) fn group_counter(&self) -> Option<String> {
-        let v = self.group.view.as_ref().filter(|v| !v.devices.is_empty())?;
-        Some(format!("{} of {} online", v.online(), v.devices.len()))
+        let (online, total) = self.group_counts()?;
+        Some(format!("{online} of {total} online"))
     }
 
     pub(crate) fn group_body(&self, cx: &mut Cx) -> Element {

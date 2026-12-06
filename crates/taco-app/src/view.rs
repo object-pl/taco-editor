@@ -148,6 +148,9 @@ impl App {
             // On a touch screen the button is 40 px, taller than the 38 px inside the frame of the bar: its
             // focus outline would lie under the frame lines. The title is as tall as the room it has.
             entry = entry.h(TOP_BAR_INNER);
+            if open == Some(kind) {
+                entry = entry.bg(t.selection);
+            }
             // While a menu is open, the pointer over another title opens that menu.
             if open.is_some_and(|o| o != kind) {
                 entry = entry.on_hover_enter(move |cx| {
@@ -168,13 +171,15 @@ impl App {
         .access(Access::new(Role::Image).label("Taco"));
         let start = div().row().items_center().gap(12.0).child(drag_region("mark", mark)).child(menus);
         // What happens (a task finished, a session changed state, an agent asks) and the other
-        // status of the application is the line at the right end of the bar.
+        // status of the application is the line at the right end of the bar, next to quick pills
+        // for pending agent approvals and the device group.
         let status = self.status_line(cx);
+        let badges = self.top_badges(cx);
         let mut bar = div()
             .id(Id::new("top-bar"))
             .row()
             .items_center()
-            .gap(12.0)
+            .gap(8.0)
             .h(TOP_BAR_INNER + 2.0)
             .p(1.0)
             .pl(10.0)
@@ -185,11 +190,12 @@ impl App {
             .rounded([chrome.outer_radius(), chrome.outer_radius(), 0.0, 0.0], t.canvas)
             .child(start)
             .child(drag_region("space", div().grow(1.0).h_full()).grow(1.0).h(TOP_BAR_INNER))
-            .child(status);
+            .child(status)
+            .child(badges);
         if chrome.client_decorations {
             let (label, kind) =
                 if chrome.maximized { ("Restore", Icon::Restore) } else { ("Maximize", Icon::Maximize) };
-            bar = bar.child(div().w(8.0).no_shrink()).child(
+            bar = bar.child(div().w(4.0).no_shrink()).child(
                 div()
                     .row()
                     .no_shrink()
@@ -201,6 +207,58 @@ impl App {
         bar.access(Access::new(Role::Toolbar).label("Application bar"))
     }
 
+    fn top_badges(&self, cx: &Cx) -> Element {
+        let t = &cx.theme;
+        let q = self.queue;
+        let mut row = div().row().items_center().gap(6.0).no_shrink();
+        let waiting = self.pending_approvals_count();
+        if waiting > 0 {
+            let word = if waiting == 1 { "approval" } else { "approvals" };
+            let badge = div()
+                .id(Id::new("top-approvals"))
+                .focusable()
+                .key_context("Button")
+                .row()
+                .items_center()
+                .gap(4.0)
+                .h(24.0)
+                .px(6.0)
+                .no_shrink()
+                .bg(t.accent)
+                .hover_bg(t.accent_hover)
+                .focus_ring(t.focus)
+                .child(icon_sized(Icon::Agents, t.on_accent, SIZE_SMALL))
+                .child(text(format!("{waiting} {word}"), t.small_mono(), t.on_accent))
+                .on_click(move |cx, _| send(cx, q, Msg::ShowPanel(Panel::Agents)))
+                .on_action("button::press", move |cx| send(cx, q, Msg::ShowPanel(Panel::Agents)))
+                .access(Access::new(Role::Button).label(format!("{waiting} pending agent {word}")));
+            row = row.child(badge);
+        }
+        if let Some((online, total)) = self.group_counts() {
+            let badge = div()
+                .id(Id::new("top-group"))
+                .focusable()
+                .key_context("Button")
+                .row()
+                .items_center()
+                .gap(4.0)
+                .h(24.0)
+                .px(6.0)
+                .no_shrink()
+                .bg(t.raised)
+                .hover_bg(t.raised_hover)
+                .border(t.line)
+                .focus_ring(t.focus)
+                .child(icon_sized(Icon::Group, t.text_muted, SIZE_SMALL))
+                .child(text(format!("{online}/{total}"), t.small_mono(), t.text))
+                .on_click(move |cx, _| send(cx, q, Msg::ShowPanel(Panel::Group)))
+                .on_action("button::press", move |cx| send(cx, q, Msg::ShowPanel(Panel::Group)))
+                .access(Access::new(Role::Button).label(format!("Devices: {online} of {total} online")));
+            row = row.child(badge);
+        }
+        row
+    }
+
     fn rail_button(
         &self,
         cx: &Cx,
@@ -208,28 +266,25 @@ impl App {
         label: &str,
         kind: Icon,
         active: bool,
+        badge: Option<(usize, bool)>,
         on_press: impl Fn(&mut Cx) + 'static,
     ) -> Element {
         // The glyph is the text colour whether the button is on or off; the fill tells them apart.
-        icon_button(cx, id, label, 32.0, Some(active), icon(kind, cx.theme.text), on_press)
+        let mut btn = icon_button(cx, id, label, 32.0, Some(active), icon(kind, cx.theme.text), on_press);
+        if let Some((count, accent)) = badge.filter(|(c, _)| *c > 0) {
+            let size = 32.0f32.max(cx.theme.control_height());
+            btn = btn.child(rail_badge(count, accent).absolute(size - 16.0, size - 13.0).hit_transparent());
+        }
+        btn
     }
 
-    /// The rail: one button for every panel, on while the panel is shown; a press shows or hides it.
+    /// The rail: one button for every panel, grouped into workspace, tools and agents, with Group
+    /// apart at the bottom; on while the panel is shown, a press shows or hides it.
     fn rail(&self, cx: &Cx) -> Element {
         let t = &cx.theme;
         let q = self.queue;
-        let mut rail = div()
-            .id(Id::new("rail"))
-            .col()
-            .items_center()
-            .w(44.0)
-            .no_shrink()
-            .p(5.0)
-            .gap(GAP)
-            .bg(t.paper)
-            .border(t.line)
-            .rounded([0.0, 0.0, 0.0, cx.chrome().outer_radius()], t.canvas);
-        for p in Panel::ALL {
+        let divider = || div().w(20.0).h(1.0).bg(t.line).no_shrink();
+        let make_btn = |p: Panel| {
             // The Editor button stands for every editor panel: on while any is shown.
             let open = if p == Panel::Editor { self.editors_open(cx) } else { self.panel_open(cx, p) };
             // A panel that has something to say says it in the label of its button, shown or not.
@@ -243,10 +298,40 @@ impl App {
                 Some(note) => format!("{}, {note}", p.title()),
                 None => p.title().to_owned(),
             };
-            rail = rail.child(self.rail_button(cx, Id::new("rail").with(p.id()), &label, p.icon(), open, move |cx| {
+            let badge = match p {
+                Panel::Changes => Some((self.changes_count(cx), false)),
+                Panel::Problems => Some((self.live().map_or(0, |l| l.problems.len()), false)),
+                Panel::Tests => Some((self.tasks.model.counts().failed, false)),
+                Panel::Agents => Some((self.pending_approvals_count(), true)),
+                _ => None,
+            };
+            self.rail_button(cx, Id::new("rail").with(p.id()), &label, p.icon(), open, badge, move |cx| {
                 send(cx, q, Msg::TogglePanel(p))
-            }));
+            })
+        };
+        let mut rail = div()
+            .id(Id::new("rail"))
+            .col()
+            .items_center()
+            .w(44.0)
+            .no_shrink()
+            .p(5.0)
+            .gap(GAP)
+            .bg(t.paper)
+            .border(t.line)
+            .rounded([0.0, 0.0, 0.0, cx.chrome().outer_radius()], t.canvas);
+        for p in [Panel::Explorer, Panel::Editor, Panel::Changes] {
+            rail = rail.child(make_btn(p));
         }
+        rail = rail.child(divider());
+        for p in [Panel::Terminal, Panel::Problems, Panel::Tasks, Panel::Tests, Panel::References] {
+            rail = rail.child(make_btn(p));
+        }
+        rail = rail.child(divider());
+        rail = rail.child(make_btn(Panel::Agents));
+        rail = rail.child(div().grow(1.0));
+        rail = rail.child(divider());
+        rail = rail.child(make_btn(Panel::Group));
         rail.access(Access::new(Role::Toolbar).label("Views").orientation(taco_ui::Orientation::Vertical))
     }
 
@@ -864,6 +949,30 @@ fn drag_region(name: &str, child: Element) -> Element {
             cx.request_window(if p.clicks == 2 { WindowRequest::ToggleMaximize } else { WindowRequest::Drag });
         }
     })
+}
+
+/// A compact numeric badge in the bottom-right corner of a rail button; drawn directly onto the
+/// scene so it adds no extra accessibility node.
+fn rail_badge(count: usize, accent: bool) -> Element {
+    let label = if count > 9 { "9+".to_owned() } else { count.to_string() };
+    canvas(move |rect: Rect, scene, cx| {
+        let t = cx.theme.clone();
+        let style = taco_render::TextStyle::mono(9.0).line_height(11.0).weight(600);
+        let shaped = cx.text.shape(&label, &style, None);
+        let w = (shaped.width + 4.0).ceil().max(11.0);
+        let h = 11.0;
+        let box_rect = Rect::new(rect.x + rect.w - w, rect.y + rect.h - h, w, h);
+        if accent {
+            scene.quad(box_rect, t.accent);
+            scene.text(&shaped, (box_rect.x + (w - shaped.width) / 2.0, box_rect.y), t.on_accent);
+        } else {
+            scene.quad(box_rect, t.line);
+            scene.quad(Rect::new(box_rect.x + 1.0, box_rect.y + 1.0, box_rect.w - 2.0, box_rect.h - 2.0), t.raised);
+            scene.text(&shaped, (box_rect.x + (w - shaped.width) / 2.0, box_rect.y), t.text);
+        }
+    })
+    .size(16.0, 12.0)
+    .no_shrink()
 }
 
 /// A square button of the window frame (minimize, maximize or restore, close).

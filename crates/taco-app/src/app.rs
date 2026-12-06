@@ -161,6 +161,8 @@ pub enum Msg {
     FocusEditor,
     /// Show or hide a panel (a button of the rail, an item of the View menu).
     TogglePanel(Panel),
+    /// Ensure a panel is shown and move focus into it (a status pill in the top bar).
+    ShowPanel(Panel),
     /// Mark focus to return to when a popup closes.
     RestoreFocus,
     /// Completion, hover, definitions and the like (see `features`).
@@ -1427,6 +1429,13 @@ impl App {
                 }
             }
             Msg::TogglePanel(p) => self.toggle_panel_command(cx, p),
+            Msg::ShowPanel(p) => {
+                if !self.panel_open(cx, p) {
+                    self.toggle_panel_command(cx, p);
+                } else {
+                    self.focus_panel(cx, p);
+                }
+            }
             Msg::RestoreFocus => {}
             Msg::Ext(m) => self.handle_ext(cx, m),
             Msg::Session(action) => self.session_action(cx, action),

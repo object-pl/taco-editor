@@ -718,8 +718,12 @@ impl App {
 
     // ---- view ----
 
+    pub(crate) fn pending_approvals_count(&self) -> usize {
+        self.agents.nodes.iter().map(|n| n.pending.len()).sum()
+    }
+
     pub(crate) fn agents_counter(&self) -> Option<String> {
-        let n: usize = self.agents.nodes.iter().map(|n| n.pending.len()).sum();
+        let n = self.pending_approvals_count();
         (n > 0).then(|| format!("{n} to answer"))
     }
 

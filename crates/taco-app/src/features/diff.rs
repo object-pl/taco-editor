@@ -450,6 +450,10 @@ impl App {
         Some(div().col().child(strip.grow(1.0)).clip())
     }
 
+    pub(crate) fn changes_count(&self, cx: &Cx) -> usize {
+        self.live().map_or(0, |l| cx.read(&l.ext, |s| s.changes.as_ref().map_or(0, |c| c.entries.len())))
+    }
+
     /// The title of the changes panel.
     pub(crate) fn changes_title(&self, cx: &Cx) -> Option<String> {
         let live = self.live()?;
