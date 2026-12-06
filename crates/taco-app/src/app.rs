@@ -148,6 +148,12 @@ pub enum Msg {
     SearchChanged,
     /// Escape in the explorer: ends the search, and leaves the explorer when none is active.
     SearchEscape,
+    SearchToggleCase,
+    SearchClear,
+    ExplorerCollapseAll,
+    ExplorerRefresh,
+    /// Run a command with `pane` active first.
+    PaneCommand(String, &'static str),
     OpenHit(usize),
     OpenProblem(usize),
     SwitchWorkspace(usize),
@@ -236,6 +242,7 @@ pub struct Live {
     pub(crate) pending_focus: Option<(String, u8)>,
     pub search_input: Entity<InputState>,
     pub search_list: Entity<ListState>,
+    pub search_case_sensitive: bool,
     pub problems_list: Entity<ListState>,
     pub results: SearchResults,
     pub problems: Vec<Problem>,
@@ -256,6 +263,7 @@ impl Live {
             pending_focus: None,
             search_input: cx.new_entity(InputState::new("")),
             search_list: cx.new_entity(ListState::default()),
+            search_case_sensitive: false,
             problems_list: cx.new_entity(ListState::default()),
             results: SearchResults::default(),
             problems: Vec::new(),
@@ -1045,7 +1053,8 @@ impl App {
     fn run_search(&mut self, cx: &mut Cx) {
         let Some(live) = self.live() else { return };
         let query = cx.read(&live.search_input, |i| i.text.clone());
-        let results = find_in_files(&*self.slots[self.active].ws, &live.scan.files, &query, SearchOptions::default());
+        let opts = SearchOptions { case_sensitive: live.search_case_sensitive };
+        let results = find_in_files(&*self.slots[self.active].ws, &live.scan.files, &query, opts);
         let message = if query.is_empty() {
             "Type something to search for".to_owned()
         } else {
@@ -1060,6 +1069,36 @@ impl App {
         cx.update(&list, |l, _| *l = ListState { selected: Some(0), ..ListState::default() });
         self.live_mut().expect("live").results = results;
         self.say(message);
+    }
+
+    fn toggle_search_case(&mut self, cx: &mut Cx) {
+        let Some(live) = self.live_mut() else { return };
+        live.search_case_sensitive = !live.search_case_sensitive;
+        let query = cx.read(&live.search_input, |i| i.text.clone());
+        if !query.is_empty() {
+            self.run_search(cx);
+        } else {
+            cx.notify();
+        }
+    }
+
+    fn collapse_explorer(&mut self, cx: &mut Cx) {
+        let Some(tree) = self.live().map(|l| l.tree) else { return };
+        cx.update(&tree, |t, _| t.expanded.clear());
+    }
+
+    fn refresh_explorer(&mut self, cx: &mut Cx) {
+        let Some(slot) = self.slots.get(self.active) else { return };
+        if slot.live.is_none() {
+            return;
+        }
+        let fresh = scan(&*slot.ws, &self.settings.exclude, SCAN_LIMIT);
+        let count = fresh.files.len();
+        if let Some(live) = self.live_mut() {
+            live.scan = fresh;
+        }
+        self.say(format!("Refreshed explorer, {count} files"));
+        cx.notify();
     }
 
     /// Whether a search is on: the explorer then shows its results in place of the tree.
@@ -1387,6 +1426,18 @@ impl App {
             Msg::Search => self.run_search(cx),
             Msg::SearchChanged => self.search_changed(cx),
             Msg::SearchEscape => self.search_escape(cx),
+            Msg::SearchToggleCase => self.toggle_search_case(cx),
+            Msg::SearchClear => self.search_clear(cx),
+            Msg::ExplorerCollapseAll => self.collapse_explorer(cx),
+            Msg::ExplorerRefresh => self.refresh_explorer(cx),
+            Msg::PaneCommand(pane, cmd) => {
+                if let Some(live) = self.live_mut()
+                    && live.panes.iter().any(|p| p.id == pane)
+                {
+                    live.active_pane = pane;
+                }
+                self.run_command(cx, cmd);
+            }
             Msg::OpenHit(i) => {
                 if let Some(hit) = self.live().and_then(|l| l.results.hits.get(i)).cloned() {
                     self.open_at(cx, &hit.path, hit.line, hit.column);

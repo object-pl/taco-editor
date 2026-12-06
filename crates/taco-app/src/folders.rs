@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, TryRecvError};
 
 use taco_platform::Platform;
-use taco_ui::widgets::{ButtonKind, MenuItem, button, panel};
+use taco_ui::widgets::{ButtonKind, MenuItem, button};
 use taco_ui::{Cx, Element, Entity, Id, Keystroke, div, text};
 
 use crate::app::{App, Msg, Slot, WorkspaceSpec, send};
@@ -291,20 +291,32 @@ impl App {
         let q = self.queue;
         let mut body = div()
             .col()
+            .grow(1.0)
             .items_center()
             .justify_center()
-            .gap(8.0)
+            .gap(10.0)
             .bg(t.paper)
             .child(text("TACO", t.label_text().weight(700), t.text_muted))
             .child(text("No folder is open.", t.ui_text(), t.text_muted));
+        let mut actions = div().row().items_center().gap(8.0);
         if self.folders.offered() {
-            body = body.child(button(
+            actions = actions.child(button(
                 cx,
                 Id::new("empty-open-folder"),
                 "Open folder...",
                 ButtonKind::Primary,
                 move |cx| send(cx, q, Msg::Command("folder.open")),
             ));
+        }
+        actions = actions.child(button(
+            cx,
+            Id::new("empty-commands"),
+            "Show all commands",
+            ButtonKind::Secondary,
+            move |cx| send(cx, q, Msg::Command("palette.open")),
+        ));
+        body = body.child(actions);
+        if self.folders.offered() {
             if !self.recents.folders().is_empty() {
                 body = body.child(div().h(8.0)).child(text("Recent folders", t.label_text(), t.text_muted));
             }
@@ -321,7 +333,7 @@ impl App {
         } else {
             body = body.child(text("Start Taco with a folder: taco <folder>", t.ui_text(), t.text_muted));
         }
-        panel(cx, Id::new("editor-panel"), "Editor", Vec::new(), body)
+        body
     }
 
     // ---- the chord ----

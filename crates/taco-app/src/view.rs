@@ -25,7 +25,7 @@ use crate::app::{App, MenuKind, Msg, PaletteMode, display_keys, ids, send};
 use crate::caption::caption_glyph;
 use crate::commands;
 use crate::editors::pane_title;
-use crate::icons::{Icon, SIZE_SMALL, icon, icon_sized};
+use crate::icons::{ExtraIcon, Icon, SIZE_SMALL, extra_icon_sized, icon, icon_sized};
 use crate::panels::{Panel, editor_number};
 use crate::termview::terminal_view;
 
@@ -350,8 +350,8 @@ impl App {
         })
     }
 
-    /// The explorer: the file tree, or the results of a search in its place while one is on, and
-    /// the find-in-files field at the bottom.
+    /// The explorer: the find-in-files field at the top, and the file tree or search results
+    /// directly beneath it.
     fn explorer(&self, cx: &mut Cx) -> (PanelHeader, Element) {
         let t = cx.theme.clone();
         let q = self.queue;
@@ -362,7 +362,29 @@ impl App {
         };
         let searching = self.search_active();
         let counter = if searching { format!("{} results", live.results.hits.len()) } else { name };
-        let header = PanelHeader::new("Explorer").icon(icon_sized(Icon::Files, t.text, SIZE_SMALL)).counter(counter);
+        let collapse_btn = icon_button(
+            cx,
+            Id::new("explorer-collapse"),
+            "Collapse all folders",
+            24.0,
+            None,
+            extra_icon_sized(ExtraIcon::Folders, t.text_muted, SIZE_SMALL),
+            move |cx| send(cx, q, Msg::ExplorerCollapseAll),
+        );
+        let refresh_btn = icon_button(
+            cx,
+            Id::new("explorer-refresh"),
+            "Refresh explorer",
+            24.0,
+            None,
+            extra_icon_sized(ExtraIcon::Refresh, t.text_muted, SIZE_SMALL),
+            move |cx| send(cx, q, Msg::ExplorerRefresh),
+        );
+        let header = PanelHeader::new("Explorer")
+            .icon(icon_sized(Icon::Files, t.text, SIZE_SMALL))
+            .counter(counter)
+            .action(collapse_btn)
+            .action(refresh_btn);
         let body = if searching {
             self.search_results(cx)
         } else if live.scan.nodes.is_empty() {
@@ -376,18 +398,20 @@ impl App {
             div().col().pt(4.0).child(tree.grow(1.0))
         };
         let field = self.search_field(cx, searching);
-        (header, div().col().child(body.grow(1.0)).child(field))
+        (header, div().col().child(field).child(div().h(1.0).bg(t.line).no_shrink()).child(body.grow(1.0)))
     }
 
-    /// The find-in-files field at the bottom of the explorer: a 1 px frame, the magnifier, the hint
-    /// with the shortcut in mono. At rest it is dimmed; the pointer over it, the focus in it, text
-    /// in it and a touch screen (no pointer to show it) make it full.
+    /// The find-in-files field at the top of the explorer: a 1 px frame, the magnifier, the hint
+    /// with the shortcut in mono, plus Match Case (`Aa`) and Clear controls. At rest it is dimmed;
+    /// the pointer over it, the focus in it, text in it and a touch screen make it full.
     fn search_field(&self, cx: &mut Cx, searching: bool) -> Element {
         let t = cx.theme.clone();
         let q = self.queue;
         let live = self.live().expect("the explorer has a workspace");
         let full = self.search_field_is_full(cx);
         let strength = if full { 1.0 } else { SEARCH_REST_STRENGTH };
+        let case_sensitive = live.search_case_sensitive;
+        let has_query = cx.read(&live.search_input, |i| !i.text.is_empty()) || searching;
         let keys = commands::find("search.open").and_then(|c| c.keys).map(display_keys).unwrap_or_default();
         let hooks = InputHooks {
             on_submit: Some(Rc::new(move |cx, _| send(cx, q, Msg::Search))),
@@ -412,13 +436,43 @@ impl App {
             hooks,
             look,
         );
+        let case_btn = div()
+            .id(Id::new("search-case"))
+            .focusable()
+            .key_context("Button")
+            .row()
+            .items_center()
+            .justify_center()
+            .size(t.control_height(), t.control_height())
+            .no_shrink()
+            .bg(if case_sensitive { t.selection } else { Color::TRANSPARENT })
+            .hover_bg(if case_sensitive { t.selection } else { t.hover })
+            .border(if case_sensitive { t.cue } else { t.line.faded(strength) })
+            .focus_ring(t.focus)
+            .child(text("Aa", t.small_mono(), if case_sensitive { t.text } else { t.text_muted.faded(strength) }))
+            .on_click(move |cx, _| send(cx, q, Msg::SearchToggleCase))
+            .on_action("button::press", move |cx| send(cx, q, Msg::SearchToggleCase))
+            .access(Access::new(Role::Button).label("Match case").toggled(case_sensitive));
+        let mut row = div().row().items_center().gap(4.0).child(field.grow(1.0)).child(case_btn);
+        if has_query {
+            row = row.child(icon_button(
+                cx,
+                Id::new("search-clear"),
+                "Clear search",
+                t.control_height(),
+                None,
+                icon_sized(Icon::Close, t.text_muted, SIZE_SMALL),
+                move |cx| send(cx, q, Msg::SearchClear),
+            ));
+        }
         let (enter, leave) = (self.search_hover, self.search_hover);
         div()
             .id(Id::new("search-bar"))
             .col()
-            .p(8.0)
+            .px(8.0)
+            .py(6.0)
             .no_shrink()
-            .child(field)
+            .child(row)
             .on_hover_enter(move |cx| cx.update(&enter, |h, _| *h = true))
             .on_hover_leave(move |cx| cx.update(&leave, |h, _| *h = false))
     }
@@ -453,20 +507,39 @@ impl App {
                         .px(8.0)
                         .grow(1.0)
                         .justify_center()
-                        .child(text(&hit.text, t.ui_text(), t.text))
-                        .child(text(
-                            format!("{}:{}", hit.path, hit.line + 1),
-                            t.code_text().line_height(16.0),
-                            t.text_muted,
-                        )),
+                        .child(
+                            div()
+                                .row()
+                                .items_center()
+                                .justify_between()
+                                .gap(6.0)
+                                .child(text(&hit.path, t.small_mono(), t.text_muted))
+                                .child(text(format!(":{}", hit.line + 1), t.small_mono(), t.cue)),
+                        )
+                        .child(text(&hit.text, t.code_text().line_height(16.0), t.text)),
                     label: format!("{}, line {}: {}", hit.path, hit.line + 1, hit.text),
                 }
             },
             Some(Rc::new(move |cx, i| send(cx, q, Msg::OpenHit(i)))),
         );
+        let clear_tree =
+            button(cx, Id::new("search-back-tree"), "Tree", ButtonKind::Ghost, move |cx| send(cx, q, Msg::SearchClear));
         div()
             .col()
-            .child(div().p(12.0).no_shrink().child(text(summary, t.ui_text(), t.text_muted).wrapped()))
+            .child(
+                div()
+                    .row()
+                    .items_center()
+                    .justify_between()
+                    .gap(8.0)
+                    .px(8.0)
+                    .py(2.0)
+                    .bg(t.raised)
+                    .no_shrink()
+                    .child(text(summary, t.small_mono(), t.text_muted).wrapped().grow(1.0))
+                    .child(clear_tree),
+            )
+            .child(div().h(1.0).bg(t.line).no_shrink())
             .child(results.grow(1.0))
     }
 
@@ -613,11 +686,12 @@ impl App {
             let hint = |keys: &str, what: &str| {
                 div()
                     .row()
+                    .items_center()
                     .gap(24.0)
                     .justify_between()
                     .w(320.0)
                     .child(text(what, t.ui_text(), t.text_muted))
-                    .child(text(keys, t.code_text().line_height(16.0), t.text))
+                    .child(div().px(6.0).py(2.0).bg(t.raised).border(t.line).child(text(keys, t.small_mono(), t.text)))
             };
             let body = div()
                 .col()
@@ -647,7 +721,7 @@ impl App {
         let several = live.panes.len() > 1;
         let is_active = live.active().id == pane;
         let status = (is_active || !several)
-            .then(|| text(self.editor_status(cx, &active).join("   "), t.small_mono(), t.text_muted));
+            .then(|| text(self.editor_status(cx, &active).join(" · "), t.small_mono(), t.text_muted));
         let look = TabsLook {
             quiet: several && !is_active,
             label: if pane == "editor" {
@@ -657,7 +731,27 @@ impl App {
             },
         };
         let strip = tabs_in(cx, ids::tabs_in(pane), &tabs, &items, Some(close), status, slot, &look);
-        (header.counter(active), strip)
+        let diff_pane = pane.to_owned();
+        let split_pane = pane.to_owned();
+        let diff_btn = icon_button(
+            cx,
+            Id::new("editor-diff").with(pane),
+            "Compare with saved",
+            24.0,
+            None,
+            icon_sized(Icon::Changes, t.text_muted, SIZE_SMALL),
+            move |cx| send(cx, q, Msg::PaneCommand(diff_pane.clone(), "diff.saved")),
+        );
+        let split_btn = icon_button(
+            cx,
+            Id::new("editor-split").with(pane),
+            "Split editor right",
+            24.0,
+            None,
+            extra_icon_sized(ExtraIcon::Columns, t.text_muted, SIZE_SMALL),
+            move |cx| send(cx, q, Msg::PaneCommand(split_pane.clone(), "view.split_right")),
+        );
+        (header.counter(active).action(diff_btn).action(split_btn), strip)
     }
 
     fn problems_body(&self, cx: &mut Cx) -> Element {
