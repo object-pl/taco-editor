@@ -13,17 +13,30 @@ if [ ! -s mutants-pr.diff ]; then
   exit 0
 fi
 
-# cargo-mutants exits non-zero when any mutant survives; the threshold decides instead.
-cargo mutants --in-diff mutants-pr.diff --no-shuffle || true
+# Results of an earlier run must not count for this one.
+rm -rf mutants.out mutants.out.old
+# cargo-mutants exits 0 when every mutant is caught, 2 when some are missed and 3 on
+# timeouts; the threshold below decides those cases. Any other code (1: usage error,
+# 4: the tests fail even without a mutation) means the tool did not measure anything.
+set +e
+cargo mutants --in-diff mutants-pr.diff --no-shuffle 2>&1 | tee mutants-pr.log
+rc=${PIPESTATUS[0]}
+set -e
+case "$rc" in
+  0|2|3) ;;
+  *) echo "cargo-mutants failed with exit code $rc; see mutants-pr.log." >&2; exit 1 ;;
+esac
 
 python3 - "$threshold" <<'PY'
 import json, os, sys
 threshold = float(sys.argv[1])
-# A diff that only touches test code inside source files gives cargo-mutants nothing
-# to mutate; it then prints "No mutants to filter" and writes no outcomes file.
 if not os.path.exists("mutants.out/outcomes.json"):
-    print("No mutants in the changed code.")
-    sys.exit(0)
+    # A diff that touches only test code gives cargo-mutants nothing to mutate.
+    if "No mutants to filter" in open("mutants-pr.log", encoding="utf-8", errors="replace").read():
+        print("No mutants in the changed code.")
+        sys.exit(0)
+    print("cargo-mutants wrote no outcomes.json; see mutants-pr.log.", file=sys.stderr)
+    sys.exit(1)
 outcomes = json.load(open("mutants.out/outcomes.json"))
 caught = outcomes.get("caught", 0)
 missed = outcomes.get("missed", 0)
