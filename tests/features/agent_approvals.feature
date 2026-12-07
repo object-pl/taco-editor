@@ -39,10 +39,8 @@ Feature: Agent permission requests
 
   Scenario: An agent started from the panel is placed by bidding
     Given the nodes of the group are up and the tablet shows the agents panel
-    When I focus the text input "Agent name"
-    And I type "scout"
-    And I focus the text input "Task for the agent"
+    When I focus the text input "Prompt"
     And I type "say hello"
-    And I click the button "Start agent"
-    Then a list box option containing "scout on desktop" is shown
-    And the status line contains "started scout on desktop"
+    And I click the button "Start session"
+    Then a list box option containing "say-hello on desktop" is shown
+    And the status line contains "started say-hello on desktop"

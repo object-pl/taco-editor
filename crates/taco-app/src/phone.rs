@@ -396,8 +396,10 @@ impl App {
                     .focus_ring(t.focus)
                     .child(icon_sized(Icon::Agents, t.on_accent, SIZE_SMALL))
                     .child(text(waiting.to_string(), t.small_mono(), t.on_accent))
-                    .on_click(move |cx, _| send(cx, q, Msg::ShowPanel(Panel::Agents)))
-                    .on_action("button::press", move |cx| send(cx, q, Msg::ShowPanel(Panel::Agents)))
+                    .on_click(move |cx, _| send(cx, q, Msg::Agents(crate::agents_panel::AgentsMsg::OpenPending)))
+                    .on_action("button::press", move |cx| {
+                        send(cx, q, Msg::Agents(crate::agents_panel::AgentsMsg::OpenPending))
+                    })
                     .access(Access::new(Role::Button).label(format!("{waiting} pending agent {word}"))),
             );
         }

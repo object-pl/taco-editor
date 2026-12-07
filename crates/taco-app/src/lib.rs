@@ -50,7 +50,7 @@ mod updates;
 pub mod user_themes;
 mod view;
 
-pub use agents_panel::AgentsMsg;
+pub use agents_panel::{AgentPicker, AgentsMsg};
 pub use app::{
     App, Buffer, BufferKind, HostPaths, Live, MenuKind, Msg, PROJECT_SETTINGS, PaletteItem, PaletteMode, Problem, Slot,
     WorkspaceSpec, display_keys, ids,
