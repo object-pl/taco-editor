@@ -611,14 +611,17 @@ impl App {
             .grow(1.0)
             .child(text(&message, t.ui_text(), t.text))
             .access(Access::new(Role::Status).label(message.clone()).live(Live::Polite));
+        // The bar grows around its controls (24 px with a mouse, 40 px with a finger) so the buttons
+        // keep their height and lie inside the 1 px card frame.
         Some(
             div()
                 .id(Id::new("update-notice"))
                 .row()
                 .items_center()
                 .gap(12.0)
-                .h(t.row_height())
+                .min_h(t.control_height() + 8.0)
                 .px(12.0)
+                .py(4.0)
                 .no_shrink()
                 .bg(t.paper)
                 .border(t.line)

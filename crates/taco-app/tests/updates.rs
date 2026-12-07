@@ -159,8 +159,18 @@ struct H {
 
 impl H {
     fn build(dir: &TempDir, host: HostPaths, platform: HeadlessPlatform, source: Option<Arc<FakeSource>>) -> H {
+        H::build_with_touch(dir, host, platform, source, false)
+    }
+
+    fn build_with_touch(
+        dir: &TempDir,
+        host: HostPaths,
+        platform: HeadlessPlatform,
+        source: Option<Arc<FakeSource>>,
+        touch: bool,
+    ) -> H {
         let installs = platform.installs.clone();
-        let (mut ui, mut app) = new_app(false, vec![WorkspaceSpec::local(&dir.0).unwrap()], host);
+        let (mut ui, mut app) = new_app(touch, vec![WorkspaceSpec::local(&dir.0).unwrap()], host);
         ui.set_viewport(1280.0, 800.0, 1.0);
         if let Some(source) = source {
             app.set_update_source(source);
@@ -282,6 +292,31 @@ fn a_newer_version_shows_a_notice_with_update_now_and_later() {
     let t = h.tree();
     t.validate().unwrap_or_else(|e| panic!("{e}\n{}", t.dump()));
     assert!(h.ui.audit_accessibility().is_empty(), "{:?}", h.ui.audit_accessibility());
+}
+
+#[test]
+fn the_buttons_of_the_update_notice_lie_inside_its_frame_with_a_mouse_and_with_a_finger() {
+    // Controls are 24 px with a mouse and 40 px with a finger. The notice grows to fit them inside its 1 px frame
+    // instead of shrinking the touch target or letting the button frames cross the notice border.
+    for touch in [false, true] {
+        let dir = project(&format!("notice-frame-{touch}"));
+        let source = FakeSource::new(RUNNING, Some(OFFERED), &dir.0);
+        let h = H::build_with_touch(&dir, host(false, ""), HeadlessPlatform::default(), Some(source), touch);
+        let notice = h.ui.rect_of(Id::new("update-notice")).expect("the update notice");
+        let expected_h = h.ui.cx.theme.control_height();
+        for id in ["update-now", "update-later"] {
+            let r = h.ui.rect_of(Id::new(id)).expect("a notice button");
+            assert_eq!(r.h, expected_h, "{id} (touch {touch}): {r:?}");
+            assert!(
+                r.y >= notice.y + 1.0 && r.y + r.h <= notice.y + notice.h - 1.0,
+                "{id} (touch {touch}): {r:?} in {notice:?}"
+            );
+            assert!(
+                r.x >= notice.x + 1.0 && r.x + r.w <= notice.x + notice.w - 1.0,
+                "{id} (touch {touch}): {r:?} in {notice:?}"
+            );
+        }
+    }
 }
 
 #[test]
