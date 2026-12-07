@@ -204,6 +204,8 @@ pub enum Msg {
     Tasks(crate::tasks::TaskMsg),
     /// A button of the agents panel or of the review of an agent's branch.
     Agents(crate::agents_panel::AgentsMsg),
+    /// Agent presentation controls (follow toggle, dismiss marks, close diff, reveal off-screen).
+    Present(crate::present::PresentMsg),
     /// Open a shell on this node of the group (an item of the palette of devices).
     RemoteTerminal(String),
     /// A button of the update notice or of an update dialog.
@@ -434,6 +436,8 @@ pub struct App {
     pub(crate) tasks: crate::tasks::TasksState,
     /// The agents panel: the nodes' agents, the approval inbox, the review of a branch.
     pub(crate) agents: crate::agents_panel::AgentsPanel,
+    /// Agent presentation overlays, anchored highlights, and follow state (`present`).
+    pub(crate) present: crate::present::PresentState,
     /// The group panel: the devices of the group.
     pub(crate) group: crate::group_panel::GroupPanel,
     /// Shells on other nodes of the group.
@@ -502,6 +506,7 @@ impl App {
             dialog: None,
             tasks: crate::tasks::TasksState::new(cx),
             agents: Default::default(),
+            present: Default::default(),
             group: Default::default(),
             remote: Default::default(),
             autosave: Default::default(),
@@ -1562,6 +1567,7 @@ impl App {
             Msg::Ext(m) => self.handle_ext(cx, m),
             Msg::Session(action) => self.session_action(cx, action),
             Msg::Agents(a) => self.agents_action(cx, a),
+            Msg::Present(p) => self.handle_present(cx, p),
         }
     }
 
@@ -1596,6 +1602,7 @@ impl App {
             }
         }
         self.save_layout_if_changed(cx);
+        self.update_present_visibility(cx);
         let active = self.active_buffer_id(cx);
         let Some(live) = self.slots.get_mut(self.active).and_then(|s| s.live.as_mut()) else { return };
         let mut more = false;

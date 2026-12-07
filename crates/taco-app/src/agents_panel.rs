@@ -75,6 +75,7 @@ enum Event {
     Polled {
         nodes: Vec<NodeView>,
         activity: Option<(String, String, Vec<String>, u64)>,
+        present: crate::present::PresentPollResult,
     },
     /// The outcome of an action, in words; the next frame polls again.
     Done {
@@ -242,7 +243,11 @@ impl AgentsPanel {
 }
 
 /// One poll of every node.
-fn poll(conn: &dyn AgentsConnector, watch: Option<(String, String, u64)>) -> Event {
+fn poll(
+    conn: &dyn AgentsConnector,
+    watch: Option<(String, String, u64)>,
+    present_req: crate::present::PresentPollRequest,
+) -> Event {
     let mut nodes = Vec::new();
     for name in conn.nodes() {
         let mut view = NodeView { name: name.clone(), ..NodeView::default() };
@@ -267,7 +272,8 @@ fn poll(conn: &dyn AgentsConnector, watch: Option<(String, String, u64)>) -> Eve
             _ => None,
         }
     });
-    Event::Polled { nodes, activity }
+    let present = crate::present::poll_present(conn, present_req);
+    Event::Polled { nodes, activity, present }
 }
 
 fn said(
@@ -284,6 +290,22 @@ impl App {
     /// Gives the panel the way to the agents of the group. Without one, the panel says so.
     pub fn set_agents_connector(&mut self, connector: Arc<dyn AgentsConnector>) {
         self.agents.connector = Some(connector);
+    }
+
+    pub(crate) fn selected_agent_key(&self, cx: &Cx) -> Option<(String, String)> {
+        self.agents.selected(cx).map(|(n, a)| (n, a.name))
+    }
+
+    pub(crate) fn all_agent_keys(&self) -> Vec<(String, String)> {
+        self.agents.rows().into_iter().map(|(n, a)| (n, a.name)).collect()
+    }
+
+    pub(crate) fn agents_review_open(&self) -> bool {
+        self.agents.review.is_some()
+    }
+
+    pub(crate) fn request_agents_poll_now(&mut self) {
+        self.agents.next_poll = 0.0;
     }
 
     fn agents_say(&mut self, text: impl Into<String>, error: bool) {
@@ -323,14 +345,15 @@ impl App {
             self.agents.next_poll = now + POLL;
             let watch = self.agents.activity.as_ref().map(|(n, a, next, _)| (n.clone(), a.clone(), *next));
             let watch = watch.or_else(|| self.agents.selected(cx).map(|(n, a)| (n, a.name, 0)));
-            self.agents.spawn(move |conn| poll(conn, watch));
+            let present_req = self.present_poll_request(cx);
+            self.agents.spawn(move |conn| poll(conn, watch, present_req));
         }
         cx.request_frame_at(now + 0.25);
     }
 
     fn on_agents_event(&mut self, cx: &mut Cx, event: Event) {
         match event {
-            Event::Polled { nodes, activity } => {
+            Event::Polled { nodes, activity, present } => {
                 self.agents.polling = false;
                 let mut fresh = Vec::new();
                 for n in &nodes {
@@ -372,6 +395,10 @@ impl App {
                     && self.agents.activity.as_ref().is_none_or(|(n, a, _, _)| n != &node || a != &snap.name)
                 {
                     self.agents.activity = Some((node, snap.name, 0, Vec::new()));
+                }
+                self.on_present_polled(cx, present);
+                if self.needs_initial_present_poll(cx) {
+                    self.agents.next_poll = 0.0;
                 }
                 cx.notify();
             }
@@ -1136,11 +1163,13 @@ impl App {
                 meta = meta.child(text(tok_str, t.small_mono(), t.text_muted).no_shrink());
             }
         }
+        let selected_key = selected.as_ref().map(|(n, s)| (n.clone(), s.name.clone()));
         let action_btns = div()
             .row()
             .items_center()
             .gap(4.0)
             .no_shrink()
+            .children(self.present_header_controls(cx, selected_key.as_ref()))
             .child(button(cx, Id::new("agent-review"), "Review changes", ButtonKind::Secondary, msg(AgentsMsg::Review)))
             .child(button(cx, Id::new("agent-cancel"), "Cancel turn", ButtonKind::Ghost, msg(AgentsMsg::Cancel)))
             .child(button(cx, Id::new("agent-stop"), "Stop agent", ButtonKind::Ghost, msg(AgentsMsg::Stop)));
@@ -1201,14 +1230,11 @@ impl App {
             )))
             .child(button(cx, Id::new("agent-send"), "Send prompt", ButtonKind::Secondary, msg(AgentsMsg::Prompt)));
 
-        let detail_pane = div()
-            .col()
-            .grow(1.0)
-            .child(detail_bar)
-            .child(div().h(1.0).bg(t.line).no_shrink())
-            .child(log)
-            .child(div().h(1.0).bg(t.line).no_shrink())
-            .child(prompt_bar);
+        let mut detail_pane = div().col().grow(1.0).child(detail_bar).child(div().h(1.0).bg(t.line).no_shrink());
+        if let Some(strip) = self.present_marks_strip(cx, selected_key.as_ref()) {
+            detail_pane = detail_pane.child(strip).child(div().h(1.0).bg(t.line).no_shrink());
+        }
+        let detail_pane = detail_pane.child(log).child(div().h(1.0).bg(t.line).no_shrink()).child(prompt_bar);
 
         let split = if wide {
             div().row().grow(1.0).child(master_pane).child(div().w(1.0).bg(t.line).no_shrink()).child(detail_pane)
