@@ -33,6 +33,7 @@ pub struct Turn<'a> {
     pub events: &'a dyn Events,
     pub approver: &'a dyn Approver,
     pub cancel: &'a AtomicBool,
+    pub present_mcp_url: Option<&'a str>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -79,7 +80,11 @@ changes before they are merged.\n\n\
 
 impl Session {
     pub fn new(system: String) -> Session {
-        Session { history: Vec::new(), system, tools: tools::definitions() }
+        Self::new_with_present(system, false)
+    }
+
+    pub fn new_with_present(system: String, include_present: bool) -> Session {
+        Session { history: Vec::new(), system, tools: tools::definitions_with_present(include_present) }
     }
 
     pub fn has_tools(&self) -> bool {
@@ -289,6 +294,7 @@ fn run_call(call: &ToolCall, turn: &Turn<'_>, hidden: &[String]) -> (String, boo
         cancel: turn.cancel,
         command_timeout: turn.config.command_timeout,
         hidden_env: hidden,
+        present_mcp_url: turn.present_mcp_url,
     };
     let result = tools::execute(&call.id, &call.name, &args, &ctx);
     turn.events.tool_update(&call.id, if result.ok { "completed" } else { "failed" });

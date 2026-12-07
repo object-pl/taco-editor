@@ -15,6 +15,7 @@ use taco_identity::{DeviceKey, Signed};
 use crate::error::AgentError;
 use crate::inbox::{ApprovalDecision, Pending};
 use crate::model::{EditPreview, Outcome, PermissionOption};
+use crate::present::{PresentEnvelope, UiSnapshot};
 use crate::review::{Accepted, ReviewSummary, Sides};
 use crate::status::AgentSnapshot;
 
@@ -78,6 +79,13 @@ pub enum AgentRequest {
     Accept {
         agent: String,
         message: String,
+    },
+    /// Versioned presentation sync (appended so old devices and nodes keep wire compatibility).
+    PresentSync {
+        version: u16,
+        agent: String,
+        since: u64,
+        ui: Option<UiSnapshot>,
     },
 }
 
@@ -146,6 +154,12 @@ pub enum AgentResponse {
     Accepted(Accepted),
     /// The node refused or could not do it; the text is for the person.
     Error(String),
+    /// Versioned presentation commands queued since `since` (appended for backward compatibility).
+    PresentSync {
+        version: u16,
+        commands: Vec<PresentEnvelope>,
+        next: u64,
+    },
 }
 
 pub fn encode_request(request: &AgentRequest) -> Result<Vec<u8>, AgentError> {
@@ -183,9 +197,25 @@ mod tests {
             start,
             AgentRequest::Decide { signed: vec![1, 2, 3] },
             AgentRequest::Activity { agent: "a1".into(), since: 7 },
+            AgentRequest::PresentSync {
+                version: crate::present::PRESENT_PROTOCOL_VERSION,
+                agent: "a1".into(),
+                since: 2,
+                ui: Some(UiSnapshot::default()),
+            },
         ] {
             assert_eq!(decode_request(&encode_request(&r).unwrap()).unwrap(), r);
         }
+        let present_resp = AgentResponse::PresentSync {
+            version: crate::present::PRESENT_PROTOCOL_VERSION,
+            commands: vec![PresentEnvelope {
+                seq: 2,
+                agent: "a1".into(),
+                command: crate::present::PresentCommand::Clear { id: None },
+            }],
+            next: 3,
+        };
+        assert_eq!(decode_response(&encode_response(&present_resp).unwrap()).unwrap(), present_resp);
         let view = PendingView {
             id: 3,
             nonce: u128::MAX - 5,
