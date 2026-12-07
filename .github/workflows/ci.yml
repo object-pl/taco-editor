@@ -78,7 +78,7 @@ jobs:
 
   mutants:
     name: mutation tests (changed Rust source)
-    if: github.event_name == 'pull_request'
+    if: github.event_name == 'pull_request' && github.base_ref == 'main'
     runs-on: ubuntu-latest
     timeout-minutes: 180
     steps:
