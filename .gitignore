@@ -15,6 +15,7 @@ AGENTS.local.md
 mutants.out/
 mutants.out.old/
 mutants-pr.diff
+mutants-pr.log
 # Installed copies of agent-config/ (scripts/install-agent-config.sh)
 /.claude/
 
