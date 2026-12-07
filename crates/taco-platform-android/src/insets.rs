@@ -21,11 +21,17 @@ fn rect_of(env: &mut JNIEnv, insets: &JObject) -> Result<Rect> {
     Ok([get("left")?, get("top")?, get("right")?, get("bottom")?])
 }
 
+/// Called on every frame, so the local references live in a frame of their own (see
+/// `fontscale::read`).
 fn read_physical(app: &AndroidApp) -> Result<(Rect, Rect)> {
     let vm = unsafe { JavaVM::from_raw(app.vm_as_ptr() as *mut _)? };
     let mut env = vm.attach_current_thread()?;
     let activity = unsafe { JObject::from_raw(app.activity_as_ptr() as *mut _) };
-    let window = env.call_method(&activity, "getWindow", "()Landroid/view/Window;", &[])?.l()?;
+    env.with_local_frame(16, |env| physical(env, &activity))
+}
+
+fn physical(env: &mut JNIEnv, activity: &JObject) -> Result<(Rect, Rect)> {
+    let window = env.call_method(activity, "getWindow", "()Landroid/view/Window;", &[])?.l()?;
     let decor = env.call_method(&window, "getDecorView", "()Landroid/view/View;", &[])?.l()?;
     let root = env.call_method(&decor, "getRootWindowInsets", "()Landroid/view/WindowInsets;", &[])?.l()?;
     if root.is_null() {
@@ -49,7 +55,7 @@ fn read_physical(app: &AndroidApp) -> Result<(Rect, Rect)> {
     let ime_mask = mask("ime")?;
     let mut insets = |mask: i32| -> Result<Rect> {
         let o = env.call_method(&root, "getInsets", "(I)Landroid/graphics/Insets;", &[JValue::Int(mask)])?.l()?;
-        rect_of(&mut env, &o)
+        rect_of(env, &o)
     };
     Ok((insets(bars_mask)?, insets(ime_mask)?))
 }
