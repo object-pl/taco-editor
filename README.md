@@ -299,6 +299,8 @@ Leaving a group: "Leave this group" (the Group panel, or `Group: Leave this grou
 
 Touch: a long press on a text field or the text area opens a small menu with Paste, Select all, Copy and Cut (`taco-platform`, `UiShell`), because the paste key of a keyboard was the only way to paste on a tablet without a hardware keyboard (the soft keyboard's own clipboard may be off, as it is on the test tablet). The menu runs the same shortcuts the keyboard would and takes the text from the system clipboard.
 
+Phone layout: a window whose short side is under 600 logical px (a phone, in either orientation, or a desktop window dragged narrow; a tablet is not) shows one panel at a time under a top bar with a burger button (the File, View, Go and Settings menus) and a button that names the panel and lists all of them. A swipe from either edge of the panel, or on the status line of the bar, goes to the next or previous panel in the order of the rail and stops at the ends; the panel button does the same without a gesture. The rule, the swipe and what is not checked are in `docs/look.md` (Phone layout), the tests in `crates/taco-app/tests/phone.rs`. No phone was available: the layout is tested on synthetic touches and rendered offscreen at 412 x 915.
+
 Tests: `cargo test -p taco-app --test sessions` runs two instances of the application against a bare repository served by `git http-backend` (needs `git` and `python3`; `TACO_REQUIRE_GIT=1` turns a skip into a failure): handover with unsaved buffers, tabs, carets and scroll with the time measured, a device cut off by a TCP proxy ending on a fork branch, and pairing through the dialogs.
 
 ### Android

@@ -304,15 +304,12 @@ impl App {
                     element: div()
                         .row()
                         .items_center()
-                        .gap(12.0)
-                        .px(8.0)
+                        .gap(10.0)
+                        .px(10.0)
                         .grow(1.0)
+                        .child(text(format!("{:>4}", r.line + 1), t.small_mono(), t.cue).w(36.0).no_shrink())
                         .child(text(&r.preview, t.code_text().line_height(16.0), t.text).grow(1.0))
-                        .child(text(
-                            format!("{}:{}", r.path, r.line + 1),
-                            t.code_text().line_height(16.0),
-                            t.text_muted,
-                        )),
+                        .child(text(&r.path, t.small_mono(), t.text_muted).no_shrink()),
                     label: format!("{}, line {}: {}", r.path, r.line + 1, r.preview),
                 }
             },

@@ -281,6 +281,37 @@ the panel that is its neighbour in the defaults and is shown if the defaults sho
 and state. "View: Reset layout" puts the defaults back at once. The session snapshot (hand-over to another device) carries only which
 panels are open.
 
+### Phone layout
+
+A window whose short side is under 600 logical px (the split Android makes between phones and tablets) is a phone and has a
+different layout; tablets and desktops keep the dock. The rule looks at the window and not at the platform: a phone turned
+sideways (915 x 412) and a desktop window dragged narrow are phones too, a tablet in either orientation is not. The height it uses is the
+greatest the window has had at its present width, so the soft keyboard, which halves the height of a tablet, does not turn it into a
+phone. The dock and its layout file are not touched: when the window grows again the panels are where they were.
+
+The top bar is 40 px with, from the left, a burger button (three thin lines, label "Menu"), a button with the icon and the name of the
+panel on the screen (label "Panel: Explorer", a caret after the name) and the status line. The Taco mark, the rail and the four menu titles are not
+shown. The burger opens a list of File, View, Go and Settings, and a choice opens that menu, the same one the titles of the desktop open,
+under the burger (Left and Right still go to the neighbour menu). The panel button opens a menu of every panel in the order of the rail
+(Explorer, Editor, Source control, Terminal, Problems, Tasks, Test explorer, References, Agents, Group), with the notes of the rail in the
+labels and a check mark on the one on the screen; the editors made by splitting follow the Editor in it.
+
+One panel fills the window under the bar, as a card with the header of the panel. The Editor panel is the editor with its tabs and the open file, and opening a file (the tree, the
+palette, a search hit) shows it. Escape in a panel goes back to the file, and F6 goes to the next panel and round the end. A panel that reads a list when it is
+shown (Tasks, Tests, Group, Agents, Source control) does so when it comes to the screen. On a touch screen going to a panel does not move the focus into the text area or the
+terminal, which would raise the soft keyboard on the way past; the other panels get the focus as on the desktop.
+
+**Swipe.** A swipe of a finger to the left shows the next panel and to the right the previous one; at the first and the last panel it stops. It
+is a sideways move of 48 px that is at least twice as long as its vertical part. It starts in a strip 28 px wide along either edge of the panel, or on the status line of the
+top bar. A touch anywhere else belongs to the panel: the text area has its selection and scrolling, the lists their scrolling, the terminal its
+own gestures, so none of them can be taken for a swipe. The price is that a tap or a drag in the 28 px strips does not reach the panel (the strips hold the scroll bar and the margin of the text, not the content). The strips
+are no part of the accessibility tree; the panel button is the way to change panel without the gesture. Where Android's gesture navigation takes a swipe that starts at
+the very edge of the screen for "back", that swipe never arrives; one that starts a few px inside does.
+
+Checked by `crates/taco-app/tests/phone.rs` (the layout, one panel, the panel list, the swipe from either strip and its limits, the
+burger's menus against the desktop's, the rule for the window) and the unit tests of `phone.rs`. Not checked on a phone: there was none; the swipe is tested as touches on the strips and the screenshots are
+rendered offscreen.
+
 ## Fonts
 
 `assets/fonts` holds IBM Plex Sans and Mono (SIL OFL 1.1), Major Mono Display (SIL OFL 1.1, the wordmark) and Phosphor Thin

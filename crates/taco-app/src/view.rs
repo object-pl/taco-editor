@@ -16,7 +16,7 @@ use std::rc::Rc;
 use taco_render::{Color, Rect};
 use taco_ui::widgets::{
     ButtonKind, DockPanel, GAP, InputHooks, InputLook, MenuEdges, MenuItem, PanelHeader, RowContent, TabsLook,
-    TreeCallbacks, button, dialog, dock_rounded, editor_slot_with, icon_button, input, input_with, list, menu_with,
+    TreeCallbacks, button, dialog, dock_rounded, editor_slot_with, icon_button, input_with, list, menu_with,
     status_region, tabs_in, tree,
 };
 use taco_ui::{Access, Button, Cx, Element, Id, PointerPhase, Role, Side, WindowRequest, canvas, div, text};
@@ -25,19 +25,24 @@ use crate::app::{App, MenuKind, Msg, PaletteMode, display_keys, ids, send};
 use crate::caption::caption_glyph;
 use crate::commands;
 use crate::editors::pane_title;
-use crate::icons::{Icon, SIZE_SMALL, icon, icon_sized};
+use crate::icons::{ExtraIcon, Icon, SIZE_SMALL, extra_icon_sized, icon, icon_sized};
 use crate::panels::{Panel, editor_number};
 use crate::termview::terminal_view;
 
 /// How much of its strength the find-in-files field has at rest.
 const SEARCH_REST_STRENGTH: f32 = 0.5;
 
-/// Width of the palette.
-const PALETTE_WIDTH: f32 = 560.0;
+/// Maximum width of the palette; clamped to the viewport on narrow phone screens.
+const PALETTE_WIDTH: f32 = 480.0;
+
+/// Width of a centered modal dialog, clamped so it stays inside narrow phone viewports.
+pub(crate) fn modal_width(cx: &Cx, max_w: f32) -> f32 {
+    cx.rect_of(Id::new("app")).map_or(max_w, |r| (r.w - 24.0).max(260.0).min(max_w))
+}
 
 /// The room inside the frame of the top bar (40 px with a 1 px line round it). The menu titles and the
 /// drag region are as tall as this, so that no outline of a title lies on the frame.
-const TOP_BAR_INNER: f32 = 38.0;
+pub(crate) const TOP_BAR_INNER: f32 = 38.0;
 
 /// A menu item for a command: its action name without the category, which the menu or the
 /// submenu it is in already says. The palette shows the whole title.
@@ -83,12 +88,17 @@ impl App {
         let t = cx.theme.clone();
         let q = self.queue;
 
-        let top = self.top_bar(cx);
-        let rail = self.rail(cx);
-        let panels = self.dock_panels(cx);
-        // On a window the system rounds, the outermost corners of the cards follow it (docs/look.md).
-        let work = dock_rounded(cx, App::dock_id(), &self.dock, panels, cx.chrome().outer_radius());
-        let body = div().row().gap(GAP).child(rail).child(work.grow(1.0)).grow(1.0);
+        // A narrow window is the phone layout: one panel, a burger and a panel button (`phone`).
+        let (top, body) = if self.update_phone_mode(cx) {
+            (self.phone_top_bar(cx), self.phone_body(cx).grow(1.0))
+        } else {
+            let top = self.top_bar(cx);
+            let rail = self.rail(cx);
+            let panels = self.dock_panels(cx);
+            // On a window the system rounds, the outermost corners of the cards follow it (docs/look.md).
+            let work = dock_rounded(cx, App::dock_id(), &self.dock, panels, cx.chrome().outer_radius());
+            (top, div().row().gap(GAP).child(rail).child(work.grow(1.0)).grow(1.0))
+        };
 
         let chrome = cx.chrome();
         let access = Access::new(Role::Group).label("Taco");
@@ -148,6 +158,9 @@ impl App {
             // On a touch screen the button is 40 px, taller than the 38 px inside the frame of the bar: its
             // focus outline would lie under the frame lines. The title is as tall as the room it has.
             entry = entry.h(TOP_BAR_INNER);
+            if open == Some(kind) {
+                entry = entry.bg(t.selection);
+            }
             // While a menu is open, the pointer over another title opens that menu.
             if open.is_some_and(|o| o != kind) {
                 entry = entry.on_hover_enter(move |cx| {
@@ -168,13 +181,15 @@ impl App {
         .access(Access::new(Role::Image).label("Taco"));
         let start = div().row().items_center().gap(12.0).child(drag_region("mark", mark)).child(menus);
         // What happens (a task finished, a session changed state, an agent asks) and the other
-        // status of the application is the line at the right end of the bar.
+        // status of the application is the line at the right end of the bar, next to quick pills
+        // for pending agent approvals and the device group.
         let status = self.status_line(cx);
+        let badges = self.top_badges(cx);
         let mut bar = div()
             .id(Id::new("top-bar"))
             .row()
             .items_center()
-            .gap(12.0)
+            .gap(8.0)
             .h(TOP_BAR_INNER + 2.0)
             .p(1.0)
             .pl(10.0)
@@ -185,11 +200,12 @@ impl App {
             .rounded([chrome.outer_radius(), chrome.outer_radius(), 0.0, 0.0], t.canvas)
             .child(start)
             .child(drag_region("space", div().grow(1.0).h_full()).grow(1.0).h(TOP_BAR_INNER))
-            .child(status);
+            .child(status)
+            .child(badges);
         if chrome.client_decorations {
             let (label, kind) =
                 if chrome.maximized { ("Restore", Icon::Restore) } else { ("Maximize", Icon::Maximize) };
-            bar = bar.child(div().w(8.0).no_shrink()).child(
+            bar = bar.child(div().w(4.0).no_shrink()).child(
                 div()
                     .row()
                     .no_shrink()
@@ -201,23 +217,79 @@ impl App {
         bar.access(Access::new(Role::Toolbar).label("Application bar"))
     }
 
-    fn rail_button(
-        &self,
-        cx: &Cx,
-        id: Id,
-        label: &str,
-        kind: Icon,
-        active: bool,
-        on_press: impl Fn(&mut Cx) + 'static,
-    ) -> Element {
-        // The glyph is the text colour whether the button is on or off; the fill tells them apart.
-        icon_button(cx, id, label, 32.0, Some(active), icon(kind, cx.theme.text), on_press)
+    fn top_badges(&self, cx: &Cx) -> Element {
+        let t = &cx.theme;
+        let q = self.queue;
+        let mut row = div().row().items_center().gap(6.0).no_shrink();
+        let waiting = self.pending_approvals_count();
+        if waiting > 0 {
+            let word = if waiting == 1 { "approval" } else { "approvals" };
+            let badge = div()
+                .id(Id::new("top-approvals"))
+                .focusable()
+                .key_context("Button")
+                .row()
+                .items_center()
+                .gap(4.0)
+                .h(24.0)
+                .px(6.0)
+                .no_shrink()
+                .bg(t.accent)
+                .hover_bg(t.accent_hover)
+                .focus_ring(t.focus)
+                .child(icon_sized(Icon::Agents, t.on_accent, SIZE_SMALL))
+                .child(text(format!("{waiting} {word}"), t.small_mono(), t.on_accent))
+                .on_click(move |cx, _| send(cx, q, Msg::ShowPanel(Panel::Agents)))
+                .on_action("button::press", move |cx| send(cx, q, Msg::ShowPanel(Panel::Agents)))
+                .access(Access::new(Role::Button).label(format!("{waiting} pending agent {word}")));
+            row = row.child(badge);
+        }
+        if let Some((online, total)) = self.group_counts() {
+            let badge = div()
+                .id(Id::new("top-group"))
+                .focusable()
+                .key_context("Button")
+                .row()
+                .items_center()
+                .gap(4.0)
+                .h(24.0)
+                .px(6.0)
+                .no_shrink()
+                .bg(t.raised)
+                .hover_bg(t.raised_hover)
+                .border(t.line)
+                .focus_ring(t.focus)
+                .child(icon_sized(Icon::Group, t.text_muted, SIZE_SMALL))
+                .child(text(format!("{online}/{total}"), t.small_mono(), t.text))
+                .on_click(move |cx, _| send(cx, q, Msg::ShowPanel(Panel::Group)))
+                .on_action("button::press", move |cx| send(cx, q, Msg::ShowPanel(Panel::Group)))
+                .access(Access::new(Role::Button).label(format!("Devices: {online} of {total} online")));
+            row = row.child(badge);
+        }
+        row
     }
 
-    /// The rail: one button for every panel, on while the panel is shown; a press shows or hides it.
+    /// The rail: one button for every panel, grouped into workspace, tools and agents, with Group
+    /// apart at the bottom; on while the panel is shown, a press shows or hides it.
     fn rail(&self, cx: &Cx) -> Element {
         let t = &cx.theme;
         let q = self.queue;
+        let divider = || div().w(20.0).h(1.0).bg(t.line).no_shrink();
+        let make_btn = |p: Panel| {
+            // The Editor button stands for every editor panel: on while any is shown.
+            let open = if p == Panel::Editor { self.editors_open(cx) } else { self.panel_open(cx, p) };
+            let label = self.panel_label(p);
+            let badge = match p {
+                Panel::Changes => Some((self.changes_count(cx), false)),
+                Panel::Problems => Some((self.live().map_or(0, |l| l.problems.len()), false)),
+                Panel::Tests => Some((self.tasks.model.counts().failed, false)),
+                Panel::Agents => Some((self.pending_approvals_count(), true)),
+                _ => None,
+            };
+            rail_button(cx, Id::new("rail").with(p.id()), &label, p.icon(), open, badge, move |cx| {
+                send(cx, q, Msg::TogglePanel(p))
+            })
+        };
         let mut rail = div()
             .id(Id::new("rail"))
             .col()
@@ -229,31 +301,40 @@ impl App {
             .bg(t.paper)
             .border(t.line)
             .rounded([0.0, 0.0, 0.0, cx.chrome().outer_radius()], t.canvas);
-        for p in Panel::ALL {
-            // The Editor button stands for every editor panel: on while any is shown.
-            let open = if p == Panel::Editor { self.editors_open(cx) } else { self.panel_open(cx, p) };
-            // A panel that has something to say says it in the label of its button, shown or not.
-            let note = match p {
-                Panel::Tests => self.tests_counter(),
-                Panel::Agents => self.agents_counter(),
-                Panel::Group => self.group_counter(),
-                _ => None,
-            };
-            let label = match note {
-                Some(note) => format!("{}, {note}", p.title()),
-                None => p.title().to_owned(),
-            };
-            rail = rail.child(self.rail_button(cx, Id::new("rail").with(p.id()), &label, p.icon(), open, move |cx| {
-                send(cx, q, Msg::TogglePanel(p))
-            }));
+        for p in [Panel::Explorer, Panel::Editor, Panel::Changes] {
+            rail = rail.child(make_btn(p));
         }
+        rail = rail.child(divider());
+        for p in [Panel::Terminal, Panel::Problems, Panel::Tasks, Panel::Tests, Panel::References] {
+            rail = rail.child(make_btn(p));
+        }
+        rail = rail.child(divider());
+        rail = rail.child(make_btn(Panel::Agents));
+        rail = rail.child(div().grow(1.0));
+        rail = rail.child(divider());
+        rail = rail.child(make_btn(Panel::Group));
         rail.access(Access::new(Role::Toolbar).label("Views").orientation(taco_ui::Orientation::Vertical))
+    }
+
+    /// The label of a panel's button in the rail and of its item in the list of the phone layout. A
+    /// panel that has something to say says it in the label, shown or not.
+    pub(crate) fn panel_label(&self, p: Panel) -> String {
+        let note = match p {
+            Panel::Tests => self.tests_counter(),
+            Panel::Agents => self.agents_counter(),
+            Panel::Group => self.group_counter(),
+            _ => None,
+        };
+        match note {
+            Some(note) => format!("{}, {note}", p.title()),
+            None => p.title().to_owned(),
+        }
     }
 
     // ---- side bar ----
 
     /// Escape inside a panel sends `msg`: the focus goes back to the open file (the explorer ends a search first).
-    fn escape_sends(&self, msg: Msg) -> Rc<dyn Fn(&mut Cx, &taco_ui::Keystroke) -> bool> {
+    pub(crate) fn escape_sends(&self, msg: Msg) -> Rc<dyn Fn(&mut Cx, &taco_ui::Keystroke) -> bool> {
         let q = self.queue;
         Rc::new(move |cx, key| {
             let plain = !key.mods.ctrl && !key.mods.alt && !key.mods.shift && !key.mods.meta;
@@ -265,8 +346,8 @@ impl App {
         })
     }
 
-    /// The explorer: the file tree, or the results of a search in its place while one is on, and
-    /// the find-in-files field at the bottom.
+    /// The explorer: the find-in-files field at the top, and the file tree or search results
+    /// directly beneath it.
     fn explorer(&self, cx: &mut Cx) -> (PanelHeader, Element) {
         let t = cx.theme.clone();
         let q = self.queue;
@@ -277,7 +358,29 @@ impl App {
         };
         let searching = self.search_active();
         let counter = if searching { format!("{} results", live.results.hits.len()) } else { name };
-        let header = PanelHeader::new("Explorer").icon(icon_sized(Icon::Files, t.text, SIZE_SMALL)).counter(counter);
+        let collapse_btn = icon_button(
+            cx,
+            Id::new("explorer-collapse"),
+            "Collapse all folders",
+            24.0,
+            None,
+            extra_icon_sized(ExtraIcon::Folders, t.text_muted, SIZE_SMALL),
+            move |cx| send(cx, q, Msg::ExplorerCollapseAll),
+        );
+        let refresh_btn = icon_button(
+            cx,
+            Id::new("explorer-refresh"),
+            "Refresh explorer",
+            24.0,
+            None,
+            extra_icon_sized(ExtraIcon::Refresh, t.text_muted, SIZE_SMALL),
+            move |cx| send(cx, q, Msg::ExplorerRefresh),
+        );
+        let header = PanelHeader::new("Explorer")
+            .icon(icon_sized(Icon::Files, t.text, SIZE_SMALL))
+            .counter(counter)
+            .action(collapse_btn)
+            .action(refresh_btn);
         let body = if searching {
             self.search_results(cx)
         } else if live.scan.nodes.is_empty() {
@@ -291,18 +394,20 @@ impl App {
             div().col().pt(4.0).child(tree.grow(1.0))
         };
         let field = self.search_field(cx, searching);
-        (header, div().col().child(body.grow(1.0)).child(field))
+        (header, div().col().child(field).child(div().h(1.0).bg(t.line).no_shrink()).child(body.grow(1.0)))
     }
 
-    /// The find-in-files field at the bottom of the explorer: a 1 px frame, the magnifier, the hint
-    /// with the shortcut in mono. At rest it is dimmed; the pointer over it, the focus in it, text
-    /// in it and a touch screen (no pointer to show it) make it full.
+    /// The find-in-files field at the top of the explorer: a 1 px frame, the magnifier, the hint
+    /// with the shortcut in mono, plus Match Case (`Aa`) and Clear controls. At rest it is dimmed;
+    /// the pointer over it, the focus in it, text in it and a touch screen make it full.
     fn search_field(&self, cx: &mut Cx, searching: bool) -> Element {
         let t = cx.theme.clone();
         let q = self.queue;
         let live = self.live().expect("the explorer has a workspace");
         let full = self.search_field_is_full(cx);
         let strength = if full { 1.0 } else { SEARCH_REST_STRENGTH };
+        let case_sensitive = live.search_case_sensitive;
+        let has_query = cx.read(&live.search_input, |i| !i.text.is_empty()) || searching;
         let keys = commands::find("search.open").and_then(|c| c.keys).map(display_keys).unwrap_or_default();
         let hooks = InputHooks {
             on_submit: Some(Rc::new(move |cx, _| send(cx, q, Msg::Search))),
@@ -322,18 +427,48 @@ impl App {
             cx,
             ids::search_input(),
             "Search in files",
-            &format!("Find in files...  {keys}"),
+            &format!("Find in files {keys}"),
             &live.search_input,
             hooks,
             look,
         );
+        let case_btn = div()
+            .id(Id::new("search-case"))
+            .focusable()
+            .key_context("Button")
+            .row()
+            .items_center()
+            .justify_center()
+            .size(t.control_height(), t.control_height())
+            .no_shrink()
+            .bg(if case_sensitive { t.selection } else { Color::TRANSPARENT })
+            .hover_bg(if case_sensitive { t.selection } else { t.hover })
+            .border(if case_sensitive { t.cue } else { t.line.faded(strength) })
+            .focus_ring(t.focus)
+            .child(text("Aa", t.small_mono(), if case_sensitive { t.text } else { t.text_muted.faded(strength) }))
+            .on_click(move |cx, _| send(cx, q, Msg::SearchToggleCase))
+            .on_action("button::press", move |cx| send(cx, q, Msg::SearchToggleCase))
+            .access(Access::new(Role::Button).label("Match case").toggled(case_sensitive));
+        let mut row = div().row().items_center().gap(4.0).child(field.grow(1.0)).child(case_btn);
+        if has_query {
+            row = row.child(icon_button(
+                cx,
+                Id::new("search-clear"),
+                "Clear search",
+                t.control_height(),
+                None,
+                icon_sized(Icon::Close, t.text_muted, SIZE_SMALL),
+                move |cx| send(cx, q, Msg::SearchClear),
+            ));
+        }
         let (enter, leave) = (self.search_hover, self.search_hover);
         div()
             .id(Id::new("search-bar"))
             .col()
-            .p(8.0)
+            .px(8.0)
+            .py(6.0)
             .no_shrink()
-            .child(field)
+            .child(row)
             .on_hover_enter(move |cx| cx.update(&enter, |h, _| *h = true))
             .on_hover_leave(move |cx| cx.update(&leave, |h, _| *h = false))
     }
@@ -368,20 +503,39 @@ impl App {
                         .px(8.0)
                         .grow(1.0)
                         .justify_center()
-                        .child(text(&hit.text, t.ui_text(), t.text))
-                        .child(text(
-                            format!("{}:{}", hit.path, hit.line + 1),
-                            t.code_text().line_height(16.0),
-                            t.text_muted,
-                        )),
+                        .child(
+                            div()
+                                .row()
+                                .items_center()
+                                .justify_between()
+                                .gap(6.0)
+                                .child(text(&hit.path, t.small_mono(), t.text_muted))
+                                .child(text(format!(":{}", hit.line + 1), t.small_mono(), t.cue)),
+                        )
+                        .child(text(&hit.text, t.code_text().line_height(16.0), t.text)),
                     label: format!("{}, line {}: {}", hit.path, hit.line + 1, hit.text),
                 }
             },
             Some(Rc::new(move |cx, i| send(cx, q, Msg::OpenHit(i)))),
         );
+        let clear_tree =
+            button(cx, Id::new("search-back-tree"), "Tree", ButtonKind::Ghost, move |cx| send(cx, q, Msg::SearchClear));
         div()
             .col()
-            .child(div().p(12.0).no_shrink().child(text(summary, t.ui_text(), t.text_muted).wrapped()))
+            .child(
+                div()
+                    .row()
+                    .items_center()
+                    .justify_between()
+                    .gap(8.0)
+                    .px(8.0)
+                    .py(2.0)
+                    .bg(t.raised)
+                    .no_shrink()
+                    .child(text(summary, t.small_mono(), t.text_muted).wrapped().grow(1.0))
+                    .child(clear_tree),
+            )
+            .child(div().h(1.0).bg(t.line).no_shrink())
             .child(results.grow(1.0))
     }
 
@@ -440,7 +594,7 @@ impl App {
     }
 
     /// The header and the body of a panel. The dock adds the handle and the "..." menu to the header.
-    fn panel_parts(&self, cx: &mut Cx, p: Panel) -> (PanelHeader, Element) {
+    pub(crate) fn panel_parts(&self, cx: &mut Cx, p: Panel) -> (PanelHeader, Element) {
         let t = cx.theme.clone();
         let header = PanelHeader::new(p.title()).icon(icon_sized(p.icon(), t.text, SIZE_SMALL));
         match p {
@@ -448,24 +602,44 @@ impl App {
             Panel::Editor => self.editor_parts(cx, "editor"),
             Panel::Terminal => {
                 // The terminal needs Escape for the programs in it; F6 leaves it.
+                let q = self.queue;
                 let session = self.live().and_then(|l| l.terminal.as_ref());
                 let machine = session.and_then(|s| s.borrow().machine.clone());
-                let header = match machine {
+                let mut header = match machine {
                     Some(m) => {
                         PanelHeader::new(&format!("Terminal on {m}")).icon(icon_sized(p.icon(), t.text, SIZE_SMALL))
                     }
-                    None => header,
+                    None => header.counter("sh"),
                 };
+                if self.has_shell_connector() {
+                    let remote_btn = icon_button(
+                        cx,
+                        Id::new("terminal-remote"),
+                        "New terminal on device",
+                        24.0,
+                        None,
+                        icon_sized(Icon::Server, t.text_muted, SIZE_SMALL),
+                        move |cx| send(cx, q, Msg::Command("terminal.remote")),
+                    );
+                    header = header.action(remote_btn);
+                }
+                let restart_btn = icon_button(
+                    cx,
+                    Id::new("terminal-restart"),
+                    "Restart terminal",
+                    24.0,
+                    None,
+                    extra_icon_sized(ExtraIcon::Refresh, t.text_muted, SIZE_SMALL),
+                    move |cx| send(cx, q, Msg::Command("terminal.new")),
+                );
+                header = header.action(restart_btn);
                 let body = match session {
                     Some(session) => terminal_view(cx, session, self.cell),
                     None => self.terminal_missing(cx),
                 };
                 (header, body)
             }
-            Panel::Problems => {
-                let n = self.live().map_or(0, |l| l.problems.len());
-                (header.counter(format!("{n} problems")), self.problems_body(cx))
-            }
+            Panel::Problems => self.problems_parts(cx),
             Panel::References => {
                 let header = match self.references_title(cx) {
                     Some(title) => header.counter(title),
@@ -473,42 +647,18 @@ impl App {
                 };
                 (header, self.references_body(cx))
             }
-            Panel::Changes => {
-                let header = match self.changes_title(cx) {
-                    Some(title) => header.counter(title),
-                    None => header,
-                };
-                (header, self.changes_body(cx))
-            }
-            Panel::Tasks => (header, self.tasks_body(cx)),
-            Panel::Tests => {
-                let header = match self.tests_counter() {
-                    Some(c) => header.counter(c),
-                    None => header,
-                };
-                (header, self.tests_body(cx))
-            }
-            Panel::Agents => {
-                let header = match self.agents_counter() {
-                    Some(c) => header.counter(c),
-                    None => header,
-                };
-                (header, self.agents_body(cx))
-            }
-            Panel::Group => {
-                let header = match self.group_counter() {
-                    Some(c) => header.counter(c),
-                    None => header,
-                };
-                (header, self.group_body(cx))
-            }
+            Panel::Changes => self.changes_parts(cx),
+            Panel::Tasks => self.tasks_parts(cx),
+            Panel::Tests => self.tests_parts(cx),
+            Panel::Agents => self.agents_parts(cx),
+            Panel::Group => self.group_parts(cx),
         }
     }
 
     /// An editor panel (`pane` is its id): a header like the other panels, the tabs and the open
     /// file below it. A review of an agent's branch takes the place of the file in the first
     /// editor, with its own title and buttons.
-    fn editor_parts(&self, cx: &mut Cx, pane: &str) -> (PanelHeader, Element) {
+    pub(crate) fn editor_parts(&self, cx: &mut Cx, pane: &str) -> (PanelHeader, Element) {
         let t = cx.theme.clone();
         let header = PanelHeader::new(&pane_title(pane)).icon(icon_sized(Icon::Code, t.text, SIZE_SMALL));
         if pane == "editor"
@@ -528,11 +678,12 @@ impl App {
             let hint = |keys: &str, what: &str| {
                 div()
                     .row()
+                    .items_center()
                     .gap(24.0)
                     .justify_between()
                     .w(320.0)
                     .child(text(what, t.ui_text(), t.text_muted))
-                    .child(text(keys, t.code_text().line_height(16.0), t.text))
+                    .child(div().px(6.0).py(2.0).bg(t.raised).border(t.line).child(text(keys, t.small_mono(), t.text)))
             };
             let body = div()
                 .col()
@@ -561,8 +712,21 @@ impl App {
         // step quieter. With one editor there is nothing to tell apart.
         let several = live.panes.len() > 1;
         let is_active = live.active().id == pane;
-        let status = (is_active || !several)
-            .then(|| text(self.editor_status(cx, &active).join("   "), t.small_mono(), t.text_muted));
+        let narrow = cx.rect_of(Id::new("app")).is_some_and(|r| r.w < 520.0);
+        let status = (is_active || !several).then(|| {
+            let full = self.editor_status(cx, &active);
+            let shown = if narrow && full.len() >= 2 {
+                let dirty = self.dirty_count(cx);
+                if dirty > 0 {
+                    format!("{} · {} · {dirty}*", full[0], full[1])
+                } else {
+                    format!("{} · {}", full[0], full[1])
+                }
+            } else {
+                full.join(" · ")
+            };
+            text(shown, t.small_mono(), t.text_muted)
+        });
         let look = TabsLook {
             quiet: several && !is_active,
             label: if pane == "editor" {
@@ -572,7 +736,87 @@ impl App {
             },
         };
         let strip = tabs_in(cx, ids::tabs_in(pane), &tabs, &items, Some(close), status, slot, &look);
-        (header.counter(active), strip)
+        let diff_pane = pane.to_owned();
+        let split_pane = pane.to_owned();
+        let diff_btn = icon_button(
+            cx,
+            Id::new("editor-diff").with(pane),
+            "Compare with saved",
+            24.0,
+            None,
+            icon_sized(Icon::Changes, t.text_muted, SIZE_SMALL),
+            move |cx| send(cx, q, Msg::PaneCommand(diff_pane.clone(), "diff.saved")),
+        );
+        let split_btn = icon_button(
+            cx,
+            Id::new("editor-split").with(pane),
+            "Split editor right",
+            24.0,
+            None,
+            extra_icon_sized(ExtraIcon::Columns, t.text_muted, SIZE_SMALL),
+            move |cx| send(cx, q, Msg::PaneCommand(split_pane.clone(), "view.split_right")),
+        );
+        let mut header = header.counter(active).action(diff_btn).action(split_btn);
+        if self.phone.on && pane != "editor" {
+            let close_pane = pane.to_owned();
+            header = header.action(icon_button(
+                cx,
+                Id::new("editor-close").with(pane),
+                "Close panel",
+                24.0,
+                None,
+                icon_sized(Icon::Close, t.text_muted, SIZE_SMALL),
+                move |cx| send(cx, q, Msg::PaneCommand(close_pane.clone(), "view.close_editor")),
+            ));
+        }
+        (header, strip)
+    }
+
+    fn problems_parts(&self, cx: &mut Cx) -> (PanelHeader, Element) {
+        let t = cx.theme.clone();
+        let q = self.queue;
+        let (total, err_n, warn_n, show_err, show_warn) = self.live().map_or((0, 0, 0, true, true), |l| {
+            let errs = l.problems.iter().filter(|p| p.error).count();
+            (l.problems.len(), errs, l.problems.len() - errs, l.problems_errors, l.problems_warnings)
+        });
+        let filter_pill =
+            |id: &'static str, label: &str, active: bool, glyph: ExtraIcon, color: Color, n: usize, is_err: bool| {
+                div()
+                    .id(Id::new(id))
+                    .focusable()
+                    .key_context("Button")
+                    .row()
+                    .items_center()
+                    .gap(4.0)
+                    .h(22.0)
+                    .px(6.0)
+                    .no_shrink()
+                    .bg(if active { t.selection } else { Color::TRANSPARENT })
+                    .hover_bg(if active { t.selection } else { t.hover })
+                    .focus_ring(t.focus)
+                    .child(extra_icon_sized(glyph, color, SIZE_SMALL))
+                    .child(text(n.to_string(), t.small_mono(), if active { t.text } else { t.text_muted }))
+                    .on_click(move |cx, _| send(cx, q, Msg::ToggleProblemFilter(is_err)))
+                    .on_action("button::press", move |cx| send(cx, q, Msg::ToggleProblemFilter(is_err)))
+                    .access(Access::new(Role::Button).label(label).toggled(active))
+            };
+        let err_btn =
+            filter_pill("problems-filter-errors", "Show errors", show_err, ExtraIcon::XCircle, t.note, err_n, true);
+        let warn_btn = filter_pill(
+            "problems-filter-warnings",
+            "Show warnings",
+            show_warn,
+            ExtraIcon::Warning,
+            t.text_muted,
+            warn_n,
+            false,
+        );
+        let header = PanelHeader::new("Problems")
+            .icon(icon_sized(Icon::Problems, t.text, SIZE_SMALL))
+            .counter(format!("{total} problems"))
+            .action(err_btn)
+            .action(warn_btn);
+        (header, self.problems_body(cx))
     }
 
     fn problems_body(&self, cx: &mut Cx) -> Element {
@@ -582,8 +826,19 @@ impl App {
         if live.problems.is_empty() {
             return div().col().p(12.0).child(text("No problems have been reported.", t.ui_text(), t.text_muted));
         }
-        let rows = Rc::new(live.problems.clone());
+        let filtered: Vec<(usize, crate::app::Problem)> = live
+            .problems
+            .iter()
+            .cloned()
+            .enumerate()
+            .filter(|(_, p)| if p.error { live.problems_errors } else { live.problems_warnings })
+            .collect();
+        if filtered.is_empty() {
+            return div().col().p(12.0).child(text("No matching problems.", t.ui_text(), t.text_muted));
+        }
+        let rows = Rc::new(filtered);
         let source = rows.clone();
+        let click_rows = rows.clone();
         list(
             cx,
             ids::problems(),
@@ -593,29 +848,34 @@ impl App {
             t.row_height(),
             move |cx, i, _| {
                 let t = &cx.theme;
-                let p = &source[i];
+                let (_, p) = &source[i];
                 let kind = if p.error { "error" } else { "warning" };
+                let sev_icon = if p.error {
+                    extra_icon_sized(ExtraIcon::XCircle, t.note, SIZE_SMALL)
+                } else {
+                    extra_icon_sized(ExtraIcon::Warning, t.text_muted, SIZE_SMALL)
+                };
                 RowContent {
                     element: div()
                         .row()
                         .items_center()
-                        .gap(12.0)
-                        .px(8.0)
+                        .gap(8.0)
+                        .px(10.0)
                         .grow(1.0)
+                        .child(sev_icon)
                         .child(
-                            text(kind, t.code_text().line_height(16.0), if p.error { t.note } else { t.text_muted })
-                                .w(56.0),
+                            text(kind, t.small_mono(), if p.error { t.note } else { t.text_muted }).w(52.0).no_shrink(),
                         )
                         .child(text(&p.message, t.ui_text(), t.text).grow(1.0))
-                        .child(text(
-                            format!("{}:{}", p.path, p.line + 1),
-                            t.code_text().line_height(16.0),
-                            t.text_muted,
-                        )),
+                        .child(text(format!("{}:{}", p.path, p.line + 1), t.small_mono(), t.text_muted).no_shrink()),
                     label: format!("{kind}: {}, {} line {}", p.message, p.path, p.line + 1),
                 }
             },
-            Some(Rc::new(move |cx, i| send(cx, q, Msg::OpenProblem(i)))),
+            Some(Rc::new(move |cx, i| {
+                if let Some((orig, _)) = click_rows.get(i) {
+                    send(cx, q, Msg::OpenProblem(*orig));
+                }
+            })),
         )
         .grow(1.0)
     }
@@ -645,7 +905,7 @@ impl App {
 
     /// The status line at the right end of the top bar: what happens is announced; what is merely
     /// true is not (see `status_region`).
-    fn status_line(&self, cx: &mut Cx) -> Element {
+    pub(crate) fn status_line(&self, cx: &mut Cx) -> Element {
         let slot = self.active_slot();
         let mut left = Vec::new();
         if let Some(active) = self.active_buffer_id(cx) {
@@ -677,7 +937,25 @@ impl App {
 
     fn menu_popup(&self, cx: &mut Cx, kind: MenuKind, anchor: Rect) -> Element {
         let q = self.queue;
+        let dismiss: Rc<dyn Fn(&mut Cx)> = Rc::new(move |cx| send(cx, q, Msg::CloseMenu));
+        // The two lists of the phone layout: the four menus under the burger, the panels under the panel button.
+        if matches!(kind, MenuKind::Menu | MenuKind::Panels) {
+            let items = if kind == MenuKind::Menu { self.phone_menu_items(anchor) } else { self.phone_panel_items() };
+            let edges = MenuEdges::default();
+            return menu_with(
+                cx,
+                ids::menu(),
+                kind.name(),
+                &self.menu_state,
+                anchor,
+                Side::Below,
+                items,
+                dismiss,
+                edges,
+            );
+        }
         let ids_of: &[&'static str] = match kind {
+            MenuKind::Menu | MenuKind::Panels => &[],
             MenuKind::File => &["file.save", "file.save_all", "file.close", "diff.saved"],
             // Panels, Editor and Theme are submenus made in `menu_items`; these two stay items.
             MenuKind::View => &["search.open", "view.reset_layout"],
@@ -687,12 +965,13 @@ impl App {
             }
         };
         let items = self.menu_items(cx, kind, ids_of);
-        let dismiss: Rc<dyn Fn(&mut Cx)> = Rc::new(move |cx| send(cx, q, Msg::CloseMenu));
+        let phone = self.phone.on;
         let neighbour = |step: usize| {
             let i = (MENUS.iter().position(|k| *k == kind).unwrap_or(0) + step) % MENUS.len();
             let (next, id) = (MENUS[i], ids::menu_button(MENUS[i].name()));
             move |cx: &mut Cx| {
-                let anchor = cx.rect_of(id).unwrap_or_default();
+                // The phone layout has no titles: the menus open under the burger.
+                let anchor = if phone { anchor } else { cx.rect_of(id).unwrap_or_default() };
                 send(cx, q, Msg::ShowMenu(next, anchor));
             }
         };
@@ -713,6 +992,7 @@ impl App {
             MenuKind::View => Some("View"),
             MenuKind::Go => None,
             MenuKind::Settings => Some("Settings"),
+            MenuKind::Menu | MenuKind::Panels => None,
         };
         let mut items = Vec::new();
         match kind {
@@ -732,7 +1012,7 @@ impl App {
                 items.push(MenuItem::submenu("Editor", editor.to_vec()));
                 items.extend(grouped_items(q, home, &["theme.choose", "theme.toggle_contrast", "theme.toggle_motion"]));
             }
-            MenuKind::Go | MenuKind::Settings => {}
+            MenuKind::Go | MenuKind::Settings | MenuKind::Menu | MenuKind::Panels => {}
         }
         // A one-item group would be a submenu of one: in the View menu Find in files is an item.
         if kind == MenuKind::View {
@@ -805,25 +1085,47 @@ impl App {
             })),
             on_escape: Some(Rc::new(move |cx| send(cx, q, Msg::PaletteClose))),
         };
-        let field = input(cx, ids::palette_input(), title, placeholder, &self.palette_input, hooks);
+        let field = input_with(
+            cx,
+            ids::palette_input(),
+            title,
+            placeholder,
+            &self.palette_input,
+            hooks,
+            InputLook {
+                icon: Some(icon_sized(Icon::Search, t.text_muted, SIZE_SMALL)),
+                mono_placeholder: false,
+                strength: 1.0,
+            },
+        );
         let source = items.clone();
+        let is_commands = mode == PaletteMode::Commands;
         let results = list(
             cx,
             ids::palette_list(),
             "Results",
             &self.palette_list,
             n,
-            t.row_height(),
+            t.row_height() + 2.0,
             move |cx, i, _| {
                 let t = &cx.theme;
                 let item = &source[i];
-                let mut row = div().row().items_center().justify_between().gap(16.0).px(8.0).grow(1.0).child(text(
+                let mut row = div().row().items_center().justify_between().gap(12.0).px(10.0).grow(1.0).child(text(
                     &item.label,
                     t.ui_text(),
                     t.text,
                 ));
                 if let Some(d) = &item.detail {
-                    row = row.child(text(d, t.code_text().line_height(16.0), t.text_muted));
+                    let detail_el = if is_commands {
+                        div().px(5.0).py(1.0).bg(t.raised).border(t.line).no_shrink().child(text(
+                            d,
+                            t.small_mono(),
+                            t.text_muted,
+                        ))
+                    } else {
+                        div().no_shrink().child(text(d, t.small_mono(), t.text_muted))
+                    };
+                    row = row.child(detail_el);
                 }
                 RowContent {
                     element: row,
@@ -836,29 +1138,44 @@ impl App {
             },
             Some(Rc::new(move |cx, i| send(cx, q, Msg::PaletteRun(Some(i))))),
         );
-        // A fixed height for ten rows, so the dialog does not move while the list shrinks as the query narrows.
-        let height = 10.0 * t.row_height();
+        // Up to ten rows, clamped on short landscape phone screens so the dialog never overflows.
+        let row_h = t.row_height() + 2.0;
+        let max_h = cx.rect_of(Id::new("app")).map_or(10.0 * row_h, |r| (r.h - 150.0).max(3.0 * row_h));
+        let height = (10.0 * row_h).min(max_h);
+        let width = modal_width(cx, PALETTE_WIDTH);
+        let footer = div()
+            .row()
+            .items_center()
+            .justify_between()
+            .h(22.0)
+            .px(10.0)
+            .bg(t.raised)
+            .no_shrink()
+            .child(text("↑↓ navigate   Enter select   Esc close", t.small_mono(), t.text_muted))
+            .child(text(format!("{n} items"), t.small_mono(), t.text_muted));
         let content = div()
             .col()
-            .w(PALETTE_WIDTH)
+            .w(width)
             .child(div().p(8.0).child(field.grow(1.0)))
             .child(div().h(1.0).bg(t.line).no_shrink())
             .child(if n == 0 {
                 div().h(height).px(12.0).items_center().child(text("No matches.", t.ui_text(), t.text_muted))
             } else {
                 div().h(height).child(results.grow(1.0))
-            });
+            })
+            .child(div().h(1.0).bg(t.line).no_shrink())
+            .child(footer);
         let dismiss: Rc<dyn Fn(&mut Cx)> = Rc::new(move |cx| send(cx, q, Msg::PaletteClose));
         dialog(cx, ids::palette(), title, dismiss, content)
     }
 }
 
 /// The four menus of the top bar, left to right.
-const MENUS: [MenuKind; 4] = [MenuKind::File, MenuKind::View, MenuKind::Go, MenuKind::Settings];
+pub(crate) const MENUS: [MenuKind; 4] = [MenuKind::File, MenuKind::View, MenuKind::Go, MenuKind::Settings];
 
 /// A part of the top bar that moves the window when pressed and maximizes it on a double click,
 /// in a window without a system title bar.
-fn drag_region(name: &str, child: Element) -> Element {
+pub(crate) fn drag_region(name: &str, child: Element) -> Element {
     div().id(Id::new("top-drag").with(name)).row().items_center().child(child).on_pointer(|cx, p| {
         if p.phase == PointerPhase::Down && p.button == Button::Primary && cx.chrome().client_decorations {
             cx.request_window(if p.clicks == 2 { WindowRequest::ToggleMaximize } else { WindowRequest::Drag });
@@ -866,8 +1183,57 @@ fn drag_region(name: &str, child: Element) -> Element {
     })
 }
 
+fn rail_button(
+    cx: &Cx,
+    id: Id,
+    label: &str,
+    kind: Icon,
+    active: bool,
+    badge: Option<(usize, bool)>,
+    on_press: impl Fn(&mut Cx) + 'static,
+) -> Element {
+    // The glyph is the text colour whether the button is on or off; the fill tells them apart.
+    let mut btn = icon_button(cx, id, label, 32.0, Some(active), icon(kind, cx.theme.text), on_press);
+    if let Some((count, accent)) = badge.filter(|(c, _)| *c > 0) {
+        let size = 32.0f32.max(cx.theme.control_height());
+        btn = btn.child(rail_badge(count, accent).absolute(size - 16.0, size - 13.0).hit_transparent());
+    }
+    btn
+}
+
+/// A compact numeric badge in the bottom-right corner of a rail button; drawn directly onto the
+/// scene so it adds no extra accessibility node.
+fn rail_badge(count: usize, accent: bool) -> Element {
+    let label = if count > 9 { "9+".to_owned() } else { count.to_string() };
+    canvas(move |rect: Rect, scene, cx| {
+        let t = cx.theme.clone();
+        let style = taco_render::TextStyle::mono(9.0).line_height(11.0).weight(600);
+        let shaped = cx.text.shape(&label, &style, None);
+        let w = (shaped.width + 4.0).ceil().max(11.0);
+        let h = 11.0;
+        let box_rect = Rect::new(rect.x + rect.w - w, rect.y + rect.h - h, w, h);
+        if accent {
+            scene.quad(box_rect, t.accent);
+            scene.text(&shaped, (box_rect.x + (w - shaped.width) / 2.0, box_rect.y), t.on_accent);
+        } else {
+            scene.quad(box_rect, t.line);
+            scene.quad(Rect::new(box_rect.x + 1.0, box_rect.y + 1.0, box_rect.w - 2.0, box_rect.h - 2.0), t.raised);
+            scene.text(&shaped, (box_rect.x + (w - shaped.width) / 2.0, box_rect.y), t.text);
+        }
+    })
+    .size(16.0, 12.0)
+    .no_shrink()
+}
+
 /// A square button of the window frame (minimize, maximize or restore, close).
-fn window_button(cx: &Cx, name: &str, label: &str, kind: Icon, danger: bool, request: WindowRequest) -> Element {
+pub(crate) fn window_button(
+    cx: &Cx,
+    name: &str,
+    label: &str,
+    kind: Icon,
+    danger: bool,
+    request: WindowRequest,
+) -> Element {
     let t = &cx.theme;
     // Windows 11 colours the close button red under the pointer; a light theme gets a pale red so
     // that the ink stays readable. The glyph is the cross, so the meaning is not the colour.
