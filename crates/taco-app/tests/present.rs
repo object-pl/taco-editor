@@ -1,0 +1,428 @@
+//! Headless UI tests for agent presentation (`docs/agent-present.md`):
+//! a fake `AgentsConnector` backed by `PresentHub` delivers presentation commands over the real
+//! polling path (`AgentRequest::PresentSync`), and assertions check the accessibility tree, editor
+//! state, decoration edit tracking, off-screen chips, follow toggle, and dismiss action.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use serde_json::json;
+use taco_agents::{
+    AgentRequest, AgentResponse, AgentSnapshot, AgentStatus, AgentsConnector, NodeInfo, PRESENT_PROTOCOL_VERSION,
+    PresentHub,
+};
+use taco_app::{App, HostPaths, Panel, WorkspaceSpec, new_app};
+use taco_platform::Platform;
+use taco_platform::headless::HeadlessPlatform;
+use taco_ui::{A11yTree, Button, Id, Modifiers, Role, TextInput, Toggled, Ui};
+
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new(tag: &str) -> Self {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let k = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("taco-present-ui-{tag}-{}-{k}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        Self(dir)
+    }
+
+    fn write(&self, path: &str, contents: &str) {
+        let full = self.0.join(path);
+        std::fs::create_dir_all(full.parent().unwrap()).unwrap();
+        std::fs::write(full, contents).unwrap();
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn demo_project(tag: &str) -> TempDir {
+    let d = TempDir::new(tag);
+    d.write("Cargo.toml", "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n");
+    let mut main_rs = String::from("fn main() {\n    let total = sum(10);\n    println!(\"{total}\");\n}\n\n");
+    main_rs.push_str(
+        "fn sum(n: u32) -> u32 {\n    let mut acc = 0;\n    for i in 0..n {\n        acc += i;\n    }\n    acc\n}\n",
+    );
+    for i in 13..=80 {
+        main_rs.push_str(&format!("// filler line {i}\n"));
+    }
+    d.write("src/main.rs", &main_rs);
+    d.write("src/helper.rs", "pub fn double(x: u32) -> u32 {\n    x * 2\n}\n");
+    d
+}
+
+fn quiet_host() -> HostPaths {
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("taco-present-host-{}-{n}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let machine = dir.join("machine.toml");
+    std::fs::write(&machine, "auto_save = false\n[lsp]\nrust = \"off\"\n").unwrap();
+    HostPaths { group: None, machine: Some(machine), identity: None }
+}
+
+/// Fake connector backed by the real node-side `PresentHub`.
+struct FakePresentConnector {
+    node: String,
+    agent: String,
+    hub: Arc<PresentHub>,
+}
+
+impl AgentsConnector for FakePresentConnector {
+    fn nodes(&self) -> Vec<String> {
+        vec![self.node.clone()]
+    }
+
+    fn call(&self, node: &str, request: &AgentRequest) -> Result<AgentResponse, String> {
+        if node != self.node {
+            return Err(format!("unknown node {node}"));
+        }
+        Ok(match request {
+            AgentRequest::Info => AgentResponse::Info(NodeInfo {
+                node: self.node.clone(),
+                repos: vec!["demo".into()],
+                kinds: vec!["fake".into()],
+            }),
+            AgentRequest::List => AgentResponse::Agents(vec![AgentSnapshot {
+                name: self.agent.clone(),
+                node: self.node.clone(),
+                repo: "demo".into(),
+                branch: format!("agent/{}", self.agent),
+                status: AgentStatus::Idle,
+                task: Some("Walk through src/main.rs".into()),
+                changed_files: vec!["src/main.rs".into()],
+                tokens: None,
+                cost: None,
+                pending_approvals: 0,
+                version: 1,
+            }]),
+            AgentRequest::Approvals => AgentResponse::Approvals(Vec::new()),
+            AgentRequest::Activity { since, .. } => AgentResponse::Activity { lines: Vec::new(), next: *since },
+            AgentRequest::PresentSync { version, agent, since, ui } => {
+                if *version != PRESENT_PROTOCOL_VERSION {
+                    return Ok(AgentResponse::PresentSync {
+                        version: PRESENT_PROTOCOL_VERSION,
+                        commands: Vec::new(),
+                        next: *since,
+                    });
+                }
+                match self.hub.sync(agent, *since, ui.clone()) {
+                    Ok((commands, next)) => {
+                        AgentResponse::PresentSync { version: PRESENT_PROTOCOL_VERSION, commands, next }
+                    }
+                    Err(e) => AgentResponse::Error(e),
+                }
+            }
+            _ => AgentResponse::Done,
+        })
+    }
+
+    fn place(&self, _repo: &str) -> Result<String, String> {
+        Ok(self.node.clone())
+    }
+}
+
+struct Harness {
+    ui: Ui,
+    app: App,
+    now: f64,
+    platform: Box<dyn Platform>,
+    hub: Arc<PresentHub>,
+    token: String,
+    _dir: TempDir,
+}
+
+impl Harness {
+    fn new(tag: &str) -> Self {
+        let dir = demo_project(tag);
+        let hub = Arc::new(PresentHub::new());
+        let token = hub.register("guide", dir.0.clone(), dir.0.clone(), "agent/guide".into());
+        let connector =
+            Arc::new(FakePresentConnector { node: "desktop".into(), agent: "guide".into(), hub: hub.clone() });
+        let specs = vec![WorkspaceSpec::local(&dir.0).unwrap()];
+        let (mut ui, mut app) = new_app(false, specs, quiet_host());
+        app.set_agents_connector(connector);
+        ui.set_viewport(1280.0, 800.0, 1.0);
+        let mut h =
+            Harness { ui, app, now: 0.0, platform: Box::new(HeadlessPlatform::default()), hub, token, _dir: dir };
+        h.app.handle(&mut h.ui.cx, taco_app::Msg::TogglePanel(Panel::Agents));
+        h.pump_polls();
+        h
+    }
+
+    fn frames(&mut self, n: usize) {
+        for _ in 0..n {
+            self.now += 0.25;
+            self.ui.set_time(self.now);
+            self.app.service(&mut self.ui.cx, &mut *self.platform);
+            let app = &mut self.app;
+            self.ui.frame(self.now, &mut |cx| app.view(cx));
+        }
+    }
+
+    /// Advances UI clock and waits briefly for background poll threads to deliver updates.
+    fn pump_polls(&mut self) {
+        for _ in 0..8 {
+            self.now += 0.35;
+            self.ui.set_time(self.now);
+            self.app.service(&mut self.ui.cx, &mut *self.platform);
+            let app = &mut self.app;
+            self.ui.frame(self.now, &mut |cx| app.view(cx));
+            std::thread::sleep(Duration::from_millis(15));
+        }
+    }
+
+    fn call_tool(&self, name: &str, args: serde_json::Value) -> Result<serde_json::Value, String> {
+        self.hub.call_tool(&self.token, name, &args)
+    }
+
+    fn tree(&self) -> A11yTree {
+        self.ui.accessibility()
+    }
+
+    fn click(&mut self, id: Id) {
+        let r = self.ui.rect_of(id).unwrap_or_else(|| panic!("no element {id:?}\n{}", self.tree().dump()));
+        self.ui.pointer_down(r.x + r.w / 2.0, r.y + r.h / 2.0, Button::Primary, Modifiers::NONE, false);
+        self.ui.pointer_up(r.x + r.w / 2.0, r.y + r.h / 2.0, Button::Primary, Modifiers::NONE, false);
+        self.frames(4);
+    }
+}
+
+#[test]
+fn open_file_reveals_position_and_moves_cursor() {
+    let mut h = Harness::new("open-cursor");
+    let res = h.call_tool("taco_open_file", json!({"path": "src/main.rs", "line": 7, "column": 5})).unwrap();
+    assert_eq!(res["path"], "src/main.rs");
+    h.pump_polls();
+
+    assert_eq!(h.app.active_buffer_id(&h.ui.cx).as_deref(), Some("src/main.rs"));
+    let ui = h.app.ui_snapshot(&h.ui.cx);
+    let editor = ui.editors.iter().find(|e| e.active_file.as_deref() == Some("src/main.rs")).unwrap();
+    assert_eq!(editor.cursor, Some((7, 5)));
+
+    // Calling taco_ui_state after sync reports the live open file and cursor back to the agent.
+    let state = h.call_tool("taco_ui_state", json!({})).unwrap();
+    assert_eq!(state["connected"], true);
+    assert_eq!(state["ui"]["active_file"], "src/main.rs");
+    assert_eq!(state["ui"]["editors"][0]["cursor"], json!([7, 5]));
+}
+
+#[test]
+fn highlight_anchors_as_decoration_moves_with_edits_and_clears() {
+    let mut h = Harness::new("highlight");
+    h.call_tool("taco_open_file", json!({"path": "src/main.rs", "line": 1, "column": 1})).unwrap();
+    let res = h
+        .call_tool(
+            "taco_highlight",
+            json!({
+                "path": "src/main.rs",
+                "ranges": [{"start_line": 2, "end_line": 2, "start_column": 5, "end_column": 14}],
+                "style": "underline",
+                "tone": "warning",
+                "label": "check total"
+            }),
+        )
+        .unwrap();
+    let hid = res["ids"][0].as_str().unwrap().to_owned();
+    h.pump_polls();
+
+    let before = h.app.present_highlight_char_ranges(&h.ui.cx, &hid);
+    assert_eq!(before.len(), 1);
+    assert!(!h.app.is_present_off_screen(&hid));
+
+    // Accessible note is present in the accessibility tree and passes audit.
+    let tree = h.tree();
+    assert!(
+        tree.by_role(Role::Note)
+            .iter()
+            .any(|n| n.label().is_some_and(|l| l.contains("guide") && l.contains("check total"))),
+        "highlight note missing:\n{}",
+        tree.dump()
+    );
+    assert!(tree.audit().is_empty(), "{:?}", tree.audit());
+
+    // Typing at the top of the file shifts the anchored decoration range forward.
+    h.ui.text_input(&TextInput::Insert("/* header */\n".into()));
+    h.frames(3);
+    let after = h.app.present_highlight_char_ranges(&h.ui.cx, &hid);
+    assert_eq!(after.len(), 1);
+    assert_eq!(after[0].start, before[0].start + "/* header */\n".len());
+    assert_eq!(after[0].end, before[0].end + "/* header */\n".len());
+
+    // Clearing removes the highlight and its accessible note.
+    h.call_tool("taco_clear", json!({"id": hid})).unwrap();
+    h.pump_polls();
+    assert!(h.app.present_highlight_char_ranges(&h.ui.cx, &hid).is_empty());
+    assert!(
+        !h.tree().by_role(Role::Note).iter().any(|n| n.label().is_some_and(|l| l.contains("check total"))),
+        "cleared highlight still present"
+    );
+}
+
+#[test]
+fn mark_on_element_and_text_range_and_element_not_found() {
+    let mut h = Harness::new("marks");
+    h.call_tool("taco_open_file", json!({"path": "src/main.rs", "line": 6, "column": 1})).unwrap();
+    h.pump_polls();
+
+    // Unknown element name returns an error listing valid element names.
+    let err = h.call_tool("taco_mark", json!({"target": {"type": "element", "name": "MissingWidget"}})).unwrap_err();
+    assert!(err.contains("Explorer"), "error should list valid panels: {err}");
+    assert!(err.contains("src/main.rs"), "error should list open tab: {err}");
+
+    // Pixel coordinates are rejected.
+    let px_err = h.call_tool("taco_mark", json!({"target": {"x": 10, "y": 20}})).unwrap_err();
+    assert!(px_err.to_ascii_lowercase().contains("pixel"), "{px_err}");
+
+    // Mark a named panel and a text range.
+    let m_panel = h
+        .call_tool(
+            "taco_mark",
+            json!({"target": {"type": "element", "kind": "panel", "name": "Explorer"}, "label": "Project tree"}),
+        )
+        .unwrap();
+    let m_range = h
+        .call_tool(
+            "taco_mark",
+            json!({
+                "target": {"type": "range", "path": "src/main.rs", "start_line": 6, "end_line": 9},
+                "tone": "note",
+                "label": "loop range"
+            }),
+        )
+        .unwrap();
+    let panel_id = m_panel["ids"][0].as_str().unwrap().to_owned();
+    let range_id = m_range["ids"][0].as_str().unwrap().to_owned();
+    h.pump_polls();
+
+    assert!(!h.app.is_present_off_screen(&panel_id));
+    assert!(!h.app.is_present_off_screen(&range_id));
+
+    let tree = h.tree();
+    let notes: Vec<String> = tree.by_role(Role::Note).iter().filter_map(|n| n.label().map(str::to_owned)).collect();
+    assert!(
+        notes.iter().any(|l| l.contains("guide") && l.contains("Project tree") && l.contains("Explorer")),
+        "{notes:?}"
+    );
+    assert!(
+        notes.iter().any(|l| l.contains("guide") && l.contains("loop range") && l.contains("src/main.rs")),
+        "{notes:?}"
+    );
+    assert!(tree.audit().is_empty(), "{:?}", tree.audit());
+
+    // Dismiss marks clears both in one click.
+    h.click(Id::new("agent-present-dismiss"));
+    let tree = h.tree();
+    assert!(
+        !tree.by_role(Role::Note).iter().any(|n| n.label().is_some_and(|l| l.contains("Agent mark by guide"))),
+        "dismiss should clear all marks:\n{}",
+        tree.dump()
+    );
+}
+
+#[test]
+fn off_screen_targets_hide_overlay_and_show_off_screen_chip() {
+    let mut h = Harness::new("off-screen");
+    h.call_tool("taco_open_file", json!({"path": "src/main.rs", "line": 1, "column": 1})).unwrap();
+    h.pump_polls();
+
+    // Mark a hidden panel (Terminal is closed by default) and a far-down line (line 75 is scrolled out of view).
+    let m_panel = h
+        .call_tool(
+            "taco_mark",
+            json!({"target": {"type": "element", "kind": "panel", "name": "Terminal"}, "label": "check output"}),
+        )
+        .unwrap();
+    let m_far = h
+        .call_tool(
+            "taco_mark",
+            json!({
+                "target": {"type": "range", "path": "src/main.rs", "start_line": 75, "end_line": 76},
+                "label": "bottom note"
+            }),
+        )
+        .unwrap();
+    let p_id = m_panel["ids"][0].as_str().unwrap().to_owned();
+    let f_id = m_far["ids"][0].as_str().unwrap().to_owned();
+    h.pump_polls();
+
+    assert!(h.app.is_present_off_screen(&p_id));
+    assert!(h.app.is_present_off_screen(&f_id));
+
+    let tree = h.tree();
+    // Neither off-screen mark has a visible overlay Note.
+    assert!(
+        !tree
+            .by_role(Role::Note)
+            .iter()
+            .any(|n| n.label().is_some_and(|l| l.contains("check output") || l.contains("bottom note"))),
+        "off-screen marks must not render overlay notes"
+    );
+    // Both show an "off screen" chip in the agent's chat/marks strip.
+    let buttons: Vec<String> = tree.by_role(Role::Button).iter().filter_map(|n| n.label().map(str::to_owned)).collect();
+    assert!(buttons.iter().any(|l| l.contains("check output") && l.contains("off screen")), "{buttons:?}");
+    assert!(buttons.iter().any(|l| l.contains("bottom note") && l.contains("off screen")), "{buttons:?}");
+    assert!(tree.audit().is_empty(), "{:?}", tree.audit());
+
+    // Opening Terminal brings the panel mark back on screen automatically.
+    h.app.handle(&mut h.ui.cx, taco_app::Msg::TogglePanel(Panel::Terminal));
+    h.frames(4);
+    assert!(!h.app.is_present_off_screen(&p_id));
+    assert!(
+        h.tree().by_role(Role::Note).iter().any(|n| n.label().is_some_and(|l| l.contains("check output"))),
+        "panel mark should reappear once Terminal is opened"
+    );
+}
+
+#[test]
+fn show_diff_opens_read_only_diff_and_follow_toggle_gates_delivery() {
+    let mut h = Harness::new("diff-follow");
+
+    // Open a diff via taco_show_diff.
+    let diff = h
+        .call_tool(
+            "taco_show_diff",
+            json!({
+                "path": "src/main.rs",
+                "old_text": "for i in 0..n {\n",
+                "new_text": "for i in 0..=n {\n"
+            }),
+        )
+        .unwrap();
+    let did = diff["ids"][0].as_str().unwrap().to_owned();
+    h.pump_polls();
+
+    let tree = h.tree();
+    assert!(
+        tree.by_role(Role::Region).iter().any(|n| n.label().is_some_and(|l| l.contains("Diff by guide"))),
+        "agent diff region missing:\n{}",
+        tree.dump()
+    );
+    assert!(tree.find(Role::Button, "Close diff").is_some());
+    assert!(tree.audit().is_empty(), "{:?}", tree.audit());
+
+    // Clear removes the diff view.
+    h.call_tool("taco_clear", json!({"id": did})).unwrap();
+    h.pump_polls();
+    assert!(h.tree().find(Role::Button, "Close diff").is_none());
+
+    // Toggle "Follow agent" off: new commands are not applied while unfollowed.
+    let tree = h.tree();
+    let follow_btn = tree.find(Role::Button, "Follow agent").expect("Follow agent toggle");
+    assert_eq!(follow_btn.toggled(), Some(Toggled::True));
+    h.click(Id::new("agent-present-follow"));
+    let tree = h.tree();
+    let follow_btn = tree.find(Role::Button, "Follow agent").expect("Follow agent toggle");
+    assert_eq!(follow_btn.toggled(), Some(Toggled::False));
+
+    h.call_tool("taco_open_file", json!({"path": "src/helper.rs", "line": 1, "column": 1})).unwrap();
+    h.pump_polls();
+    assert_ne!(h.app.active_buffer_id(&h.ui.cx).as_deref(), Some("src/helper.rs"));
+}

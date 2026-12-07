@@ -645,12 +645,98 @@ step!(model_added_two_files, |w, a| {
     assert_eq!(snap.changed_files, ["src/first.rs", "src/second.rs"]);
 });
 
+step!(tablet_shows_agents, |w, a| {
+    tablet_panel(w);
+    let agent = rig(w).agent.clone();
+    w.eventually("the agent in the panel", |t| {
+        t.by_role("list box option")
+            .iter()
+            .any(|n| n.label.as_deref().is_some_and(|l| l.starts_with(&format!("{agent} on {NODE}"))))
+            .then_some(())
+    });
+});
+
+step!(agent_presents_open_file, |w, a| {
+    let path = &a[0];
+    let line: u32 = a[1].parse().expect("line number");
+    let r = rig(w);
+    let payload = serde_json::json!({"path": path, "line": line, "column": 1});
+    r.prompt(&format!("present taco_open_file {payload}"));
+    r.wait("open_file turn idle", |r| r.snapshot().filter(|s| s.status == AgentStatus::Idle).map(|_| ()));
+});
+
+step!(agent_presents_highlight, |w, a| {
+    let start: u32 = a[0].parse().expect("start line");
+    let end: u32 = a[1].parse().expect("end line");
+    let path = &a[2];
+    let label = &a[3];
+    let r = rig(w);
+    let payload = serde_json::json!({
+        "path": path,
+        "ranges": [{"start_line": start, "end_line": end}],
+        "style": "underline",
+        "tone": "cue",
+        "label": label
+    });
+    r.prompt(&format!("present taco_highlight {payload}"));
+    r.wait("highlight turn idle", |r| r.snapshot().filter(|s| s.status == AgentStatus::Idle).map(|_| ()));
+});
+
+step!(agent_presents_mark_panel, |w, a| {
+    let panel = &a[0];
+    let label = &a[1];
+    let r = rig(w);
+    let payload = serde_json::json!({
+        "target": {"type": "element", "kind": "panel", "name": panel},
+        "label": label
+    });
+    r.prompt(&format!("present taco_mark {payload}"));
+    r.wait("mark turn idle", |r| r.snapshot().filter(|s| s.status == AgentStatus::Idle).map(|_| ()));
+});
+
+step!(tablet_shows_highlight_note, |w, a| {
+    let label = a[0].clone();
+    let agent = a[1].clone();
+    w.eventually(&format!("highlight note {label:?} by {agent:?}"), |t| {
+        t.by_role("note")
+            .iter()
+            .any(|n| n.label.as_deref().is_some_and(|l| l.contains(&agent) && l.contains(&label)))
+            .then_some(())
+    });
+});
+
+step!(tablet_shows_mark_note, |w, a| {
+    let label = a[0].clone();
+    let agent = a[1].clone();
+    let target = a[2].clone();
+    w.eventually(&format!("mark note {label:?} by {agent:?} on {target:?}"), |t| {
+        t.by_role("note")
+            .iter()
+            .any(|n| {
+                n.label.as_deref().is_some_and(|l| l.contains(&agent) && l.contains(&label) && l.contains(&target))
+            })
+            .then_some(())
+    });
+});
+
+step!(tablet_dismisses_marks, |w, a| {
+    w.eventually("the Dismiss marks button", |t| t.find("button", "Dismiss marks").map(|_| ()));
+    w.driver().act(&Target::find("button", "Dismiss marks"), ActionKind::Click).expect("click Dismiss marks");
+});
+
+step!(tablet_no_present_notes, |w, a| {
+    let agent = a[0].clone();
+    w.eventually(&format!("no presentation notes by {agent:?}"), |t| {
+        t.by_role("note").iter().all(|n| !n.label.as_deref().unwrap_or("").contains(&agent)).then_some(())
+    });
+});
+
 /// The step definitions of the agent scenarios, added to the library's collection.
 pub fn add(c: cucumber::step::Collection<TacoWorld>) -> cucumber::step::Collection<TacoWorld> {
     use regex::Regex;
     type Run = for<'a> fn(&'a mut TacoWorld, Context) -> LocalBoxFuture<'a, ()>;
     let re = |p: &str| Regex::new(p).unwrap_or_else(|e| panic!("{p}: {e}"));
-    let steps: [(&str, Run); 33] = [
+    let steps: [(&str, Run); 41] = [
         (r"^the nodes of the group are up and the tablet shows the agents panel$", nodes_up),
         (r#"^an agent runs on a node on the branch "([^"]*)"$"#, agent_runs),
         (r"^no editor window is open on the desktop$", no_editor_window),
@@ -684,6 +770,14 @@ pub fn add(c: cucumber::step::Collection<TacoWorld>) -> cucumber::step::Collecti
         (r"^the agent is idle again after the cancel$", agent_idle_again),
         (r"^the model server saw the connection close$", model_saw_hang_up),
         (r"^the model has added two files on the agent's branch$", model_added_two_files),
+        (r"^the tablet shows the agents panel$", tablet_shows_agents),
+        (r#"^the agent opens "([^"]*)" at line (\d+) on the tablet$"#, agent_presents_open_file),
+        (r#"^the agent highlights lines (\d+) to (\d+) of "([^"]*)" with label "([^"]*)"$"#, agent_presents_highlight),
+        (r#"^the agent marks the panel "([^"]*)" with label "([^"]*)"$"#, agent_presents_mark_panel),
+        (r#"^the tablet shows the highlight note "([^"]*)" by "([^"]*)"$"#, tablet_shows_highlight_note),
+        (r#"^the tablet shows the mark note "([^"]*)" by "([^"]*)" on "([^"]*)"$"#, tablet_shows_mark_note),
+        (r"^the user dismisses the marks on the tablet$", tablet_dismisses_marks),
+        (r#"^the tablet shows no presentation notes by "([^"]*)"$"#, tablet_no_present_notes),
     ];
     let mut c = c;
     for (pattern, run) in steps {
