@@ -499,3 +499,116 @@ fn narrow_layout_goes_list_to_chat_and_back() {
     assert_eq!(d.tree().by_role(Role::ListBoxOption).len(), 3);
     d.assert_a11y_clean();
 }
+
+#[test]
+fn start_session_before_first_poll_starts_when_nodes_arrive_and_keeps_agent_status() {
+    use std::sync::Condvar;
+
+    struct SlowNode {
+        gate: Arc<(Mutex<bool>, Condvar)>,
+        started: Arc<Mutex<Vec<(String, StartSpec)>>>,
+    }
+
+    impl AgentsConnector for SlowNode {
+        fn nodes(&self) -> Vec<String> {
+            vec!["desktop".into()]
+        }
+
+        fn call(&self, node: &str, request: &AgentRequest) -> Result<AgentResponse, String> {
+            let (lock, cv) = &*self.gate;
+            let mut ready = lock.lock().unwrap();
+            while !*ready {
+                ready = cv.wait(ready).unwrap();
+            }
+            drop(ready);
+            Ok(match request {
+                AgentRequest::Info => AgentResponse::Info(NodeInfo {
+                    node: node.to_owned(),
+                    repos: vec!["demo".into()],
+                    kinds: vec!["claude".into()],
+                }),
+                AgentRequest::List => AgentResponse::Agents(
+                    self.started
+                        .lock()
+                        .unwrap()
+                        .iter()
+                        .map(|(n, s)| AgentSnapshot {
+                            name: s.name.clone(),
+                            node: n.clone(),
+                            repo: s.repo.clone(),
+                            branch: format!("agent/{}", s.name),
+                            status: AgentStatus::Idle,
+                            task: Some(s.task.clone()),
+                            changed_files: Vec::new(),
+                            tokens: None,
+                            cost: None,
+                            pending_approvals: 0,
+                            version: 1,
+                        })
+                        .collect(),
+                ),
+                AgentRequest::Approvals => AgentResponse::Approvals(Vec::new()),
+                AgentRequest::Activity { since, .. } => AgentResponse::Activity { lines: Vec::new(), next: *since },
+                AgentRequest::Start(spec) => {
+                    self.started.lock().unwrap().push((node.to_owned(), spec.clone()));
+                    AgentResponse::Done
+                }
+                _ => AgentResponse::Done,
+            })
+        }
+
+        fn place(&self, _repo: &str) -> Result<String, String> {
+            Ok("desktop".into())
+        }
+    }
+
+    let dir = project("early-start");
+    let mut h = Harness::desktop(&dir);
+    let gate = Arc::new((Mutex::new(false), Condvar::new()));
+    let started = Arc::new(Mutex::new(Vec::new()));
+    h.app.set_agents_connector(Arc::new(SlowNode { gate: gate.clone(), started: started.clone() }));
+    h.key("ctrl-shift-a");
+
+    // Prompt and Start session are present immediately before the first poll finishes.
+    assert!(h.tree().find(Role::TextInput, "Prompt").is_some(), "{}", h.tree().dump());
+    assert!(h.tree().find(Role::Button, "Start session").is_some(), "{}", h.tree().dump());
+
+    h.click(Id::new("agent-new-prompt"));
+    h.type_text("say hello");
+    h.click(Id::new("agent-start"));
+    assert!(started.lock().unwrap().is_empty(), "node has not answered yet");
+
+    // Once the node answers, the queued start runs automatically.
+    {
+        let (lock, cv) = &*gate;
+        *lock.lock().unwrap() = true;
+        cv.notify_all();
+    }
+    h.until("session started and listed", |h| {
+        h.tree()
+            .by_role(Role::ListBoxOption)
+            .iter()
+            .any(|o| o.label().is_some_and(|l| l.contains("say-hello on desktop")))
+    });
+
+    // Even if an unrelated workspace message replaces the top-bar Status, Agent status keeps the outcome.
+    h.app.slots[0].status.push("rust-analyzer could not start: the server closed the connection (-32803)");
+    h.frames(2);
+    assert!(
+        h.tree()
+            .find(Role::Status, "Status")
+            .and_then(|n| n.value())
+            .is_some_and(|v| v.contains("rust-analyzer could not start")),
+        "top-bar status should hold the unrelated workspace message: {}",
+        h.tree().dump()
+    );
+    assert!(
+        h.tree()
+            .by_role(Role::Status)
+            .iter()
+            .any(|n| n.value().is_some_and(|v| v.contains("started say-hello on desktop"))),
+        "{}",
+        h.tree().dump()
+    );
+    h.assert_a11y_clean();
+}

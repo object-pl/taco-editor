@@ -33,7 +33,7 @@ use taco_ui::widgets::{
     ButtonKind, DiffHandles, DiffModel, InputHooks, InputState, ListState, MenuItem, MenuState, PanelHeader,
     RowContent, button, diff_view, icon_button, input, list, menu,
 };
-use taco_ui::{Access, Cx, Element, Entity, Id, Role, Side, div, text};
+use taco_ui::{Access, Cx, Element, Entity, Id, Live, Role, Side, div, text};
 
 use crate::app::{App, Msg, send};
 use crate::features::spans_of;
@@ -196,12 +196,22 @@ struct StartForm {
     more: bool,
 }
 
+/// A session start requested before the first node poll has returned its offered kinds and repos.
+struct PendingStart {
+    custom_name: String,
+    task: String,
+    node: Option<String>,
+    kind: Option<String>,
+    repo: Option<String>,
+}
+
 pub(crate) struct AgentsPanel {
     connector: Option<Arc<dyn AgentsConnector>>,
     widgets: Option<Widgets>,
     tx: Sender<Event>,
     rx: Receiver<Event>,
     polling: bool,
+    polled_once: bool,
     next_poll: f64,
     nodes: Vec<NodeView>,
     known_requests: BTreeSet<(String, u64)>,
@@ -221,6 +231,8 @@ pub(crate) struct AgentsPanel {
     narrow_chat: bool,
     /// Newly started session name to auto-select once it appears in the polled list.
     pending_select: Option<String>,
+    /// Start request queued while waiting for the first node info poll to arrive.
+    pending_start: Option<PendingStart>,
 }
 
 impl Default for AgentsPanel {
@@ -232,6 +244,7 @@ impl Default for AgentsPanel {
             tx,
             rx,
             polling: false,
+            polled_once: false,
             next_poll: 0.0,
             nodes: Vec::new(),
             known_requests: BTreeSet::new(),
@@ -245,6 +258,7 @@ impl Default for AgentsPanel {
             creating: false,
             narrow_chat: false,
             pending_select: None,
+            pending_start: None,
         }
     }
 }
@@ -561,6 +575,7 @@ impl App {
         match event {
             Event::Polled { nodes, activity } => {
                 self.agents.polling = false;
+                self.agents.polled_once = true;
                 let mut fresh = Vec::new();
                 for n in &nodes {
                     for p in &n.pending {
@@ -570,6 +585,11 @@ impl App {
                     }
                 }
                 self.agents.nodes = nodes;
+                if !self.agents.nodes.is_empty()
+                    && let Some(pending) = self.agents.pending_start.take()
+                {
+                    self.launch_agent(pending);
+                }
                 for line in fresh {
                     // The status line is read aloud by assistive technology and shown in the top bar.
                     self.say(format!("Agent request: {line}"));
@@ -930,17 +950,47 @@ impl App {
         if custom_name.is_empty() && task.is_empty() {
             return self.agents_say("write a prompt first", true);
         }
-        let existing: Vec<String> = self.agents.rows().into_iter().map(|(_, a)| a.name).collect();
-        let name = if custom_name.is_empty() { derive_session_name(&task, &existing) } else { custom_name };
-        let (Some(kind), Some(repo)) = (self.agents.chosen_kind(), self.agents.chosen_repo()) else {
-            return self.agents_say("no node offers an agent and a repository yet", true);
+        let pending = PendingStart {
+            custom_name,
+            task,
+            node: self.agents.form.node.clone(),
+            kind: self.agents.form.kind.clone(),
+            repo: self.agents.form.repo.clone(),
         };
-        let pinned = self.agents.form.node.clone();
-        let spec = StartSpec { name: name.clone(), kind, repo: repo.clone(), base: String::new(), task };
+        if self.agents.chosen_kind().is_none() || self.agents.chosen_repo().is_none() {
+            if !self.agents.polled_once {
+                clear(cx, &name_state);
+                clear(cx, &task_state);
+                self.agents.creating = false;
+                self.agents.close_picker();
+                self.agents.pending_start = Some(pending);
+                self.agents.next_poll = 0.0;
+                return self.agents_say("waiting for a node to start session...", false);
+            }
+            return self.agents_say("no node offers an agent and a repository yet", true);
+        }
         clear(cx, &name_state);
         clear(cx, &task_state);
         self.agents.creating = false;
         self.agents.close_picker();
+        self.launch_agent(pending);
+    }
+
+    fn launch_agent(&mut self, pending: PendingStart) {
+        let existing: Vec<String> = self.agents.rows().into_iter().map(|(_, a)| a.name).collect();
+        let name = if pending.custom_name.is_empty() {
+            derive_session_name(&pending.task, &existing)
+        } else {
+            pending.custom_name
+        };
+        let (kinds, repos) = self.agents.choices();
+        let kind = pending.kind.filter(|k| kinds.contains(k)).or_else(|| kinds.into_iter().next());
+        let repo = pending.repo.filter(|r| repos.contains(r)).or_else(|| repos.into_iter().next());
+        let (Some(kind), Some(repo)) = (kind, repo) else {
+            return self.agents_say("no node offers an agent and a repository yet", true);
+        };
+        let pinned = pending.node;
+        let spec = StartSpec { name: name.clone(), kind, repo: repo.clone(), base: String::new(), task: pending.task };
         self.agents.pending_select = Some(name.clone());
         self.agents_say(format!("starting {name} in {repo}..."), false);
         self.agents.spawn(move |conn| {
@@ -1075,6 +1125,12 @@ impl App {
         let mut header = PanelHeader::new("Agents").icon(icon_sized(Icon::Agents, t.text, SIZE_SMALL));
         if let Some(c) = self.agents_counter() {
             header = header.counter(c);
+        }
+        if let Some((msg, is_err)) = &self.agents.message {
+            header = header.status(
+                text(msg, t.small_mono(), if *is_err { t.note } else { t.text_muted })
+                    .access(Access::new(Role::Status).label("Agent status").value(msg.clone()).live(Live::Polite)),
+            );
         }
         if self.agents.connector.is_some() {
             let active = self.agents.creating;
