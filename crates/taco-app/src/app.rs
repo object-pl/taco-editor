@@ -91,6 +91,19 @@ pub mod ids {
     pub fn menu_button(name: &str) -> Id {
         Id::new("menu-button").with(name)
     }
+    /// The burger button of the phone layout.
+    pub fn phone_menu_button() -> Id {
+        Id::new("phone-menu-button")
+    }
+    /// The button of the phone layout that names the panel and opens the list of panels.
+    pub fn phone_panel_button() -> Id {
+        Id::new("phone-panel-button")
+    }
+    /// The strip along the left (`false`) or right (`true`) edge of the panel in the phone layout,
+    /// where a swipe starts.
+    pub fn phone_swipe_edge(right: bool) -> Id {
+        Id::new(if right { "phone-swipe-right" } else { "phone-swipe-left" })
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -114,6 +127,10 @@ pub enum MenuKind {
     View,
     Go,
     Settings,
+    /// The burger button of the phone layout: a list of the four menus above.
+    Menu,
+    /// The panel button of the phone layout: a list of the panels.
+    Panels,
 }
 
 impl MenuKind {
@@ -123,6 +140,8 @@ impl MenuKind {
             MenuKind::View => "View",
             MenuKind::Go => "Go",
             MenuKind::Settings => "Settings",
+            MenuKind::Menu => "Menu",
+            MenuKind::Panels => "Panels",
         }
     }
 }
@@ -148,8 +167,16 @@ pub enum Msg {
     SearchChanged,
     /// Escape in the explorer: ends the search, and leaves the explorer when none is active.
     SearchEscape,
+    SearchToggleCase,
+    SearchClear,
+    ExplorerCollapseAll,
+    ExplorerRefresh,
+    /// Run a command with `pane` active first.
+    PaneCommand(String, &'static str),
     OpenHit(usize),
     OpenProblem(usize),
+    /// Toggle showing errors (`true`) or warnings (`false`) in the Problems panel.
+    ToggleProblemFilter(bool),
     SwitchWorkspace(usize),
     /// Open this folder as a workspace, or switch to it when it is open already.
     OpenFolder(PathBuf),
@@ -161,6 +188,12 @@ pub enum Msg {
     FocusEditor,
     /// Show or hide a panel (a button of the rail, an item of the View menu).
     TogglePanel(Panel),
+    /// Ensure a panel is shown and move focus into it (a status pill in the top bar).
+    ShowPanel(Panel),
+    /// Phone layout: show the panel with this id (the panel list).
+    PhonePanel(String),
+    /// Phone layout: the next (1) or previous (-1) panel (a swipe).
+    PhoneStep(isize),
     /// Mark focus to return to when a popup closes.
     RestoreFocus,
     /// Completion, hover, definitions and the like (see `features`).
@@ -234,7 +267,10 @@ pub struct Live {
     pub(crate) pending_focus: Option<(String, u8)>,
     pub search_input: Entity<InputState>,
     pub search_list: Entity<ListState>,
+    pub search_case_sensitive: bool,
     pub problems_list: Entity<ListState>,
+    pub problems_errors: bool,
+    pub problems_warnings: bool,
     pub results: SearchResults,
     pub problems: Vec<Problem>,
     pub terminal: Option<Rc<RefCell<TerminalSession>>>,
@@ -254,7 +290,10 @@ impl Live {
             pending_focus: None,
             search_input: cx.new_entity(InputState::new("")),
             search_list: cx.new_entity(ListState::default()),
+            search_case_sensitive: false,
             problems_list: cx.new_entity(ListState::default()),
+            problems_errors: true,
+            problems_warnings: true,
             results: SearchResults::default(),
             problems: Vec::new(),
             terminal: None,
@@ -373,6 +412,8 @@ pub struct App {
     /// The terminal's cell size in logical pixels.
     pub(crate) cell: (f32, f32),
     pub(crate) touch: bool,
+    /// The phone layout: whether it is on, the panel it shows and the swipe in progress.
+    pub(crate) phone: crate::phone::Phone,
     /// The theme a person left for a contrast theme with Ctrl+Alt+H, to go back to it.
     pub(crate) before_contrast: Option<String>,
     /// What the platform services keep for the app: the file watcher, a terminal that was asked
@@ -451,6 +492,7 @@ impl App {
             close_armed: None,
             cell: (cw, TERMINAL_LINE),
             touch,
+            phone: Default::default(),
             before_contrast: None,
             services: Default::default(),
             lsp_connector: None,
@@ -1043,7 +1085,8 @@ impl App {
     fn run_search(&mut self, cx: &mut Cx) {
         let Some(live) = self.live() else { return };
         let query = cx.read(&live.search_input, |i| i.text.clone());
-        let results = find_in_files(&*self.slots[self.active].ws, &live.scan.files, &query, SearchOptions::default());
+        let opts = SearchOptions { case_sensitive: live.search_case_sensitive };
+        let results = find_in_files(&*self.slots[self.active].ws, &live.scan.files, &query, opts);
         let message = if query.is_empty() {
             "Type something to search for".to_owned()
         } else {
@@ -1058,6 +1101,36 @@ impl App {
         cx.update(&list, |l, _| *l = ListState { selected: Some(0), ..ListState::default() });
         self.live_mut().expect("live").results = results;
         self.say(message);
+    }
+
+    fn toggle_search_case(&mut self, cx: &mut Cx) {
+        let Some(live) = self.live_mut() else { return };
+        live.search_case_sensitive = !live.search_case_sensitive;
+        let query = cx.read(&live.search_input, |i| i.text.clone());
+        if !query.is_empty() {
+            self.run_search(cx);
+        } else {
+            cx.notify();
+        }
+    }
+
+    fn collapse_explorer(&mut self, cx: &mut Cx) {
+        let Some(tree) = self.live().map(|l| l.tree) else { return };
+        cx.update(&tree, |t, _| t.expanded.clear());
+    }
+
+    fn refresh_explorer(&mut self, cx: &mut Cx) {
+        let Some(slot) = self.slots.get(self.active) else { return };
+        if slot.live.is_none() {
+            return;
+        }
+        let fresh = scan(&*slot.ws, &self.settings.exclude, SCAN_LIMIT);
+        let count = fresh.files.len();
+        if let Some(live) = self.live_mut() {
+            live.scan = fresh;
+        }
+        self.say(format!("Refreshed explorer, {count} files"));
+        cx.notify();
     }
 
     /// Whether a search is on: the explorer then shows its results in place of the tree.
@@ -1128,6 +1201,11 @@ impl App {
     /// F6 and Shift+F6: the focus goes to the next or previous region of the window (the panels that
     /// are shown, in the order they are laid out), the way a screen reader user jumps between landmarks.
     fn cycle_region(&mut self, cx: &mut Cx, step: isize) {
+        // The phone layout has one region on the screen: F6 goes to the next panel, round the end.
+        if self.phone.on {
+            self.phone_step(cx, step, true);
+            return;
+        }
         /// Where the focus goes: an element, or the first one inside a panel.
         enum Target {
             Element(Id),
@@ -1180,7 +1258,7 @@ impl App {
 
     /// Asks for the terminal of the active workspace; the platform starts it at the next
     /// frame (`services`), because starting a program needs the platform.
-    fn ensure_terminal(&mut self, _cx: &mut Cx) {
+    pub(crate) fn ensure_terminal(&mut self, _cx: &mut Cx) {
         let Some(slot) = self.slots.get(self.active) else { return };
         if slot.root.is_none() {
             self.say("The terminal runs on this device only; this workspace is remote");
@@ -1203,13 +1281,26 @@ impl App {
     pub(crate) fn toggle_panel_command(&mut self, cx: &mut Cx, p: Panel) {
         // The Editor button of the rail shows or hides every editor panel together.
         if p == Panel::Editor {
-            self.toggle_editors(cx);
+            if self.phone.on {
+                self.phone_show(cx, "editor", true);
+            } else {
+                self.toggle_editors(cx);
+            }
             return;
         }
-        if self.panel_open(cx, p) {
+        if self.panel_open(cx, p) && !self.phone.on {
             self.hide_panel(cx, p);
             return;
         }
+        // The one panel of a phone cannot be hidden: pressing its own button leaves it as it is.
+        if !self.prepare_panel(cx, p) {
+            self.open_panel(cx, p);
+        }
+    }
+
+    /// What a panel needs read when it is shown: the lists the panels that are not live fill. Returns
+    /// true when the panel was shown too (the agents panel and the list of changes show themselves).
+    pub(crate) fn prepare_panel(&mut self, cx: &mut Cx, p: Panel) -> bool {
         match p {
             Panel::Tasks => self.tasks_load(false),
             // The panel shows what the node knows now.
@@ -1222,16 +1313,16 @@ impl App {
             }
             Panel::Agents => {
                 self.show_agents(cx);
-                return;
+                return true;
             }
             // The panel lists what git reports, so showing it asks git.
             Panel::Changes => {
                 self.run_command(cx, "git.changes");
-                return;
+                return true;
             }
             _ => {}
         }
-        self.open_panel(cx, p);
+        false
     }
 
     // ---- editor commands ----
@@ -1385,6 +1476,18 @@ impl App {
             Msg::Search => self.run_search(cx),
             Msg::SearchChanged => self.search_changed(cx),
             Msg::SearchEscape => self.search_escape(cx),
+            Msg::SearchToggleCase => self.toggle_search_case(cx),
+            Msg::SearchClear => self.search_clear(cx),
+            Msg::ExplorerCollapseAll => self.collapse_explorer(cx),
+            Msg::ExplorerRefresh => self.refresh_explorer(cx),
+            Msg::PaneCommand(pane, cmd) => {
+                if let Some(live) = self.live_mut()
+                    && live.panes.iter().any(|p| p.id == pane)
+                {
+                    live.active_pane = pane;
+                }
+                self.run_command(cx, cmd);
+            }
             Msg::OpenHit(i) => {
                 if let Some(hit) = self.live().and_then(|l| l.results.hits.get(i)).cloned() {
                     self.open_at(cx, &hit.path, hit.line, hit.column);
@@ -1393,6 +1496,17 @@ impl App {
             Msg::OpenProblem(i) => {
                 if let Some(p) = self.live().and_then(|l| l.problems.get(i)).cloned() {
                     self.open_at(cx, &p.path, p.line, p.column);
+                }
+            }
+            Msg::ToggleProblemFilter(errors) => {
+                if let Some(live) = self.live_mut() {
+                    if errors {
+                        live.problems_errors = !live.problems_errors;
+                    } else {
+                        live.problems_warnings = !live.problems_warnings;
+                    }
+                    let list = live.problems_list;
+                    cx.update(&list, |l, _| l.selected = Some(0));
                 }
             }
             Msg::SwitchWorkspace(i) => self.switch_workspace(cx, i),
@@ -1416,6 +1530,12 @@ impl App {
                 if cx.update(&self.dock, |d, _| d.escape()) {
                     return;
                 }
+                // On a phone the file is on another panel: go back to it.
+                if self.phone.on {
+                    let pane = self.active_pane_id().unwrap_or(Panel::Editor.id()).to_owned();
+                    self.phone_show(cx, &pane, true);
+                    return;
+                }
                 if let Some(element) = self.active_editor_element(cx) {
                     cx.request_focus(element);
                 }
@@ -1427,6 +1547,17 @@ impl App {
                 }
             }
             Msg::TogglePanel(p) => self.toggle_panel_command(cx, p),
+            Msg::ShowPanel(p) => {
+                if self.phone.on {
+                    self.phone_show(cx, p.id(), true);
+                } else if !self.panel_open(cx, p) {
+                    self.toggle_panel_command(cx, p);
+                } else {
+                    self.focus_panel(cx, p);
+                }
+            }
+            Msg::PhonePanel(id) => self.phone_show(cx, &id, true),
+            Msg::PhoneStep(step) => self.phone_step(cx, step, false),
             Msg::RestoreFocus => {}
             Msg::Ext(m) => self.handle_ext(cx, m),
             Msg::Session(action) => self.session_action(cx, action),

@@ -38,7 +38,7 @@ const AUTO_DELAY: f64 = 15.0;
 const RETRY_AFTER: f64 = 300.0;
 /// A moment that is not safe for an installation without the question: try again after this many seconds.
 const SAFE_RETRY: f64 = 5.0;
-const DIALOG_WIDTH: f32 = 520.0;
+const DIALOG_WIDTH: f32 = 460.0;
 
 /// What a button of the notice or of an update dialog asks for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -635,7 +635,8 @@ impl App {
         let q = self.queue;
         let act = move |m: UpdateMsg| move |cx: &mut Cx| send(cx, q, Msg::Update(m));
         let line = |s: &str| text(s, t.ui_text(), t.text).wrapped().access(Access::new(Role::Label).label(s));
-        let mut body = div().col().gap(12.0).p(16.0).w(DIALOG_WIDTH);
+        let width = crate::view::modal_width(cx, DIALOG_WIDTH);
+        let mut body = div().col().gap(12.0).p(16.0).w(width);
         let mut buttons: Vec<Element> = Vec::new();
         let title: &str;
         match dialog {
@@ -699,7 +700,10 @@ impl App {
                 ));
             }
         }
-        let content = div().col().child(body).child(div().row().gap(8.0).px(16.0).pb(16.0).children(buttons));
+        let content =
+            div().col().w(width).child(body).child(div().h(1.0).bg(t.line).no_shrink()).child(
+                div().row().items_center().justify_end().gap(8.0).px(16.0).py(10.0).bg(t.raised).children(buttons),
+            );
         let dismiss: Rc<dyn Fn(&mut Cx)> = Rc::new(move |cx| send(cx, q, Msg::Update(UpdateMsg::CloseDialog)));
         Some(taco_ui::widgets::dialog(cx, Id::new("update-dialog"), title, dismiss, content))
     }

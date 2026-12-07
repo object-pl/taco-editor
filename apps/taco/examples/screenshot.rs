@@ -3,17 +3,172 @@
 //! `cargo run -p taco-editor --example screenshot -- out.png folder [width height scale] [flags]`
 //!
 //! Flags: `theme=<id>` (one of the eight themes), `open=src/main.rs` (repeatable), `palette`, `files=query`, `search=text`, `menu=File`,
+//! `panel=<id>` (repeatable on desktop, or the shown panel on a phone window narrower than 600 px such as `412 915 2.625 touch`; `menu=Menu` and `menu=Panels` open its two lists),
+//! `dialog=pair|join|rename|leave`, `junit=path`, `git`, `demo` (fake group and agents data),
 //! `terminal=command`, `problems`, `hc`, `touch`, `fold`, `type=text`, `nosidebar`, `frameless` (the
 //! window without a system title bar, as on Windows), `maximized` (with `frameless`),
 //! `corner=8` (with `frameless`: the radius of the rounded window corners, logical px),
 //! `hover=View` (the pointer over a menu title after `menu=` opened another menu), `focus=File` (the focus on a menu title,
 //! so its outline shows).
 
+use std::sync::Arc;
 use std::time::Duration;
 
-use taco_app::{HostPaths, MenuKind, Msg, PaletteMode, WorkspaceSpec, ids, new_app};
+use taco_agents::{
+    AgentRequest, AgentResponse, AgentSnapshot, AgentStatus, AgentsConnector, NodeInfo, PendingView, Tokens,
+};
+use taco_app::{HostPaths, MenuKind, Msg, PaletteMode, Panel, TaskMsg, WorkspaceSpec, ids, new_app};
+use taco_node::group::{AcceptView, DeviceView, GroupConnector, GroupView, RunningView};
 use taco_render::Renderer;
-use taco_ui::{Button, Keystroke, Modifiers, TextInput, WindowChrome};
+use taco_ui::{Button, Id, Keystroke, Modifiers, TextInput, WindowChrome};
+
+struct DemoGroup;
+
+impl GroupConnector for DemoGroup {
+    fn view(&self) -> GroupView {
+        let accepts = |refused: &[&str]| {
+            ["build", "test", "format", "agent", "lsp", "shell"]
+                .into_iter()
+                .map(|k| AcceptView { kind: k.into(), accepted: !refused.contains(&k), except: Vec::new() })
+                .collect()
+        };
+        let mut alpha = DeviceView::named("alpha");
+        alpha.id = "aaaa1111".into();
+        alpha.this = true;
+        alpha.online = true;
+        alpha.form_factor = Some("laptop".into());
+        alpha.accepts = accepts(&["agent"]);
+        alpha.os = Some("linux".into());
+        alpha.arch = Some("x86_64".into());
+        alpha.cores = Some(8);
+        alpha.memory_mb = Some(16 * 1024);
+        alpha.power = Some("battery".into());
+        alpha.warm_projects = vec!["demo".into()];
+        alpha.language_servers = vec!["rust-analyzer for demo".into()];
+
+        let mut beta = DeviceView::named("beta");
+        beta.id = "bbbb2222".into();
+        beta.online = true;
+        beta.last_seen_secs = Some(0);
+        beta.form_factor = Some("desktop".into());
+        beta.accepts = accepts(&[]);
+        beta.os = Some("linux".into());
+        beta.arch = Some("x86_64".into());
+        beta.cores = Some(32);
+        beta.memory_mb = Some(64 * 1024);
+        beta.power = Some("mains".into());
+        beta.running_count = 1;
+        beta.running =
+            vec![RunningView { kind: "test".into(), project: "demo".into(), command: "cargo test".into(), seconds: 4 }];
+
+        let mut slate = DeviceView::named("slate");
+        slate.id = "cccc3333".into();
+        slate.online = true;
+        slate.idle = true;
+        slate.last_seen_secs = Some(420);
+        slate.form_factor = Some("tablet".into());
+        slate.accepts = accepts(&["build", "test", "agent", "lsp", "shell"]);
+        slate.cores = Some(8);
+        slate.memory_mb = Some(8 * 1024);
+
+        let mut vault = DeviceView::named("vault");
+        vault.id = "dddd4444".into();
+        vault.online = false;
+        vault.last_seen_secs = Some(7200);
+        vault.form_factor = Some("server".into());
+        vault.accepts = accepts(&["shell"]);
+        vault.cores = Some(16);
+        vault.memory_mb = Some(32 * 1024);
+
+        GroupView { group: "0123abcd".into(), devices: vec![alpha, beta, slate, vault], notes: Vec::new() }
+    }
+}
+
+struct DemoAgents;
+
+impl AgentsConnector for DemoAgents {
+    fn nodes(&self) -> Vec<String> {
+        vec!["beta".into(), "alpha".into()]
+    }
+
+    fn call(&self, node: &str, request: &AgentRequest) -> Result<AgentResponse, String> {
+        Ok(match request {
+            AgentRequest::Info => AgentResponse::Info(NodeInfo {
+                node: node.to_owned(),
+                repos: vec!["demo".into()],
+                kinds: vec!["claude".into(), "codex".into()],
+            }),
+            AgentRequest::List if node == "beta" => AgentResponse::Agents(vec![AgentSnapshot {
+                name: "fix-totals".into(),
+                node: "beta".into(),
+                repo: "demo".into(),
+                branch: "agent/fix-totals".into(),
+                status: AgentStatus::WaitingForApproval,
+                task: Some("Fix off-by-one in line totals and add regression test".into()),
+                changed_files: vec!["src/main.rs".into(), "tests/totals.rs".into()],
+                tokens: Some(Tokens { spent: 14_200, context_used: Some(18_400), context_size: Some(128_000) }),
+                cost: None,
+                pending_approvals: 1,
+                version: 3,
+            }]),
+            AgentRequest::List => AgentResponse::Agents(vec![AgentSnapshot {
+                name: "write-docs".into(),
+                node: "alpha".into(),
+                repo: "demo".into(),
+                branch: "agent/write-docs".into(),
+                status: AgentStatus::Idle,
+                task: Some("Document public formatting helpers in src/util".into()),
+                changed_files: vec!["src/util/mod.rs".into()],
+                tokens: Some(Tokens { spent: 6_800, context_used: None, context_size: None }),
+                cost: None,
+                pending_approvals: 0,
+                version: 2,
+            }]),
+            AgentRequest::Approvals if node == "beta" => AgentResponse::Approvals(vec![PendingView {
+                id: 1,
+                nonce: 1,
+                agent: "fix-totals".into(),
+                title: "cargo test -p demo".into(),
+                kind: "execute".into(),
+                paths: vec!["tests/totals.rs".into()],
+                outside_worktree: false,
+                options: Vec::new(),
+                edits: Vec::new(),
+                since: 12,
+            }]),
+            AgentRequest::Approvals => AgentResponse::Approvals(Vec::new()),
+            AgentRequest::Activity { agent, since } if agent == "fix-totals" => AgentResponse::Activity {
+                lines: if *since >= 4 {
+                    Vec::new()
+                } else {
+                    vec![
+                        "Read src/main.rs (lines 1..42)".into(),
+                        "Edit src/main.rs (+4 -2)".into(),
+                        "Edit tests/totals.rs (+12 -0)".into(),
+                        "Waiting for approval: cargo test -p demo".into(),
+                    ]
+                },
+                next: 4,
+            },
+            AgentRequest::Activity { since, .. } => AgentResponse::Activity {
+                lines: if *since >= 2 {
+                    Vec::new()
+                } else {
+                    vec![
+                        "Read src/util/mod.rs".into(),
+                        "Added module and function docstrings in src/util/mod.rs".into(),
+                    ]
+                },
+                next: 2,
+            },
+            _ => AgentResponse::Done,
+        })
+    }
+
+    fn place(&self, _repo: &str) -> Result<String, String> {
+        Ok("beta".into())
+    }
+}
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -27,8 +182,8 @@ fn main() {
     };
 
     let config = std::env::temp_dir().join(format!("taco-shot-config-{}", std::process::id()));
+    std::fs::create_dir_all(&config).expect("a config folder");
     if let Some(theme) = values("theme").first() {
-        std::fs::create_dir_all(&config).expect("a config folder");
         std::fs::write(config.join("machine.toml"), format!("theme = \"{theme}\"\n")).expect("machine.toml");
     }
     let host = HostPaths {
@@ -38,13 +193,17 @@ fn main() {
     };
     let spec = WorkspaceSpec::local(&folder).expect("a folder");
     let (mut ui, mut app) = new_app(flag("touch"), vec![spec], host);
+    if flag("demo") {
+        app.set_group_connector(Arc::new(DemoGroup));
+        app.set_agents_connector(Arc::new(DemoAgents));
+    }
     let mut platform = taco_platform_desktop::DesktopPlatform::new();
     ui.set_viewport(w, h, scale);
     let mut now = 0.0;
     macro_rules! frames {
         ($n:expr) => {
             for _ in 0..$n {
-                now += 0.05;
+                now += 0.25;
                 ui.set_time(now);
                 app.service(&mut ui.cx, &mut platform);
                 ui.frame(now, &mut |cx| app.view(cx));
@@ -56,7 +215,13 @@ fn main() {
         ui.cx.set_chrome(WindowChrome { client_decorations: true, maximized: flag("maximized"), corner_radius });
         frames!(3);
     }
-    frames!(3);
+    frames!(4);
+    if flag("demo") {
+        for _ in 0..8 {
+            std::thread::sleep(Duration::from_millis(25));
+            frames!(1);
+        }
+    }
     if flag("hc") {
         app.run_command(&mut ui.cx, "theme.toggle_contrast");
         frames!(3);
@@ -89,11 +254,50 @@ fn main() {
         frames!(4);
     }
     if flag("problems") {
-        app.handle(&mut ui.cx, Msg::TogglePanel(taco_app::Panel::Problems));
+        app.handle(&mut ui.cx, Msg::TogglePanel(Panel::Problems));
         frames!(3);
     }
+    for id in values("panel") {
+        if app.phone_mode() {
+            app.handle(&mut ui.cx, Msg::PhonePanel(id.clone()));
+            frames!(4);
+            if id == "terminal" {
+                std::thread::sleep(Duration::from_millis(600));
+                frames!(4);
+            }
+        } else if let Some(p) = Panel::from_id(&id) {
+            app.handle(&mut ui.cx, Msg::TogglePanel(p));
+            frames!(4);
+        }
+        if flag("demo") {
+            for _ in 0..8 {
+                std::thread::sleep(Duration::from_millis(25));
+                frames!(1);
+            }
+        }
+    }
+    if flag("git") {
+        app.run_command(&mut ui.cx, "git.changes");
+        frames!(4);
+    }
+    if let Some(junit) = values("junit").first() {
+        app.handle(&mut ui.cx, Msg::Tasks(TaskMsg::TestsRefresh));
+        frames!(4);
+        ui.set_focus(Some(Id::new("tests-junit")));
+        frames!(2);
+        ui.text_input(&TextInput::Insert(junit.clone()));
+        frames!(2);
+        app.handle(&mut ui.cx, Msg::Tasks(TaskMsg::TestsImport));
+        frames!(4);
+        app.handle(&mut ui.cx, Msg::Tasks(TaskMsg::TestsOpen("t:1".into())));
+        frames!(3);
+        if app.phone_mode() {
+            app.handle(&mut ui.cx, Msg::PhonePanel("tests".into()));
+            frames!(3);
+        }
+    }
     if let Some(cmd) = values("terminal").first() {
-        app.handle(&mut ui.cx, Msg::TogglePanel(taco_app::Panel::Terminal));
+        app.handle(&mut ui.cx, Msg::TogglePanel(Panel::Terminal));
         frames!(3);
         std::thread::sleep(Duration::from_millis(800));
         frames!(2);
@@ -115,13 +319,33 @@ fn main() {
         ui.text_input(&TextInput::Insert("view".into()));
         frames!(3);
     }
+    if let Some(d) = values("dialog").first() {
+        let cmd = match d.as_str() {
+            "join" => "device.join",
+            "rename" => "device.rename",
+            "leave" => "device.leave",
+            _ => "device.pair",
+        };
+        app.run_command(&mut ui.cx, cmd);
+        frames!(4);
+    }
     if let Some(m) = values("menu").first() {
         let kind = match m.as_str() {
             "View" => MenuKind::View,
             "Go" => MenuKind::Go,
+            "Settings" => MenuKind::Settings,
+            "Menu" => MenuKind::Menu,
+            "Panels" => MenuKind::Panels,
             _ => MenuKind::File,
         };
-        let anchor = ui.rect_of(ids::menu_button(kind.name())).expect("the menu button");
+        // On the phone layout the burger and the panel button stand for the titles.
+        let button = match kind {
+            MenuKind::Menu => ids::phone_menu_button(),
+            MenuKind::Panels => ids::phone_panel_button(),
+            _ if app.phone_mode() => ids::phone_menu_button(),
+            _ => ids::menu_button(kind.name()),
+        };
+        let anchor = ui.rect_of(button).expect("the menu button");
         app.handle(&mut ui.cx, Msg::ShowMenu(kind, anchor));
         frames!(4);
     }
