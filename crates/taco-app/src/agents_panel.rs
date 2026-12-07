@@ -1564,13 +1564,12 @@ impl App {
             .on_action("button::press", move |cx| send(cx, q, Msg::Agents(AgentsMsg::Review)))
             .access(Access::new(Role::Button).label("Review changes"));
 
-        let selected_key = (node.to_owned(), snap.name.clone());
         let mut header_actions = div()
             .row()
             .items_center()
             .gap(4.0)
             .no_shrink()
-            .children(self.present_header_controls(cx, Some(&selected_key)))
+            .children(self.present_header_controls(cx, node, &snap.name, wide))
             .child(review_btn);
         if matches!(snap.status, AgentStatus::Working | AgentStatus::Starting | AgentStatus::WaitingForApproval) {
             header_actions = header_actions.child(icon_button(
@@ -1836,7 +1835,7 @@ impl App {
             .child(button(cx, Id::new("agent-send"), "Send", ButtonKind::Secondary, msg(AgentsMsg::Prompt)));
 
         let mut col = div().col().grow(1.0).child(chat_header).child(div().h(1.0).bg(t.line).no_shrink());
-        if let Some(strip) = self.present_marks_strip(cx, Some(&selected_key)) {
+        if let Some(strip) = self.present_marks_strip(cx, node, &snap.name, wide) {
             col = col.child(strip).child(div().h(1.0).bg(t.line).no_shrink());
         }
         col.child(viewport).child(div().h(1.0).bg(t.line).no_shrink()).child(prompt_bar)

@@ -20,7 +20,7 @@ use taco_ui::{Access, Cx, Element, Id, Role, Theme, canvas, div, text};
 use crate::app::{App, Msg, ids, send};
 use crate::editors::pane_title;
 use crate::features::spans_of;
-use crate::icons::{Icon, SIZE_SMALL, icon_sized};
+use crate::icons::{ExtraIcon, Icon, SIZE_SMALL, extra_icon_sized, icon_sized};
 use crate::panels::{MOST_EDITORS, Panel, editor_panel_id};
 
 /// Dedicated `rustaco_core::Decorations` owner id for agent presentation ranges (separate from
@@ -160,12 +160,13 @@ fn known_buttons() -> Vec<(String, Id)> {
         ("Match case".into(), Id::new("search-case")),
         ("Show errors".into(), Id::new("problems-filter-errors")),
         ("Show warnings".into(), Id::new("problems-filter-warnings")),
-        ("Start agent".into(), Id::new("agent-start")),
-        ("Send prompt".into(), Id::new("agent-send")),
+        ("Start session".into(), Id::new("agent-start")),
+        ("Send".into(), Id::new("agent-send")),
         ("Review changes".into(), Id::new("agent-review")),
         ("Cancel turn".into(), Id::new("agent-cancel")),
         ("Stop agent".into(), Id::new("agent-stop")),
-        ("+ New".into(), Id::new("agent-new-toggle")),
+        ("New session".into(), Id::new("agent-new")),
+        ("Back to agents".into(), Id::new("agent-back")),
         ("Follow agent".into(), Id::new("agent-present-follow")),
         ("Dismiss marks".into(), Id::new("agent-present-dismiss")),
         ("Restart terminal".into(), Id::new("terminal-restart")),
@@ -1055,42 +1056,93 @@ impl App {
 
     // ---- minimal hooks for agents_panel.rs ----
 
-    /// Header buttons for the selected agent: `"Follow agent"` toggle and one-click `"Dismiss marks"`.
-    pub(crate) fn present_header_controls(&self, cx: &mut Cx, selected: Option<&(String, String)>) -> Vec<Element> {
-        let Some((node, agent)) = selected else { return Vec::new() };
+    /// Header buttons for the selected agent: `"Following"` toggle and one-click `"Dismiss marks"`,
+    /// sized to match the compact chat header actions (`wide` shows text labels; narrow/phone uses
+    /// compact icons with the same accessibility labels).
+    pub(crate) fn present_header_controls(&self, cx: &Cx, node: &str, agent: &str, wide: bool) -> Vec<Element> {
+        let t = &cx.theme;
         let q = self.queue;
+        let action_h = (t.bar_height() - 8.0).max(24.0);
         let following = self.is_following_agent(cx, node, agent);
-        let (n1, a1) = (node.clone(), agent.clone());
-        let follow_label = if following { "Following" } else { "Follow agent" };
-        let follow_kind = if following { ButtonKind::Secondary } else { ButtonKind::Ghost };
-        let follow_btn = button(cx, Id::new("agent-present-follow"), follow_label, follow_kind, move |cx| {
-            send(cx, q, Msg::Present(PresentMsg::ToggleFollow { node: n1.clone(), agent: a1.clone() }))
-        })
-        .access(Access::new(Role::Button).label("Follow agent").toggled(following));
+        let (n1, a1) = (node.to_owned(), agent.to_owned());
+        let (n1k, a1k) = (n1.clone(), a1.clone());
+        let follow_label = if following { "Following" } else { "Follow" };
+        let mut follow_btn = div()
+            .id(Id::new("agent-present-follow"))
+            .focusable()
+            .key_context("Button")
+            .row()
+            .items_center()
+            .justify_center()
+            .gap(4.0)
+            .h(action_h)
+            .no_shrink()
+            .bg(if following { t.selection } else { Color::TRANSPARENT })
+            .hover_bg(if following { t.selection } else { t.hover })
+            .border(if following { t.line_strong } else { t.line })
+            .focus_ring(t.focus);
+        if wide {
+            follow_btn = follow_btn.px(6.0).child(text(follow_label, t.small_mono(), t.text));
+        } else {
+            follow_btn = follow_btn.w(action_h).child(extra_icon_sized(
+                ExtraIcon::Crosshair,
+                if following { t.cue } else { t.text_muted },
+                SIZE_SMALL,
+            ));
+        }
+        let follow_btn = follow_btn
+            .on_click(move |cx, _| {
+                send(cx, q, Msg::Present(PresentMsg::ToggleFollow { node: n1.clone(), agent: a1.clone() }))
+            })
+            .on_action("button::press", move |cx| {
+                send(cx, q, Msg::Present(PresentMsg::ToggleFollow { node: n1k.clone(), agent: a1k.clone() }))
+            })
+            .access(Access::new(Role::Button).label("Follow agent").toggled(following));
 
         let mut controls = vec![follow_btn];
         if self.agent_present_count(node, agent) > 0 {
-            let (n2, a2) = (node.clone(), agent.clone());
-            controls.push(button(
-                cx,
-                Id::new("agent-present-dismiss"),
-                "Dismiss marks",
-                ButtonKind::Ghost,
-                move |cx| send(cx, q, Msg::Present(PresentMsg::DismissAgent { node: n2.clone(), agent: a2.clone() })),
-            ));
+            let (n2, a2) = (node.to_owned(), agent.to_owned());
+            let (n2k, a2k) = (n2.clone(), a2.clone());
+            let mut dismiss_btn = div()
+                .id(Id::new("agent-present-dismiss"))
+                .focusable()
+                .key_context("Button")
+                .row()
+                .items_center()
+                .justify_center()
+                .gap(4.0)
+                .h(action_h)
+                .no_shrink()
+                .hover_bg(t.hover)
+                .border(t.line)
+                .focus_ring(t.focus);
+            if wide {
+                dismiss_btn = dismiss_btn.px(6.0).child(text("Dismiss marks", t.small_mono(), t.text));
+            } else {
+                dismiss_btn = dismiss_btn.w(action_h).child(extra_icon_sized(ExtraIcon::XCircle, t.text, SIZE_SMALL));
+            }
+            controls.push(
+                dismiss_btn
+                    .on_click(move |cx, _| {
+                        send(cx, q, Msg::Present(PresentMsg::DismissAgent { node: n2.clone(), agent: a2.clone() }))
+                    })
+                    .on_action("button::press", move |cx| {
+                        send(cx, q, Msg::Present(PresentMsg::DismissAgent { node: n2k.clone(), agent: a2k.clone() }))
+                    })
+                    .access(Access::new(Role::Button).label("Dismiss marks")),
+            );
         }
         controls
     }
 
     /// Compact strip inside the agent's chat/activity area listing every active mark/highlight of
     /// that agent, with `"off screen"` chips when a target is currently hidden or scrolled away.
-    pub(crate) fn present_marks_strip(&self, cx: &mut Cx, selected: Option<&(String, String)>) -> Option<Element> {
-        let (node, agent) = selected?;
+    pub(crate) fn present_marks_strip(&self, cx: &Cx, node: &str, agent: &str, wide: bool) -> Option<Element> {
         let t = cx.theme.clone();
         let q = self.queue;
         let mut chips: Vec<Element> = Vec::new();
 
-        for h in self.present.highlights.iter().filter(|h| &h.node == node && &h.agent == agent) {
+        for h in self.present.highlights.iter().filter(|h| h.node == node && h.agent == agent) {
             let off = self.present.off_screen.contains(&h.id);
             let range_txt = h.ranges.first().map(|r| format!("L{}-{}", r.start_line, r.end_line)).unwrap_or_default();
             let what = h.label.as_deref().unwrap_or(h.style.as_str());
@@ -1104,9 +1156,10 @@ impl App {
                 &format!("{} · {} {}", h.agent, h.path, range_txt),
                 what,
                 off,
+                wide,
             ));
         }
-        for m in self.present.marks.iter().filter(|m| &m.node == node && &m.agent == agent) {
+        for m in self.present.marks.iter().filter(|m| m.node == node && m.agent == agent) {
             let off = self.present.off_screen.contains(&m.id);
             let target_txt = match &m.target {
                 MarkTarget::Element { name, .. } => name.clone(),
@@ -1123,9 +1176,10 @@ impl App {
                 &format!("{} · {}", m.agent, target_txt),
                 what,
                 off,
+                wide,
             ));
         }
-        if let Some(d) = self.present.diff.as_ref().filter(|d| &d.node == node && &d.agent == agent) {
+        if let Some(d) = self.present.diff.as_ref().filter(|d| d.node == node && d.agent == agent) {
             chips.push(
                 div()
                     .row()
@@ -1143,20 +1197,12 @@ impl App {
         if chips.is_empty() {
             return None;
         }
-        Some(
-            div()
-                .id(Id::new("agent-present-strip"))
-                .row()
-                .wrap_children()
-                .items_center()
-                .gap(6.0)
-                .px(10.0)
-                .py(4.0)
-                .bg(t.paper)
-                .no_shrink()
-                .children(chips)
-                .access(Access::new(Role::Group).label("Agent marks")),
-        )
+        let strip = if wide {
+            div().id(Id::new("agent-present-strip")).row().wrap_children().items_center().gap(6.0).px(10.0).py(4.0)
+        } else {
+            div().id(Id::new("agent-present-strip")).col().w_full().gap(4.0).px(8.0).py(4.0)
+        };
+        Some(strip.bg(t.paper).no_shrink().children(chips).access(Access::new(Role::Group).label("Agent marks")))
     }
 
     fn agent_present_count(&self, node: &str, agent: &str) -> usize {
@@ -1193,11 +1239,18 @@ fn mark_chip(
     summary: &str,
     label: &str,
     off_screen: bool,
+    wide: bool,
 ) -> Element {
     let t = &cx.theme;
     let (n, a, item_id) = (node.to_owned(), agent.to_owned(), id.to_owned());
+    let (nk, ak, item_idk) = (n.clone(), a.clone(), item_id.clone());
     let a11y_label =
         if off_screen { format!("{summary}: {label} (off screen)") } else { format!("{summary}: {label}") };
+    let label_el = if wide {
+        text(format!("{summary}: {label}"), t.small_mono(), t.text)
+    } else {
+        div().col().grow(1.0).child(text(format!("{summary}: {label}"), t.small_mono(), t.text).wrapped())
+    };
     let mut chip = div()
         .id(Id::new("present-chip").with(id))
         .focusable()
@@ -1212,12 +1265,22 @@ fn mark_chip(
         .border(if off_screen { t.line_strong } else { accent })
         .focus_ring(t.focus)
         .child(div().w(3.0).h(12.0).bg(accent).no_shrink())
-        .child(text(format!("{summary}: {label}"), t.small_mono(), t.text))
+        .child(label_el)
         .on_click(move |cx, _| {
             send(cx, q, Msg::Present(PresentMsg::RevealItem { node: n.clone(), agent: a.clone(), id: item_id.clone() }))
+        })
+        .on_action("button::press", move |cx| {
+            send(
+                cx,
+                q,
+                Msg::Present(PresentMsg::RevealItem { node: nk.clone(), agent: ak.clone(), id: item_idk.clone() }),
+            )
         });
+    if !wide {
+        chip = chip.w_full();
+    }
     if off_screen {
-        chip = chip.child(div().px(4.0).bg(t.selection).border(t.line).child(text(
+        chip = chip.child(div().px(4.0).no_shrink().bg(t.selection).border(t.line).child(text(
             "off screen",
             t.small_mono(),
             t.text_muted,

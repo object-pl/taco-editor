@@ -141,18 +141,31 @@ struct Harness {
 
 impl Harness {
     fn new(tag: &str) -> Self {
+        Self::with_viewport(tag, (1280.0, 800.0), false)
+    }
+
+    fn phone(tag: &str) -> Self {
+        Self::with_viewport(tag, (412.0, 915.0), true)
+    }
+
+    fn with_viewport(tag: &str, size: (f32, f32), touch: bool) -> Self {
         let dir = demo_project(tag);
         let hub = Arc::new(PresentHub::new());
         let token = hub.register("guide", dir.0.clone(), dir.0.clone(), "agent/guide".into());
         let connector =
             Arc::new(FakePresentConnector { node: "desktop".into(), agent: "guide".into(), hub: hub.clone() });
         let specs = vec![WorkspaceSpec::local(&dir.0).unwrap()];
-        let (mut ui, mut app) = new_app(false, specs, quiet_host());
+        let (mut ui, mut app) = new_app(touch, specs, quiet_host());
         app.set_agents_connector(connector);
-        ui.set_viewport(1280.0, 800.0, 1.0);
+        ui.set_viewport(size.0, size.1, 1.0);
         let mut h =
             Harness { ui, app, now: 0.0, platform: Box::new(HeadlessPlatform::default()), hub, token, _dir: dir };
-        h.app.handle(&mut h.ui.cx, taco_app::Msg::TogglePanel(Panel::Agents));
+        h.frames(2);
+        if touch && size.0 < 600.0 {
+            h.app.handle(&mut h.ui.cx, taco_app::Msg::PhonePanel(Panel::Agents.id().to_owned()));
+        } else {
+            h.app.handle(&mut h.ui.cx, taco_app::Msg::TogglePanel(Panel::Agents));
+        }
         h.pump_polls();
         h
     }
@@ -425,4 +438,52 @@ fn show_diff_opens_read_only_diff_and_follow_toggle_gates_delivery() {
     h.call_tool("taco_open_file", json!({"path": "src/helper.rs", "line": 1, "column": 1})).unwrap();
     h.pump_polls();
     assert_ne!(h.app.active_buffer_id(&h.ui.cx).as_deref(), Some("src/helper.rs"));
+}
+
+#[test]
+fn phone_portrait_chat_shows_marks_off_screen_chips_and_dismisses() {
+    let mut h = Harness::phone("phone-marks");
+    // Phone starts on the session list; tap the agent to open its chat.
+    assert!(h.tree().find(Role::Group, "Chat with guide").is_none());
+    h.click(Id::new("agents-list").with(0usize));
+    assert!(h.tree().find(Role::Group, "Chat with guide").is_some(), "{}", h.tree().dump());
+    assert!(h.tree().find(Role::Button, "Back to agents").is_some());
+    assert_eq!(h.tree().find(Role::Button, "Follow agent").and_then(|n| n.toggled()), Some(Toggled::True));
+
+    let m_range = h
+        .call_tool(
+            "taco_mark",
+            json!({
+                "target": {"type": "range", "path": "src/main.rs", "start_line": 6, "end_line": 9},
+                "tone": "warning",
+                "label": "check loop bound"
+            }),
+        )
+        .unwrap();
+    let m_panel = h
+        .call_tool(
+            "taco_mark",
+            json!({"target": {"type": "element", "kind": "panel", "name": "Explorer"}, "label": "project files"}),
+        )
+        .unwrap();
+    let range_id = m_range["ids"][0].as_str().unwrap().to_owned();
+    let panel_id = m_panel["ids"][0].as_str().unwrap().to_owned();
+    h.pump_polls();
+
+    // On phone while viewing the Agents panel, Editor and Explorer are off screen.
+    assert!(h.app.is_present_off_screen(&range_id));
+    assert!(h.app.is_present_off_screen(&panel_id));
+    let tree = h.tree();
+    assert!(tree.find(Role::Button, "Dismiss marks").is_some());
+    let buttons: Vec<String> = tree.by_role(Role::Button).iter().filter_map(|n| n.label().map(str::to_owned)).collect();
+    assert!(buttons.iter().any(|l| l.contains("check loop bound") && l.contains("off screen")), "{buttons:?}");
+    assert!(buttons.iter().any(|l| l.contains("project files") && l.contains("off screen")), "{buttons:?}");
+    assert!(tree.audit().is_empty(), "{:?}", tree.audit());
+
+    // Dismissing marks clears the strip and hides Dismiss marks; Back returns to the list.
+    h.click(Id::new("agent-present-dismiss"));
+    assert!(h.tree().find(Role::Button, "Dismiss marks").is_none());
+    h.click(Id::new("agent-back"));
+    assert!(h.tree().find(Role::Group, "Chat with guide").is_none());
+    assert!(h.tree().audit().is_empty(), "{:?}", h.tree().audit());
 }
