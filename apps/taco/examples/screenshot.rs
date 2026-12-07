@@ -5,6 +5,7 @@
 //! Flags: `theme=<id>` (one of the eight themes), `open=src/main.rs` (repeatable), `palette`, `files=query`, `search=text`, `menu=File`,
 //! `panel=<id>` (repeatable on desktop, or the shown panel on a phone window narrower than 600 px such as `412 915 2.625 touch`; `menu=Menu` and `menu=Panels` open its two lists),
 //! `dialog=pair|join|rename|leave`, `junit=path`, `git`, `demo` (fake group and agents data),
+//! `agent=<index|new|new-picker>` (select an agent chat, open the new-session form, or open its picker),
 //! `terminal=command`, `problems`, `hc`, `touch`, `fold`, `type=text`, `nosidebar`, `frameless` (the
 //! window without a system title bar, as on Windows), `maximized` (with `frameless`),
 //! `corner=8` (with `frameless`: the radius of the rounded window corners, logical px),
@@ -19,7 +20,9 @@ use std::time::Duration;
 use taco_agents::{
     AgentRequest, AgentResponse, AgentSnapshot, AgentStatus, AgentsConnector, NodeInfo, PendingView, Tokens,
 };
-use taco_app::{HostPaths, MenuKind, Msg, PaletteMode, Panel, TaskMsg, WorkspaceSpec, ids, new_app};
+use taco_app::{
+    AgentPicker, AgentsMsg, HostPaths, MenuKind, Msg, PaletteMode, Panel, TaskMsg, WorkspaceSpec, ids, new_app,
+};
 use taco_node::group::{AcceptView, DeviceView, GroupConnector, GroupView, RunningView};
 use taco_render::Renderer;
 use taco_ui::{Button, Id, Keystroke, Modifiers, TextInput, WindowChrome};
@@ -128,19 +131,34 @@ impl AgentsConnector for DemoAgents {
                 repos: vec!["demo".into()],
                 kinds: vec!["claude".into(), "codex".into()],
             }),
-            AgentRequest::List if node == "beta" => AgentResponse::Agents(vec![AgentSnapshot {
-                name: "fix-totals".into(),
-                node: "beta".into(),
-                repo: "demo".into(),
-                branch: "agent/fix-totals".into(),
-                status: AgentStatus::WaitingForApproval,
-                task: Some("Fix off-by-one in line totals and add regression test".into()),
-                changed_files: vec!["src/main.rs".into(), "tests/totals.rs".into()],
-                tokens: Some(Tokens { spent: 14_200, context_used: Some(18_400), context_size: Some(128_000) }),
-                cost: None,
-                pending_approvals: 1,
-                version: 3,
-            }]),
+            AgentRequest::List if node == "beta" => AgentResponse::Agents(vec![
+                AgentSnapshot {
+                    name: "fix-totals".into(),
+                    node: "beta".into(),
+                    repo: "demo".into(),
+                    branch: "agent/fix-totals".into(),
+                    status: AgentStatus::WaitingForApproval,
+                    task: Some("Fix off-by-one in line totals and add regression test".into()),
+                    changed_files: vec!["src/main.rs".into(), "tests/totals.rs".into()],
+                    tokens: Some(Tokens { spent: 14_200, context_used: Some(18_400), context_size: Some(128_000) }),
+                    cost: None,
+                    pending_approvals: 1,
+                    version: 3,
+                },
+                AgentSnapshot {
+                    name: "bench-parser".into(),
+                    node: "beta".into(),
+                    repo: "demo".into(),
+                    branch: "agent/bench-parser".into(),
+                    status: AgentStatus::Working,
+                    task: Some("Profile tokeniser allocations on large files".into()),
+                    changed_files: Vec::new(),
+                    tokens: Some(Tokens { spent: 3_100, context_used: None, context_size: None }),
+                    cost: None,
+                    pending_approvals: 0,
+                    version: 1,
+                },
+            ]),
             AgentRequest::List => AgentResponse::Agents(vec![AgentSnapshot {
                 name: "write-docs".into(),
                 node: "alpha".into(),
@@ -168,17 +186,18 @@ impl AgentsConnector for DemoAgents {
             }]),
             AgentRequest::Approvals => AgentResponse::Approvals(Vec::new()),
             AgentRequest::Activity { agent, since } if agent == "fix-totals" => AgentResponse::Activity {
-                lines: if *since >= 4 {
+                lines: if *since >= 5 {
                     Vec::new()
                 } else {
                     vec![
+                        "you: Fix off-by-one in line totals and add regression test".into(),
                         "Read src/main.rs (lines 1..42)".into(),
                         "Edit src/main.rs (+4 -2)".into(),
                         "Edit tests/totals.rs (+12 -0)".into(),
-                        "Waiting for approval: cargo test -p demo".into(),
+                        "Fixed the loop bound in line_total() and added a regression test. Ready to run the test suite.".into(),
                     ]
                 },
-                next: 4,
+                next: 5,
             },
             AgentRequest::Activity { since, .. } => AgentResponse::Activity {
                 lines: if *since >= 2 {
@@ -308,6 +327,28 @@ fn main() {
             for _ in 0..8 {
                 std::thread::sleep(Duration::from_millis(25));
                 frames!(1);
+            }
+        }
+    }
+    if let Some(a) = values("agent").first() {
+        match a.as_str() {
+            "new" | "new-picker" => {
+                app.handle(&mut ui.cx, Msg::Agents(AgentsMsg::ToggleCreate));
+                frames!(4);
+                if a == "new-picker" {
+                    let anchor = ui.rect_of(Id::new("agent-kind")).unwrap_or_default();
+                    app.handle(&mut ui.cx, Msg::Agents(AgentsMsg::OpenPicker(AgentPicker::Kind, anchor)));
+                    frames!(4);
+                }
+            }
+            other => {
+                if let Ok(idx) = other.parse::<usize>() {
+                    app.handle(&mut ui.cx, Msg::Agents(AgentsMsg::Select(idx)));
+                    for _ in 0..8 {
+                        std::thread::sleep(Duration::from_millis(25));
+                        frames!(1);
+                    }
+                }
             }
         }
     }
