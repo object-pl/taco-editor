@@ -538,7 +538,9 @@ fn the_group_badge_on_the_phone_bar_jumps_to_the_group_panel() {
 #[test]
 fn approval_request_buttons_fit_inside_a_portrait_phone_window() {
     use taco_agents::model::EditPreview;
-    use taco_agents::{AgentRequest, AgentResponse, AgentsConnector, NodeInfo, PendingView};
+    use taco_agents::{
+        AgentRequest, AgentResponse, AgentSnapshot, AgentStatus, AgentsConnector, NodeInfo, PendingView,
+    };
 
     struct OneApproval;
     impl AgentsConnector for OneApproval {
@@ -552,7 +554,19 @@ fn approval_request_buttons_fit_inside_a_portrait_phone_window() {
                     repos: vec!["demo".into()],
                     kinds: vec!["claude".into()],
                 }),
-                AgentRequest::List => AgentResponse::Agents(Vec::new()),
+                AgentRequest::List => AgentResponse::Agents(vec![AgentSnapshot {
+                    name: "fix-totals".into(),
+                    node: "beta".into(),
+                    repo: "demo".into(),
+                    branch: "agent/fix-totals".into(),
+                    status: AgentStatus::WaitingForApproval,
+                    task: Some("Fix totals".into()),
+                    changed_files: vec!["tests/totals.rs".into()],
+                    tokens: None,
+                    cost: None,
+                    pending_approvals: 1,
+                    version: 1,
+                }]),
                 AgentRequest::Approvals => AgentResponse::Approvals(vec![PendingView {
                     id: 1,
                     nonce: 1,

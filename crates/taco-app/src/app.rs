@@ -1517,6 +1517,7 @@ impl App {
             }
             Msg::Tasks(m) => self.handle_tasks(cx, m),
             Msg::ShowMenu(kind, anchor) => {
+                self.agents.close_picker();
                 if self.menu.is_none() {
                     self.restore_focus = cx.focused_id();
                 }

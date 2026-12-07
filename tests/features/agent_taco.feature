@@ -11,14 +11,12 @@ Feature: Taco's own agent on a node
   Scenario: A session started from the panel gives the model the task and shows its answer
     Given the nodes of the group are up with a scripted model and the tablet shows the agents panel
     And the model will answer "The scripted model says hello."
-    When I focus the text input "Agent name"
-    And I type "scout"
-    And I focus the text input "Task for the agent"
+    When I focus the text input "Prompt"
     And I type "Say hello to the team"
-    And I click the button "Start agent"
-    Then a list box option containing "scout on desktop" is shown
-    And the status line contains "started scout on desktop"
-    And the agent "scout" has said "The scripted model says hello."
+    And I click the button "Start session"
+    Then a list box option containing "say-hello-to-the on desktop" is shown
+    And the status line contains "started say-hello-to-the on desktop"
+    And the agent "say-hello-to-the" has said "The scripted model says hello."
     And the model got the task "Say hello to the team"
 
   Scenario: A command the model asks for waits for approval on the tablet

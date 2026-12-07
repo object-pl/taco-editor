@@ -1,5 +1,6 @@
-//! The agents panel (spec 9, phase 8): the agents of every node of the group in one list, the
-//! approval inbox, starting an agent, and the review of an agent's branch in the diff view.
+//! The agents panel: a list of agent sessions across every node of the group and a chat view for
+//! the selected session, with inline approval requests, a compact chat header, and a simple
+//! two-picker new-session composer.
 //!
 //! The editor never runs an agent itself. It talks to the hosts on the nodes through
 //! [`AgentsConnector`], which the host application provides (`taco_node_runner` over iroh, or
@@ -8,10 +9,10 @@
 //!
 //! - Polling: once a second the panel asks every node that hosts agents for its agents and its
 //!   pending requests. A request that is new raises a line in the status stream and the badge in
-//!   the status bar; the platform has no notification service yet.
-//! - Approvals: Allow once and Reject sign the decision with this device's key and send it to
-//!   the node. The node checks the signature against the group's device list.
-//! - Review: the agent's branch against its base, file by file, in the diff widget. "Accept
+//!   the top bar / status line.
+//! - Approvals: Allow once and Reject appear inline in the agent's chat, sign the decision with
+//!   this device's key and send it to the node.
+//! - Review: the agent's branch against its base, file by file, in the diff view. "Accept
 //!   changes" asks for a second press and then merges the branch into the branch checked out in
 //!   the node's repository; closing the review keeps the branch.
 //! - A proposed edit of a waiting request opens in the same view, without the accept button.
@@ -27,11 +28,12 @@ use taco_agents::{
     AgentRequest, AgentResponse, AgentSnapshot, AgentStatus, AgentsConnector, NodeInfo, Outcome, PendingView, StartSpec,
 };
 use taco_identity::DeviceKey;
+use taco_render::{Color, Rect};
 use taco_ui::widgets::{
-    ButtonKind, DiffHandles, DiffModel, InputHooks, InputState, ListState, PanelHeader, RowContent, button, diff_view,
-    input, list,
+    ButtonKind, DiffHandles, DiffModel, InputHooks, InputState, ListState, MenuItem, MenuState, PanelHeader,
+    RowContent, button, diff_view, icon_button, input, list, menu,
 };
-use taco_ui::{Access, Cx, Element, Entity, Id, Role, div, text};
+use taco_ui::{Access, Cx, Element, Entity, Id, Live, Role, Side, div, text};
 
 use crate::app::{App, Msg, send};
 use crate::features::spans_of;
@@ -40,17 +42,43 @@ use crate::panels::Panel;
 
 /// How often the nodes are asked.
 const POLL: f64 = 1.0;
-const ACTIVITY_SHOWN: usize = 16;
+
+/// Minimum width of the Agents panel to show the session list and chat side by side.
+const WIDE_PANEL: f32 = 540.0;
+
+/// Which dropdown picker is open in the new-session composer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AgentPicker {
+    Kind,
+    Node,
+    Repo,
+}
+
+impl AgentPicker {
+    fn label(self) -> &'static str {
+        match self {
+            AgentPicker::Kind => "Model",
+            AgentPicker::Node => "Machine",
+            AgentPicker::Repo => "Repository",
+        }
+    }
+}
 
 /// What a widget of the panel asks of the application.
 #[derive(Clone, Debug)]
 pub enum AgentsMsg {
+    Select(usize),
+    Back,
+    OpenPending,
     Decide { node: String, id: u64, allow: bool },
     Proposal { node: String, id: u64 },
     ToggleCreate,
-    CycleNode,
-    CycleKind,
-    CycleRepo,
+    ToggleMore,
+    OpenPicker(AgentPicker, Rect),
+    ClosePicker,
+    PickNode(Option<String>),
+    PickKind(String),
+    PickRepo(String),
     Start,
     Prompt,
     Cancel,
@@ -93,14 +121,48 @@ enum Event {
     },
 }
 
+/// Scroll state of the chat conversation stream.
+#[derive(Clone, Copy, Debug)]
+struct ChatScroll {
+    offset: f32,
+    content: f32,
+    viewport: f32,
+    pinned_bottom: bool,
+}
+
+impl Default for ChatScroll {
+    fn default() -> Self {
+        Self { offset: 0.0, content: 0.0, viewport: 0.0, pinned_bottom: true }
+    }
+}
+
+impl ChatScroll {
+    fn max(&self) -> f32 {
+        (self.content - self.viewport).max(0.0)
+    }
+
+    fn effective(&self) -> f32 {
+        let max = self.max();
+        if self.pinned_bottom { max } else { self.offset.clamp(0.0, max) }
+    }
+
+    fn scroll_by(&mut self, dy: f32) {
+        let max = self.max();
+        let next = (self.effective() + dy).clamp(0.0, max);
+        self.offset = next;
+        self.pinned_bottom = next >= max - 2.0;
+    }
+}
+
 struct Widgets {
     name: Entity<InputState>,
     task: Entity<InputState>,
     prompt: Entity<InputState>,
     list: Entity<ListState>,
-    requests: Entity<f32>,
-    /// The element that had focus when the inbox last looked, so that only a focus that moved
-    /// scrolls a row into view and the wheel is not pulled back to the focused button.
+    chat_scroll: Entity<ChatScroll>,
+    picker_menu: Entity<MenuState>,
+    /// The element that had focus when the chat last looked, so only a moved focus scrolls a
+    /// clipped inline approval button into view.
     focus_seen: Entity<Option<Id>>,
 }
 
@@ -121,13 +183,26 @@ struct Review {
     list: Entity<ListState>,
 }
 
-/// The choices of the start row.
+/// The choices of the new-session form.
 #[derive(Default)]
 struct StartForm {
-    /// `None` lets the group choose by bidding.
+    /// `None` lets the group choose by bidding ("Auto").
     node: Option<String>,
-    kind: usize,
-    repo: usize,
+    /// `None` uses the first offered kind.
+    kind: Option<String>,
+    /// `None` uses the first offered repository.
+    repo: Option<String>,
+    /// Whether the optional "More" controls (repository, session name) are shown.
+    more: bool,
+}
+
+/// A session start requested before the first node poll has returned its offered kinds and repos.
+struct PendingStart {
+    custom_name: String,
+    task: String,
+    node: Option<String>,
+    kind: Option<String>,
+    repo: Option<String>,
 }
 
 pub(crate) struct AgentsPanel {
@@ -136,18 +211,28 @@ pub(crate) struct AgentsPanel {
     tx: Sender<Event>,
     rx: Receiver<Event>,
     polling: bool,
+    polled_once: bool,
     next_poll: f64,
     nodes: Vec<NodeView>,
     known_requests: BTreeSet<(String, u64)>,
     form: StartForm,
+    /// Open dropdown picker in the new-session form, anchored to its trigger button.
+    open_picker: Option<(AgentPicker, Rect)>,
+    picker_restore_focus: Option<Id>,
     message: Option<(String, bool)>,
     /// The agent whose activity is fetched: node, name, next line number, the lines.
     activity: Option<(String, String, u64, Vec<String>)>,
     review: Option<Review>,
     /// The panel was open when a review took its room; it comes back when the review closes.
     reopen: bool,
-    /// Whether the "+ New" creation bar is expanded while agents are already running.
+    /// Whether the "New session" composer is open.
     creating: bool,
+    /// In narrow / phone layout, whether the chat view is currently shown instead of the list.
+    narrow_chat: bool,
+    /// Newly started session name to auto-select once it appears in the polled list.
+    pending_select: Option<String>,
+    /// Start request queued while waiting for the first node info poll to arrive.
+    pending_start: Option<PendingStart>,
 }
 
 impl Default for AgentsPanel {
@@ -159,27 +244,32 @@ impl Default for AgentsPanel {
             tx,
             rx,
             polling: false,
+            polled_once: false,
             next_poll: 0.0,
             nodes: Vec::new(),
             known_requests: BTreeSet::new(),
             form: StartForm::default(),
+            open_picker: None,
+            picker_restore_focus: None,
             message: None,
             activity: None,
             review: None,
             reopen: false,
             creating: false,
+            narrow_chat: false,
+            pending_select: None,
+            pending_start: None,
         }
     }
 }
 
-fn status_word(s: &AgentStatus) -> String {
+fn status_word(s: &AgentStatus) -> &'static str {
     match s {
-        AgentStatus::Starting => "starting".into(),
-        AgentStatus::Idle => "idle".into(),
-        AgentStatus::Working => "working".into(),
-        AgentStatus::WaitingForApproval => "waiting for approval".into(),
-        AgentStatus::Error(e) => format!("error: {e}"),
-        AgentStatus::Stopped => "stopped".into(),
+        AgentStatus::Starting | AgentStatus::Working => "running",
+        AgentStatus::WaitingForApproval => "waiting for approval",
+        AgentStatus::Idle => "done",
+        AgentStatus::Error(_) => "failed",
+        AgentStatus::Stopped => "stopped",
     }
 }
 
@@ -200,17 +290,145 @@ fn short(text: &str, chars: usize) -> String {
     }
 }
 
+/// Derives a valid, unique git-branch-safe agent name from the first prompt when the user did not
+/// specify a custom name.
+fn derive_session_name(prompt: &str, existing: &[String]) -> String {
+    let mut parts = Vec::new();
+    let mut current = String::new();
+    for ch in prompt.chars() {
+        if ch.is_ascii_alphanumeric() {
+            current.push(ch.to_ascii_lowercase());
+        } else if !current.is_empty() {
+            parts.push(std::mem::take(&mut current));
+            if parts.len() >= 4 {
+                break;
+            }
+        }
+    }
+    if !current.is_empty() && parts.len() < 4 {
+        parts.push(current);
+    }
+    let mut base = parts.join("-");
+    if base.len() > 32 {
+        base.truncate(32);
+        base = base.trim_end_matches('-').to_owned();
+    }
+    if base.is_empty() {
+        base = "session".to_owned();
+    }
+    if !existing.iter().any(|e| e == &base) {
+        return base;
+    }
+    for n in 2..=9999 {
+        let candidate = format!("{base}-{n}");
+        if !existing.iter().any(|e| e == &candidate) {
+            return candidate;
+        }
+    }
+    format!("{base}-next")
+}
+
+/// Structured item rendered inside the chat conversation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum ChatItem {
+    User(String),
+    Assistant(String),
+    Tool { summary: String, done: bool, failed: bool },
+    System { text: String, error: bool },
+}
+
+fn is_tool_line(line: &str) -> Option<(String, bool, bool)> {
+    if let Some(rest) = line.strip_prefix("tool done: ") {
+        return Some((rest.to_owned(), true, false));
+    }
+    if let Some(rest) = line.strip_prefix("tool failed: ") {
+        return Some((rest.to_owned(), false, true));
+    }
+    if let Some(rest) = line.strip_prefix("tool ") {
+        return Some((rest.to_owned(), false, false));
+    }
+    for prefix in ["Read ", "Edit ", "Write ", "Delete ", "Run ", "Search "] {
+        if line.starts_with(prefix) {
+            return Some((line.to_owned(), true, false));
+        }
+    }
+    None
+}
+
+fn build_chat_items(task: Option<&str>, log: &[String], has_pending: bool) -> Vec<ChatItem> {
+    let mut items: Vec<ChatItem> = Vec::new();
+    let has_user_line = log.iter().any(|l| l.starts_with("you: "));
+    if !has_user_line && let Some(first) = task.map(str::trim).filter(|s| !s.is_empty()) {
+        items.push(ChatItem::User(first.to_owned()));
+    }
+    for raw in log {
+        let line = raw.trim();
+        if line.is_empty() {
+            continue;
+        }
+        if let Some(prompt) = line.strip_prefix("you: ") {
+            items.push(ChatItem::User(prompt.to_owned()));
+            continue;
+        }
+        if let Some((summary, done, failed)) = is_tool_line(line) {
+            items.push(ChatItem::Tool { summary, done, failed });
+            continue;
+        }
+        if line.starts_with("waiting for approval") || line.starts_with("Waiting for approval") {
+            if !has_pending {
+                items.push(ChatItem::System { text: line.to_owned(), error: false });
+            }
+            continue;
+        }
+        if let Some(err) = line.strip_prefix("error: ") {
+            items.push(ChatItem::System { text: format!("Error: {err}"), error: true });
+            continue;
+        }
+        if line.starts_with("started on ")
+            || line.starts_with("approval answered")
+            || line.starts_with("approval cancelled")
+            || line.starts_with("turn ended:")
+            || line.starts_with("accepted into ")
+            || line == "stopped"
+        {
+            items.push(ChatItem::System { text: line.to_owned(), error: false });
+            continue;
+        }
+        if let Some(ChatItem::Assistant(prev)) = items.last_mut() {
+            prev.push('\n');
+            prev.push_str(line);
+        } else {
+            items.push(ChatItem::Assistant(line.to_owned()));
+        }
+    }
+    items
+}
+
 impl AgentsPanel {
+    pub(crate) fn close_picker(&mut self) {
+        self.open_picker = None;
+        self.picker_restore_focus = None;
+    }
+
     /// The agents of all nodes, one row each, in the order the list shows them.
     fn rows(&self) -> Vec<(String, AgentSnapshot)> {
         self.nodes.iter().flat_map(|n| n.agents.iter().map(|a| (n.name.clone(), a.clone()))).collect()
     }
 
-    fn pending(&self) -> Vec<(String, PendingView)> {
-        self.nodes.iter().flat_map(|n| n.pending.iter().map(|p| (n.name.clone(), p.clone()))).collect()
+    fn pending_for(&self, node: &str, agent: &str) -> Vec<PendingView> {
+        self.nodes
+            .iter()
+            .filter(|n| n.name == node)
+            .flat_map(|n| n.pending.iter().filter(|p| p.agent == agent).cloned())
+            .collect()
     }
 
-    /// The kinds and repositories the start row can name: those of the pinned node, or of all.
+    fn node_names(&self) -> Vec<String> {
+        self.nodes.iter().map(|n| n.name.clone()).collect()
+    }
+
+    /// The kinds and repositories the new-session form can offer: those of the pinned node, or of
+    /// every node when "Auto" is chosen.
     fn choices(&self) -> (Vec<String>, Vec<String>) {
         let mut kinds = BTreeSet::new();
         let mut repos = BTreeSet::new();
@@ -226,6 +444,26 @@ impl AgentsPanel {
         (kinds.into_iter().collect(), repos.into_iter().collect())
     }
 
+    fn chosen_kind(&self) -> Option<String> {
+        let (kinds, _) = self.choices();
+        if let Some(k) = &self.form.kind
+            && kinds.iter().any(|x| x == k)
+        {
+            return Some(k.clone());
+        }
+        kinds.into_iter().next()
+    }
+
+    fn chosen_repo(&self) -> Option<String> {
+        let (_, repos) = self.choices();
+        if let Some(r) = &self.form.repo
+            && repos.iter().any(|x| x == r)
+        {
+            return Some(r.clone());
+        }
+        repos.into_iter().next()
+    }
+
     fn spawn(&self, work: impl FnOnce(&dyn AgentsConnector) -> Event + Send + 'static) {
         let Some(connector) = self.connector.clone() else { return };
         let tx = self.tx.clone();
@@ -236,8 +474,12 @@ impl AgentsPanel {
 
     fn selected(&self, cx: &Cx) -> Option<(String, AgentSnapshot)> {
         let w = self.widgets.as_ref()?;
-        let i = cx.read(&w.list, |l| l.selected)?;
-        self.rows().into_iter().nth(i)
+        let rows = self.rows();
+        if rows.is_empty() {
+            return None;
+        }
+        let i = cx.read(&w.list, |l| l.selected).unwrap_or(0).min(rows.len() - 1);
+        rows.into_iter().nth(i)
     }
 }
 
@@ -299,7 +541,8 @@ impl App {
                 task: cx.new_entity(InputState::new("")),
                 prompt: cx.new_entity(InputState::new("")),
                 list: cx.new_entity(ListState { selected: Some(0), ..ListState::default() }),
-                requests: cx.new_entity(0.0f32),
+                chat_scroll: cx.new_entity(ChatScroll::default()),
+                picker_menu: cx.new_entity(MenuState::default()),
                 focus_seen: cx.new_entity(None),
             });
         }
@@ -332,6 +575,7 @@ impl App {
         match event {
             Event::Polled { nodes, activity } => {
                 self.agents.polling = false;
+                self.agents.polled_once = true;
                 let mut fresh = Vec::new();
                 for n in &nodes {
                     for p in &n.pending {
@@ -340,20 +584,34 @@ impl App {
                         }
                     }
                 }
-                let old = std::mem::take(&mut self.agents.nodes);
                 self.agents.nodes = nodes;
-                if old.iter().map(|n| (&n.name, n.agents.len())).ne(self
-                    .agents
-                    .nodes
-                    .iter()
-                    .map(|n| (&n.name, n.agents.len())))
-                    || !fresh.is_empty()
+                if !self.agents.nodes.is_empty()
+                    && let Some(pending) = self.agents.pending_start.take()
                 {
-                    cx.notify();
+                    self.launch_agent(pending);
                 }
                 for line in fresh {
-                    // The status line is read aloud by assistive technology and shown in the bar.
+                    // The status line is read aloud by assistive technology and shown in the top bar.
                     self.say(format!("Agent request: {line}"));
+                }
+                let rows = self.agents.rows();
+                if let Some(target) = self.agents.pending_select.clone()
+                    && let Some(idx) = rows.iter().position(|(_, a)| a.name == target)
+                {
+                    self.agents.pending_select = None;
+                    if let Some(w) = &self.agents.widgets {
+                        cx.update(&w.list, |l, _| l.selected = Some(idx));
+                        cx.update(&w.chat_scroll, |s, _| *s = ChatScroll::default());
+                    }
+                    self.agents.creating = false;
+                    self.agents.narrow_chat = true;
+                }
+                // Keep selection in bounds when sessions appear or disappear.
+                if let Some(w) = &self.agents.widgets {
+                    let count = rows.len();
+                    cx.update(&w.list, |l, _| {
+                        l.selected = if count == 0 { None } else { Some(l.selected.unwrap_or(0).min(count - 1)) };
+                    });
                 }
                 if let Some((node, agent, lines, next)) = activity {
                     let same = self.agents.activity.as_ref().is_some_and(|(n, a, _, _)| n == &node && a == &agent);
@@ -363,7 +621,7 @@ impl App {
                     if let Some(a) = self.agents.activity.as_mut() {
                         a.2 = next;
                         a.3.extend(lines);
-                        let excess = a.3.len().saturating_sub(50);
+                        let excess = a.3.len().saturating_sub(200);
                         a.3.drain(..excess);
                     }
                 }
@@ -445,20 +703,105 @@ impl App {
     pub(crate) fn agents_action(&mut self, cx: &mut Cx, msg: AgentsMsg) {
         self.ensure_agent_widgets(cx);
         match msg {
+            AgentsMsg::Select(i) => {
+                self.agents.close_picker();
+                self.agents.creating = false;
+                self.agents.narrow_chat = true;
+                if let Some(w) = &self.agents.widgets {
+                    cx.update(&w.list, |l, _| l.selected = Some(i));
+                    cx.update(&w.chat_scroll, |s, _| *s = ChatScroll::default());
+                }
+                if let Some((node, snap)) = self.agents.selected(cx)
+                    && self.agents.activity.as_ref().is_none_or(|(n, a, _, _)| n != &node || a != &snap.name)
+                {
+                    self.agents.activity = Some((node, snap.name, 0, Vec::new()));
+                    self.agents.next_poll = 0.0;
+                }
+            }
+            AgentsMsg::Back => {
+                self.agents.close_picker();
+                self.agents.creating = false;
+                self.agents.narrow_chat = false;
+            }
+            AgentsMsg::OpenPending => {
+                self.show_agents(cx);
+                self.agents.close_picker();
+                self.agents.creating = false;
+                let rows = self.agents.rows();
+                let target = rows
+                    .iter()
+                    .position(|(node, snap)| {
+                        !self.agents.pending_for(node, &snap.name).is_empty()
+                            || snap.status == AgentStatus::WaitingForApproval
+                    })
+                    .or_else(|| (!rows.is_empty()).then_some(0));
+                if let Some(idx) = target {
+                    if let Some(w) = &self.agents.widgets {
+                        cx.update(&w.list, |l, _| l.selected = Some(idx));
+                        cx.update(&w.chat_scroll, |s, _| *s = ChatScroll::default());
+                    }
+                    self.agents.narrow_chat = true;
+                }
+            }
             AgentsMsg::Decide { node, id, allow } => self.decide(&node, id, allow),
             AgentsMsg::Proposal { node, id } => self.open_proposal(cx, &node, id),
-            AgentsMsg::ToggleCreate => self.agents.creating = !self.agents.creating,
-            AgentsMsg::CycleNode => {
-                let names: Vec<String> = self.agents.nodes.iter().map(|n| n.name.clone()).collect();
-                self.agents.form.node = match &self.agents.form.node {
-                    None => names.first().cloned(),
-                    Some(cur) => names.iter().position(|n| n == cur).and_then(|i| names.get(i + 1).cloned()),
-                };
-                self.agents.form.kind = 0;
-                self.agents.form.repo = 0;
+            AgentsMsg::ToggleCreate => {
+                self.agents.close_picker();
+                self.agents.creating = !self.agents.creating;
+                if self.agents.creating {
+                    self.agents.narrow_chat = false;
+                }
             }
-            AgentsMsg::CycleKind => self.agents.form.kind += 1,
-            AgentsMsg::CycleRepo => self.agents.form.repo += 1,
+            AgentsMsg::ToggleMore => {
+                self.agents.close_picker();
+                self.agents.form.more = !self.agents.form.more;
+            }
+            AgentsMsg::OpenPicker(kind, anchor) => {
+                self.menu = None;
+                if self.agents.open_picker.is_some_and(|(k, _)| k == kind) {
+                    self.agents.close_picker();
+                } else {
+                    if self.agents.open_picker.is_none() {
+                        self.agents.picker_restore_focus = cx.focused_id();
+                    }
+                    self.agents.open_picker = Some((kind, anchor));
+                    let now = cx.now();
+                    if let Some(w) = &self.agents.widgets {
+                        cx.update(&w.picker_menu, |m, _| *m = MenuState::opened(now));
+                    }
+                    cx.request_focus(Id::new("agents-picker-menu"));
+                }
+            }
+            AgentsMsg::ClosePicker => {
+                self.agents.open_picker = None;
+                if let Some(id) = self.agents.picker_restore_focus.take() {
+                    cx.request_focus(id);
+                }
+            }
+            AgentsMsg::PickNode(node) => {
+                self.agents.form.node = node;
+                // Keep chosen kind/repo if still valid on the newly selected node, else default.
+                self.agents.form.kind = self.agents.chosen_kind();
+                self.agents.form.repo = self.agents.chosen_repo();
+                self.agents.open_picker = None;
+                if let Some(id) = self.agents.picker_restore_focus.take() {
+                    cx.request_focus(id);
+                }
+            }
+            AgentsMsg::PickKind(kind) => {
+                self.agents.form.kind = Some(kind);
+                self.agents.open_picker = None;
+                if let Some(id) = self.agents.picker_restore_focus.take() {
+                    cx.request_focus(id);
+                }
+            }
+            AgentsMsg::PickRepo(repo) => {
+                self.agents.form.repo = Some(repo);
+                self.agents.open_picker = None;
+                if let Some(id) = self.agents.picker_restore_focus.take() {
+                    cx.request_focus(id);
+                }
+            }
             AgentsMsg::Start => self.start_agent(cx),
             AgentsMsg::Prompt => self.prompt_agent(cx),
             AgentsMsg::Cancel => {
@@ -539,7 +882,7 @@ impl App {
         let what = if allow { "allowed" } else { "rejected" };
         let (agent, title) = (view.agent.clone(), view.title.clone());
         self.agents.known_requests.insert((node.clone(), id));
-        // The row goes away at once; the next poll confirms.
+        // The inline approval goes away at once; the next poll confirms.
         if let Some(n) = self.agents.nodes.iter_mut().find(|n| n.name == node) {
             n.pending.retain(|p| p.id != id);
         }
@@ -603,22 +946,52 @@ impl App {
 
     fn start_agent(&mut self, cx: &mut Cx) {
         let Some((name_state, task_state)) = self.agents.widgets.as_ref().map(|w| (w.name, w.task)) else { return };
-        let (name, task) = (text_of(cx, &name_state), text_of(cx, &task_state));
-        if name.is_empty() {
-            return self.agents_say("give the agent a name first", true);
+        let (custom_name, task) = (text_of(cx, &name_state), text_of(cx, &task_state));
+        if custom_name.is_empty() && task.is_empty() {
+            return self.agents_say("write a prompt first", true);
         }
-        let (kinds, repos) = self.agents.choices();
-        let (Some(kind), Some(repo)) = (
-            kinds.get(self.agents.form.kind % kinds.len().max(1)).cloned(),
-            repos.get(self.agents.form.repo % repos.len().max(1)).cloned(),
-        ) else {
-            return self.agents_say("no node offers an agent and a repository yet", true);
+        let pending = PendingStart {
+            custom_name,
+            task,
+            node: self.agents.form.node.clone(),
+            kind: self.agents.form.kind.clone(),
+            repo: self.agents.form.repo.clone(),
         };
-        let pinned = self.agents.form.node.clone();
-        let spec = StartSpec { name: name.clone(), kind, repo: repo.clone(), base: String::new(), task };
+        if self.agents.chosen_kind().is_none() || self.agents.chosen_repo().is_none() {
+            if !self.agents.polled_once {
+                clear(cx, &name_state);
+                clear(cx, &task_state);
+                self.agents.creating = false;
+                self.agents.close_picker();
+                self.agents.pending_start = Some(pending);
+                self.agents.next_poll = 0.0;
+                return self.agents_say("waiting for a node to start session...", false);
+            }
+            return self.agents_say("no node offers an agent and a repository yet", true);
+        }
         clear(cx, &name_state);
         clear(cx, &task_state);
         self.agents.creating = false;
+        self.agents.close_picker();
+        self.launch_agent(pending);
+    }
+
+    fn launch_agent(&mut self, pending: PendingStart) {
+        let existing: Vec<String> = self.agents.rows().into_iter().map(|(_, a)| a.name).collect();
+        let name = if pending.custom_name.is_empty() {
+            derive_session_name(&pending.task, &existing)
+        } else {
+            pending.custom_name
+        };
+        let (kinds, repos) = self.agents.choices();
+        let kind = pending.kind.filter(|k| kinds.contains(k)).or_else(|| kinds.into_iter().next());
+        let repo = pending.repo.filter(|r| repos.contains(r)).or_else(|| repos.into_iter().next());
+        let (Some(kind), Some(repo)) = (kind, repo) else {
+            return self.agents_say("no node offers an agent and a repository yet", true);
+        };
+        let pinned = pending.node;
+        let spec = StartSpec { name: name.clone(), kind, repo: repo.clone(), base: String::new(), task: pending.task };
+        self.agents.pending_select = Some(name.clone());
         self.agents_say(format!("starting {name} in {repo}..."), false);
         self.agents.spawn(move |conn| {
             let node = match pinned {
@@ -642,12 +1015,13 @@ impl App {
         let Some((node, snap)) = self.agents.selected(cx) else {
             return self.agents_say("select an agent first", true);
         };
-        let Some(state) = self.agents.widgets.as_ref().map(|w| w.prompt) else { return };
+        let Some((state, scroll)) = self.agents.widgets.as_ref().map(|w| (w.prompt, w.chat_scroll)) else { return };
         let prompt = text_of(cx, &state);
         if prompt.is_empty() {
             return;
         }
         clear(cx, &state);
+        cx.update(&scroll, |s, _| s.pinned_bottom = true);
         let name = snap.name.clone();
         self.agents.spawn(move |conn| Event::Done {
             said: said(conn.call(&node, &AgentRequest::Prompt { agent: name.clone(), text: prompt }), |_| {
@@ -722,7 +1096,7 @@ impl App {
         });
     }
 
-    // ---- view ----
+    // ---- badges & status ----
 
     pub(crate) fn pending_approvals_count(&self) -> usize {
         self.agents.nodes.iter().map(|n| n.pending.len()).sum()
@@ -735,13 +1109,15 @@ impl App {
 
     /// The badge in the status bar: waiting requests first, then the agents at work.
     pub(crate) fn agents_line(&self) -> Option<String> {
-        let waiting: usize = self.agents.nodes.iter().map(|n| n.pending.len()).sum();
+        let waiting = self.pending_approvals_count();
         if waiting > 0 {
             return Some(format!("Agents: {waiting} {} to answer", if waiting == 1 { "request" } else { "requests" }));
         }
         let working = self.agents.rows().iter().filter(|(_, a)| a.status == AgentStatus::Working).count();
         (working > 0).then(|| format!("Agents: {working} working"))
     }
+
+    // ---- view ----
 
     pub(crate) fn agents_parts(&self, cx: &mut Cx) -> (PanelHeader, Element) {
         let t = cx.theme.clone();
@@ -750,440 +1126,664 @@ impl App {
         if let Some(c) = self.agents_counter() {
             header = header.counter(c);
         }
-        if self.agents.connector.is_some() && !self.agents.rows().is_empty() {
-            let label = if self.agents.creating { "Close new" } else { "+ New" };
-            let kind = if self.agents.creating { ButtonKind::Ghost } else { ButtonKind::Secondary };
-            let toggle = button(cx, Id::new("agent-new-toggle"), label, kind, move |cx| {
-                send(cx, q, Msg::Agents(AgentsMsg::ToggleCreate))
-            });
-            header = header.action(toggle);
+        if let Some((msg, is_err)) = &self.agents.message {
+            header = header.status(
+                text(msg, t.small_mono(), if *is_err { t.note } else { t.text_muted })
+                    .access(Access::new(Role::Status).label("Agent status").value(msg.clone()).live(Live::Polite)),
+            );
+        }
+        if self.agents.connector.is_some() {
+            let active = self.agents.creating;
+            let btn_h = (t.bar_height() - 8.0).max(24.0);
+            let new_btn = div()
+                .id(Id::new("agent-new"))
+                .focusable()
+                .key_context("Button")
+                .row()
+                .items_center()
+                .gap(4.0)
+                .h(btn_h)
+                .px(8.0)
+                .no_shrink()
+                .bg(if active { t.selection } else { Color::TRANSPARENT })
+                .hover_bg(if active { t.selection } else { t.hover })
+                .border(if active { t.line_strong } else { t.line })
+                .focus_ring(t.focus)
+                .child(extra_icon_sized(ExtraIcon::Plus, t.text, SIZE_SMALL))
+                .child(text("New session", t.small_mono(), t.text))
+                .on_click(move |cx, _| send(cx, q, Msg::Agents(AgentsMsg::ToggleCreate)))
+                .on_action("button::press", move |cx| send(cx, q, Msg::Agents(AgentsMsg::ToggleCreate)))
+                .access(Access::new(Role::Button).label("New session").toggled(active));
+            header = header.action(new_btn);
         }
         (header, self.agents_body(cx))
     }
 
+    /// Top-level dropdown menu overlay for the new-session Model / Machine / Repository pickers.
+    pub(crate) fn agents_picker_popup(&self, cx: &mut Cx) -> Option<Element> {
+        let (kind, anchor) = self.agents.open_picker?;
+        let w = self.agents.widgets.as_ref()?;
+        let q = self.queue;
+        let dismiss: Rc<dyn Fn(&mut Cx)> = Rc::new(move |cx| send(cx, q, Msg::Agents(AgentsMsg::ClosePicker)));
+        let items: Vec<MenuItem> = match kind {
+            AgentPicker::Node => {
+                let current = self.agents.form.node.as_deref();
+                let mut list = vec![
+                    MenuItem::new("Auto", None, move |cx| send(cx, q, Msg::Agents(AgentsMsg::PickNode(None))))
+                        .checked(current.is_none()),
+                ];
+                for name in self.agents.node_names() {
+                    let chosen = current == Some(name.as_str());
+                    let pick = name.clone();
+                    list.push(
+                        MenuItem::new(&name, None, move |cx| {
+                            send(cx, q, Msg::Agents(AgentsMsg::PickNode(Some(pick.clone()))))
+                        })
+                        .checked(chosen),
+                    );
+                }
+                list
+            }
+            AgentPicker::Kind => {
+                let (kinds, _) = self.agents.choices();
+                let current = self.agents.chosen_kind();
+                kinds
+                    .into_iter()
+                    .map(|k| {
+                        let chosen = current.as_deref() == Some(k.as_str());
+                        let pick = k.clone();
+                        MenuItem::new(&k, None, move |cx| send(cx, q, Msg::Agents(AgentsMsg::PickKind(pick.clone()))))
+                            .checked(chosen)
+                    })
+                    .collect()
+            }
+            AgentPicker::Repo => {
+                let (_, repos) = self.agents.choices();
+                let current = self.agents.chosen_repo();
+                repos
+                    .into_iter()
+                    .map(|r| {
+                        let chosen = current.as_deref() == Some(r.as_str());
+                        let pick = r.clone();
+                        MenuItem::new(&r, None, move |cx| send(cx, q, Msg::Agents(AgentsMsg::PickRepo(pick.clone()))))
+                            .checked(chosen)
+                    })
+                    .collect()
+            }
+        };
+        if items.is_empty() {
+            return None;
+        }
+        Some(menu(cx, Id::new("agents-picker-menu"), kind.label(), &w.picker_menu, anchor, Side::Below, items, dismiss))
+    }
+
     pub(crate) fn agents_body(&self, cx: &mut Cx) -> Element {
         let t = cx.theme.clone();
-        let q = self.queue;
-        let muted = |s: &str| div().col().p(12.0).child(text(s, t.ui_text(), t.text_muted).wrapped());
         if self.agents.connector.is_none() {
-            return muted(
-                "This device has no connection to the group's nodes, so there are no agents to show. \
-                 Agents run on a node and are reached from a device that is in the group.",
+            return div().col().p(12.0).child(
+                text(
+                    "This device has no connection to the group's nodes, so there are no agents to show. \
+                     Agents run on a node and are reached from a device that is in the group.",
+                    t.ui_text(),
+                    t.text_muted,
+                )
+                .wrapped(),
             );
         }
         let Some(w) = self.agents.widgets.as_ref() else { return div() };
-        let row = |h: f32| div().row().items_center().gap(8.0).px(12.0).h(h).no_shrink();
-        let control = t.control_height();
-        let rows = Rc::new(self.agents.rows());
-        let msg = |m: AgentsMsg| move |cx: &mut Cx| send(cx, q, Msg::Agents(m.clone()));
-        let narrow_phone = self.phone.on && cx.rect_of(Id::new("app")).is_some_and(|r| r.w < 640.0);
+        let rows = self.agents.rows();
+        let wide = !self.phone.on && cx.rect_of(Panel::Agents.element()).is_none_or(|r| r.w >= WIDE_PANEL);
 
-        let mut col =
-            div().col().gap(if rows.is_empty() { 4.0 } else { 0.0 }).py(if rows.is_empty() { 4.0 } else { 0.0 });
-
-        // The start row: always open while no agent runs, collapsible behind "+ New" once agents exist.
-        if rows.is_empty() || self.agents.creating {
-            let (kinds, repos) = self.agents.choices();
-            let kind = kinds.get(self.agents.form.kind % kinds.len().max(1)).cloned().unwrap_or_else(|| "none".into());
-            let repo = repos.get(self.agents.form.repo % repos.len().max(1)).cloned().unwrap_or_else(|| "none".into());
-            let node = self.agents.form.node.clone().unwrap_or_else(|| "auto".into());
-            let on_start = InputHooks {
-                on_submit: Some(Rc::new(move |cx, _| send(cx, q, Msg::Agents(AgentsMsg::Start)))),
-                ..InputHooks::default()
+        if wide {
+            let left = if rows.is_empty() {
+                let why = match self.agents.nodes.iter().find_map(|n| n.error.clone()) {
+                    Some(e) => format!("A node did not answer: {e}"),
+                    None if self.agents.nodes.is_empty() => "No node of the group hosts agents yet.".to_owned(),
+                    None => "No sessions yet.".to_owned(),
+                };
+                div().col().w(264.0).p(12.0).no_shrink().child(text(why, t.ui_text(), t.text_muted).wrapped())
+            } else {
+                div().col().w(264.0).no_shrink().child(self.agents_list_view(cx, w, &rows).grow(1.0))
             };
-            let name_in = input(cx, Id::new("agent-name"), "Agent name", "Name", &w.name, InputHooks::default());
-            let task_in =
-                input(cx, Id::new("agent-task"), "Task for the agent", "Task for the agent", &w.task, on_start);
-            let node_btn = button(
-                cx,
-                Id::new("agent-node"),
-                &format!("Node: {node}"),
-                ButtonKind::Secondary,
-                msg(AgentsMsg::CycleNode),
-            );
-            let kind_btn = button(
-                cx,
-                Id::new("agent-kind"),
-                &format!("Agent: {kind}"),
-                ButtonKind::Secondary,
-                msg(AgentsMsg::CycleKind),
-            );
-            let repo_btn = button(
-                cx,
-                Id::new("agent-repo"),
-                &format!("Repository: {repo}"),
-                ButtonKind::Secondary,
-                msg(AgentsMsg::CycleRepo),
-            );
-            let start_btn =
-                button(cx, Id::new("agent-start"), "Start agent", ButtonKind::Primary, msg(AgentsMsg::Start));
-            let start = if narrow_phone {
-                div()
-                    .col()
+            let right = if rows.is_empty() || self.agents.creating {
+                self.new_session_view(cx, w, false, !rows.is_empty())
+            } else if let Some((node, snap)) = self.agents.selected(cx) {
+                self.chat_view(cx, w, &node, &snap, true)
+            } else {
+                self.new_session_view(cx, w, false, false)
+            };
+            div().row().grow(1.0).child(left).child(div().w(1.0).bg(t.line).no_shrink()).child(right.grow(1.0))
+        } else if rows.is_empty() || self.agents.creating {
+            self.new_session_view(cx, w, !rows.is_empty(), !rows.is_empty()).grow(1.0)
+        } else if self.agents.narrow_chat
+            && let Some((node, snap)) = self.agents.selected(cx)
+        {
+            self.chat_view(cx, w, &node, &snap, false).grow(1.0)
+        } else {
+            self.agents_list_view(cx, w, &rows).grow(1.0)
+        }
+    }
+
+    /// Selectable list of every session across every node of the group. A single click or tap (or
+    /// Enter) selects the session and opens its chat.
+    fn agents_list_view(&self, cx: &Cx, w: &Widgets, rows: &[(String, AgentSnapshot)]) -> Element {
+        let t = &cx.theme;
+        let q = self.queue;
+        let id = Id::new("agents-list");
+        let focused = cx.is_focused(id);
+        let row_h = t.row_height() * 2.0;
+        let count = rows.len();
+        let (selected, scroll) = cx.read(&w.list, |l| (l.selected, l.scroll));
+        let content = count as f32 * row_h;
+        let offset = scroll.offset.clamp(0.0, scroll.max(content));
+        let page = ((scroll.viewport / row_h).floor() as isize - 1).max(1);
+
+        let row_els: Vec<Element> = rows
+            .iter()
+            .enumerate()
+            .map(|(i, (node, a))| {
+                let is_selected = selected == Some(i) && !self.agents.creating;
+                let ring = selected == Some(i) && focused;
+                let status = status_word(&a.status);
+                let pending_n = self.agents.pending_for(node, &a.name).len().max(a.pending_approvals);
+                let waiting = pending_n > 0 || a.status == AgentStatus::WaitingForApproval;
+                let (badge_icon, status_color) = match &a.status {
+                    AgentStatus::Working | AgentStatus::Starting => {
+                        (icon_sized(Icon::Connecting, t.cue, SIZE_SMALL), t.cue)
+                    }
+                    AgentStatus::WaitingForApproval => {
+                        (extra_icon_sized(ExtraIcon::Warning, t.note, SIZE_SMALL), t.note)
+                    }
+                    AgentStatus::Idle => (icon_sized(Icon::Check, t.text_muted, SIZE_SMALL), t.text_muted),
+                    AgentStatus::Error(_) => (extra_icon_sized(ExtraIcon::XCircle, t.note, SIZE_SMALL), t.note),
+                    AgentStatus::Stopped => (icon_sized(Icon::Paused, t.disabled, SIZE_SMALL), t.disabled),
+                };
+                let mut top_right = div().row().items_center().gap(4.0).no_shrink();
+                if waiting {
+                    let count_str = if pending_n > 0 { pending_n.to_string() } else { "!".to_owned() };
+                    top_right = top_right.child(
+                        div()
+                            .row()
+                            .items_center()
+                            .gap(2.0)
+                            .h(16.0)
+                            .px(4.0)
+                            .no_shrink()
+                            .bg(t.accent)
+                            .child(extra_icon_sized(ExtraIcon::Warning, t.on_accent, 10.0))
+                            .child(text(count_str, t.small_mono().weight(600), t.on_accent)),
+                    );
+                }
+                top_right = top_right.child(
+                    div()
+                        .row()
+                        .items_center()
+                        .h(16.0)
+                        .px(4.0)
+                        .no_shrink()
+                        .bg(if is_selected { t.paper } else { t.raised })
+                        .border(t.line)
+                        .child(text(node, t.small_mono(), t.text_muted)),
+                );
+
+                let top_line = div()
+                    .row()
+                    .items_center()
                     .gap(6.0)
+                    .child(badge_icon)
+                    .child(div().row().grow(1.0).clip().child(text(&a.name, t.ui_text().weight(600), t.text)))
+                    .child(top_right);
+
+                let mut sub_line = div()
+                    .row()
+                    .items_center()
+                    .gap(6.0)
+                    .pl(18.0)
+                    .child(text(status, t.small_mono(), status_color).no_shrink());
+                if let Some(prompt) = a.task.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                    sub_line = sub_line.child(div().row().grow(1.0).clip().child(text(
+                        format!("· {}", short(prompt, 48)),
+                        t.small_mono(),
+                        t.text_muted,
+                    )));
+                } else {
+                    sub_line = sub_line.child(div().grow(1.0));
+                }
+                let files_n = a.changed_files.len();
+                if files_n > 0 {
+                    sub_line = sub_line.child(text(format!("±{files_n}"), t.small_mono(), t.cue).no_shrink());
+                }
+
+                let wait_note = if waiting { ", waits for you" } else { "" };
+                let label = format!("{} on {node}, {status}, {files_n} changed files{wait_note}", a.name);
+                let mut row_el = div()
+                    .id(id.with(i))
+                    .col()
+                    .justify_center()
+                    .w_full()
+                    .h(row_h)
                     .px(10.0)
-                    .py(6.0)
+                    .gap(2.0)
                     .no_shrink()
-                    .child(
+                    .bg(if is_selected { t.selection } else { Color::TRANSPARENT })
+                    .hover_bg(if is_selected { t.selection } else { t.hover })
+                    .child(top_line)
+                    .child(sub_line)
+                    .on_click(move |cx, _| send(cx, q, Msg::Agents(AgentsMsg::Select(i))))
+                    .access(Access::new(Role::ListBoxOption).label(label).selected(is_selected).position(i + 1, count));
+                if ring {
+                    row_el = row_el.border(t.focus);
+                }
+                row_el
+            })
+            .collect();
+
+        let st_scroll = w.list;
+        let st_layout = w.list;
+        let mut viewport = div()
+            .id(id.with("rows"))
+            .col()
+            .clip()
+            .grow(1.0)
+            .h_full()
+            .child(div().col().w_full().no_shrink().mt(-offset).children(row_els))
+            .on_scroll(move |cx, _dx, dy| {
+                cx.update(&st_scroll, |l, _| l.scroll.scroll_by(dy, count as f32 * row_h));
+            })
+            .on_layout(move |cx, rect| {
+                let known = cx.read(&st_layout, |l| l.scroll.viewport);
+                if (known - rect.h).abs() > 0.5 {
+                    cx.update(&st_layout, |l, _| l.scroll.viewport = rect.h);
+                }
+            });
+        if content > scroll.viewport && scroll.viewport > 0.0 {
+            let thumb = (scroll.viewport * scroll.viewport / content).max(24.0);
+            let top = offset / scroll.max(content) * (scroll.viewport - thumb);
+            viewport =
+                viewport.child(div().absolute_right(1.0, top).w(4.0).h(thumb).bg(t.scroll_thumb).hit_transparent());
+        }
+
+        let nav = |delta: isize| {
+            let st = w.list;
+            move |cx: &mut Cx| {
+                cx.update(&st, |l, _| {
+                    if count == 0 {
+                        return;
+                    }
+                    let at = l.selected.map_or(if delta >= 0 { -1 } else { count as isize }, |s| s as isize);
+                    let next = (at + delta).clamp(0, count as isize - 1) as usize;
+                    l.selected = Some(next);
+                    l.scroll.reveal(next, row_h);
+                });
+            }
+        };
+        let first_st = w.list;
+        let last_st = w.list;
+        let act_st = w.list;
+        let mut access = Access::new(Role::ListBox).label("Agents").size_of_set(count);
+        if let Some(s) = selected.filter(|&s| s < count) {
+            access = access.active_descendant(id.with(s));
+        }
+        div()
+            .id(id)
+            .focusable()
+            .key_context("List")
+            .col()
+            .focus_ring(Color::TRANSPARENT)
+            .child(viewport)
+            .on_action("list::prev", nav(-1))
+            .on_action("list::next", nav(1))
+            .on_action("list::page_up", nav(-page))
+            .on_action("list::page_down", nav(page))
+            .on_action("list::first", move |cx| {
+                cx.update(&first_st, |l, _| {
+                    l.selected = (count > 0).then_some(0);
+                    l.scroll.offset = 0.0;
+                });
+            })
+            .on_action("list::last", move |cx| {
+                cx.update(&last_st, |l, _| {
+                    if count > 0 {
+                        l.selected = Some(count - 1);
+                        l.scroll.reveal(count - 1, row_h);
+                    }
+                });
+            })
+            .on_action("list::activate", move |cx| {
+                if let Some(i) = cx.read(&act_st, |l| l.selected) {
+                    send(cx, q, Msg::Agents(AgentsMsg::Select(i)));
+                }
+            })
+            .access(access)
+    }
+
+    /// The chat view for the selected agent: compact header with small actions, scrollable
+    /// conversation with folded tool calls and inline approval requests, and a prompt box below.
+    fn chat_view(&self, cx: &mut Cx, w: &Widgets, node: &str, snap: &AgentSnapshot, wide: bool) -> Element {
+        let t = cx.theme.clone();
+        let q = self.queue;
+        let msg = |m: AgentsMsg| move |cx: &mut Cx| send(cx, q, Msg::Agents(m.clone()));
+
+        let status = status_word(&snap.status);
+        let status_color = match &snap.status {
+            AgentStatus::Working | AgentStatus::Starting => t.cue,
+            AgentStatus::WaitingForApproval | AgentStatus::Error(_) => t.note,
+            AgentStatus::Idle => t.text_muted,
+            AgentStatus::Stopped => t.disabled,
+        };
+        let action_h = (t.bar_height() - 8.0).max(24.0);
+
+        // Chat header: Back (narrow only), name, machine tag, status, and small Review / Cancel / Stop actions.
+        let mut header_left = div().row().items_center().gap(6.0).grow(1.0).clip();
+        if !wide {
+            let back_btn = div()
+                .id(Id::new("agent-back"))
+                .focusable()
+                .key_context("Button")
+                .row()
+                .items_center()
+                .gap(4.0)
+                .h(action_h)
+                .px(6.0)
+                .no_shrink()
+                .hover_bg(t.hover)
+                .focus_ring(t.focus)
+                .child(extra_icon_sized(ExtraIcon::ArrowLeft, t.text, SIZE_SMALL))
+                .child(text("Back", t.small_mono(), t.text))
+                .on_click(move |cx, _| send(cx, q, Msg::Agents(AgentsMsg::Back)))
+                .on_action("button::press", move |cx| send(cx, q, Msg::Agents(AgentsMsg::Back)))
+                .access(Access::new(Role::Button).label("Back to agents"));
+            header_left = header_left.child(back_btn).child(div().w(1.0).h(16.0).bg(t.line).no_shrink());
+        }
+        let header_status = if !wide && snap.status == AgentStatus::WaitingForApproval { "waiting" } else { status };
+        header_left = header_left
+            .child(text(&snap.name, t.ui_text().weight(600), t.text).no_shrink())
+            .child(div().row().items_center().h(16.0).px(4.0).no_shrink().bg(t.paper).border(t.line).child(text(
+                node,
+                t.small_mono(),
+                t.text_muted,
+            )))
+            .child(text(header_status, t.small_mono(), status_color));
+
+        let files_n = snap.changed_files.len();
+        let review_text = match (wide, files_n > 0) {
+            (true, true) => Some(format!("Review ({files_n})")),
+            (true, false) => Some("Review".to_owned()),
+            (false, true) => Some(files_n.to_string()),
+            (false, false) => None,
+        };
+        let mut review_btn = div()
+            .id(Id::new("agent-review"))
+            .focusable()
+            .key_context("Button")
+            .row()
+            .items_center()
+            .justify_center()
+            .gap(4.0)
+            .h(action_h)
+            .px(if review_text.is_some() { 6.0 } else { 0.0 })
+            .no_shrink()
+            .hover_bg(t.hover)
+            .border(if files_n > 0 { t.line_strong } else { t.line })
+            .focus_ring(t.focus)
+            .child(icon_sized(Icon::Changes, if files_n > 0 { t.cue } else { t.text_muted }, SIZE_SMALL));
+        if let Some(label_text) = review_text {
+            review_btn = review_btn.child(text(label_text, t.small_mono(), t.text));
+        } else {
+            review_btn = review_btn.w(action_h);
+        }
+        let review_btn = review_btn
+            .on_click(move |cx, _| send(cx, q, Msg::Agents(AgentsMsg::Review)))
+            .on_action("button::press", move |cx| send(cx, q, Msg::Agents(AgentsMsg::Review)))
+            .access(Access::new(Role::Button).label("Review changes"));
+
+        let mut header_actions = div().row().items_center().gap(4.0).no_shrink().child(review_btn);
+        if matches!(snap.status, AgentStatus::Working | AgentStatus::Starting | AgentStatus::WaitingForApproval) {
+            header_actions = header_actions.child(icon_button(
+                cx,
+                Id::new("agent-cancel"),
+                "Cancel turn",
+                action_h,
+                None,
+                extra_icon_sized(ExtraIcon::Undo, t.text_muted, SIZE_SMALL),
+                msg(AgentsMsg::Cancel),
+            ));
+        }
+        header_actions = header_actions.child(icon_button(
+            cx,
+            Id::new("agent-stop"),
+            "Stop agent",
+            action_h,
+            None,
+            extra_icon_sized(ExtraIcon::Stop, t.text_muted, SIZE_SMALL),
+            msg(AgentsMsg::Stop),
+        ));
+
+        let chat_header = div()
+            .row()
+            .items_center()
+            .justify_between()
+            .gap(8.0)
+            .h(t.bar_height())
+            .px(8.0)
+            .bg(t.raised)
+            .no_shrink()
+            .child(header_left)
+            .child(header_actions);
+
+        // Conversation feed + inline approval requests.
+        let pending = self.agents.pending_for(node, &snap.name);
+        let log: &[String] = match &self.agents.activity {
+            Some((n, a, _, lines)) if n == node && a == &snap.name => lines.as_slice(),
+            _ => &[],
+        };
+        let items = build_chat_items(snap.task.as_deref(), log, !pending.is_empty());
+
+        let mut stream_children: Vec<Element> = Vec::new();
+        if items.is_empty() && pending.is_empty() {
+            stream_children.push(text("No messages yet. Send a prompt below.", t.ui_text(), t.text_muted).wrapped());
+        } else {
+            for item in &items {
+                stream_children.push(match item {
+                    ChatItem::User(body) => div()
+                        .col()
+                        .w_full()
+                        .gap(2.0)
+                        .px(10.0)
+                        .py(6.0)
+                        .bg(t.raised)
+                        .border(t.line)
+                        .no_shrink()
+                        .child(text("YOU", t.small_mono().weight(600), t.text_muted))
+                        .child(text(body, t.ui_text(), t.text).wrapped()),
+                    ChatItem::Assistant(body) => div()
+                        .col()
+                        .w_full()
+                        .gap(2.0)
+                        .px(4.0)
+                        .py(4.0)
+                        .no_shrink()
+                        .child(
+                            div()
+                                .row()
+                                .items_center()
+                                .gap(4.0)
+                                .child(icon_sized(Icon::Agents, t.text_muted, SIZE_SMALL))
+                                .child(text(&snap.name, t.small_mono().weight(600), t.text_muted)),
+                        )
+                        .child(text(body, t.ui_text(), t.text).wrapped()),
+                    ChatItem::Tool { summary, done, failed } => {
+                        let (glyph, color) = if *failed {
+                            (extra_icon_sized(ExtraIcon::XCircle, t.note, SIZE_SMALL), t.note)
+                        } else if *done {
+                            (icon_sized(Icon::Check, t.text_muted, SIZE_SMALL), t.text_muted)
+                        } else {
+                            (icon_sized(Icon::Terminal, t.cue, SIZE_SMALL), t.text_muted)
+                        };
                         div()
                             .row()
                             .items_center()
                             .gap(6.0)
-                            .child(div().w(110.0).no_shrink().child(name_in))
-                            .child(div().grow(1.0).child(task_in)),
-                    )
-                    .child(
-                        div()
-                            .row()
-                            .items_center()
-                            .gap(4.0)
-                            .child(node_btn)
-                            .child(kind_btn)
-                            .child(repo_btn)
-                            .child(div().grow(1.0))
-                            .child(start_btn),
-                    )
-            } else {
-                row(control + 8.0)
-                    .child(div().w(140.0).no_shrink().child(name_in))
-                    .child(div().grow(1.0).child(task_in))
-                    .child(node_btn)
-                    .child(kind_btn)
-                    .child(repo_btn)
-                    .child(start_btn)
-            };
-            col = col.child(start);
-            if !rows.is_empty() {
-                col = col.child(div().h(1.0).bg(t.line).no_shrink());
+                            .w_full()
+                            .h(22.0)
+                            .px(8.0)
+                            .bg(t.raised)
+                            .border(t.line)
+                            .no_shrink()
+                            .clip()
+                            .child(glyph)
+                            .child(text(short(summary, 140), t.small_mono(), color).grow(1.0))
+                    }
+                    ChatItem::System { text: note, error } => div()
+                        .row()
+                        .items_center()
+                        .px(4.0)
+                        .py(2.0)
+                        .no_shrink()
+                        .child(text(note, t.small_mono(), if *error { t.note } else { t.text_muted }).wrapped()),
+                });
             }
         }
 
-        // The approval inbox: what waits for a person, most useful first. Every request has its
-        // row, built even when clipped; more than three scroll with the wheel or a finger.
-        let pending = Rc::new(self.agents.pending());
-        if !pending.is_empty() {
-            const SHOWN: usize = 3;
-            let row_h = if narrow_phone { control * 2.0 + 18.0 } else { control + 12.0 };
-            let (content, view) = (row_h * pending.len() as f32, row_h * pending.len().min(SHOWN) as f32);
-            let max_offset = (content - view).max(0.0);
-            let mut offset = cx.read(&w.requests, |o| *o).clamp(0.0, max_offset);
-            // Tab reaches the buttons of a clipped row: scroll that row into view, once per
-            // move of the focus.
-            let focused = cx.focused_id();
-            if cx.read(&w.focus_seen, |s| *s) != focused {
-                cx.update(&w.focus_seen, |s, _| *s = focused);
-                let owner = pending.iter().position(|(_, p)| {
-                    ["req-diff", "req-allow", "req-reject"].iter().any(|b| Some(Id::new(b).with(p.id)) == focused)
-                });
-                if let Some(i) = owner {
-                    let top = i as f32 * row_h;
-                    if top < offset {
-                        offset = top;
-                    } else if top + row_h > offset + view {
-                        offset = top + row_h - view;
-                    }
-                    offset = offset.clamp(0.0, max_offset);
-                    cx.update(&w.requests, |o, _| *o = offset);
-                }
-            }
-            let requests = pending.clone();
-            let req_rows = (0..pending.len()).map(|i| {
-                let (node, p) = &requests[i];
-                let what =
-                    if p.paths.is_empty() { p.title.clone() } else { format!("{} ({})", p.title, p.paths.join(", ")) };
-                let warning = if p.outside_worktree { " Touches files outside the agent's worktree." } else { "" };
-                let label = format!("Approval request: {} asks {}.{warning}", p.agent, what);
-                let (n1, n2, n3) = (node.clone(), node.clone(), node.clone());
-                let id = p.id;
-                let diff_btn = (!p.edits.is_empty()).then(|| {
-                    button(cx, Id::new("req-diff").with(id), "Show diff", ButtonKind::Ghost, move |cx| {
+        // Inline approval cards inside the chat stream.
+        for p in &pending {
+            let what =
+                if p.paths.is_empty() { p.title.clone() } else { format!("{} ({})", p.title, p.paths.join(", ")) };
+            let warning = if p.outside_worktree { " Touches files outside the agent's worktree." } else { "" };
+            let label = format!("Approval request: {} asks {}.{warning}", p.agent, what);
+            let (n1, n2, n3) = (node.to_owned(), node.to_owned(), node.to_owned());
+            let id = p.id;
+            let mut btns = div().row().items_center().gap(6.0).wrap_children();
+            if !p.edits.is_empty() {
+                btns =
+                    btns.child(button(cx, Id::new("req-diff").with(id), "Show diff", ButtonKind::Ghost, move |cx| {
                         send(cx, q, Msg::Agents(AgentsMsg::Proposal { node: n3.clone(), id }))
-                    })
-                });
-                let allow_btn =
-                    button(cx, Id::new("req-allow").with(id), "Allow once", ButtonKind::Primary, move |cx| {
-                        send(cx, q, Msg::Agents(AgentsMsg::Decide { node: n1.clone(), id, allow: true }))
-                    });
-                let reject_btn =
-                    button(cx, Id::new("req-reject").with(id), "Reject", ButtonKind::Secondary, move |cx| {
-                        send(cx, q, Msg::Agents(AgentsMsg::Decide { node: n2.clone(), id, allow: false }))
-                    });
-                let item = if narrow_phone {
-                    let mut btns = div().row().items_center().justify_end().gap(6.0);
-                    if let Some(d) = diff_btn {
-                        btns = btns.child(d);
-                    }
-                    btns = btns.child(allow_btn).child(reject_btn);
+                    }));
+            }
+            btns = btns
+                .child(button(cx, Id::new("req-allow").with(id), "Allow once", ButtonKind::Primary, move |cx| {
+                    send(cx, q, Msg::Agents(AgentsMsg::Decide { node: n1.clone(), id, allow: true }))
+                }))
+                .child(button(cx, Id::new("req-reject").with(id), "Reject", ButtonKind::Secondary, move |cx| {
+                    send(cx, q, Msg::Agents(AgentsMsg::Decide { node: n2.clone(), id, allow: false }))
+                }));
+
+            let badge = div()
+                .row()
+                .items_center()
+                .gap(4.0)
+                .h(18.0)
+                .px(6.0)
+                .no_shrink()
+                .bg(t.accent)
+                .child(extra_icon_sized(ExtraIcon::Warning, t.on_accent, 11.0))
+                .child(text("Approval needed", t.small_mono().weight(600), t.on_accent));
+
+            let card = div()
+                .row()
+                .w_full()
+                .no_shrink()
+                .bg(t.selection)
+                .border(t.line_strong)
+                .child(div().w(3.0).bg(t.accent).no_shrink())
+                .child(
                     div()
                         .col()
-                        .w_full()
-                        .gap(4.0)
-                        .px(10.0)
-                        .py(6.0)
-                        .bg(t.selection)
-                        .child(
-                            div()
-                                .row()
-                                .items_center()
-                                .gap(6.0)
-                                .clip()
-                                .child(extra_icon_sized(ExtraIcon::Warning, t.accent, SIZE_SMALL))
-                                .child(text(&p.agent, t.ui_text().weight(600), t.text).no_shrink())
-                                .child(
-                                    text(
-                                        format!("asks: {what}{warning}"),
-                                        t.ui_text(),
-                                        if p.outside_worktree { t.note } else { t.text },
-                                    )
-                                    .grow(1.0),
-                                ),
-                        )
-                        .child(btns)
-                        .access(Access::new(Role::Group).label(label))
-                } else {
-                    let mut line = row(control + 8.0)
-                        .bg(t.selection)
-                        .child(extra_icon_sized(ExtraIcon::Warning, t.accent, SIZE_SMALL))
-                        .child(text(&p.agent, t.ui_text().weight(600), t.text).no_shrink())
+                        .grow(1.0)
+                        .gap(6.0)
+                        .p(8.0)
+                        .child(div().row().items_center().gap(6.0).child(badge).child(text(
+                            &p.kind,
+                            t.small_mono(),
+                            t.text_muted,
+                        )))
                         .child(
                             text(
-                                format!("asks: {what}{warning}"),
+                                format!("{what}{warning}"),
                                 t.ui_text(),
                                 if p.outside_worktree { t.note } else { t.text },
                             )
-                            .grow(1.0),
-                        );
-                    if let Some(d) = diff_btn {
-                        line = line.child(d);
-                    }
-                    line.child(allow_btn).child(reject_btn).access(Access::new(Role::Group).label(label))
-                };
-                div().h(row_h).no_shrink().child(item)
-            });
-            let scrolled = w.requests;
-            let inbox = div()
-                .col()
-                .h(view)
-                .no_shrink()
-                .clip()
-                .child(div().col().w_full().no_shrink().mt(-offset).children(req_rows))
-                .on_scroll(move |cx, _dx, dy| {
-                    cx.update(&scrolled, |o, _| *o = (*o + dy).clamp(0.0, (content - view).max(0.0)));
-                });
-            col = col.child(inbox);
-            if !rows.is_empty() {
-                col = col.child(div().h(1.0).bg(t.line).no_shrink());
+                            .wrapped(),
+                        )
+                        .child(btns),
+                )
+                .access(Access::new(Role::Group).label(label));
+            stream_children.push(card);
+        }
+
+        if let Some((err_msg, true)) = &self.agents.message {
+            stream_children
+                .push(div().px(4.0).py(2.0).no_shrink().child(text(err_msg, t.small_mono(), t.note).wrapped()));
+        }
+
+        // Scrollable chat viewport: stays pinned to the bottom for new messages, and scrolls
+        // focused inline approval buttons into view when navigated via Tab.
+        let vp_id = Id::new("agent-chat-viewport");
+        let focused = cx.focused_id();
+        if cx.read(&w.focus_seen, |s| *s) != focused {
+            cx.update(&w.focus_seen, |s, _| *s = focused);
+            if let (Some(fid), Some(vp)) = (focused, cx.rect_of(vp_id))
+                && let Some(r) = cx.rect_of(fid)
+                && pending
+                    .iter()
+                    .any(|p| ["req-diff", "req-allow", "req-reject"].iter().any(|b| Id::new(b).with(p.id) == fid))
+            {
+                if r.y < vp.y {
+                    cx.update(&w.chat_scroll, |s, _| s.scroll_by(r.y - vp.y - 8.0));
+                } else if r.bottom() > vp.bottom() {
+                    cx.update(&w.chat_scroll, |s, _| s.scroll_by(r.bottom() - vp.bottom() + 8.0));
+                }
             }
         }
 
-        // Latest activity lines of the selected agent.
-        let selected = self.agents.selected(cx);
-        let mut lines: Vec<String> = Vec::new();
-        if let (Some((node, snap)), Some((n, a, _, log))) = (&selected, &self.agents.activity)
-            && n == node
-            && a == &snap.name
-        {
-            let from = log.len().saturating_sub(ACTIVITY_SHOWN);
-            lines.extend(log[from..].iter().map(|l| short(l, 160)));
-        }
-        if let Some((m, _)) = &self.agents.message {
-            lines.push(m.clone());
-        }
-        let tone = if self.agents.message.as_ref().is_some_and(|(_, e)| *e) { t.note } else { t.text };
+        let scroll_state = cx.read(&w.chat_scroll, |s| *s);
+        let offset = scroll_state.effective();
+        let st_scroll = w.chat_scroll;
+        let st_vp = w.chat_scroll;
+        let st_content = w.chat_scroll;
 
+        let inner = div().col().w_full().gap(6.0).p(10.0).no_shrink().mt(-offset).children(stream_children).on_layout(
+            move |cx, rect| {
+                let known = cx.read(&st_content, |s| s.content);
+                if (known - rect.h).abs() > 0.5 {
+                    cx.update(&st_content, |s, _| s.content = rect.h);
+                }
+            },
+        );
+
+        let summary_value: Vec<String> = log.iter().rev().take(12).rev().cloned().collect();
+        let mut viewport = div()
+            .id(vp_id)
+            .col()
+            .grow(1.0)
+            .clip()
+            .child(inner)
+            .on_scroll(move |cx, _dx, dy| {
+                cx.update(&st_scroll, |s, _| s.scroll_by(dy));
+            })
+            .on_layout(move |cx, rect| {
+                let known = cx.read(&st_vp, |s| s.viewport);
+                if (known - rect.h).abs() > 0.5 {
+                    cx.update(&st_vp, |s, _| s.viewport = rect.h);
+                }
+            })
+            .access(
+                Access::new(Role::Group).label(format!("Chat with {}", snap.name)).value(summary_value.join(" | ")),
+            );
+
+        if scroll_state.content > scroll_state.viewport && scroll_state.viewport > 0.0 {
+            let max = scroll_state.max();
+            let thumb = (scroll_state.viewport * scroll_state.viewport / scroll_state.content).max(24.0);
+            let top = if max > 0.0 { offset / max * (scroll_state.viewport - thumb) } else { 0.0 };
+            viewport =
+                viewport.child(div().absolute_right(1.0, top).w(4.0).h(thumb).bg(t.scroll_thumb).hit_transparent());
+        }
+
+        // Bottom prompt composer.
         let on_prompt = InputHooks {
             on_submit: Some(Rc::new(move |cx, _| send(cx, q, Msg::Agents(AgentsMsg::Prompt)))),
             ..InputHooks::default()
         };
-
-        if rows.is_empty() {
-            let why = match self.agents.nodes.iter().find_map(|n| n.error.clone()) {
-                Some(e) => format!("A node did not answer: {e}"),
-                None if self.agents.nodes.is_empty() => "No node of the group hosts agents yet.".to_owned(),
-                None => "No agent runs. Name one above and start it.".to_owned(),
-            };
-            let empty = div().col().p(12.0).grow(1.0).child(text(why, t.ui_text(), t.text_muted).wrapped());
-            let prompt_in = div().grow(1.0).child(input(
-                cx,
-                Id::new("agent-prompt"),
-                "Prompt for the selected agent",
-                "Prompt for the selected agent",
-                &w.prompt,
-                on_prompt,
-            ));
-            let send_btn =
-                button(cx, Id::new("agent-send"), "Send prompt", ButtonKind::Secondary, msg(AgentsMsg::Prompt));
-            let cancel_btn =
-                button(cx, Id::new("agent-cancel"), "Cancel turn", ButtonKind::Ghost, msg(AgentsMsg::Cancel));
-            let stop_btn = button(cx, Id::new("agent-stop"), "Stop agent", ButtonKind::Ghost, msg(AgentsMsg::Stop));
-            let review_btn =
-                button(cx, Id::new("agent-review"), "Review changes", ButtonKind::Secondary, msg(AgentsMsg::Review));
-            let controls = if narrow_phone {
-                div()
-                    .col()
-                    .gap(6.0)
-                    .px(10.0)
-                    .py(6.0)
-                    .no_shrink()
-                    .child(div().row().items_center().gap(6.0).child(prompt_in).child(send_btn))
-                    .child(div().row().items_center().gap(4.0).child(cancel_btn).child(stop_btn).child(review_btn))
-            } else {
-                row(control + 8.0).child(prompt_in).child(send_btn).child(cancel_btn).child(stop_btn).child(review_btn)
-            };
-            let log = div()
-                .col()
-                .px(12.0)
-                .no_shrink()
-                .children(lines.iter().map(|l| text(l, t.code_text().line_height(16.0), tone)))
-                .access(Access::new(Role::Status).label("Agent activity").value(lines.join(" | ")));
-            return col.child(empty).child(controls).child(log);
-        }
-
-        // Master-detail split when agents are running: compact agent list alongside the selected
-        // agent's header, scrollable activity feed and prompt composer.
-        let wide = cx.rect_of(Panel::Agents.element()).is_none_or(|r| r.w >= 540.0);
-        let source = rows.clone();
-        let master = list(
-            cx,
-            Id::new("agents-list"),
-            "Agents",
-            &w.list,
-            rows.len(),
-            t.row_height() * 2.0,
-            move |cx, i, _| {
-                let t = &cx.theme;
-                let (node, a) = &source[i];
-                let status = status_word(&a.status);
-                let badge = match &a.status {
-                    AgentStatus::Working | AgentStatus::Starting => icon_sized(Icon::Connecting, t.accent, SIZE_SMALL),
-                    AgentStatus::WaitingForApproval => extra_icon_sized(ExtraIcon::Warning, t.cue, SIZE_SMALL),
-                    AgentStatus::Idle => icon_sized(Icon::Check, t.text_muted, SIZE_SMALL),
-                    AgentStatus::Error(_) => icon_sized(Icon::Close, t.note, SIZE_SMALL),
-                    AgentStatus::Stopped => icon_sized(Icon::Paused, t.disabled, SIZE_SMALL),
-                };
-                let summary = a.task.as_deref().map_or_else(|| status.clone(), |s| short(s, 34));
-                let files_n = a.changed_files.len();
-                RowContent {
-                    element: div()
-                        .col()
-                        .px(10.0)
-                        .grow(1.0)
-                        .justify_center()
-                        .gap(2.0)
-                        .child(
-                            div()
-                                .row()
-                                .items_center()
-                                .justify_between()
-                                .gap(6.0)
-                                .child(div().row().items_center().gap(6.0).child(badge).child(text(
-                                    &a.name,
-                                    t.ui_text().weight(600),
-                                    t.text,
-                                )))
-                                .child(text(format!("@{node}"), t.small_mono(), t.text_muted)),
-                        )
-                        .child(
-                            div()
-                                .row()
-                                .items_center()
-                                .justify_between()
-                                .gap(6.0)
-                                .pl(18.0)
-                                .child(text(summary, t.ui_text(), t.text_muted))
-                                .child(text(
-                                    format!("±{files_n}"),
-                                    t.small_mono(),
-                                    if files_n > 0 { t.cue } else { t.text_muted },
-                                )),
-                        ),
-                    label: format!("{} on {node}, {status}, {} changed files", a.name, files_n),
-                }
-            },
-            None,
-        );
-        let master_pane = if wide {
-            div().col().w(260.0).no_shrink().child(master.grow(1.0))
-        } else {
-            div().col().h(120.0).no_shrink().child(master.grow(1.0))
-        };
-
-        let mut meta = div().row().items_center().gap(8.0).clip();
-        if let Some((node, snap)) = &selected {
-            let waiting = snap.status == AgentStatus::WaitingForApproval;
-            meta = meta
-                .child(text(&snap.name, t.ui_text().weight(600), t.text).no_shrink())
-                .child(
-                    text(status_word(&snap.status), t.small_mono(), if waiting { t.cue } else { t.text_muted })
-                        .no_shrink(),
-                )
-                .child(
-                    div()
-                        .row()
-                        .items_center()
-                        .gap(3.0)
-                        .no_shrink()
-                        .child(extra_icon_sized(ExtraIcon::GitBranch, t.text_muted, SIZE_SMALL))
-                        .child(text(&snap.branch, t.small_mono(), t.text_muted)),
-                )
-                .child(text(format!("@{node}"), t.small_mono(), t.text_muted).no_shrink());
-            if let Some(tok) = &snap.tokens {
-                let tok_str = if tok.spent >= 1000 {
-                    format!("{:.1}k tok", tok.spent as f64 / 1000.0)
-                } else {
-                    format!("{} tok", tok.spent)
-                };
-                meta = meta.child(text(tok_str, t.small_mono(), t.text_muted).no_shrink());
-            }
-        }
-        let action_btns = div()
-            .row()
-            .items_center()
-            .gap(4.0)
-            .no_shrink()
-            .child(button(cx, Id::new("agent-review"), "Review changes", ButtonKind::Secondary, msg(AgentsMsg::Review)))
-            .child(button(cx, Id::new("agent-cancel"), "Cancel turn", ButtonKind::Ghost, msg(AgentsMsg::Cancel)))
-            .child(button(cx, Id::new("agent-stop"), "Stop agent", ButtonKind::Ghost, msg(AgentsMsg::Stop)));
-        let detail_bar = if wide {
-            div()
-                .row()
-                .items_center()
-                .justify_between()
-                .gap(8.0)
-                .px(10.0)
-                .py(4.0)
-                .bg(t.raised)
-                .no_shrink()
-                .child(meta.grow(1.0))
-                .child(action_btns)
-        } else {
-            div().col().gap(4.0).px(10.0).py(4.0).bg(t.raised).no_shrink().child(meta).child(action_btns)
-        };
-
-        let feed_children: Vec<Element> = if lines.is_empty() {
-            vec![text("No activity yet.", t.ui_text(), t.text_muted)]
-        } else {
-            lines
-                .iter()
-                .map(|l| {
-                    div()
-                        .row()
-                        .gap(6.0)
-                        .child(text("›", t.code_text().line_height(16.0), t.text_muted).no_shrink())
-                        .child(text(l, t.code_text().line_height(16.0), tone))
-                })
-                .collect()
-        };
-        let log = div()
-            .col()
-            .gap(2.0)
-            .px(10.0)
-            .py(6.0)
-            .grow(1.0)
-            .clip()
-            .children(feed_children)
-            .access(Access::new(Role::Status).label("Agent activity").value(lines.join(" | ")));
-
         let prompt_bar = div()
             .row()
             .items_center()
@@ -1195,27 +1795,203 @@ impl App {
                 cx,
                 Id::new("agent-prompt"),
                 "Prompt for the selected agent",
-                "Prompt for the selected agent",
+                &format!("Message {}...", snap.name),
                 &w.prompt,
                 on_prompt,
             )))
-            .child(button(cx, Id::new("agent-send"), "Send prompt", ButtonKind::Secondary, msg(AgentsMsg::Prompt)));
+            .child(button(cx, Id::new("agent-send"), "Send", ButtonKind::Secondary, msg(AgentsMsg::Prompt)));
 
-        let detail_pane = div()
+        div()
             .col()
             .grow(1.0)
-            .child(detail_bar)
+            .child(chat_header)
             .child(div().h(1.0).bg(t.line).no_shrink())
-            .child(log)
+            .child(viewport)
             .child(div().h(1.0).bg(t.line).no_shrink())
-            .child(prompt_bar);
+            .child(prompt_bar)
+    }
 
-        let split = if wide {
-            div().row().grow(1.0).child(master_pane).child(div().w(1.0).bg(t.line).no_shrink()).child(detail_pane)
-        } else {
-            div().col().grow(1.0).child(master_pane).child(div().h(1.0).bg(t.line).no_shrink()).child(detail_pane)
+    /// Simple new-session composer: two dropdown pickers (Model and Machine), a prompt box, and
+    /// optional Repository / Session name tucked behind a small "More" control.
+    fn new_session_view(&self, cx: &mut Cx, w: &Widgets, show_back: bool, can_cancel: bool) -> Element {
+        let t = cx.theme.clone();
+        let q = self.queue;
+        let kind_val = self.agents.chosen_kind().unwrap_or_else(|| "none".into());
+        let node_val = self.agents.form.node.clone().unwrap_or_else(|| "Auto".into());
+        let repo_val = self.agents.chosen_repo().unwrap_or_else(|| "none".into());
+        let open_kind = self.agents.open_picker.is_some_and(|(k, _)| k == AgentPicker::Kind);
+        let open_node = self.agents.open_picker.is_some_and(|(k, _)| k == AgentPicker::Node);
+        let open_repo = self.agents.open_picker.is_some_and(|(k, _)| k == AgentPicker::Repo);
+        let action_h = (t.bar_height() - 8.0).max(24.0);
+
+        let mut header_left = div().row().items_center().gap(6.0).grow(1.0).clip();
+        if show_back {
+            let back_btn = div()
+                .id(Id::new("agent-back"))
+                .focusable()
+                .key_context("Button")
+                .row()
+                .items_center()
+                .gap(4.0)
+                .h(action_h)
+                .px(6.0)
+                .no_shrink()
+                .hover_bg(t.hover)
+                .focus_ring(t.focus)
+                .child(extra_icon_sized(ExtraIcon::ArrowLeft, t.text, SIZE_SMALL))
+                .child(text("Back", t.small_mono(), t.text))
+                .on_click(move |cx, _| send(cx, q, Msg::Agents(AgentsMsg::Back)))
+                .on_action("button::press", move |cx| send(cx, q, Msg::Agents(AgentsMsg::Back)))
+                .access(Access::new(Role::Button).label("Back to agents"));
+            header_left = header_left.child(back_btn).child(div().w(1.0).h(16.0).bg(t.line).no_shrink());
+        }
+        header_left = header_left.child(text("New session", t.ui_text().weight(600), t.text));
+
+        let mut header = div()
+            .row()
+            .items_center()
+            .justify_between()
+            .gap(8.0)
+            .h(t.bar_height())
+            .px(8.0)
+            .bg(t.raised)
+            .no_shrink()
+            .child(header_left);
+        if can_cancel && !show_back {
+            header = header.child(icon_button(
+                cx,
+                Id::new("agent-new-close"),
+                "Close new session",
+                action_h,
+                None,
+                icon_sized(Icon::Close, t.text_muted, SIZE_SMALL),
+                move |cx| send(cx, q, Msg::Agents(AgentsMsg::Back)),
+            ));
+        }
+
+        let picker_btn = |id: Id, caption: &str, value: &str, kind: AgentPicker, is_open: bool| {
+            let press = move |cx: &mut Cx| {
+                let anchor = cx.rect_of(id).unwrap_or_default();
+                send(cx, q, Msg::Agents(AgentsMsg::OpenPicker(kind, anchor)));
+            };
+            div().col().grow(1.0).gap(4.0).child(text(caption, t.small_mono(), t.text_muted)).child(
+                div()
+                    .id(id)
+                    .focusable()
+                    .key_context("Button")
+                    .row()
+                    .items_center()
+                    .justify_between()
+                    .gap(6.0)
+                    .h(t.control_height())
+                    .px(8.0)
+                    .bg(if is_open { t.selection } else { t.raised })
+                    .hover_bg(if is_open { t.selection } else { t.hover })
+                    .border(if is_open { t.line_strong } else { t.line })
+                    .focus_ring(t.focus)
+                    .child(div().row().grow(1.0).clip().child(text(value, t.ui_text(), t.text)))
+                    .child(icon_sized(Icon::CaretDown, t.text_muted, SIZE_SMALL))
+                    .on_click(move |cx, _| press(cx))
+                    .on_action("button::press", move |cx| press(cx))
+                    .access(
+                        Access::new(Role::Button).label(format!("{caption}: {value}")).has_popup().expanded(is_open),
+                    ),
+            )
         };
-        col.child(split)
+
+        let pickers_row = div()
+            .row()
+            .gap(8.0)
+            .w_full()
+            .no_shrink()
+            .child(picker_btn(Id::new("agent-kind"), "Model", &kind_val, AgentPicker::Kind, open_kind))
+            .child(picker_btn(Id::new("agent-node"), "Machine", &node_val, AgentPicker::Node, open_node));
+
+        let more_open = self.agents.form.more;
+        let more_toggle = div()
+            .id(Id::new("agent-more"))
+            .focusable()
+            .key_context("Button")
+            .row()
+            .items_center()
+            .gap(4.0)
+            .h(22.0)
+            .px(4.0)
+            .no_shrink()
+            .hover_bg(t.hover)
+            .focus_ring(t.focus)
+            .child(icon_sized(if more_open { Icon::CaretDown } else { Icon::CaretRight }, t.text_muted, SIZE_SMALL))
+            .child(text("More", t.small_mono(), t.text_muted))
+            .on_click(move |cx, _| send(cx, q, Msg::Agents(AgentsMsg::ToggleMore)))
+            .on_action("button::press", move |cx| send(cx, q, Msg::Agents(AgentsMsg::ToggleMore)))
+            .access(Access::new(Role::Button).label("More options").expanded(more_open));
+
+        let mut form_body = div().col().grow(1.0).gap(10.0).p(12.0).clip().child(pickers_row);
+
+        let mut more_row = div().row().items_center().gap(8.0).no_shrink().child(more_toggle);
+        if !more_open {
+            more_row = more_row.child(text(format!("repo: {repo_val}"), t.small_mono(), t.text_muted));
+        }
+        form_body = form_body.child(more_row);
+
+        if more_open {
+            let name_col =
+                div().col().grow(1.0).gap(4.0).child(text("Session name", t.small_mono(), t.text_muted)).child(input(
+                    cx,
+                    Id::new("agent-name"),
+                    "Session name",
+                    "Auto from prompt",
+                    &w.name,
+                    InputHooks::default(),
+                ));
+            let extra = div()
+                .row()
+                .gap(8.0)
+                .w_full()
+                .no_shrink()
+                .child(picker_btn(Id::new("agent-repo"), "Repository", &repo_val, AgentPicker::Repo, open_repo))
+                .child(name_col);
+            form_body = form_body.child(extra);
+        }
+
+        if let Some((err_msg, true)) = &self.agents.message {
+            form_body = form_body.child(text(err_msg, t.small_mono(), t.note).wrapped());
+        } else if let Some(err) = self.agents.nodes.iter().find_map(|n| n.error.as_deref()) {
+            form_body =
+                form_body.child(text(format!("A node did not answer: {err}"), t.small_mono(), t.note).wrapped());
+        }
+
+        let on_start = InputHooks {
+            on_submit: Some(Rc::new(move |cx, _| send(cx, q, Msg::Agents(AgentsMsg::Start)))),
+            ..InputHooks::default()
+        };
+        let prompt_bar = div()
+            .row()
+            .items_center()
+            .gap(6.0)
+            .px(8.0)
+            .py(6.0)
+            .no_shrink()
+            .child(div().grow(1.0).child(input(
+                cx,
+                Id::new("agent-new-prompt"),
+                "Prompt",
+                "What should the agent work on?",
+                &w.task,
+                on_start,
+            )))
+            .child(button(cx, Id::new("agent-start"), "Start session", ButtonKind::Primary, move |cx| {
+                send(cx, q, Msg::Agents(AgentsMsg::Start))
+            }));
+
+        div()
+            .col()
+            .grow(1.0)
+            .child(header)
+            .child(div().h(1.0).bg(t.line).no_shrink())
+            .child(form_body)
+            .child(div().h(1.0).bg(t.line).no_shrink())
+            .child(prompt_bar)
     }
 
     /// The review of an agent's branch (or of a proposed edit) instead of the editor.
@@ -1280,4 +2056,41 @@ impl App {
 fn build_model(cx: &Cx, path: &str, old: &str, new: &str) -> Rc<DiffModel> {
     let (old_spans, new_spans) = (spans_of(path, old, &cx.theme), spans_of(path, new, &cx.theme));
     Rc::new(DiffModel::new(old, new).with_spans(old_spans, new_spans))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn derive_session_name_makes_valid_unique_slugs() {
+        assert_eq!(derive_session_name("Fix off-by-one in line totals", &[]), "fix-off-by-one");
+        assert_eq!(derive_session_name("Say hello to the team!", &[]), "say-hello-to-the");
+        assert_eq!(derive_session_name("...", &[]), "session");
+        assert_eq!(derive_session_name("Say hello to the team", &["say-hello-to-the".into()]), "say-hello-to-the-2");
+    }
+
+    #[test]
+    fn chat_items_fold_tools_and_group_assistant_text() {
+        let log = vec![
+            "started on agent/x in demo".to_owned(),
+            "you: Check totals".to_owned(),
+            "tool read: src/main.rs".to_owned(),
+            "tool done: src/main.rs".to_owned(),
+            "Found the issue.".to_owned(),
+            "Added a test.".to_owned(),
+            "waiting for approval 1".to_owned(),
+        ];
+        let items = build_chat_items(Some("Check totals"), &log, true);
+        assert_eq!(
+            items,
+            vec![
+                ChatItem::System { text: "started on agent/x in demo".into(), error: false },
+                ChatItem::User("Check totals".into()),
+                ChatItem::Tool { summary: "read: src/main.rs".into(), done: false, failed: false },
+                ChatItem::Tool { summary: "src/main.rs".into(), done: true, failed: false },
+                ChatItem::Assistant("Found the issue.\nAdded a test.".into()),
+            ]
+        );
+    }
 }
