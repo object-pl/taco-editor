@@ -865,8 +865,8 @@ fn shift_delete_ctrl_insert_and_shift_insert_are_cut_copy_and_paste() {
     assert_eq!(caret(&h).0, " twoone");
 }
 
-/// Six requests wait on one node. The inbox shows three rows and clips the rest; the rows still
-/// exist, the wheel and the Tab key bring the clipped ones into view.
+/// Six requests wait on one agent. All six appear inline in the agent's chat; the chat viewport
+/// clips the overflow, and both the wheel and the Tab key bring clipped buttons into view.
 struct SixRequests;
 
 impl taco_agents::AgentsConnector for SixRequests {
@@ -875,20 +875,32 @@ impl taco_agents::AgentsConnector for SixRequests {
     }
 
     fn call(&self, _node: &str, request: &taco_agents::AgentRequest) -> Result<taco_agents::AgentResponse, String> {
-        use taco_agents::{AgentRequest, AgentResponse, NodeInfo, PendingView};
+        use taco_agents::{AgentRequest, AgentResponse, AgentSnapshot, AgentStatus, NodeInfo, PendingView};
         Ok(match request {
             AgentRequest::Info => AgentResponse::Info(NodeInfo {
                 node: "desk".into(),
                 repos: vec!["demo".into()],
                 kinds: vec!["scripted".into()],
             }),
-            AgentRequest::List => AgentResponse::Agents(Vec::new()),
+            AgentRequest::List => AgentResponse::Agents(vec![AgentSnapshot {
+                name: "scout".into(),
+                node: "desk".into(),
+                repo: "demo".into(),
+                branch: "agent/scout".into(),
+                status: AgentStatus::WaitingForApproval,
+                task: Some("Run six commands".into()),
+                changed_files: Vec::new(),
+                tokens: None,
+                cost: None,
+                pending_approvals: 6,
+                version: 1,
+            }]),
             AgentRequest::Approvals => AgentResponse::Approvals(
                 (1..=6u64)
                     .map(|id| PendingView {
                         id,
                         nonce: u128::from(id),
-                        agent: format!("scout{id}"),
+                        agent: "scout".into(),
                         title: format!("Run command {id}"),
                         kind: "execute".into(),
                         paths: Vec::new(),
@@ -921,7 +933,7 @@ impl Harness {
 }
 
 #[test]
-fn six_requests_in_the_inbox_scroll_and_follow_the_tab_key() {
+fn six_requests_in_the_chat_scroll_and_follow_the_tab_key() {
     let dir = project("inbox");
     let mut h = Harness::new(&dir);
     h.app.set_agents_connector(std::sync::Arc::new(SixRequests));
@@ -933,40 +945,42 @@ fn six_requests_in_the_inbox_scroll_and_follow_the_tab_key() {
             .filter(|n| n.label().is_some_and(|l| l.starts_with("Approval request:")))
             .count()
     };
-    h.until("six request rows", |h| rows(h) == 6);
+    h.until("six inline request cards", |h| rows(h) == 6);
+    h.frames(3);
     assert!(h.ui.audit_accessibility().is_empty(), "{:?}", h.ui.audit_accessibility());
 
     let allow = |n: u64| Id::new("req-allow").with(n);
     let rect = |h: &Harness, n: u64| h.ui.rect_of(allow(n)).unwrap_or_else(|| panic!("no button {n}"));
-    let start = h.ui.rect_of(Id::new("agent-start")).expect("the start button");
-    let pitch = rect(&h, 2).y - rect(&h, 1).y;
-    // The window of the inbox: three rows below the start row and the gap of 4 px.
-    let top = rect(&h, 1).y - (rect(&h, 1).h - start.h) / 2.0 - 4.0;
+    let vp = h.ui.rect_of(Id::new("agent-chat-viewport")).expect("chat viewport");
     let inside = |h: &Harness, n: u64| {
         let r = rect(h, n);
-        r.y >= top - 1.0 && r.y + r.h <= top + 3.0 * pitch + 1.0
+        r.y >= vp.y - 1.0 && r.bottom() <= vp.bottom() + 1.0
     };
-    assert!(inside(&h, 1) && inside(&h, 3), "the first three rows are shown");
-    assert!(!inside(&h, 4) && !inside(&h, 6), "the others are clipped");
+    // Chat starts pinned to the bottom, so the newest request (6) is visible while request 1 is scrolled off-top.
+    assert!(inside(&h, 6), "latest request 6 is visible at bottom: {:?} in {:?}", rect(&h, 6), vp);
+    assert!(!inside(&h, 1), "earliest request 1 is scrolled above viewport: {:?} in {:?}", rect(&h, 1), vp);
 
-    // The wheel over the inbox scrolls it by whole rows.
-    let r1 = rect(&h, 1);
-    h.ui.scroll(r1.x + r1.w / 2.0, r1.y, 0.0, 3.0 * pitch);
+    // Wheel scrolling up reveals request 1; wheel scrolling down returns to request 6.
+    h.ui.scroll(vp.x + vp.w / 2.0, vp.y + vp.h / 2.0, 0.0, -2000.0);
     h.frames(4);
-    assert!(inside(&h, 6) && inside(&h, 4) && !inside(&h, 1), "scrolled to the last three");
-    h.ui.scroll(r1.x + r1.w / 2.0, top + pitch, 0.0, -10.0 * pitch);
+    assert!(inside(&h, 1) && !inside(&h, 6), "scrolled up to the first request");
+    h.ui.scroll(vp.x + vp.w / 2.0, vp.y + vp.h / 2.0, 0.0, 2000.0);
     h.frames(4);
-    assert!(inside(&h, 1) && !inside(&h, 6), "scrolled back to the first three");
+    assert!(inside(&h, 6) && !inside(&h, 1), "scrolled back down to the last request");
 
-    // Tab from the start row reaches the clipped buttons and brings them into view.
-    h.click(Id::new("agent-start"));
+    // Tab from the chat header stop button walks through all six inline Allow buttons and brings each into view.
+    h.ui.scroll(vp.x + vp.w / 2.0, vp.y + vp.h / 2.0, 0.0, -2000.0);
+    h.frames(4);
+    h.ui.set_focus(Some(Id::new("agent-stop")));
+    h.frames(2);
     let mut reached = Vec::new();
     for _ in 0..16 {
         h.key("tab");
+        h.frames(2);
         for n in 1..=6u64 {
             if h.ui.focused() == Some(allow(n)) {
                 reached.push(n);
-                assert!(inside(&h, n), "request {n} has focus and must be visible: {:?}", rect(&h, n));
+                assert!(inside(&h, n), "request {n} has focus and must be visible: {:?} in {:?}", rect(&h, n), vp);
             }
         }
     }

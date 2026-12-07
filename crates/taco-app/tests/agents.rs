@@ -1,0 +1,501 @@
+//! Headless UI tests for the redesigned Agents panel:
+//! - list shows each agent's machine, status and waiting badge;
+//! - selecting an agent opens its chat with folded tool calls and compact header actions;
+//! - approval requests render inline in the chat and Allow sends a signed decision;
+//! - New session offers Model and Machine dropdown pickers and starts with sensible defaults;
+//! - narrow and phone layouts navigate list -> chat -> back.
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use taco_agents::model::{OptionKind, PermissionOption};
+use taco_agents::{
+    AgentRequest, AgentResponse, AgentSnapshot, AgentStatus, AgentsConnector, NodeInfo, PendingView, StartSpec,
+};
+use taco_app::identity::GroupDir;
+use taco_app::{App, HostPaths, Msg, Panel, WorkspaceSpec, new_app};
+use taco_platform::Platform;
+use taco_platform::headless::HeadlessPlatform;
+use taco_ui::{A11yTree, Button, Id, Keystroke, Modifiers, Role, TextInput, Ui};
+
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new(tag: &str) -> TempDir {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let n = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let k = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("taco-agents-ui-{tag}-{}-{n}-{k}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        TempDir(dir)
+    }
+
+    fn write(&self, path: &str, contents: &str) {
+        let full = self.0.join(path);
+        std::fs::create_dir_all(full.parent().unwrap()).unwrap();
+        std::fs::write(full, contents).unwrap();
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn project(tag: &str) -> TempDir {
+    let d = TempDir::new(tag);
+    d.write("Cargo.toml", "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n");
+    d.write("README.md", "# Demo\n");
+    d.write("src/main.rs", "fn main() {}\n");
+    d
+}
+
+struct Harness {
+    ui: Ui,
+    app: App,
+    now: f64,
+    platform: Box<dyn Platform>,
+    _config: TempDir,
+}
+
+impl Harness {
+    fn new(folder: &Path, size: (f32, f32), touch: bool, with_identity: bool) -> Harness {
+        let config = TempDir::new("host");
+        config.write("machine.toml", "auto_save = false\n[lsp]\nrust = \"off\"\n");
+        let identity = with_identity.then(|| {
+            let dir = config.0.join("identity");
+            GroupDir::new(&dir).create_group("tablet").expect("init device identity");
+            dir
+        });
+        let host = HostPaths { group: None, machine: Some(config.0.join("machine.toml")), identity };
+        let specs = vec![WorkspaceSpec::local(folder).unwrap()];
+        let (mut ui, app) = new_app(touch, specs, host);
+        ui.set_viewport(size.0, size.1, 1.0);
+        let mut h = Harness { ui, app, now: 0.0, platform: Box::new(HeadlessPlatform::default()), _config: config };
+        h.frames(4);
+        h
+    }
+
+    fn desktop(dir: &TempDir) -> Harness {
+        Harness::new(&dir.0, (1280.0, 800.0), false, true)
+    }
+
+    fn phone(dir: &TempDir) -> Harness {
+        Harness::new(&dir.0, (412.0, 915.0), true, true)
+    }
+
+    fn frames(&mut self, n: usize) {
+        for _ in 0..n {
+            self.now += 0.05;
+            self.ui.set_time(self.now);
+            self.app.service(&mut self.ui.cx, &mut *self.platform);
+            let app = &mut self.app;
+            self.ui.frame(self.now, &mut |cx| app.view(cx));
+        }
+    }
+
+    fn until(&mut self, what: &str, done: impl Fn(&Harness) -> bool) {
+        let start = Instant::now();
+        while !done(self) {
+            assert!(start.elapsed() < Duration::from_secs(10), "timed out waiting for {what}\n{}", self.tree().dump());
+            std::thread::sleep(Duration::from_millis(20));
+            self.frames(1);
+        }
+    }
+
+    fn tree(&self) -> A11yTree {
+        self.ui.accessibility()
+    }
+
+    fn click(&mut self, id: Id) {
+        let r = self.ui.rect_of(id).unwrap_or_else(|| panic!("no element {id:?}\n{}", self.tree().dump()));
+        let (x, y) = (r.x + r.w / 2.0, r.y + r.h / 2.0);
+        self.ui.pointer_down(x, y, Button::Primary, Modifiers::NONE, false);
+        self.ui.pointer_up(x, y, Button::Primary, Modifiers::NONE, false);
+        self.frames(4);
+    }
+
+    fn tap(&mut self, id: Id) {
+        let r = self.ui.rect_of(id).unwrap_or_else(|| panic!("no element {id:?}\n{}", self.tree().dump()));
+        let (x, y) = (r.x + r.w / 2.0, r.y + r.h / 2.0);
+        self.ui.pointer_down(x, y, Button::Primary, Modifiers::NONE, true);
+        self.ui.pointer_up(x, y, Button::Primary, Modifiers::NONE, true);
+        self.frames(4);
+    }
+
+    fn key(&mut self, spec: &str) {
+        self.ui.key_down(&Keystroke::parse(spec).unwrap(), None);
+        self.frames(3);
+    }
+
+    fn type_text(&mut self, s: &str) {
+        self.ui.text_input(&TextInput::Insert(s.to_owned()));
+        self.frames(2);
+    }
+
+    fn assert_a11y_clean(&self) {
+        let missing = self.ui.audit_accessibility();
+        assert!(missing.is_empty(), "accessibility audit failed: {missing:?}");
+    }
+}
+
+#[derive(Default)]
+struct Recorded {
+    started: Vec<(String, StartSpec)>,
+    decided: Vec<(String, Vec<u8>)>,
+    prompted: Vec<(String, String, String)>,
+}
+
+struct FakeCluster {
+    recorded: Arc<Mutex<Recorded>>,
+    pending_cleared: Arc<Mutex<bool>>,
+}
+
+impl FakeCluster {
+    fn new() -> (Arc<Self>, Arc<Mutex<Recorded>>) {
+        let recorded = Arc::new(Mutex::new(Recorded::default()));
+        let c = Arc::new(FakeCluster { recorded: recorded.clone(), pending_cleared: Arc::new(Mutex::new(false)) });
+        (c, recorded)
+    }
+}
+
+impl AgentsConnector for FakeCluster {
+    fn nodes(&self) -> Vec<String> {
+        vec!["beta".into(), "alpha".into()]
+    }
+
+    fn call(&self, node: &str, request: &AgentRequest) -> Result<AgentResponse, String> {
+        Ok(match request {
+            AgentRequest::Info if node == "beta" => AgentResponse::Info(NodeInfo {
+                node: "beta".into(),
+                repos: vec!["demo".into(), "tools".into()],
+                kinds: vec!["claude".into(), "codex".into()],
+            }),
+            AgentRequest::Info => AgentResponse::Info(NodeInfo {
+                node: "alpha".into(),
+                repos: vec!["docs".into()],
+                kinds: vec!["claude".into()],
+            }),
+            AgentRequest::List if node == "beta" => {
+                let cleared = *self.pending_cleared.lock().unwrap();
+                AgentResponse::Agents(vec![
+                    AgentSnapshot {
+                        name: "fix-totals".into(),
+                        node: "beta".into(),
+                        repo: "demo".into(),
+                        branch: "agent/fix-totals".into(),
+                        status: if cleared { AgentStatus::Working } else { AgentStatus::WaitingForApproval },
+                        task: Some("Fix off-by-one in totals".into()),
+                        changed_files: vec!["src/main.rs".into()],
+                        tokens: None,
+                        cost: None,
+                        pending_approvals: usize::from(!cleared),
+                        version: 2,
+                    },
+                    AgentSnapshot {
+                        name: "bench-parser".into(),
+                        node: "beta".into(),
+                        repo: "demo".into(),
+                        branch: "agent/bench-parser".into(),
+                        status: AgentStatus::Working,
+                        task: Some("Profile parser allocations".into()),
+                        changed_files: Vec::new(),
+                        tokens: None,
+                        cost: None,
+                        pending_approvals: 0,
+                        version: 1,
+                    },
+                ])
+            }
+            AgentRequest::List => AgentResponse::Agents(vec![AgentSnapshot {
+                name: "write-docs".into(),
+                node: "alpha".into(),
+                repo: "docs".into(),
+                branch: "agent/write-docs".into(),
+                status: AgentStatus::Idle,
+                task: Some("Document formatting helpers".into()),
+                changed_files: vec!["README.md".into()],
+                tokens: None,
+                cost: None,
+                pending_approvals: 0,
+                version: 1,
+            }]),
+            AgentRequest::Approvals if node == "beta" => {
+                if *self.pending_cleared.lock().unwrap() {
+                    AgentResponse::Approvals(Vec::new())
+                } else {
+                    AgentResponse::Approvals(vec![PendingView {
+                        id: 7,
+                        nonce: 42,
+                        agent: "fix-totals".into(),
+                        title: "cargo test -p demo".into(),
+                        kind: "execute".into(),
+                        paths: vec!["tests/totals.rs".into()],
+                        outside_worktree: false,
+                        options: vec![
+                            PermissionOption {
+                                id: "allow-once".into(),
+                                name: "Allow once".into(),
+                                kind: OptionKind::AllowOnce,
+                            },
+                            PermissionOption {
+                                id: "reject-once".into(),
+                                name: "Reject".into(),
+                                kind: OptionKind::RejectOnce,
+                            },
+                        ],
+                        edits: Vec::new(),
+                        since: 10,
+                    }])
+                }
+            }
+            AgentRequest::Approvals => AgentResponse::Approvals(Vec::new()),
+            AgentRequest::Activity { agent, since } if agent == "fix-totals" => AgentResponse::Activity {
+                lines: if *since >= 3 {
+                    Vec::new()
+                } else {
+                    vec![
+                        "you: Fix off-by-one in totals".into(),
+                        "tool read: src/main.rs".into(),
+                        "I found the loop bug and updated src/main.rs.".into(),
+                    ]
+                },
+                next: 3,
+            },
+            AgentRequest::Activity { agent, since } if agent == "write-docs" => AgentResponse::Activity {
+                lines: if *since >= 2 {
+                    Vec::new()
+                } else {
+                    vec!["tool read: README.md".into(), "Added documentation for formatting helpers.".into()]
+                },
+                next: 2,
+            },
+            AgentRequest::Activity { since, .. } => AgentResponse::Activity { lines: Vec::new(), next: *since },
+            AgentRequest::Start(spec) => {
+                self.recorded.lock().unwrap().started.push((node.to_owned(), spec.clone()));
+                AgentResponse::Done
+            }
+            AgentRequest::Decide { signed } => {
+                *self.pending_cleared.lock().unwrap() = true;
+                self.recorded.lock().unwrap().decided.push((node.to_owned(), signed.clone()));
+                AgentResponse::Decided(7)
+            }
+            AgentRequest::Prompt { agent, text } => {
+                self.recorded.lock().unwrap().prompted.push((node.to_owned(), agent.clone(), text.clone()));
+                AgentResponse::Done
+            }
+            _ => AgentResponse::Done,
+        })
+    }
+
+    fn place(&self, _repo: &str) -> Result<String, String> {
+        Ok("beta".into())
+    }
+}
+
+#[test]
+fn list_shows_machine_status_and_waiting_badge_for_each_agent() {
+    let dir = project("list-machine");
+    let mut h = Harness::desktop(&dir);
+    let (cluster, _) = FakeCluster::new();
+    h.app.set_agents_connector(cluster);
+    h.key("ctrl-shift-a");
+
+    h.until("three sessions across beta and alpha", |h| h.tree().by_role(Role::ListBoxOption).len() == 3);
+    let labels: Vec<String> =
+        h.tree().by_role(Role::ListBoxOption).iter().filter_map(|o| o.label().map(str::to_owned)).collect();
+    assert!(
+        labels[0].contains("fix-totals on beta")
+            && labels[0].contains("waiting for approval")
+            && labels[0].contains("waits for you"),
+        "{labels:?}"
+    );
+    assert!(labels[1].contains("bench-parser on beta") && labels[1].contains("running"), "{labels:?}");
+    assert!(labels[2].contains("write-docs on alpha") && labels[2].contains("done"), "{labels:?}");
+    h.assert_a11y_clean();
+}
+
+#[test]
+fn selecting_an_agent_opens_its_chat_and_sends_prompts() {
+    let dir = project("select-chat");
+    let mut h = Harness::desktop(&dir);
+    let (cluster, recorded) = FakeCluster::new();
+    h.app.set_agents_connector(cluster);
+    h.key("ctrl-shift-a");
+
+    h.until("agents list loaded", |h| h.tree().by_role(Role::ListBoxOption).len() == 3);
+    // Initially shows the first agent's chat.
+    assert!(h.tree().find(Role::Group, "Chat with fix-totals").is_some(), "{}", h.tree().dump());
+
+    // Selecting the third row (write-docs on alpha) opens its chat.
+    h.click(Id::new("agents-list").with(2usize));
+    h.until("write-docs chat opened with activity", |h| {
+        h.tree()
+            .find(Role::Group, "Chat with write-docs")
+            .and_then(|n| n.value().map(str::to_owned))
+            .is_some_and(|v| v.contains("Added documentation"))
+    });
+    // Compact header actions stay available.
+    assert!(h.tree().find(Role::Button, "Review changes").is_some());
+    assert!(h.tree().find(Role::Button, "Stop agent").is_some());
+
+    // Prompt box at the bottom sends the next message to write-docs on alpha.
+    h.click(Id::new("agent-prompt"));
+    h.type_text("Add examples");
+    h.click(Id::new("agent-send"));
+    h.until("prompt delivered to alpha", |_| !recorded.lock().unwrap().prompted.is_empty());
+    let prompted = recorded.lock().unwrap().prompted.clone();
+    assert_eq!(prompted, vec![("alpha".to_owned(), "write-docs".to_owned(), "Add examples".to_owned())]);
+    h.assert_a11y_clean();
+}
+
+#[test]
+fn approval_request_shows_inline_and_allow_sends_signed_decision() {
+    let dir = project("inline-approval");
+    let mut h = Harness::desktop(&dir);
+    let (cluster, recorded) = FakeCluster::new();
+    h.app.set_agents_connector(cluster);
+    h.key("ctrl-shift-a");
+
+    h.until("inline approval inside chat", |h| {
+        h.tree().find(Role::Group, "Chat with fix-totals").is_some()
+            && h.tree()
+                .by_role(Role::Group)
+                .iter()
+                .any(|n| n.label().is_some_and(|l| l.starts_with("Approval request: fix-totals asks cargo test")))
+    });
+    assert!(h.tree().find(Role::Button, "Allow once").is_some());
+    assert!(h.tree().find(Role::Button, "Reject").is_some());
+
+    h.click(Id::new("req-allow").with(7u64));
+    h.until("signed decision delivered", |_| !recorded.lock().unwrap().decided.is_empty());
+    let decided = recorded.lock().unwrap().decided.clone();
+    assert_eq!(decided.len(), 1);
+    assert_eq!(decided[0].0, "beta");
+    assert!(!decided[0].1.is_empty(), "decision bytes must be signed");
+    // Approval card clears from the chat.
+    assert!(h.tree().find(Role::Button, "Allow once").is_none());
+    h.assert_a11y_clean();
+}
+
+#[test]
+fn new_session_offers_model_and_machine_pickers_and_starts_with_defaults() {
+    let dir = project("new-session");
+    let mut h = Harness::desktop(&dir);
+    let (cluster, recorded) = FakeCluster::new();
+    h.app.set_agents_connector(cluster);
+    h.key("ctrl-shift-a");
+
+    h.until("agents loaded", |h| h.tree().by_role(Role::ListBoxOption).len() == 3);
+    h.click(Id::new("agent-new"));
+
+    // Only Model and Machine pickers + Prompt box are shown; Repository and Session name stay behind More.
+    assert!(h.tree().find(Role::Button, "Model: claude").is_some(), "{}", h.tree().dump());
+    assert!(h.tree().find(Role::Button, "Machine: Auto").is_some(), "{}", h.tree().dump());
+    assert!(h.tree().find(Role::TextInput, "Prompt").is_some(), "{}", h.tree().dump());
+    assert!(h.tree().find(Role::TextInput, "Session name").is_none(), "name should be behind More");
+    assert!(
+        h.tree().by_role(Role::Button).iter().all(|b| !b.label().unwrap_or("").starts_with("Repository:")),
+        "repository should be behind More"
+    );
+
+    // Model picker opens a dropdown menu (not a cycle button) and lets us pick "codex".
+    h.click(Id::new("agent-kind"));
+    assert!(h.tree().find(Role::Menu, "Model").is_some(), "{}", h.tree().dump());
+    let items: Vec<String> =
+        h.tree().by_role(Role::MenuItemCheckBox).iter().filter_map(|i| i.label().map(str::to_owned)).collect();
+    assert_eq!(items, ["claude", "codex"]);
+    h.key("down");
+    h.key("enter");
+    assert!(h.tree().find(Role::Button, "Model: codex").is_some(), "{}", h.tree().dump());
+
+    // Machine picker lists Auto + every node and lets us choose "beta".
+    h.click(Id::new("agent-node"));
+    assert!(h.tree().find(Role::Menu, "Machine").is_some(), "{}", h.tree().dump());
+    let nodes: Vec<String> =
+        h.tree().by_role(Role::MenuItemCheckBox).iter().filter_map(|i| i.label().map(str::to_owned)).collect();
+    assert_eq!(nodes, ["Auto", "beta", "alpha"]);
+    h.key("down");
+    h.key("enter");
+    assert!(h.tree().find(Role::Button, "Machine: beta").is_some(), "{}", h.tree().dump());
+
+    // Expanding More reveals Repository picker and optional Session name input.
+    h.click(Id::new("agent-more"));
+    assert!(h.tree().find(Role::Button, "Repository: demo").is_some(), "{}", h.tree().dump());
+    assert!(h.tree().find(Role::TextInput, "Session name").is_some(), "{}", h.tree().dump());
+    h.assert_a11y_clean();
+
+    // Collapse More again and start with defaults (default repo "demo", auto-derived name).
+    h.click(Id::new("agent-more"));
+    h.click(Id::new("agent-new-prompt"));
+    h.type_text("Fix the parser");
+    h.click(Id::new("agent-start"));
+
+    h.until("start request sent", |_| !recorded.lock().unwrap().started.is_empty());
+    let started = recorded.lock().unwrap().started.clone();
+    assert_eq!(started.len(), 1);
+    assert_eq!(started[0].0, "beta");
+    assert_eq!(
+        started[0].1,
+        StartSpec {
+            name: "fix-the-parser".into(),
+            kind: "codex".into(),
+            repo: "demo".into(),
+            base: String::new(),
+            task: "Fix the parser".into(),
+        }
+    );
+    h.assert_a11y_clean();
+}
+
+#[test]
+fn narrow_layout_goes_list_to_chat_and_back() {
+    // 1. Phone portrait layout (412x915 touch).
+    let dir = project("narrow-phone");
+    let mut h = Harness::phone(&dir);
+    let (cluster, _) = FakeCluster::new();
+    h.app.set_agents_connector(cluster);
+    h.app.handle(&mut h.ui.cx, Msg::PhonePanel(Panel::Agents.id().to_owned()));
+    h.frames(4);
+
+    // Starts on the session list: no chat header or Back button yet.
+    h.until("phone agents list loaded", |h| h.tree().by_role(Role::ListBoxOption).len() == 3);
+    assert!(h.tree().find(Role::Button, "Back to agents").is_none());
+    assert!(h.tree().find(Role::Group, "Chat with fix-totals").is_none());
+    h.assert_a11y_clean();
+
+    // Tapping an agent replaces the list with its chat and shows a Back button.
+    h.tap(Id::new("agents-list").with(0usize));
+    assert!(h.tree().by_role(Role::ListBoxOption).is_empty(), "list is replaced by chat");
+    assert!(h.tree().find(Role::Group, "Chat with fix-totals").is_some(), "{}", h.tree().dump());
+    assert!(h.tree().find(Role::Button, "Back to agents").is_some());
+    assert!(h.tree().find(Role::Button, "Allow once").is_some());
+    h.assert_a11y_clean();
+
+    // Tapping Back returns to the list.
+    h.tap(Id::new("agent-back"));
+    assert_eq!(h.tree().by_role(Role::ListBoxOption).len(), 3);
+    assert!(h.tree().find(Role::Button, "Back to agents").is_none());
+    h.assert_a11y_clean();
+
+    // 2. Narrow non-phone window (desktop panel narrower than 540 px).
+    let dir2 = project("narrow-dock");
+    let mut d = Harness::new(&dir2.0, (700.0, 700.0), false, true);
+    let (cluster2, _) = FakeCluster::new();
+    d.app.set_agents_connector(cluster2);
+    d.key("ctrl-shift-a");
+    d.until("narrow dock list loaded", |h| h.tree().by_role(Role::ListBoxOption).len() == 3);
+    // Explorer (260) + rail (44) leaves < 400 px for the middle column, so Agents is narrow.
+    let panel_w = d.ui.rect_of(Panel::Agents.element()).expect("agents panel rect").w;
+    assert!(panel_w < 540.0, "expected narrow panel, got {panel_w}");
+    assert!(d.tree().find(Role::Group, "Chat with fix-totals").is_none(), "starts on list when narrow");
+
+    d.click(Id::new("agents-list").with(2usize));
+    assert!(d.tree().find(Role::Group, "Chat with write-docs").is_some(), "{}", d.tree().dump());
+    assert!(d.tree().find(Role::Button, "Back to agents").is_some());
+    d.click(Id::new("agent-back"));
+    assert_eq!(d.tree().by_role(Role::ListBoxOption).len(), 3);
+    d.assert_a11y_clean();
+}
