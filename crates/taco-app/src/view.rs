@@ -130,6 +130,9 @@ impl App {
         if let Some((kind, anchor)) = self.menu {
             root = root.child(self.menu_popup(cx, kind, anchor));
         }
+        if let Some(picker) = self.agents_picker_popup(cx) {
+            root = root.child(picker);
+        }
         if self.palette.is_some() {
             root = root.child(self.palette_popup(cx));
         }
@@ -239,8 +242,10 @@ impl App {
                 .focus_ring(t.focus)
                 .child(icon_sized(Icon::Agents, t.on_accent, SIZE_SMALL))
                 .child(text(format!("{waiting} {word}"), t.small_mono(), t.on_accent))
-                .on_click(move |cx, _| send(cx, q, Msg::ShowPanel(Panel::Agents)))
-                .on_action("button::press", move |cx| send(cx, q, Msg::ShowPanel(Panel::Agents)))
+                .on_click(move |cx, _| send(cx, q, Msg::Agents(crate::agents_panel::AgentsMsg::OpenPending)))
+                .on_action("button::press", move |cx| {
+                    send(cx, q, Msg::Agents(crate::agents_panel::AgentsMsg::OpenPending))
+                })
                 .access(Access::new(Role::Button).label(format!("{waiting} pending agent {word}")));
             row = row.child(badge);
         }
