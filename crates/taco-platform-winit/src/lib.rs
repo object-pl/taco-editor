@@ -12,6 +12,6 @@ mod corner;
 mod host;
 mod watcher;
 
-pub use host::{Options, UserEvent, WindowIcon, event_loop, run};
+pub use host::{Options, UserEvent, WindowIcon, event_loop, run, run_with_window};
 pub use watcher::NotifyWatcher;
 pub use winit;

@@ -22,6 +22,18 @@ allow = [
     "BSL-1.0",
     # MPL-2.0 is weak copyleft. Add it here only if a dependency forces it, and note which one.
 ]
+# `wry` (Apache-2.0 OR MIT, used on Windows for WebView2 and optional `linux-webview`) declares
+# target-specific dependencies on Android (`kuchikiki` -> `cssparser`/`selectors`) and Linux/Apple
+# (`dirs` -> `option-ext`) that are MPL-2.0. Taco never builds `wry` for Android or macOS, and
+# `linux-webview` is off by default, so none of these crates are compiled in default builds;
+# `cargo deny` without `--target` still inspects every target in `Cargo.lock`.
+exceptions = [
+    { allow = ["MPL-2.0"], crate = "cssparser" },
+    { allow = ["MPL-2.0"], crate = "cssparser-macros" },
+    { allow = ["MPL-2.0"], crate = "dtoa-short" },
+    { allow = ["MPL-2.0"], crate = "option-ext" },
+    { allow = ["MPL-2.0"], crate = "selectors" },
+]
 confidence-threshold = 0.9
 unused-allowed-license = "allow"
 

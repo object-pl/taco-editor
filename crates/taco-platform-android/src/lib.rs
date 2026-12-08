@@ -27,8 +27,12 @@ mod intent;
 mod names;
 pub mod scan;
 pub mod update;
+pub mod webview;
 
-use taco_platform::{App, Clipboard, FileWatcher, Insets, Platform, PlatformError, Pty, PtySpec};
+use taco_platform::{
+    App, Clipboard, FileWatcher, Insets, Platform, PlatformError, Pty, PtySpec, WebViewCommand, WebViewEvent,
+    WebViewSync,
+};
 pub use taco_platform_winit::winit::platform::android::activity::AndroidApp;
 use taco_platform_winit::{NotifyWatcher, Options};
 
@@ -76,6 +80,7 @@ pub struct AndroidPlatform {
     app: AndroidApp,
     clipboard: clipboard::AndroidClipboard,
     ime: ime::ImeSync,
+    webview: webview::AndroidWebView,
 }
 
 impl AndroidPlatform {
@@ -87,7 +92,12 @@ impl AndroidPlatform {
             TextInputAction::None,
             ImeOptions::IME_FLAG_NO_ENTER_ACTION,
         );
-        AndroidPlatform { clipboard: clipboard::AndroidClipboard::new(&app), app, ime: ime::ImeSync::default() }
+        AndroidPlatform {
+            clipboard: clipboard::AndroidClipboard::new(&app),
+            app,
+            ime: ime::ImeSync::default(),
+            webview: webview::AndroidWebView::default(),
+        }
     }
 }
 
@@ -180,6 +190,26 @@ impl Platform for AndroidPlatform {
 
     fn sync_ime(&mut self, client: &mut dyn taco_platform::ImeClient) {
         self.ime.sync(&self.app, client);
+    }
+
+    fn has_webview(&self) -> bool {
+        true
+    }
+
+    fn webview_sync(&mut self, state: WebViewSync) {
+        self.webview.sync(&self.app, state);
+    }
+
+    fn webview_command(&mut self, cmd: WebViewCommand) -> Result<(), PlatformError> {
+        self.webview.command(&self.app, cmd)
+    }
+
+    fn webview_poll(&mut self) -> Vec<WebViewEvent> {
+        self.webview.poll()
+    }
+
+    fn open_external_url(&mut self, url: &str) -> Result<(), PlatformError> {
+        self.webview.open_external(&self.app, url)
     }
 }
 

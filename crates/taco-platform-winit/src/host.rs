@@ -80,6 +80,18 @@ pub fn run<P: Platform + 'static>(
     app: impl App + 'static,
     options: Options,
 ) -> Result<(), PlatformError> {
+    run_with_window(event_loop, platform, app, options, |_| {})
+}
+
+/// Like [`run`], calling `on_window` once when the native winit window is created (used by
+/// desktop platforms to attach child views such as `wry` WebView2).
+pub fn run_with_window<P: Platform + 'static>(
+    event_loop: EventLoop<UserEvent>,
+    platform: P,
+    app: impl App + 'static,
+    options: Options,
+    on_window: impl FnMut(Arc<Window>) + 'static,
+) -> Result<(), PlatformError> {
     let exit_after =
         options.exit_after_frames.or_else(|| std::env::var("TACO_EXIT_AFTER").ok().and_then(|v| v.parse().ok()));
     let mut host = Host {
@@ -87,6 +99,7 @@ pub fn run<P: Platform + 'static>(
         options,
         platform,
         app: Box::new(app),
+        on_window: Box::new(on_window),
         window: None,
         adapter: None,
         gpu: None,
@@ -108,6 +121,7 @@ struct Host<P: Platform> {
     options: Options,
     platform: P,
     app: Box<dyn App>,
+    on_window: Box<dyn FnMut(Arc<Window>)>,
     window: Option<Arc<Window>>,
     adapter: Option<Adapter>,
     gpu: Option<(Renderer, WindowSurface)>,
@@ -354,6 +368,7 @@ impl<P: Platform> ApplicationHandler<UserEvent> for Host<P> {
                 let w = Arc::new(event_loop.create_window(attributes).expect("create a window"));
                 self.adapter = Some(Adapter::with_event_loop_proxy(event_loop, &w, self.proxy.clone()));
                 w.set_visible(true);
+                (self.on_window)(w.clone());
                 self.window = Some(w.clone());
                 w
             }

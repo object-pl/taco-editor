@@ -31,4 +31,31 @@ public class MainActivity extends GameActivity {
     public void updateInstall(String path) {
         UpdateInstaller.install(this, path);
     }
+
+    // The embedded Web panel (crates/taco-platform-android/src/webview.rs).
+    private final WebPanelHost webPanel = new WebPanelHost();
+
+    public void webNavigate(String url) {
+        webPanel.navigate(this, url);
+    }
+
+    public void webBack() {
+        webPanel.back(this);
+    }
+
+    public void webReload() {
+        webPanel.reload(this);
+    }
+
+    public void webClose() {
+        webPanel.close(this);
+    }
+
+    public void webSync(int x, int y, int w, int h, boolean visible) {
+        webPanel.sync(this, x, y, w, h, visible);
+    }
+
+    public void webOpenExternal(String url) {
+        WebPanelHost.openExternal(this, url);
+    }
 }

@@ -69,6 +69,7 @@ type View = Box<dyn FnMut(&mut Cx) -> Element>;
 type EditorFinder = Box<dyn FnMut(&mut Cx) -> Option<Entity<RustacoEditor>>>;
 type LifecycleHook = Box<dyn FnMut(Lifecycle)>;
 type ServicesHook = Box<dyn FnMut(&mut Cx, &mut dyn Platform)>;
+type PostFrameHook = Box<dyn FnMut(&mut Cx, &mut dyn Platform, f32, bool)>;
 type SaveHook = Box<dyn FnMut(&mut Cx, SaveMoment)>;
 
 /// A moment at which an app that saves on its own should write what it has: the window lost
@@ -88,6 +89,7 @@ pub struct UiShell {
     editor: Option<EditorFinder>,
     on_lifecycle: Option<LifecycleHook>,
     services: Option<ServicesHook>,
+    post_frame: Option<PostFrameHook>,
     on_save: Option<SaveHook>,
     /// How many copies the UI had made when the system clipboard was last written.
     clipboard_writes: u64,
@@ -109,6 +111,7 @@ impl UiShell {
             editor: None,
             on_lifecycle: None,
             services: None,
+            post_frame: None,
             on_save: None,
             clipboard_writes: 0,
             cursor: CursorIcon::Default,
@@ -140,6 +143,14 @@ impl UiShell {
     /// platform service (watching files, running a program) and picks up what they delivered.
     pub fn with_services(mut self, hook: impl FnMut(&mut Cx, &mut dyn Platform) + 'static) -> UiShell {
         self.services = Some(Box::new(hook));
+        self
+    }
+
+    /// Called right after each frame's layout with the platform, display scale, and whether the
+    /// shell's own touch edit menu overlay is open (so native child views like webviews can sync
+    /// their bounds and hide immediately under overlays).
+    pub fn with_post_frame(mut self, hook: impl FnMut(&mut Cx, &mut dyn Platform, f32, bool) + 'static) -> UiShell {
+        self.post_frame = Some(Box::new(hook));
         self
     }
 
@@ -386,6 +397,7 @@ impl App for UiShell {
         let (w, h) = cx.window.size();
         let scale = cx.window.scale();
         self.ui.set_viewport(w as f32 / scale, h as f32 / scale, scale);
+        let edit_menu_open = self.edit_menu.is_some();
         let (view, menu, chosen) = (&mut self.view, &self.edit_menu, &self.chosen);
         self.ui.frame(cx.now, &mut |c| {
             let root = view(c);
@@ -394,6 +406,9 @@ impl App for UiShell {
                 None => root,
             }
         });
+        if let Some(hook) = &mut self.post_frame {
+            hook(&mut self.ui.cx, &mut *cx.platform, scale, edit_menu_open);
+        }
     }
 
     fn scene(&self) -> (&Scene, Color) {
