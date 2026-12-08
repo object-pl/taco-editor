@@ -5,13 +5,20 @@
 //! Pattern: Adapter. The crate builds on the other desktop systems too, so development and CI
 //! on Linux run it; macOS builds without the folder dialog.
 
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Duration;
 
 mod folder_dialog;
+mod webview;
 
 use taco_exec::Command;
 use taco_exec::pty::{PtyRun, RunEvent};
-use taco_platform::{App, Clipboard, FileWatcher, Platform, PlatformError, Pty, PtyEvent, PtySpec};
+use taco_platform::{
+    App, Clipboard, FileWatcher, Platform, PlatformError, Pty, PtyEvent, PtySpec, WebViewCommand, WebViewEvent,
+    WebViewSync,
+};
 use taco_platform_winit::{NotifyWatcher, Options};
 
 /// The system clipboard. The OS handle is opened on first use, so a session without a
@@ -79,14 +86,30 @@ impl Pty for ConPty {
     }
 }
 
-#[derive(Default)]
 pub struct DesktopPlatform {
     clipboard: SystemClipboard,
+    window: webview::WindowSlot,
+    webview: webview::DesktopWebView,
+}
+
+impl Default for DesktopPlatform {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl DesktopPlatform {
     pub fn new() -> DesktopPlatform {
-        DesktopPlatform::default()
+        let window: webview::WindowSlot = Rc::new(RefCell::new(None));
+        let webview = webview::DesktopWebView::new(window.clone());
+        DesktopPlatform { clipboard: SystemClipboard::default(), window, webview }
+    }
+
+    fn window_attacher(&self) -> impl FnMut(Arc<taco_platform_winit::winit::window::Window>) + 'static {
+        let slot = self.window.clone();
+        move |w| {
+            *slot.borrow_mut() = Some(w);
+        }
     }
 }
 
@@ -133,12 +156,34 @@ impl Platform for DesktopPlatform {
         let run = PtyRun::spawn_sized(&command, &cwd, rows, cols)?;
         Ok(Box::new(ConPty { run, ended: false }))
     }
+
+    fn has_webview(&self) -> bool {
+        self.webview.available()
+    }
+
+    fn webview_sync(&mut self, state: WebViewSync) {
+        self.webview.sync(state);
+    }
+
+    fn webview_command(&mut self, cmd: WebViewCommand) -> Result<(), PlatformError> {
+        self.webview.command(cmd)
+    }
+
+    fn webview_poll(&mut self) -> Vec<WebViewEvent> {
+        self.webview.poll()
+    }
+
+    fn open_external_url(&mut self, url: &str) -> Result<(), PlatformError> {
+        webview::open_external(url)
+    }
 }
 
 /// Runs `app` in a window until it closes.
 pub fn run(app: impl App + 'static, options: Options) -> Result<(), PlatformError> {
     let event_loop = taco_platform_winit::event_loop()?;
-    taco_platform_winit::run(event_loop, DesktopPlatform::new(), app, options)
+    let platform = DesktopPlatform::new();
+    let attach = platform.window_attacher();
+    taco_platform_winit::run_with_window(event_loop, platform, app, options, attach)
 }
 
 #[cfg(test)]

@@ -21,9 +21,12 @@
 //! | `Then the diff view lists the two files as changes` | the review's file list |
 //! | `Then accepting a change merges it into the working branch` | the two presses, then the repository |
 
+use std::io::{Read, Write};
+use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use cucumber::step::Context;
@@ -119,6 +122,55 @@ fn taco_agent() -> PathBuf {
     built_binary("TACO_AGENT_BIN", "taco-agent", "taco-agent")
 }
 
+/// A tiny static HTTP server on `127.0.0.1:0` serving fake HTML for web-panel acceptance tests.
+struct LocalStaticServer {
+    url: String,
+    stop: Arc<AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl LocalStaticServer {
+    fn start() -> Self {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind loopback static server");
+        listener.set_nonblocking(true).expect("nonblocking");
+        let port = listener.local_addr().expect("local addr").port();
+        let stop = Arc::new(AtomicBool::new(false));
+        let flag = stop.clone();
+        let thread = std::thread::spawn(move || {
+            let body = "<!doctype html><html><head><title>Local spec</title></head><body><h1>Demo</h1></body></html>";
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            while !flag.load(Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((mut s, _)) => {
+                        let _ = s.set_read_timeout(Some(Duration::from_secs(2)));
+                        let mut buf = [0u8; 1024];
+                        let _ = s.read(&mut buf);
+                        let _ = s.write_all(resp.as_bytes());
+                        let _ = s.flush();
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(15));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+        Self { url: format!("http://127.0.0.1:{port}/spec"), stop, thread: Some(thread) }
+    }
+}
+
+impl Drop for LocalStaticServer {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
 /// Everything of an agent scenario: the two nodes, the repository and the tablet's key.
 pub struct Rig {
     connector: Arc<dyn AgentsConnector>,
@@ -130,6 +182,8 @@ pub struct Rig {
     refused: Option<String>,
     /// The scripted model server of the Taco agent scenarios.
     model: Option<FakeServer>,
+    /// Optional local static HTTP server on 127.0.0.1 for `taco_propose_url` scenarios.
+    local_web: Option<LocalStaticServer>,
     // The nodes go before the folders they use.
     _tablet_node: Node,
     _desktop_node: Node,
@@ -213,6 +267,7 @@ impl Rig {
             agent: String::new(),
             refused: None,
             model,
+            local_web: None,
             _tablet_node: tablet_node,
             _desktop_node: desktop_node,
             _root: root,
@@ -731,12 +786,58 @@ step!(tablet_no_present_notes, |w, a| {
     });
 });
 
+step!(agent_proposes_local_page, |w, a| {
+    let title = a[0].clone();
+    let reason = a[1].clone();
+    let r = rig(w);
+    let server = LocalStaticServer::start();
+    let url = server.url.clone();
+    r.local_web = Some(server);
+    let payload = serde_json::json!({"url": url, "title": title, "reason": reason});
+    r.prompt(&format!("present taco_propose_url {payload}"));
+    r.wait("propose_url turn idle", |r| r.snapshot().filter(|s| s.status == AgentStatus::Idle).map(|_| ()));
+});
+
+step!(tablet_shows_web_proposal_card, |w, a| {
+    let agent = a[0].clone();
+    let title = a[1].clone();
+    let url = rig(w).local_web.as_ref().expect("local static server").url.clone();
+    w.eventually(&format!("web proposal card by {agent:?} titled {title:?}"), |t| {
+        let has_card = t
+            .by_role("group")
+            .iter()
+            .any(|n| n.label.as_deref().is_some_and(|l| l.contains(&agent) && l.contains(&title) && l.contains(&url)));
+        (has_card && t.find("button", "Open").is_some() && t.find("button", "Dismiss").is_some()).then_some(())
+    });
+});
+
+step!(web_panel_not_open, |w, _a| {
+    w.eventually("Web panel closed", |t| t.find("text input", "Web address").is_none().then_some(()));
+});
+
+step!(tablet_opens_proposed_page, |w, _a| {
+    w.eventually("Open button on proposal card", |t| t.find("button", "Open").map(|_| ()));
+    w.driver().act(&Target::find("button", "Open"), ActionKind::Click).expect("click Open");
+});
+
+step!(tablet_shows_local_url_in_address_bar, |w, _a| {
+    let url = rig(w).local_web.as_ref().expect("local static server").url.clone();
+    w.eventually(&format!("Web address bar showing {url}"), |t| {
+        t.find("text input", "Web address").filter(|n| n.value.as_deref() == Some(url.as_str())).map(|_| ())
+    });
+});
+
+step!(tablet_closes_web_page, |w, _a| {
+    w.eventually("Close web page button", |t| t.find("button", "Close web page").map(|_| ()));
+    w.driver().act(&Target::find("button", "Close web page"), ActionKind::Click).expect("click Close web page");
+});
+
 /// The step definitions of the agent scenarios, added to the library's collection.
 pub fn add(c: cucumber::step::Collection<TacoWorld>) -> cucumber::step::Collection<TacoWorld> {
     use regex::Regex;
     type Run = for<'a> fn(&'a mut TacoWorld, Context) -> LocalBoxFuture<'a, ()>;
     let re = |p: &str| Regex::new(p).unwrap_or_else(|e| panic!("{p}: {e}"));
-    let steps: [(&str, Run); 41] = [
+    let steps: [(&str, Run); 47] = [
         (r"^the nodes of the group are up and the tablet shows the agents panel$", nodes_up),
         (r#"^an agent runs on a node on the branch "([^"]*)"$"#, agent_runs),
         (r"^no editor window is open on the desktop$", no_editor_window),
@@ -778,6 +879,12 @@ pub fn add(c: cucumber::step::Collection<TacoWorld>) -> cucumber::step::Collecti
         (r#"^the tablet shows the mark note "([^"]*)" by "([^"]*)" on "([^"]*)"$"#, tablet_shows_mark_note),
         (r"^the user dismisses the marks on the tablet$", tablet_dismisses_marks),
         (r#"^the tablet shows no presentation notes by "([^"]*)"$"#, tablet_no_present_notes),
+        (r#"^the agent proposes a local static page titled "([^"]*)" for "([^"]*)"$"#, agent_proposes_local_page),
+        (r#"^the tablet shows the web proposal card by "([^"]*)" titled "([^"]*)"$"#, tablet_shows_web_proposal_card),
+        (r"^the Web panel is not open on the tablet$", web_panel_not_open),
+        (r"^the user opens the proposed web page on the tablet$", tablet_opens_proposed_page),
+        (r"^the tablet shows the local static page URL in the Web address bar$", tablet_shows_local_url_in_address_bar),
+        (r"^the user closes the web page on the tablet$", tablet_closes_web_page),
     ];
     let mut c = c;
     for (pattern, run) in steps {

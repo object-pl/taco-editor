@@ -521,7 +521,7 @@ impl App {
         // panels sit is the business of each device (`layout.json`); what is open is part of the session.
         let open: Vec<&str> = Panel::ALL
             .into_iter()
-            .filter(|p| !matches!(p, Panel::References | Panel::Changes) && self.dock_open(cx, *p))
+            .filter(|p| !matches!(p, Panel::References | Panel::Changes | Panel::Web) && self.dock_open(cx, *p))
             .map(Panel::id)
             .collect();
         // The editor panels and what is open in each. A session from before editor panels has no
@@ -679,7 +679,7 @@ impl App {
         if let Some(open) = layout.and_then(|l| l.get("open_panels")).and_then(|v| v.as_array()) {
             let open: Vec<&str> = open.iter().filter_map(|v| v.as_str()).collect();
             for p in Panel::ALL {
-                if !matches!(p, Panel::References | Panel::Changes) {
+                if !matches!(p, Panel::References | Panel::Changes | Panel::Web) {
                     cx.update(&self.dock, |d, _| if open.contains(&p.id()) { d.show(p.id()) } else { d.hide(p.id()) });
                 }
             }

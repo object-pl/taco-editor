@@ -13,7 +13,7 @@ use taco_ui::widgets::{DockState, dock_panel_id};
 use taco_ui::{Cx, Id};
 
 use crate::app::{App, HostPaths};
-use crate::icons::Icon;
+use crate::icons::{ExtraIcon, Icon, extra_icon_sized, icon_sized};
 
 /// A panel of the window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -32,13 +32,15 @@ pub enum Panel {
     Tests,
     /// The agents of the group, the approval inbox and starting an agent (phase 8).
     Agents,
+    /// Embedded web page / video proposed by an agent (`docs/agent-present.md` §2).
+    Web,
     /// The devices of the group and what they take and run.
     Group,
 }
 
 impl Panel {
-    /// In the order of the rail: workspace, development tools, AI, and Group apart at the bottom.
-    pub const ALL: [Panel; 10] = [
+    /// In the order of the rail: workspace, development tools, AI/web, and Group apart at the bottom.
+    pub const ALL: [Panel; 11] = [
         Panel::Explorer,
         Panel::Editor,
         Panel::Changes,
@@ -48,6 +50,7 @@ impl Panel {
         Panel::Tests,
         Panel::References,
         Panel::Agents,
+        Panel::Web,
         Panel::Group,
     ];
 
@@ -63,6 +66,7 @@ impl Panel {
             Panel::Tasks => "tasks",
             Panel::Tests => "tests",
             Panel::Agents => "agents",
+            Panel::Web => "web",
             Panel::Group => "group",
         }
     }
@@ -83,6 +87,7 @@ impl Panel {
             Panel::Tasks => "Tasks",
             Panel::Tests => "Test explorer",
             Panel::Agents => "Agents",
+            Panel::Web => "Web",
             Panel::Group => "Group",
         }
     }
@@ -98,7 +103,16 @@ impl Panel {
             Panel::Tasks => Icon::Tasks,
             Panel::Tests => Icon::Tests,
             Panel::Agents => Icon::Agents,
+            Panel::Web => Icon::References,
             Panel::Group => Icon::Group,
+        }
+    }
+
+    /// Renders the panel's icon at `size` px, using `ExtraIcon::Globe` for `Panel::Web`.
+    pub fn icon_element(self, color: taco_render::Color, size: f32) -> taco_ui::Element {
+        match self {
+            Panel::Web => extra_icon_sized(ExtraIcon::Globe, color, size),
+            _ => icon_sized(self.icon(), color, size),
         }
     }
 
@@ -141,6 +155,7 @@ pub fn default_layout() -> Layout {
             Panel::Tasks,
             Panel::Tests,
             Panel::Agents,
+            Panel::Web,
             Panel::Group,
             Panel::Changes,
             Panel::References,
@@ -324,6 +339,7 @@ impl App {
                     self.focus_pane(cx, &pane);
                 }
             }
+            Panel::Web => cx.request_focus(crate::app::ids::web_address_bar()),
             _ => cx.request_focus_in(p.element()),
         }
     }

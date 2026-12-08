@@ -17,6 +17,7 @@ taco-identity = { version = "0.0.0", path = "../taco-identity" }
 taco-policy = { version = "0.0.0", path = "../taco-policy" }
 thiserror.workspace = true
 tracing.workspace = true
+url = "2"
 
 # A scripted ACP agent for the integration tests. It speaks the protocol on stdio and never
 # talks to a model.

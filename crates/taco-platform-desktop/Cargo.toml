@@ -7,16 +7,28 @@ license.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 
+[features]
+default = []
+# Optional embedded webview on Linux via WebKitGTK (`wry`). OFF by default because libwebkit2gtk
+# is LGPL-2.1 and Taco allows permissive licences only; without this feature Linux falls back to
+# opening proposed URLs in the user's external browser (`agents.open_pages = "never"` behaviour).
+linux-webview = ["dep:wry"]
+
 [dependencies]
 taco-platform = { path = "../taco-platform" }
 taco-platform-winit = { path = "../taco-platform-winit" }
 taco-exec = { path = "../taco-exec" }
 arboard = { version = "3", default-features = false }
+log = "0.4"
 
 [target.'cfg(windows)'.dependencies]
 # The system folder dialog (File: Open folder...). On Windows it is the common item dialog, with
 # nothing to pull in beyond windows-sys. MIT.
 rfd = { version = "0.17", default-features = false }
+# Embedded WebView2 child view for Panel::Web (Apache-2.0 OR MIT).
+wry = { version = "0.53", default-features = false, features = ["os-webview"] }
+# ShellExecuteW for opening validated http(s) URLs in the system browser without a shell.
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # The clipboard of a Wayland session without X (KDE, wlroots) through the data-control protocol; arboard
@@ -25,3 +37,5 @@ arboard = { version = "3", default-features = false, features = ["wayland-data-c
 # The same dialog on Linux through the XDG desktop portal (D-Bus loaded at run time, no GTK), with a
 # zenity fallback. MIT.
 rfd = { version = "0.17", default-features = false, features = ["xdg-portal"] }
+# Optional WebKitGTK webview; only enabled when the `linux-webview` feature is explicitly passed.
+wry = { version = "0.53", optional = true, default-features = false, features = ["os-webview"] }

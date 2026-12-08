@@ -49,6 +49,7 @@ mod termview;
 mod updates;
 pub mod user_themes;
 mod view;
+pub mod web_panel;
 
 pub use agents_panel::{AgentPicker, AgentsMsg};
 pub use app::{
@@ -62,8 +63,10 @@ pub use panels::{Panel, default_layout, layout_from_json, layout_to_json};
 pub use phone::{PHONE_SHORT_SIDE, SWIPE_DISTANCE, SWIPE_EDGE, SWIPE_SLOPE, SwipeTracker, is_phone};
 pub use present::PresentMsg;
 pub use session_app::{Dialog, PairDialog, Phase, RestoreSummary, SessionAction, SessionSlot};
+pub use settings::AgentOpenPages;
 pub use tasks::TaskMsg;
 pub use updates::{UpdateLauncher, UpdateMsg};
+pub use web_panel::{UrlProposal, WebMsg};
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -158,11 +161,14 @@ pub fn new_shell_with(touch: bool, specs: Vec<WorkspaceSpec>, host: HostPaths, c
     }
     let app = Rc::new(RefCell::new(app));
     let ui = Ui::new(cx, commands::keymap(), "Taco");
-    let (for_view, for_editor, for_lifecycle, for_services, for_save) =
-        (app.clone(), app.clone(), app.clone(), app.clone(), app);
+    let (for_view, for_editor, for_lifecycle, for_services, for_post, for_save) =
+        (app.clone(), app.clone(), app.clone(), app.clone(), app.clone(), app);
     UiShell::new(ui, move |cx| for_view.borrow_mut().view(cx))
         .with_editor_finder(move |cx| for_editor.borrow().focused_editor(cx))
         .with_lifecycle_hook(move |l| for_lifecycle.borrow_mut().lifecycle(l))
         .with_services(move |cx, platform| for_services.borrow_mut().service(cx, platform))
+        .with_post_frame(move |cx, platform, scale, overlay| {
+            for_post.borrow_mut().sync_webview(cx, platform, scale, overlay)
+        })
         .with_save_hook(move |cx, moment| for_save.borrow_mut().save_moment(cx, moment))
 }

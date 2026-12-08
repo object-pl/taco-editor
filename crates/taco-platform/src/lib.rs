@@ -18,12 +18,16 @@ mod fs;
 pub mod headless;
 mod pty;
 mod shell;
+pub mod webview;
 
 pub use app::{App, Context, CursorIcon, ImeClient, ImeTarget, ResizeEdge, Window};
 pub use event::{Event, Insets, Lifecycle};
 pub use fs::{FileWatcher, FsEvent, FsEventKind};
 pub use pty::{Pty, PtyEvent, PtySpec};
 pub use shell::{SaveMoment, UiShell};
+pub use webview::{
+    DisplayUrl, WebViewCommand, WebViewEvent, WebViewSync, split_display_url, validate_http_url, web_iframe_url,
+};
 
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -173,6 +177,33 @@ pub trait Platform {
     /// (Android) reads it here, applies the difference through `ime` and writes back the caret
     /// and surrounding text after the document moved.
     fn sync_ime(&mut self, _ime: &mut dyn ImeClient) {}
+
+    /// Whether this platform can host an embedded webview inside `Panel::Web`.
+    /// When `false`, the Web panel falls back to offering "Open in external browser" only.
+    fn has_webview(&self) -> bool {
+        false
+    }
+
+    /// Synchronizes the embedded webview's geometry and visibility with the laid-out Web panel.
+    /// Called every frame; adapters should skip native/JNI work when the rect and visibility are
+    /// unchanged.
+    fn webview_sync(&mut self, _state: WebViewSync) {}
+
+    /// Sends a navigation or lifecycle command to the embedded webview.
+    fn webview_command(&mut self, _cmd: WebViewCommand) -> Result<(), PlatformError> {
+        Err(PlatformError::unsupported("an embedded web view", self.name()))
+    }
+
+    /// Drains events reported by the embedded webview (navigation URL changes, blocked popups,
+    /// blocked schemes, errors).
+    fn webview_poll(&mut self) -> Vec<WebViewEvent> {
+        Vec::new()
+    }
+
+    /// Opens a validated `http://` or `https://` URL in the user's external browser.
+    fn open_external_url(&mut self, _url: &str) -> Result<(), PlatformError> {
+        Err(PlatformError::unsupported("opening an external browser", self.name()))
+    }
 }
 
 /// What the system's package installer said to a package that was handed to it ([`Platform::install_package`]).

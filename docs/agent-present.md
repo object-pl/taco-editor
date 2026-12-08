@@ -130,57 +130,70 @@ A user's group may have several devices connected to the same node (laptop, tabl
 
 ---
 
-## 2. Phase 2: Embedded Web / Video Panel (Design Only — Not Implemented)
+## 2. Phase 2: Embedded Web / Video Panel (Implemented)
 
 Phase 2 extends agent presentation so an agent can propose a web page or video (for example, a technical talk on YouTube, a specification page, or a live preview) for the user to inspect alongside code before making a decision.
 
-### 2.1 User Experience & Consent Flow
+### 2.1 User Experience, Consent Flow & `agents.open_pages` Setting
 
-An agent **never** opens a URL directly in the user's editor. Instead, a new MCP tool `taco_propose_url { url, title?, reason? }` queues a proposal card in the agent's chat/activity stream:
+A new MCP tool `taco_propose_url { url, title?, reason? }` (exposed on the node's per-session loopback MCP server and natively in `taco-agent`) queues a `PresentCommand::ProposeUrl` over the existing versioned `taco/agents/1` `PresentSync` wire protocol (appended to `PresentCommand` to preserve `postcard` discriminant order).
 
-- The card displays the **agent's name**, optional title/reason, the **full parsed URL** (with scheme and host highlighted), and two explicit actions: **Open** and **Dismiss**.
-- Only when the user clicks **Open** does the device open (or navigate) the Web panel (`Panel::Web`) to that URL.
-- The Web panel header displays an **always-visible, unforgeable address bar** outside the webview showing the current URL (updating on redirects/navigation), along with Back, Reload, Open in external browser, and Close controls.
+Whether a proposed page opens automatically or waits for a click is controlled **on each device** by the `agents.open_pages` setting (`crates/taco-app/src/settings.rs`, **Settings → Open agent pages**, and the command palette):
+
+```toml
+[agents]
+open_pages = "ask"   # "ask" (default), "auto", or "never"
+```
+
+| Value | Behaviour on the device |
+|---|---|
+| `ask` *(default)* | Queues a proposal card in the agent's chat showing the agent's name, optional title/reason, the full parsed URL (scheme and host highlighted), and **Open** / **Dismiss** buttons. `Panel::Web` opens and navigates only after the user clicks **Open**. |
+| `auto` | Opens `Panel::Web` and navigates to the validated URL immediately; the proposal card still appears in the agent's chat as a record with **Close** and **Open in external browser**. Autoplay remains **off**. |
+| `never` | Never embeds web content or opens a native webview. Proposal cards show the full URL with **Open in external browser** (and **Dismiss**) only. |
+
+Security guard on settings layers: a repository's `.taco/settings.toml` (project layer) can restrict `agents.open_pages` (e.g. to `never`), but **cannot** escalate it to `auto` — only `machine.toml` or `group.toml` may enable `auto`.
+
+Whatever the setting:
+- The node only queues proposals; the device decides whether and how to open them.
+- `Panel::Web` is a normal panel in the dock, rail, View → Panels menu, and phone layout, with Taco's own unforgeable chrome bar outside web content: **Back**, **Reload**, read-only **Web address** bar (updating on redirects/navigation), **Open in external browser**, and **Close**.
+- Only `http://` and `https://` URLs with a non-empty host and no embedded credentials (`user:pass@`) or control characters are accepted (validated on both node and device).
 
 ### 2.2 Platform Webview Architecture
 
+`taco-app` stays platform-free by talking to five methods on `taco_platform::Platform`: `has_webview`, `webview_sync`, `webview_command`, `webview_poll`, and `open_external_url` (with `HeadlessPlatform::with_webview()` providing a recording fake for headless UI tests).
+
 | Platform | Engine | Integration Crate / Layer |
 |---|---|---|
-| Windows (desktop) | WebView2 (Edge Chromium runtime) | `wry` (`WebViewBuilder::build_as_child`) |
-| Linux (desktop) | WebKitGTK | `wry` (`WebViewBuilder::build_as_child`) |
-| Android (tablet/phone) | Android `WebView` (`android.webkit.WebView`) | `wry` / JNI child `View` attached to the `GameActivity` window decor view |
-| Browser (`apps/taco-web`) | Sandboxed `<iframe>` | Thin JS/DOM host overlay in `taco-platform-web`, matching the existing ARIA mirror and hidden text-input pattern (spec §1.5) |
+| Windows (desktop) | WebView2 (Edge Chromium runtime) | `wry` (`WebViewBuilder::build_as_child`) in `taco-platform-desktop`; external browser via `ShellExecuteW` |
+| Linux (desktop) | Optional WebKitGTK (`linux-webview` feature, **OFF by default**) | Without `linux-webview`, `has_webview()` returns `false` and Linux behaves like `agents.open_pages = "never"` (external browser via `xdg-open`) |
+| Android (tablet/phone) | Android `WebView` (`android.webkit.WebView`) | JNI child `View` attached to `GameActivity`'s decor view (`WebPanelHost.java`, `MainActivity.java`, `taco-platform-android/src/webview.rs`, `apps/taco/src/android_webview.rs`) |
+| Browser (`apps/taco-web`) | Sandboxed `<iframe>` | Pure `web-sys` DOM host in `taco-platform-web/src/webview.rs` |
 
 ### 2.3 Compositing Over the `wgpu` Surface
 
-Because native webviews (`WebView2`, `WebKitGTK`, `Android WebView`) are OS-managed child windows/views rather than textures in Taco's `wgpu` scene, they sit above the `wgpu` surface in OS z-order ("airspace" constraint):
+Because native webviews (`WebView2`, `Android WebView`, optional `WebKitGTK`) are OS-managed child windows/views rather than textures in Taco's `wgpu` scene, they sit above the `wgpu` surface in OS z-order ("airspace" constraint):
 
-1. **Rect synchronization**: Each frame, `taco-app` computes the inner body rectangle of `Panel::Web` via `cx.rect_of(ids::web_body())` (logical px) and hands it to `Platform::sync_webview(rect, visible)` in physical pixels (`rect * scale`). The platform adapter moves/resizes the child view only when the rect changes.
+1. **Rect synchronization**: Each frame (including a post-layout `UiShell::with_post_frame` hook), `taco-app` reads `cx.rect_of(ids::web_body())` and passes `WebViewSync { rect, scale, visible }` to `Platform::webview_sync`. Every platform adapter caches its last physical/CSS integer bounds and visibility so unchanged frames do zero OS/DOM/JNI work. On Android, every JNI call runs inside `env.with_local_frame(...)` and `webview_poll` drains a Rust `Mutex` populated by JNI callbacks, avoiding per-frame local-reference leaks (PR #103).
 2. **Visibility & occlusion handling**:
-   - When `Panel::Web` is hidden, minimized, collapsed by phone mode (another panel active), or being dragged in the dock, `visible` becomes `false` and the native child view is hidden immediately so it never floats over unrelated UI.
-   - When any Taco overlay that overlaps the Web panel opens (application menus, command palette, modal dialogs, or panel drop-target overlays during dock drag), `taco-app` hides the native child view for the duration of the overlay and paints a clean placeholder card ("Web view paused while menu/dialog is open" with the URL) in the panel rect so menus and dialogs are never clipped underneath the native webview.
-   - On `taco-platform-web`, the `<iframe>` is positioned with CSS `position: fixed; left/top/width/height` and `z-index` below the DOM dialog/menu layer (or `pointer-events: none; visibility: hidden` when occluded).
-3. **Focus & accessibility**: Clicking the address bar or pressing `F6` moves focus cleanly between Taco's AccessKit tree and the native webview's own platform accessibility subtree.
+   - When `Panel::Web` is hidden, minimized, covered by another maximized panel, or inactive in phone mode, `visible` becomes `false` immediately.
+   - Whenever any Taco overlay opens (application menus, panel `"..."` menus, agent pickers, touch edit menu, command palette, modal dialogs, or dock panel/splitter drags), `taco-app` sets `visible = false` and paints a placeholder card (`"Web view paused while <overlay> is open"` with the URL) in `ids::web_body()` so menus and dialogs are never clipped underneath the native child view.
+   - On `taco-platform-web`, the `<iframe>` uses CSS `position: fixed` with `visibility: hidden; pointer-events: none` whenever occluded.
+3. **Focus & accessibility**: Clicking the address bar or pressing `F6` focuses `ids::web_address_bar()` (read-only `Role::TextInput` labelled `"Web address"` with the current URL as its value).
 
 ### 2.4 Security & Privacy Boundaries
 
-1. **Strict URL allowlist**: Only `http://` and `https://` URLs are accepted by both the node validator and the device UI. `file://`, `javascript:`, `data:`, `blob:`, `about:`, `chrome://`, `edge://`, `intent://`, and custom protocol handlers are unconditionally rejected. Navigation callbacks (`with_navigation_handler` in `wry`) enforce the same scheme check on every redirect and link click, and block `new-window` popups (or offer "Open in external browser").
-2. **Always-visible URL**: The URL bar lives in Taco's own `taco-ui` header above the child webview, never inside web content, so a page cannot spoof or hide its origin.
+1. **Strict URL allowlist**: Only `http://` and `https://` URLs with a host and no embedded credentials (`user:pass@`) or control characters (max 2048 chars) are accepted by both `taco-agents::validate_web_url` and `taco-platform::validate_http_url`. `file://`, `javascript:`, `data:`, `blob:`, `about:`, `chrome://`, `edge://`, `intent://`, `ftp://`, `mailto:`, and custom schemes are rejected with a clear error naming the rejected scheme. Navigation callbacks (`with_navigation_handler` in `wry`, `shouldOverrideUrlLoading` on Android) enforce the same check on every redirect and link click, and block popups (surfacing an inline banner with **"Open in external browser"**).
+2. **Always-visible URL**: The read-only address bar lives in Taco's own `taco-ui` toolbar above the webview, never inside web content.
 3. **Zero credential/cookie sharing**:
-   - The webview runs in an **isolated, ephemeral profile** (`WebContext` pointing to a temporary directory deleted on session close, or in-memory/incognito mode where supported).
-   - It shares no cookies, localStorage, IndexedDB, HTTP cache, or OS keychain credentials with the user's system browser or with Taco's own identity/git credentials.
-   - No custom IPC/JS bridge (`ipc_handler` / `initialization_script` with host capabilities) is exposed to loaded pages: web content has zero access to the workspace filesystem, nodes, or agents.
-   - On the web build, the `<iframe>` uses `sandbox="allow-scripts allow-same-origin allow-presentation"` and `referrerpolicy="no-referrer"`, with no `postMessage` listener in Taco. (Note: sites that send `X-Frame-Options: DENY` or restrictive `frame-ancestors` CSP cannot load inside a browser `<iframe>`; YouTube `/embed/...` URLs are supported, and the panel offers a fallback "Open in new tab" link.)
+   - **Windows (and optional Linux)**: `WebContext` uses a fresh per-session temporary directory deleted on Close/Drop, plus `with_incognito(true)`, `with_autoplay(false)`, no `ipc_handler`, and no `initialization_script`.
+   - **Android**: `CookieManager.setAcceptCookie(false)` and third-party cookies disabled, `LOAD_NO_CACHE`, file/content URL access disabled, no `addJavascriptInterface`, and history/cache/cookies/web-storage wiped on Close.
+   - **Browser (`apps/taco-web`)**: `<iframe sandbox="allow-scripts allow-same-origin allow-presentation" referrerpolicy="no-referrer" allow="fullscreen">` with no `postMessage` listener in Taco.
 4. **Media playback (YouTube and video platforms)**:
-   - Autoplay is disabled by default unless triggered by the user clicking **Open** (user gesture).
-   - Fullscreen requests from video players are handled cleanly by the platform adapter or constrained to the window with Escape to exit.
+   - On native platforms, page URLs (including YouTube `/watch?v=...`) load as-is with autoplay disabled (`with_autoplay(false)` on `wry`, `setMediaPlaybackRequiresUserGesture(true)` on Android).
+   - On the web build only, `taco_platform::web_iframe_url` converts YouTube `watch`, `youtu.be`, `shorts`, and `embed` URLs to `https://www.youtube-nocookie.com/embed/<id>?autoplay=0` (preserving `t`/`start`) so they play in a sandboxed `<iframe>` without autoplay even under `auto`.
 
-### 2.5 Licences
+### 2.5 Differences from Original Design & Licences
 
-Taco is MIT-licensed and enforces permissive-only Rust dependencies via `deny.toml` (GPL, LGPL, and AGPL crates are forbidden):
-
-- **`wry`**: `Apache-2.0 OR MIT` (permissive; compatible with `deny.toml`).
-- **`raw-window-handle` / `winit`**: `MIT OR Apache-2.0` (already in Taco).
-- **Windows (`WebView2`)**: system-installed Microsoft Edge WebView2 runtime accessed through COM (`webview2-com`, `MIT`); no copyleft code bundled.
-- **Android (`WebView`)**: platform OS component accessed via JNI; no copyleft code bundled.
-- **Linux (`WebKitGTK`)**: system shared library (`libwebkit2gtk-4.1`, LGPL-2.1) dynamically linked via Rust bindings (`webkit2gtk-rs`, `MIT`) only on Linux desktop builds (`#[cfg(target_os = "linux")]` behind an optional cargo feature, never linked into headless `taco-node`). Because `deny.toml` audits Rust crate licences (which are MIT/Apache-2.0) and WebKitGTK is a system library dynamically linked on the user's OS (the same model as `gtk3`/`wayland`/`alsa` on Linux desktop), no LGPL source or static library is bundled in Taco binaries. If strict zero-LGPL dynamic linking is required for a Linux distribution, the feature can be disabled at build time and URL proposals fall back to "Open in external browser".
+- **User-configurable opening (`agents.open_pages`)**: Original §2.1 fixed consent to always require a click. Per owner's decision, this is now a per-device setting (`ask` default, `auto`, `never`), with autoplay kept off in all modes including `auto`.
+- **Linux WebKitGTK gated OFF by default**: Because `libwebkit2gtk-4.1` is LGPL-2.1 and Taco allows permissive licences only, the Linux webview in `taco-platform-desktop` is behind the optional `linux-webview` cargo feature (OFF by default). Default Linux builds link zero GTK/WebKitGTK libraries and behave like `never` (opening proposed URLs in the external browser).
+- **`deny.toml` scoped exceptions for unused `wry` targets**: `wry` itself is `Apache-2.0 OR MIT` and its Windows dependencies (`webview2-com`, `windows`, `dunce`, etc.) are all MIT/Apache-2.0/BSD. However, `wry` declares Android-only (`kuchikiki` → `cssparser`/`selectors`) and Linux/Apple-only (`dirs` → `option-ext`) MPL-2.0 transitive dependencies that Taco never compiles on default builds; `deny.toml` adds scoped crate exceptions for those five unused-target crates so `cargo deny check` passes without allowing MPL-2.0 globally.

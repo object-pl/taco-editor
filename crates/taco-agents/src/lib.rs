@@ -43,7 +43,7 @@ pub use inbox::{
 pub use model::{Outcome, StopReason, ToolKind};
 pub use present::{
     EditorViewInfo, ElementKind, HighlightStyle, MarkTarget, NamedElement, PRESENT_PROTOCOL_VERSION, PresentCommand,
-    PresentEnvelope, PresentHub, TextRange, Tone, UiSnapshot,
+    PresentEnvelope, PresentHub, TextRange, Tone, UiSnapshot, validate_web_url,
 };
 pub use status::{AgentEvent, AgentSnapshot, AgentStatus, Tokens};
 pub use wire::{AGENTS_ALPN, AgentRequest, AgentResponse, NodeInfo, PendingView, StartSpec};

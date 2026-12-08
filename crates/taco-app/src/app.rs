@@ -104,6 +104,14 @@ pub mod ids {
     pub fn phone_swipe_edge(right: bool) -> Id {
         Id::new(if right { "phone-swipe-right" } else { "phone-swipe-left" })
     }
+    /// Inner body rectangle of `Panel::Web` synced to the platform webview.
+    pub fn web_body() -> Id {
+        Id::new("web-panel-body")
+    }
+    /// Read-only address bar in `Panel::Web`'s Taco chrome header.
+    pub fn web_address_bar() -> Id {
+        Id::new("web-address-bar")
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -206,6 +214,8 @@ pub enum Msg {
     Agents(crate::agents_panel::AgentsMsg),
     /// Agent presentation controls (follow toggle, dismiss marks, close diff, reveal off-screen).
     Present(crate::present::PresentMsg),
+    /// Embedded Web panel and agent URL proposal card actions.
+    Web(crate::web_panel::WebMsg),
     /// Open a shell on this node of the group (an item of the palette of devices).
     RemoteTerminal(String),
     /// A button of the update notice or of an update dialog.
@@ -438,6 +448,8 @@ pub struct App {
     pub(crate) agents: crate::agents_panel::AgentsPanel,
     /// Agent presentation overlays, anchored highlights, and follow state (`present`).
     pub(crate) present: crate::present::PresentState,
+    /// Embedded Web panel state and agent URL proposals (`web_panel`).
+    pub(crate) web: crate::web_panel::WebPanelState,
     /// The group panel: the devices of the group.
     pub(crate) group: crate::group_panel::GroupPanel,
     /// Shells on other nodes of the group.
@@ -507,6 +519,7 @@ impl App {
             tasks: crate::tasks::TasksState::new(cx),
             agents: Default::default(),
             present: Default::default(),
+            web: Default::default(),
             group: Default::default(),
             remote: Default::default(),
             autosave: Default::default(),
@@ -1395,6 +1408,7 @@ impl App {
             "view.problems" => self.toggle_panel_command(cx, Panel::Problems),
             "view.tasks" => self.toggle_panel_command(cx, Panel::Tasks),
             "view.tests" => self.toggle_panel_command(cx, Panel::Tests),
+            "view.web" => self.toggle_panel_command(cx, Panel::Web),
             "view.group" => self.toggle_panel_command(cx, Panel::Group),
             "view.reset_layout" => self.reset_layout(cx),
             "view.split_right" => self.split_editor(cx, taco_ui::dock::DockSide::Right),
@@ -1429,6 +1443,7 @@ impl App {
             c if self.session_command(cx, c) => {}
             c if self.agents_command(cx, c) => {}
             c if self.update_command(cx, c) => {}
+            c if self.web_settings_command(cx, c) => {}
             "settings.open_project" => self.open_file(cx, PROJECT_SETTINGS),
             "settings.open_machine" => self.open_host_settings(cx, Layer::Machine),
             "settings.open_group" => self.open_host_settings(cx, Layer::Group),
@@ -1569,6 +1584,7 @@ impl App {
             Msg::Session(action) => self.session_action(cx, action),
             Msg::Agents(a) => self.agents_action(cx, a),
             Msg::Present(p) => self.handle_present(cx, p),
+            Msg::Web(w) => self.handle_web(cx, w),
         }
     }
 

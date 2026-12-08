@@ -546,6 +546,10 @@ impl App {
         self.agents.review.is_some()
     }
 
+    pub(crate) fn agents_picker_open(&self) -> bool {
+        self.agents.open_picker.is_some()
+    }
+
     pub(crate) fn request_agents_poll_now(&mut self) {
         self.agents.next_poll = 0.0;
     }
@@ -1611,9 +1615,10 @@ impl App {
             _ => &[],
         };
         let items = build_chat_items(snap.task.as_deref(), log, !pending.is_empty());
+        let web_cards = self.web_proposal_cards(cx, node, &snap.name);
 
         let mut stream_children: Vec<Element> = Vec::new();
-        if items.is_empty() && pending.is_empty() {
+        if items.is_empty() && pending.is_empty() && web_cards.is_empty() {
             stream_children.push(text("No messages yet. Send a prompt below.", t.ui_text(), t.text_muted).wrapped());
         } else {
             for item in &items {
@@ -1743,6 +1748,9 @@ impl App {
                 .access(Access::new(Role::Group).label(label));
             stream_children.push(card);
         }
+
+        // Inline URL proposal cards queued by `taco_propose_url`.
+        stream_children.extend(web_cards);
 
         if let Some((err_msg, true)) = &self.agents.message {
             stream_children

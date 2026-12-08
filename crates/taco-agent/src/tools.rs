@@ -254,6 +254,18 @@ fn present_definitions() -> Vec<ToolDef> {
             ),
         },
         ToolDef {
+            name: "taco_propose_url",
+            description: "Propose an http:// or https:// web page or video for the user to inspect in Taco's Web panel. Display only.",
+            parameters: schema(
+                json!({
+                    "url": {"type": "string"},
+                    "title": {"type": "string"},
+                    "reason": {"type": "string"}
+                }),
+                &["url"],
+            ),
+        },
+        ToolDef {
             name: "taco_clear",
             description: "Clear one highlight/mark/diff by id, or all presentation items when id is omitted.",
             parameters: schema(json!({"id": {"type": "string"}}), &[]),
@@ -264,7 +276,13 @@ fn present_definitions() -> Vec<ToolDef> {
 fn is_present_tool(name: &str) -> bool {
     matches!(
         name,
-        "taco_ui_state" | "taco_open_file" | "taco_highlight" | "taco_mark" | "taco_show_diff" | "taco_clear"
+        "taco_ui_state"
+            | "taco_open_file"
+            | "taco_highlight"
+            | "taco_mark"
+            | "taco_show_diff"
+            | "taco_propose_url"
+            | "taco_clear"
     )
 }
 

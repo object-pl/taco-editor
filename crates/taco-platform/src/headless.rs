@@ -12,7 +12,7 @@ use taco_render::Rect;
 
 use crate::{
     Clipboard, CursorIcon, FileWatcher, FsEvent, Insets, Platform, PlatformError, Pty, PtyEvent, PtySpec, ResizeEdge,
-    Window,
+    WebViewCommand, WebViewEvent, WebViewSync, Window, validate_http_url,
 };
 
 /// A clipboard that keeps its text in memory.
@@ -114,6 +114,48 @@ pub struct HeadlessPlatform {
     pub package_installer: bool,
     /// The packages the app handed over and the state of the network and of the permission; a test keeps a clone.
     pub installs: Rc<PackageInstalls>,
+    /// Whether this platform hosts an embedded webview; tests switch it on with [`Self::with_webview`].
+    pub webview: bool,
+    /// Recorded webview syncs, commands, external URL opens, and injected events for tests.
+    pub webviews: Rc<FakeWebView>,
+}
+
+/// Recorded embedded webview activity and external browser opens on a [`HeadlessPlatform`].
+#[derive(Default)]
+pub struct FakeWebView {
+    /// Every `webview_sync` call received, in order.
+    pub syncs: RefCell<Vec<WebViewSync>>,
+    /// Every `webview_command` call received, in order.
+    pub commands: RefCell<Vec<WebViewCommand>>,
+    /// Every URL passed to `open_external_url`, in order.
+    pub external_urls: RefCell<Vec<String>>,
+    /// Synthetic events queued by tests to be returned by `webview_poll`.
+    events: RefCell<Vec<WebViewEvent>>,
+}
+
+impl FakeWebView {
+    /// Queues a synthetic webview event (such as a redirect or blocked popup) for the next poll.
+    pub fn push_event(&self, event: WebViewEvent) {
+        self.events.borrow_mut().push(event);
+    }
+
+    /// The most recent sync state reported by the app.
+    pub fn last_sync(&self) -> Option<WebViewSync> {
+        self.syncs.borrow().last().copied()
+    }
+
+    /// Whether the most recent sync asked for the webview to be visible.
+    pub fn is_visible(&self) -> bool {
+        self.last_sync().is_some_and(|s| s.visible)
+    }
+
+    /// The most recent URL passed to `WebViewCommand::Navigate`.
+    pub fn last_navigated_url(&self) -> Option<String> {
+        self.commands.borrow().iter().rev().find_map(|c| match c {
+            WebViewCommand::Navigate(u) => Some(u.clone()),
+            _ => None,
+        })
+    }
 }
 
 /// The camera scans of a [`HeadlessPlatform`]: how many were opened and the answer to the open one.
@@ -198,6 +240,12 @@ impl HeadlessPlatform {
     /// A platform with a system package installer; the test answers it through [`HeadlessPlatform::installs`].
     pub fn with_package_installer(mut self) -> HeadlessPlatform {
         self.package_installer = true;
+        self
+    }
+
+    /// A platform that hosts an embedded webview; inspect recorded calls through [`HeadlessPlatform::webviews`].
+    pub fn with_webview(mut self) -> HeadlessPlatform {
+        self.webview = true;
         self
     }
 
@@ -302,6 +350,37 @@ impl Platform for HeadlessPlatform {
         self.folder_dialogs.asked.borrow_mut().push(start.map(Path::to_owned));
         *self.folder_dialogs.open.borrow_mut() = Some(tx);
         Ok(rx)
+    }
+
+    fn has_webview(&self) -> bool {
+        self.webview
+    }
+
+    fn webview_sync(&mut self, state: WebViewSync) {
+        if self.webview {
+            self.webviews.syncs.borrow_mut().push(state);
+        }
+    }
+
+    fn webview_command(&mut self, cmd: WebViewCommand) -> Result<(), PlatformError> {
+        if !self.webview {
+            return Err(PlatformError::unsupported("an embedded web view", "headless"));
+        }
+        if let WebViewCommand::Navigate(ref url) = cmd {
+            validate_http_url(url).map_err(PlatformError)?;
+        }
+        self.webviews.commands.borrow_mut().push(cmd);
+        Ok(())
+    }
+
+    fn webview_poll(&mut self) -> Vec<WebViewEvent> {
+        std::mem::take(&mut *self.webviews.events.borrow_mut())
+    }
+
+    fn open_external_url(&mut self, url: &str) -> Result<(), PlatformError> {
+        let valid = validate_http_url(url).map_err(PlatformError)?;
+        self.webviews.external_urls.borrow_mut().push(valid);
+        Ok(())
     }
 }
 

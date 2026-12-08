@@ -34,6 +34,7 @@ web-sys = { version = "0.3", features = [
     "FocusEvent",
     "HtmlCanvasElement",
     "HtmlElement",
+    "HtmlIFrameElement",
     "HtmlTextAreaElement",
     "InputEvent",
     "KeyboardEvent",

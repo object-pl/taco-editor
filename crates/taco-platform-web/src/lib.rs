@@ -16,6 +16,7 @@
 
 pub mod aria;
 pub mod keys;
+pub mod webview;
 
 #[cfg(target_arch = "wasm32")]
 mod dom;
@@ -23,7 +24,9 @@ mod dom;
 #[cfg(target_arch = "wasm32")]
 pub use dom::{WebHandle, WebOptions, start};
 
-use taco_platform::{Clipboard, FileWatcher, Platform, PlatformError, Pty, PtySpec};
+use taco_platform::{
+    Clipboard, FileWatcher, Platform, PlatformError, Pty, PtySpec, WebViewCommand, WebViewEvent, WebViewSync,
+};
 
 /// A clipboard inside the page: the text the app copied and the text of the last paste event.
 /// The page moves text between it and the system clipboard when the browser's copy, cut and
@@ -63,6 +66,8 @@ impl Clipboard for PageClipboard {
 #[derive(Default)]
 pub struct WebPlatform {
     clipboard: PageClipboard,
+    #[cfg(target_arch = "wasm32")]
+    webview: webview::IframeHost,
 }
 
 impl WebPlatform {
@@ -92,6 +97,42 @@ impl Platform for WebPlatform {
 
     fn spawn_pty(&mut self, _spec: &PtySpec) -> Result<Box<dyn Pty>, PlatformError> {
         Err(PlatformError::unsupported("a PTY", "the browser"))
+    }
+
+    fn has_webview(&self) -> bool {
+        cfg!(target_arch = "wasm32")
+    }
+
+    fn webview_sync(&mut self, _state: WebViewSync) {
+        #[cfg(target_arch = "wasm32")]
+        self.webview.sync(_state);
+    }
+
+    fn webview_command(&mut self, _cmd: WebViewCommand) -> Result<(), PlatformError> {
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.webview.command(_cmd)
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        Err(PlatformError::unsupported("an embedded web view", "the browser"))
+    }
+
+    fn webview_poll(&mut self) -> Vec<WebViewEvent> {
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.webview.poll()
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        Vec::new()
+    }
+
+    fn open_external_url(&mut self, _url: &str) -> Result<(), PlatformError> {
+        #[cfg(target_arch = "wasm32")]
+        {
+            webview::open_external(_url)
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        Err(PlatformError::unsupported("opening a browser tab", "the browser"))
     }
 }
 

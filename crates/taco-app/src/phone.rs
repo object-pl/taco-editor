@@ -32,7 +32,7 @@ use taco_ui::{Access, Cx, Element, Id, Role, Touch, TouchPhase, div, text};
 
 use crate::app::{App, MenuKind, Msg, ids, send};
 use crate::editors::pane_title;
-use crate::icons::{Icon, SIZE_SMALL, icon, icon_sized};
+use crate::icons::{Icon, SIZE, SIZE_SMALL, icon, icon_sized};
 use crate::panels::Panel;
 use crate::view::{MENUS, TOP_BAR_INNER, drag_region, window_button};
 
@@ -302,7 +302,7 @@ impl App {
 
         let current = self.phone_current();
         let title = App::phone_title(&current);
-        let kind = Panel::from_id(&current).map_or(Icon::Code, Panel::icon);
+        let glyph = Panel::from_id(&current).map_or_else(|| icon(Icon::Code, t.text), |p| p.icon_element(t.text, SIZE));
         let open = self.menu.is_some_and(|(k, _)| k == MenuKind::Panels);
         let panel_id = ids::phone_panel_button();
         let press = move |cx: &mut Cx| {
@@ -322,7 +322,7 @@ impl App {
             .bg(if open { t.selection } else { Color::TRANSPARENT })
             .hover_bg(if open { t.selection } else { t.hover })
             .focus_ring(t.focus)
-            .child(icon(kind, t.text))
+            .child(glyph)
             .child(text(&title, t.ui_text().weight(500), t.text))
             .child(icon_sized(Icon::CaretDown, t.text_muted, SIZE_SMALL))
             .on_click(move |cx, _| press(cx))

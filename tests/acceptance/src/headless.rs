@@ -10,8 +10,69 @@ use taco_automation::host::{Renderer, apply_input, render_png, snapshot};
 use taco_automation::protocol::Request;
 use taco_automation::{ActionKind, Target, Traversal, TreeSnapshot, Unit};
 use taco_platform::headless::HeadlessWindow;
-use taco_platform::{App, Context, Platform, UiShell};
+use taco_platform::{
+    App, Clipboard, Context, FileWatcher, Insets, Platform, PlatformError, Pty, PtySpec, UiShell, WebViewCommand,
+    WebViewEvent, WebViewSync, validate_http_url,
+};
 use taco_platform_desktop::DesktopPlatform;
+
+/// Wraps `DesktopPlatform` for headless acceptance runs where no OS window exists to host a native
+/// child webview (or on Linux without LGPL WebKitGTK), providing an in-memory webview sink so the
+/// full `taco_propose_url` -> `Panel::Web` flow is exercised end-to-end.
+struct HeadlessWebPlatform {
+    inner: DesktopPlatform,
+    last_sync: Option<WebViewSync>,
+    commands: Vec<WebViewCommand>,
+    external: Vec<String>,
+}
+
+impl HeadlessWebPlatform {
+    fn new() -> Self {
+        Self { inner: DesktopPlatform::new(), last_sync: None, commands: Vec::new(), external: Vec::new() }
+    }
+}
+
+impl Platform for HeadlessWebPlatform {
+    fn name(&self) -> &'static str {
+        self.inner.name()
+    }
+    fn clipboard(&mut self) -> &mut dyn Clipboard {
+        self.inner.clipboard()
+    }
+    fn file_watcher(&mut self) -> std::result::Result<Box<dyn FileWatcher>, PlatformError> {
+        self.inner.file_watcher()
+    }
+    fn has_pty(&self) -> bool {
+        self.inner.has_pty()
+    }
+    fn spawn_pty(&mut self, spec: &PtySpec) -> std::result::Result<Box<dyn Pty>, PlatformError> {
+        self.inner.spawn_pty(spec)
+    }
+    fn insets(&mut self, scale: f32) -> Insets {
+        self.inner.insets(scale)
+    }
+    fn has_webview(&self) -> bool {
+        true
+    }
+    fn webview_sync(&mut self, state: WebViewSync) {
+        self.last_sync = Some(state);
+    }
+    fn webview_command(&mut self, cmd: WebViewCommand) -> std::result::Result<(), PlatformError> {
+        if let WebViewCommand::Navigate(ref u) = cmd {
+            validate_http_url(u).map_err(PlatformError)?;
+        }
+        self.commands.push(cmd);
+        Ok(())
+    }
+    fn webview_poll(&mut self) -> Vec<WebViewEvent> {
+        Vec::new()
+    }
+    fn open_external_url(&mut self, url: &str) -> std::result::Result<(), PlatformError> {
+        let valid = validate_http_url(url).map_err(PlatformError)?;
+        self.external.push(valid);
+        Ok(())
+    }
+}
 
 use crate::driver::{Driver, DriverError, Profile, Result};
 
@@ -50,7 +111,7 @@ impl HeadlessDriver {
         let mut d = HeadlessDriver {
             profile: Profile { name: "headless", files: true },
             shell,
-            platform: Box::new(DesktopPlatform::new()),
+            platform: Box::new(HeadlessWebPlatform::new()),
             window: HeadlessWindow::default(),
             now: 0.0,
             renderer: None,
@@ -70,7 +131,7 @@ impl HeadlessDriver {
         let mut d = HeadlessDriver {
             profile: Profile { name: "headless", files: true },
             shell,
-            platform: Box::new(DesktopPlatform::new()),
+            platform: Box::new(HeadlessWebPlatform::new()),
             window: HeadlessWindow::default(),
             now: 0.0,
             renderer: None,
