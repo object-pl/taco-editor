@@ -27,6 +27,10 @@ const MAX_QUEUE: usize = 256;
 pub const MAX_ACTIVE_ITEMS: usize = 64;
 /// Maximum label characters kept on a mark or highlight.
 const MAX_LABEL_CHARS: usize = 200;
+/// Maximum reason characters kept on a URL proposal.
+const MAX_REASON_CHARS: usize = 400;
+/// Maximum URL length accepted by `taco_propose_url`.
+const MAX_URL_CHARS: usize = 2048;
 
 /// Known Taco panel names for validation before a device has reported its live UI snapshot.
 pub const KNOWN_PANELS: &[&str] = &[
@@ -39,6 +43,7 @@ pub const KNOWN_PANELS: &[&str] = &[
     "Test explorer",
     "References",
     "Agents",
+    "Web",
     "Group",
 ];
 
@@ -210,6 +215,14 @@ pub enum PresentCommand {
     Clear {
         id: Option<String>,
     },
+    /// Phase 2: propose a web page or video for the user to inspect (`taco_propose_url`).
+    /// Appended at the end of `PresentCommand` to preserve postcard discriminant order.
+    ProposeUrl {
+        id: String,
+        url: String,
+        title: Option<String>,
+        reason: Option<String>,
+    },
 }
 
 /// A sequenced presentation command emitted by `agent`.
@@ -355,6 +368,52 @@ fn new_token() -> String {
 
 fn clean_label(raw: Option<&str>) -> Option<String> {
     raw.map(str::trim).filter(|s| !s.is_empty()).map(|s| s.chars().take(MAX_LABEL_CHARS).collect())
+}
+
+fn clean_reason(raw: Option<&str>) -> Option<String> {
+    raw.map(str::trim).filter(|s| !s.is_empty()).map(|s| s.chars().take(MAX_REASON_CHARS).collect())
+}
+
+/// Validates a URL for agent presentation (`taco_propose_url`).
+///
+/// Only `http://` and `https://` URLs with a non-empty host and no embedded credentials are
+/// accepted. All other schemes (`file:`, `javascript:`, `data:`, `blob:`, `about:`, `chrome:`,
+/// `edge:`, `intent:`, custom protocols) are rejected with a clear message naming the scheme.
+pub fn validate_web_url(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("URL is empty; provide an http:// or https:// URL".into());
+    }
+    if trimmed.len() > MAX_URL_CHARS {
+        return Err(format!("URL exceeds maximum length of {MAX_URL_CHARS} characters"));
+    }
+    if trimmed.bytes().any(|b| b.is_ascii_control()) {
+        return Err("URL must not contain control characters".into());
+    }
+    let parsed = url::Url::parse(trimmed).map_err(|e| {
+        if let Some((scheme, _)) = trimmed.split_once(':')
+            && !scheme.is_empty()
+            && scheme.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
+            && !scheme.eq_ignore_ascii_case("http")
+            && !scheme.eq_ignore_ascii_case("https")
+        {
+            return format!("URL scheme `{scheme}:` is not allowed; only http:// and https:// URLs are permitted");
+        }
+        format!("invalid URL `{trimmed}`: {e}")
+    })?;
+    match parsed.scheme() {
+        "http" | "https" => {}
+        scheme => {
+            return Err(format!("URL scheme `{scheme}:` is not allowed; only http:// and https:// URLs are permitted"));
+        }
+    }
+    if parsed.host_str().is_none_or(str::is_empty) {
+        return Err("URL must include a host name".into());
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err("URLs containing embedded credentials (user:pass@) are not allowed".into());
+    }
+    Ok(parsed.to_string())
 }
 
 fn clip_text(text: &str) -> String {
@@ -775,6 +834,29 @@ impl PresentHub {
                 );
                 Ok(json!({ "ids": [id], "summary": format!("opened diff for `{path}` ({title})") }))
             }
+            "taco_propose_url" => {
+                let raw_url =
+                    args.get("url").and_then(Value::as_str).ok_or_else(|| "missing `url` string".to_owned())?;
+                let url = validate_web_url(raw_url)?;
+                let title = clean_label(args.get("title").and_then(Value::as_str));
+                let reason = clean_reason(args.get("reason").and_then(Value::as_str));
+
+                let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+                let s = inner.agents.get_mut(&agent).ok_or_else(|| "session is no longer active".to_owned())?;
+                if s.active_ids.len() >= MAX_ACTIVE_ITEMS {
+                    return Err(format!(
+                        "too many active presentation items ({MAX_ACTIVE_ITEMS}); call taco_clear first"
+                    ));
+                }
+                let id = s.alloc_id("p");
+                s.active_ids.insert(id.clone());
+                s.push(&agent, PresentCommand::ProposeUrl { id: id.clone(), url: url.clone(), title, reason });
+                Ok(json!({
+                    "ids": [id],
+                    "url": url,
+                    "summary": format!("proposed URL `{url}` for the user"),
+                }))
+            }
             "taco_clear" => {
                 let target_id = args.get("id").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
                 let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
@@ -803,7 +885,7 @@ impl PresentHub {
                 }
             }
             other => Err(format!(
-                "unknown tool `{other}`; available presentation tools are taco_ui_state, taco_open_file, taco_highlight, taco_mark, taco_show_diff, taco_clear"
+                "unknown tool `{other}`; available presentation tools are taco_ui_state, taco_open_file, taco_highlight, taco_mark, taco_show_diff, taco_propose_url, taco_clear"
             )),
         }
     }
@@ -937,5 +1019,46 @@ mod tests {
         assert!(hub.call_tool(&tok, "taco_clear", &json!({"id": hid})).is_err());
         let cleared = hub.call_tool(&tok, "taco_clear", &json!({})).unwrap();
         assert_eq!(cleared["ids"], json!([mid]));
+    }
+
+    #[test]
+    fn validate_web_url_allows_only_http_and_https_without_credentials() {
+        assert_eq!(validate_web_url("https://example.test/docs?a=1#top").unwrap(), "https://example.test/docs?a=1#top");
+        assert_eq!(validate_web_url("  http://127.0.0.1:8080/page  ").unwrap(), "http://127.0.0.1:8080/page");
+        assert_eq!(
+            validate_web_url("https://www.youtube.com/watch?v=dQw4w9WgXcQ").unwrap(),
+            "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+        );
+
+        for bad in [
+            "",
+            "   ",
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+            "data:text/html,<h1>hi</h1>",
+            "blob:https://example.test/123",
+            "about:blank",
+            "chrome://settings",
+            "edge://flags",
+            "intent://scan/#Intent;end",
+            "ftp://files.example.test/a",
+            "mailto:user@example.test",
+            "customapp://open",
+        ] {
+            let err = validate_web_url(bad).unwrap_err();
+            assert!(!err.is_empty(), "expected error for {bad:?}");
+            if let Some((scheme, _)) = bad.split_once(':') {
+                assert!(
+                    err.contains(scheme) && err.contains("http://"),
+                    "error for {bad:?} should name scheme and allowed schemes, got: {err}"
+                );
+            }
+        }
+
+        // Embedded credentials and control chars are rejected.
+        let cred_err = validate_web_url("https://user:secret@example.test/").unwrap_err();
+        assert!(cred_err.contains("credentials"), "{cred_err}");
+        assert!(validate_web_url("https://example.test/a\nb").is_err());
+        assert!(validate_web_url(&format!("https://example.test/{}", "a".repeat(2100))).is_err());
     }
 }

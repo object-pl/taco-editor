@@ -78,7 +78,7 @@ impl Drop for PresentMcpServer {
     }
 }
 
-/// JSON Schema definitions for the six presentation MCP tools.
+/// JSON Schema definitions for the seven presentation MCP tools.
 pub fn tool_definitions() -> Value {
     let range_schema = json!({
         "type": "object",
@@ -159,6 +159,19 @@ pub fn tool_definitions() -> Value {
                     "new_text": {"type": "string", "description": "Optional explicit new side text"}
                 },
                 "required": ["path"]
+            }
+        },
+        {
+            "name": "taco_propose_url",
+            "description": "Propose an http:// or https:// web page or video (such as documentation, a live preview, or a YouTube video) for the user to inspect in Taco's Web panel. The user's device setting (ask, auto, or never) decides whether it opens automatically, waits for a click, or offers an external browser link. Display only.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "url": {"type": "string", "description": "An http:// or https:// URL to propose"},
+                    "title": {"type": "string", "description": "Optional short title for the proposal card"},
+                    "reason": {"type": "string", "description": "Optional short explanation of why this page is relevant"}
+                },
+                "required": ["url"]
             }
         },
         {
@@ -430,14 +443,22 @@ mod tests {
         let (status, _) = post(server.port(), &path, &json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
         assert!(status.contains("202"), "{status}");
 
-        // List all six presentation tools.
+        // List all seven presentation tools.
         let (_, body) = post(server.port(), &path, &json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}));
         let v: Value = serde_json::from_str(&body).unwrap();
         let names: Vec<&str> =
             v["result"]["tools"].as_array().unwrap().iter().filter_map(|t| t["name"].as_str()).collect();
         assert_eq!(
             names,
-            ["taco_ui_state", "taco_open_file", "taco_highlight", "taco_mark", "taco_show_diff", "taco_clear"]
+            [
+                "taco_ui_state",
+                "taco_open_file",
+                "taco_highlight",
+                "taco_mark",
+                "taco_show_diff",
+                "taco_propose_url",
+                "taco_clear"
+            ]
         );
 
         // Device sync reports UI snapshot.
@@ -521,5 +542,56 @@ mod tests {
         assert!(matches!(cmds[1].command, PresentCommand::Mark { .. }));
         assert!(matches!(cmds[2].command, PresentCommand::ShowDiff { .. }));
         assert!(matches!(cmds[3].command, PresentCommand::Clear { id: Some(_) }));
+    }
+
+    #[test]
+    fn mcp_propose_url_round_trip_validates_schemes_and_queues_proposal() {
+        let tmp = Tmp::new();
+        let hub = Arc::new(PresentHub::new());
+        let token = hub.register("presenter", tmp.0.clone(), tmp.0.clone(), "agent/presenter".into());
+        let server = PresentMcpServer::start(hub.clone()).unwrap();
+        let url = server.url(&token);
+
+        // Rejected schemes return isError=true with a clear message.
+        for bad in ["file:///etc/hosts", "javascript:alert(1)", "data:text/html,hi", "chrome://version", "intent://x"] {
+            let (err_text, is_err) = call_local_mcp(&url, "taco_propose_url", &json!({"url": bad})).unwrap();
+            assert!(is_err, "expected error for {bad}");
+            assert!(err_text.contains("http://") && err_text.contains("https://"), "{err_text}");
+        }
+
+        // Valid https proposal queues PresentCommand::ProposeUrl.
+        let (text, is_err) = call_local_mcp(
+            &url,
+            "taco_propose_url",
+            &json!({
+                "url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+                "title": "Design walkthrough",
+                "reason": "Explains the rendering pipeline"
+            }),
+        )
+        .unwrap();
+        assert!(!is_err, "{text}");
+        let res: Value = serde_json::from_str(&text).unwrap();
+        let pid = res["ids"][0].as_str().unwrap().to_owned();
+        assert!(pid.starts_with("p-"), "{pid}");
+        assert_eq!(res["url"], "https://www.youtube.com/watch?v=dQw4w9WgXcQ");
+
+        // Clear the proposal by its returned id.
+        let (clear_text, is_err) = call_local_mcp(&url, "taco_clear", &json!({"id": pid})).unwrap();
+        assert!(!is_err, "{clear_text}");
+
+        let (cmds, next) = hub.sync("presenter", 0, None).unwrap();
+        assert_eq!(next, 2);
+        assert_eq!(cmds.len(), 2);
+        assert_eq!(
+            cmds[0].command,
+            PresentCommand::ProposeUrl {
+                id: pid.clone(),
+                url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ".into(),
+                title: Some("Design walkthrough".into()),
+                reason: Some("Explains the rendering pipeline".into()),
+            }
+        );
+        assert_eq!(cmds[1].command, PresentCommand::Clear { id: Some(pid) });
     }
 }
