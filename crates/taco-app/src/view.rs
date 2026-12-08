@@ -25,8 +25,9 @@ use crate::app::{App, MenuKind, Msg, PaletteMode, display_keys, ids, send};
 use crate::caption::caption_glyph;
 use crate::commands;
 use crate::editors::pane_title;
-use crate::icons::{ExtraIcon, Icon, SIZE_SMALL, extra_icon_sized, icon, icon_sized};
+use crate::icons::{ExtraIcon, Icon, SIZE, SIZE_SMALL, extra_icon_sized, icon_sized};
 use crate::panels::{Panel, editor_number};
+use crate::settings::AgentOpenPages;
 use crate::termview::terminal_view;
 
 /// How much of its strength the find-in-files field has at rest.
@@ -294,9 +295,15 @@ impl App {
                 Panel::Agents => Some((self.pending_approvals_count(), true)),
                 _ => None,
             };
-            rail_button(cx, Id::new("rail").with(p.id()), &label, p.icon(), open, badge, move |cx| {
-                send(cx, q, Msg::TogglePanel(p))
-            })
+            rail_button(
+                cx,
+                Id::new("rail").with(p.id()),
+                &label,
+                p.icon_element(t.text, SIZE),
+                open,
+                badge,
+                move |cx| send(cx, q, Msg::TogglePanel(p)),
+            )
         };
         let mut rail = div()
             .id(Id::new("rail"))
@@ -318,6 +325,7 @@ impl App {
         }
         rail = rail.child(divider());
         rail = rail.child(make_btn(Panel::Agents));
+        rail = rail.child(make_btn(Panel::Web));
         rail = rail.child(div().grow(1.0));
         rail = rail.child(divider());
         rail = rail.child(make_btn(Panel::Group));
@@ -659,6 +667,7 @@ impl App {
             Panel::Tasks => self.tasks_parts(cx),
             Panel::Tests => self.tests_parts(cx),
             Panel::Agents => self.agents_parts(cx),
+            Panel::Web => self.web_panel_parts(cx),
             Panel::Group => self.group_parts(cx),
         }
     }
@@ -1043,6 +1052,26 @@ impl App {
             items.push(command_item(q, "updates.check"));
             items.push(command_item(q, "updates.toggle_check").checked(self.settings.updates_check));
             items.push(command_item(q, "updates.toggle_install").checked(self.settings.updates_install));
+            // Agent web pages (`agents.open_pages`): ask (default), auto, or never.
+            items.push(MenuItem::separator());
+            let open_pages = self.settings.agents_open_pages;
+            items.push(MenuItem::submenu(
+                "Open agent pages",
+                vec![
+                    MenuItem::new("Ask before opening", None, move |cx| {
+                        send(cx, q, Msg::Command("agents.open_pages_ask"))
+                    })
+                    .checked(open_pages == AgentOpenPages::Ask),
+                    MenuItem::new("Open automatically", None, move |cx| {
+                        send(cx, q, Msg::Command("agents.open_pages_auto"))
+                    })
+                    .checked(open_pages == AgentOpenPages::Auto),
+                    MenuItem::new("Never embed (external browser)", None, move |cx| {
+                        send(cx, q, Msg::Command("agents.open_pages_never"))
+                    })
+                    .checked(open_pages == AgentOpenPages::Never),
+                ],
+            ));
         } else {
             items.extend(grouped_items(q, home, ids));
         }
@@ -1061,6 +1090,7 @@ impl App {
                     Panel::Tasks => Some("view.tasks"),
                     Panel::Tests => Some("view.tests"),
                     Panel::Agents => Some("view.agents"),
+                    Panel::Web => Some("view.web"),
                     Panel::Group => Some("view.group"),
                     Panel::Editor | Panel::Changes | Panel::References => None,
                 };
@@ -1200,13 +1230,13 @@ fn rail_button(
     cx: &Cx,
     id: Id,
     label: &str,
-    kind: Icon,
+    glyph: Element,
     active: bool,
     badge: Option<(usize, bool)>,
     on_press: impl Fn(&mut Cx) + 'static,
 ) -> Element {
     // The glyph is the text colour whether the button is on or off; the fill tells them apart.
-    let mut btn = icon_button(cx, id, label, 32.0, Some(active), icon(kind, cx.theme.text), on_press);
+    let mut btn = icon_button(cx, id, label, 32.0, Some(active), glyph, on_press);
     if let Some((count, accent)) = badge.filter(|(c, _)| *c > 0) {
         let size = 32.0f32.max(cx.theme.control_height());
         btn = btn.child(rail_badge(count, accent).absolute(size - 16.0, size - 13.0).hit_transparent());

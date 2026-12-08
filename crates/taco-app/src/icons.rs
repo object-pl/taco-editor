@@ -31,6 +31,7 @@ pub enum ExtraIcon {
     CheckCircle,
     XCircle,
     ArrowLeft,
+    Globe,
 }
 
 impl ExtraIcon {
@@ -74,11 +75,13 @@ impl ExtraIcon {
             Self::XCircle => '\u{e4f8}',
             // ph-arrow-left-thin
             Self::ArrowLeft => '\u{e058}',
+            // ph-globe-thin
+            Self::Globe => '\u{e288}',
         }
     }
 
     #[cfg(test)]
-    const ALL: [Self; 19] = [
+    const ALL: [Self; 20] = [
         Self::Play,
         Self::Stop,
         Self::Plus,
@@ -98,6 +101,7 @@ impl ExtraIcon {
         Self::CheckCircle,
         Self::XCircle,
         Self::ArrowLeft,
+        Self::Globe,
     ];
 }
 

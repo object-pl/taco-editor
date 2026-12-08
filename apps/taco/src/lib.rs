@@ -13,6 +13,8 @@ use std::path::PathBuf;
 mod android_scan;
 #[cfg(target_os = "android")]
 mod android_update;
+#[cfg(target_os = "android")]
+mod android_webview;
 #[cfg(not(target_os = "android"))]
 mod logfile;
 #[cfg(target_os = "android")]

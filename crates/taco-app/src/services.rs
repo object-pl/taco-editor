@@ -104,6 +104,7 @@ impl App {
         self.pump_group(cx);
         self.pump_remote_terminal(cx);
         self.poll_user_themes(cx);
+        self.web_service(cx, platform);
     }
 
     /// Looks at the themes folder about once a second: a theme file that was added, edited or removed is read

@@ -27,6 +27,9 @@
 //! remote = "https://git.example/me/project.git"   # where `refs/taco/<group>/...` live
 //! adapter = "http"               # or "git" (the command line, desktops only)
 //! token_env = "TACO_SESSION_TOKEN"  # the environment variable that holds the remote's token
+//!
+//! [agents]
+//! open_pages = "ask"             # "ask" (default), "auto", or "never"
 //! ```
 
 use toml::{Table, Value};
@@ -49,6 +52,37 @@ impl Layer {
             Layer::Group => "group",
             Layer::Machine => "machine",
             Layer::Project => "project",
+        }
+    }
+}
+
+/// How this device handles web pages proposed by an agent (`agents.open_pages`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AgentOpenPages {
+    /// Show a proposal card in the agent's chat with Open and Dismiss (default).
+    #[default]
+    Ask,
+    /// Open the proposed page in the Web panel immediately and keep a card with Close in the chat.
+    Auto,
+    /// Never embed web content; show the URL with "Open in external browser" only.
+    Never,
+}
+
+impl AgentOpenPages {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            AgentOpenPages::Ask => "ask",
+            AgentOpenPages::Auto => "auto",
+            AgentOpenPages::Never => "never",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<AgentOpenPages> {
+        match s {
+            "ask" => Some(AgentOpenPages::Ask),
+            "auto" => Some(AgentOpenPages::Auto),
+            "never" => Some(AgentOpenPages::Never),
+            _ => None,
         }
     }
 }
@@ -90,6 +124,9 @@ pub struct Settings {
     /// the standing consent of the person, so it is read from the machine file only: not from the group file, which
     /// other devices write, and not from a project, which comes with a repository.
     pub updates_install: bool,
+    /// How this device opens web pages proposed by an agent (`agents.open_pages`): `ask` (default),
+    /// `auto`, or `never`. A project file cannot escalate this setting to `auto`.
+    pub agents_open_pages: AgentOpenPages,
 }
 
 impl Default for Settings {
@@ -109,6 +146,7 @@ impl Default for Settings {
             network_relay: None,
             updates_check: true,
             updates_install: false,
+            agents_open_pages: AgentOpenPages::Ask,
         }
     }
 }
@@ -246,6 +284,12 @@ impl Settings {
                 _ => bad("session.token_file", "the path of a file"),
             }
         }
+        if let Some(v) = get(table, "agents.open_pages") {
+            match v.as_str().and_then(AgentOpenPages::parse) {
+                Some(mode) => s.agents_open_pages = mode,
+                None => bad("agents.open_pages", "\"ask\", \"auto\" or \"never\""),
+            }
+        }
         (s, problems)
     }
 }
@@ -337,6 +381,14 @@ impl SettingsLayers {
         merge(&mut trusted, &self.machine);
         s.updates_check = get(&trusted, "updates.check").and_then(Value::as_bool).unwrap_or(true);
         s.updates_install = get(&self.machine, "updates.install").and_then(Value::as_bool).unwrap_or(false);
+        // A repository's project settings file must not escalate `agents.open_pages` to `auto`.
+        if s.agents_open_pages == AgentOpenPages::Auto {
+            let trusted_mode =
+                get(&trusted, "agents.open_pages").and_then(Value::as_str).and_then(AgentOpenPages::parse);
+            if trusted_mode != Some(AgentOpenPages::Auto) {
+                s.agents_open_pages = trusted_mode.unwrap_or(AgentOpenPages::Ask);
+            }
+        }
         (s, problems)
     }
 
@@ -539,5 +591,35 @@ check = false
         let mut again = SettingsLayers::new();
         again.set_text(Layer::Project, &text).unwrap();
         assert_eq!(again.resolved().0.tab_size, 3);
+    }
+
+    #[test]
+    fn agents_open_pages_defaults_to_ask_parses_all_values_and_blocks_project_auto() {
+        assert_eq!(Settings::default().agents_open_pages, AgentOpenPages::Ask);
+
+        let mut l = SettingsLayers::new();
+        l.set_text(Layer::Machine, "[agents]\nopen_pages = \"auto\"\n").unwrap();
+        let (s, problems) = l.resolved();
+        assert!(problems.is_empty(), "{problems:?}");
+        assert_eq!(s.agents_open_pages, AgentOpenPages::Auto);
+
+        l.set_text(Layer::Machine, "[agents]\nopen_pages = \"never\"\n").unwrap();
+        assert_eq!(l.resolved().0.agents_open_pages, AgentOpenPages::Never);
+
+        // Invalid value is reported and falls back to default.
+        l.set_text(Layer::Machine, "[agents]\nopen_pages = \"always\"\n").unwrap();
+        let (s, problems) = l.resolved();
+        assert_eq!(s.agents_open_pages, AgentOpenPages::Ask);
+        assert_eq!(problems.len(), 1);
+        assert!(problems[0].contains("agents.open_pages"), "{problems:?}");
+
+        // A project file cannot escalate `agents.open_pages` to `auto`, but may restrict it to `never`.
+        let mut l = SettingsLayers::new();
+        l.set_text(Layer::Project, "[agents]\nopen_pages = \"auto\"\n").unwrap();
+        assert_eq!(l.resolved().0.agents_open_pages, AgentOpenPages::Ask);
+
+        l.set_text(Layer::Machine, "[agents]\nopen_pages = \"auto\"\n").unwrap();
+        l.set_text(Layer::Project, "[agents]\nopen_pages = \"never\"\n").unwrap();
+        assert_eq!(l.resolved().0.agents_open_pages, AgentOpenPages::Never);
     }
 }

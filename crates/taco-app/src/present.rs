@@ -174,6 +174,10 @@ fn known_buttons() -> Vec<(String, Id)> {
         ("Refresh changes".into(), Id::new("changes-refresh")),
         ("Accept changes".into(), Id::new("review-accept")),
         ("Close diff".into(), Id::new("present-diff-close")),
+        ("Back".into(), Id::new("web-back")),
+        ("Reload".into(), Id::new("web-reload")),
+        ("Open in external browser".into(), Id::new("web-open-external")),
+        ("Close web page".into(), Id::new("web-close")),
         ("Menu".into(), ids::phone_menu_button()),
         ("Panels".into(), ids::phone_panel_button()),
     ];
@@ -408,9 +412,25 @@ impl App {
                     for p in touched {
                         self.sync_present_decorations(cx, &p);
                     }
+                    self.clear_agent_web_proposals(cx, node, agent, Some(&target_id));
                 }
                 None => self.dismiss_agent_present(cx, node, agent),
             },
+            PresentCommand::ProposeUrl { id, url, title, reason } => {
+                self.on_propose_url(
+                    cx,
+                    crate::web_panel::UrlProposal {
+                        id,
+                        node: node.to_owned(),
+                        agent: agent.to_owned(),
+                        url,
+                        title,
+                        reason,
+                        dismissed: false,
+                        opened: false,
+                    },
+                );
+            }
         }
         cx.notify();
     }
@@ -467,6 +487,7 @@ impl App {
         for p in touched {
             self.sync_present_decorations(cx, &p);
         }
+        self.clear_agent_web_proposals(cx, node, agent, None);
     }
 
     pub(crate) fn close_present_diff(&mut self, cx: &mut Cx) {
