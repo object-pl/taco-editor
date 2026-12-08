@@ -21,3 +21,22 @@ targets = ["x86_64-pc-windows-msvc", "x86_64-unknown-linux-gnu", "aarch64-linux-
 ignore-build-dependencies = true
 ignore-dev-dependencies = true
 workarounds = ["ring"]
+
+# wry declares these MPL-2.0 crates for Android and Apple targets only (kuchikiki, dirs). Taco
+# never compiles them (Android has its own JNI WebView, there is no Apple build), but cargo-about
+# keeps the target edges of a crate that is in the graph for another target. Same exceptions as
+# deny.toml.
+[cssparser]
+accepted = ["MPL-2.0"]
+
+[cssparser-macros]
+accepted = ["MPL-2.0"]
+
+[dtoa-short]
+accepted = ["MPL-2.0"]
+
+[option-ext]
+accepted = ["MPL-2.0"]
+
+[selectors]
+accepted = ["MPL-2.0"]
