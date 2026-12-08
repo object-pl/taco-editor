@@ -27,6 +27,8 @@ use crate::agent::{Agent, AgentSpec};
 use crate::error::{AgentError, Result};
 use crate::inbox::{ApprovalDecision, Inbox, ResolvedBy};
 use crate::model::ToolStatus;
+use crate::present::{PRESENT_PROTOCOL_VERSION, PresentHub};
+use crate::present_mcp::PresentMcpServer;
 use crate::review;
 use crate::status::{AgentEvent, AgentStatus};
 use crate::wire::{AgentRequest, AgentResponse, NodeInfo, PendingView, StartSpec, decode_request, encode_response};
@@ -137,6 +139,10 @@ struct Shared {
     state: Mutex<State>,
     /// One git operation on a worktree at a time: `git add -A` of two requests would fight over the index lock.
     review: Mutex<()>,
+    /// Per-session presentation queues, tokens, and latest UI snapshots.
+    present: Arc<PresentHub>,
+    /// Loopback HTTP MCP server for agent presentation tools.
+    present_mcp: Option<PresentMcpServer>,
 }
 
 pub struct AgentHost {
@@ -174,10 +180,14 @@ fn describe(event: &AgentEvent, activity: &mut Activity) {
 impl AgentHost {
     /// Creates the host and starts the thread that drives its agents.
     pub fn start(config: HostConfig) -> Arc<AgentHost> {
+        let present = Arc::new(PresentHub::new());
+        let present_mcp = PresentMcpServer::start(present.clone()).ok();
         let shared = Arc::new(Shared {
             config,
             state: Mutex::new(State { slots: BTreeMap::new(), inbox: Inbox::new() }),
             review: Mutex::new(()),
+            present,
+            present_mcp,
         });
         let stop = Arc::new(AtomicBool::new(false));
         let thread = {
@@ -192,6 +202,13 @@ impl AgentHost {
 
     pub fn node(&self) -> &str {
         &self.shared.config.node
+    }
+
+    /// Loopback presentation MCP URL of a running agent on this node (local diagnostics/tests).
+    pub fn present_mcp_url(&self, agent: &str) -> Option<String> {
+        let server = self.shared.present_mcp.as_ref()?;
+        let token = self.shared.present.token_of(agent)?;
+        Some(server.url(&token))
     }
 
     /// Ends every agent's session, for a node that is shutting down. The worktrees and branches stay: the
@@ -265,6 +282,7 @@ impl AgentHost {
                 let slot = slots.get_mut(&agent).ok_or_else(|| unknown(&agent))?;
                 slot.agent.stop(inbox, now, STOP_GRACE)?;
                 let _ = slot.agent.refresh_changed_files();
+                self.shared.present.unregister(&agent);
                 Ok(AgentResponse::Done)
             }
             AgentRequest::Prompt { agent, text } => {
@@ -320,6 +338,17 @@ impl AgentHost {
                 }
                 Ok(AgentResponse::Accepted(done))
             }
+            AgentRequest::PresentSync { version, agent, since, ui } => {
+                if version != PRESENT_PROTOCOL_VERSION {
+                    return Ok(AgentResponse::PresentSync {
+                        version: PRESENT_PROTOCOL_VERSION,
+                        commands: Vec::new(),
+                        next: since,
+                    });
+                }
+                let (commands, next) = self.shared.present.sync(&agent, since, ui).map_err(AgentError::Protocol)?;
+                Ok(AgentResponse::PresentSync { version: PRESENT_PROTOCOL_VERSION, commands, next })
+            }
         }
     }
 
@@ -361,8 +390,17 @@ impl AgentHost {
         let policy = read_policy(&repo);
         let agent_spec =
             AgentSpec { name: spec.name.clone(), command, node: config.node.clone(), repo: spec.repo.clone() };
+        let token =
+            self.shared.present.register(&spec.name, repo.clone(), worktree.path.clone(), worktree.branch.clone());
+        let mcp_url = self.shared.present_mcp.as_ref().map(|s| s.url(&token));
         // The handshake can take seconds with a real adapter: not under the lock.
-        let mut agent = Agent::start(agent_spec, worktree, policy, HANDSHAKE)?;
+        let mut agent = match Agent::start_with_mcp(agent_spec, worktree, policy, HANDSHAKE, mcp_url.as_deref()) {
+            Ok(agent) => agent,
+            Err(e) => {
+                self.shared.present.unregister(&spec.name);
+                return Err(e);
+            }
+        };
         let mut activity = Activity::default();
         activity.push(format!("started on {} in {}", agent.worktree().branch, spec.repo));
         if !spec.task.trim().is_empty() {

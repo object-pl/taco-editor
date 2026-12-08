@@ -300,3 +300,50 @@ fn accepting_refuses_a_dirty_repository_and_undoes_a_conflicting_merge() {
     // The branch keeps the work.
     assert!(git(&fx.repo, &["show", "agent/w:src/lib.rs"]).contains("11 }"));
 }
+
+#[test]
+fn an_agent_calls_presentation_mcp_tools_and_a_device_syncs_them() {
+    if !have_git() {
+        return;
+    }
+    let fx = Fixture::new();
+    fx.start("presenter", "");
+    fx.wait("presenter idle", |fx| (fx.snapshot("presenter").status == AgentStatus::Idle).then_some(()));
+    assert!(fx.host.present_mcp_url("presenter").is_some());
+
+    // Prompt the scripted agent to call taco_highlight and taco_mark through its loopback MCP URL.
+    let prompt_hl = r#"present taco_highlight {"path":"src/lib.rs","ranges":[{"start_line":1,"end_line":1}],"style":"underline","tone":"cue","label":"entry"}"#;
+    assert_eq!(
+        fx.call(AgentRequest::Prompt { agent: "presenter".into(), text: prompt_hl.into() }),
+        AgentResponse::Done
+    );
+    fx.wait("highlight turn done", |fx| (fx.snapshot("presenter").status == AgentStatus::Idle).then_some(()));
+
+    let prompt_mk =
+        r#"present taco_mark {"target":{"type":"element","kind":"panel","name":"Explorer"},"label":"files"}"#;
+    assert_eq!(
+        fx.call(AgentRequest::Prompt { agent: "presenter".into(), text: prompt_mk.into() }),
+        AgentResponse::Done
+    );
+    fx.wait("mark turn done", |fx| (fx.snapshot("presenter").status == AgentStatus::Idle).then_some(()));
+
+    // A device fetches the queued presentation commands via versioned PresentSync.
+    let AgentResponse::PresentSync { version, commands, next } = fx.call(AgentRequest::PresentSync {
+        version: taco_agents::PRESENT_PROTOCOL_VERSION,
+        agent: "presenter".into(),
+        since: 0,
+        ui: Some(taco_agents::UiSnapshot {
+            active_pane: Some("editor".into()),
+            active_file: Some("src/lib.rs".into()),
+            visible_panels: vec!["Explorer".into(), "Editor".into()],
+            ..Default::default()
+        }),
+    }) else {
+        panic!("expected PresentSync response");
+    };
+    assert_eq!(version, taco_agents::PRESENT_PROTOCOL_VERSION);
+    assert_eq!(commands.len(), 2);
+    assert_eq!(next, 2);
+    assert!(matches!(commands[0].command, taco_agents::PresentCommand::Highlight { .. }));
+    assert!(matches!(commands[1].command, taco_agents::PresentCommand::Mark { .. }));
+}

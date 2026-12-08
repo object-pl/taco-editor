@@ -127,6 +127,9 @@ impl App {
         for card in self.editor_cards(cx) {
             root = root.child(card);
         }
+        for overlay in self.present_overlay(cx) {
+            root = root.child(overlay);
+        }
         if let Some((kind, anchor)) = self.menu {
             root = root.child(self.menu_popup(cx, kind, anchor));
         }
@@ -670,6 +673,11 @@ impl App {
             && let Some(review) = self.review_area(cx)
         {
             return review;
+        }
+        if pane == "editor"
+            && let Some(diff) = self.present_diff_area(cx)
+        {
+            return diff;
         }
         if let Some(diff) = self.diff_area(cx, pane) {
             return (header, diff);

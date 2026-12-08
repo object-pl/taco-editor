@@ -5,6 +5,7 @@
 //! Flags: `theme=<id>` (one of the eight themes), `open=src/main.rs` (repeatable), `palette`, `files=query`, `search=text`, `menu=File`,
 //! `panel=<id>` (repeatable on desktop, or the shown panel on a phone window narrower than 600 px such as `412 915 2.625 touch`; `menu=Menu` and `menu=Panels` open its two lists),
 //! `dialog=pair|join|rename|leave`, `junit=path`, `git`, `demo` (fake group and agents data),
+//! `present=highlights|marks|diff` (with `demo`: queues fake agent presentation commands),
 //! `agent=<index|new|new-picker>` (select an agent chat, open the new-session form, or open its picker),
 //! `terminal=command`, `problems`, `hc`, `touch`, `fold`, `type=text`, `nosidebar`, `frameless` (the
 //! window without a system title bar, as on Windows), `maximized` (with `frameless`),
@@ -18,7 +19,8 @@ use std::sync::mpsc::{Receiver, channel};
 use std::time::Duration;
 
 use taco_agents::{
-    AgentRequest, AgentResponse, AgentSnapshot, AgentStatus, AgentsConnector, NodeInfo, PendingView, Tokens,
+    AgentRequest, AgentResponse, AgentSnapshot, AgentStatus, AgentsConnector, ElementKind, HighlightStyle, MarkTarget,
+    NodeInfo, PRESENT_PROTOCOL_VERSION, PendingView, PresentCommand, PresentEnvelope, TextRange, Tokens, Tone,
 };
 use taco_app::{
     AgentPicker, AgentsMsg, HostPaths, MenuKind, Msg, PaletteMode, Panel, TaskMsg, WorkspaceSpec, ids, new_app,
@@ -117,7 +119,114 @@ impl GroupConnector for DemoGroup {
     }
 }
 
-struct DemoAgents;
+struct DemoAgents {
+    present: Option<String>,
+}
+
+fn demo_present_envelopes(mode: &str) -> Vec<PresentEnvelope> {
+    let env = |seq: u64, command: PresentCommand| PresentEnvelope { seq, agent: "fix-totals".into(), command };
+    match mode {
+        "highlights" => vec![
+            env(
+                1,
+                PresentCommand::Highlight {
+                    id: "hl-1".into(),
+                    path: "src/main.rs".into(),
+                    ranges: vec![TextRange::lines(6, 9)],
+                    style: HighlightStyle::Background,
+                    tone: Tone::Cue,
+                    label: Some("accumulator loop".into()),
+                },
+            ),
+            env(
+                2,
+                PresentCommand::Highlight {
+                    id: "hl-2".into(),
+                    path: "src/main.rs".into(),
+                    ranges: vec![TextRange { start_line: 8, end_line: 8, start_column: Some(5), end_column: Some(22) }],
+                    style: HighlightStyle::Underline,
+                    tone: Tone::Warning,
+                    label: Some("off-by-one bound".into()),
+                },
+            ),
+            env(
+                3,
+                PresentCommand::Highlight {
+                    id: "hl-3".into(),
+                    path: "src/main.rs".into(),
+                    ranges: vec![TextRange::lines(11, 11)],
+                    style: HighlightStyle::Box,
+                    tone: Tone::Note,
+                    label: Some("returned total".into()),
+                },
+            ),
+        ],
+        "marks" => vec![
+            env(
+                1,
+                PresentCommand::Mark {
+                    id: "mk-1".into(),
+                    target: MarkTarget::Range { path: "src/main.rs".into(), range: TextRange::lines(7, 10) },
+                    tone: Tone::Warning,
+                    label: Some("inclusive bound needed".into()),
+                },
+            ),
+            env(
+                2,
+                PresentCommand::Mark {
+                    id: "mk-2".into(),
+                    target: MarkTarget::Element { kind: Some(ElementKind::Panel), name: "Explorer".into() },
+                    tone: Tone::Cue,
+                    label: Some("inspect tests/totals.rs".into()),
+                },
+            ),
+            env(
+                3,
+                PresentCommand::Mark {
+                    id: "mk-3".into(),
+                    target: MarkTarget::Element { kind: Some(ElementKind::Panel), name: "Terminal".into() },
+                    tone: Tone::Note,
+                    label: Some("test runner output".into()),
+                },
+            ),
+        ],
+        "diff" => vec![env(
+            1,
+            PresentCommand::ShowDiff {
+                id: "df-1".into(),
+                path: "src/main.rs".into(),
+                title: "src/main.rs (HEAD -> agent/fix-totals)".into(),
+                old_text: Some(
+                    concat!(
+                        "/// Returns the sum of line totals from 1 through `limit`.\n",
+                        "pub fn line_total(limit: u64) -> u64 {\n",
+                        "    let mut total = 0;\n",
+                        "    for n in 1..limit {\n",
+                        "        total += n;\n",
+                        "    }\n",
+                        "    total\n",
+                        "}\n",
+                    )
+                    .into(),
+                ),
+                new_text: Some(
+                    concat!(
+                        "/// Returns the sum of line totals from 1 through `limit` (inclusive).\n",
+                        "pub fn line_total(limit: u64) -> u64 {\n",
+                        "    let mut total = 0;\n",
+                        "    for n in 1..=limit {\n",
+                        "        total += n;\n",
+                        "    }\n",
+                        "    total\n",
+                        "}\n",
+                    )
+                    .into(),
+                ),
+            },
+        )],
+        _ => Vec::new(),
+    }
+}
 
 impl AgentsConnector for DemoAgents {
     fn nodes(&self) -> Vec<String> {
@@ -210,6 +319,18 @@ impl AgentsConnector for DemoAgents {
                 },
                 next: 2,
             },
+            AgentRequest::PresentSync { agent, since, .. } if node == "beta" && agent == "fix-totals" => {
+                let commands = if *since == 0 {
+                    self.present.as_deref().map(demo_present_envelopes).unwrap_or_default()
+                } else {
+                    Vec::new()
+                };
+                let next = commands.last().map_or(*since, |e| e.seq);
+                AgentResponse::PresentSync { version: PRESENT_PROTOCOL_VERSION, commands, next }
+            }
+            AgentRequest::PresentSync { since, .. } => {
+                AgentResponse::PresentSync { version: PRESENT_PROTOCOL_VERSION, commands: Vec::new(), next: *since }
+            }
             _ => AgentResponse::Done,
         })
     }
@@ -247,9 +368,10 @@ fn main() {
     {
         app.set_update_source(Arc::new(ShotUpdate(version)));
     }
+    let present = values("present").first().cloned();
     if flag("demo") {
         app.set_group_connector(Arc::new(DemoGroup));
-        app.set_agents_connector(Arc::new(DemoAgents));
+        app.set_agents_connector(Arc::new(DemoAgents { present: present.clone() }));
     }
     let mut platform = taco_platform_desktop::DesktopPlatform::new();
     ui.set_viewport(w, h, scale);
@@ -433,6 +555,12 @@ fn main() {
     if let Some(m) = values("focus").first() {
         ui.set_focus(Some(ids::menu_button(m)));
         frames!(3);
+    }
+    if present.is_some() {
+        for _ in 0..10 {
+            std::thread::sleep(Duration::from_millis(25));
+            frames!(1);
+        }
     }
     let mut renderer = Renderer::headless().expect("a GPU adapter");
     let size = ((w * scale) as u32, (h * scale) as u32);

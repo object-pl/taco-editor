@@ -56,6 +56,7 @@ impl Out {
 
 struct Slot {
     root: PathBuf,
+    present_mcp_url: Option<String>,
     session: Mutex<Session>,
     cancel: AtomicBool,
     busy: AtomicBool,
@@ -207,11 +208,24 @@ impl Shared {
             self.out.error(id, rpc::INVALID_PARAMS, "session/new needs cwd, the absolute path of an existing folder");
             return;
         };
+        let present_mcp_url = params
+            .get("mcpServers")
+            .and_then(Value::as_array)
+            .and_then(|servers| {
+                servers.iter().find_map(|s| {
+                    (s.get("name").and_then(Value::as_str) == Some(taco_agents::present_mcp::SERVER_NAME))
+                        .then(|| s.get("url").and_then(Value::as_str).map(str::to_owned))
+                        .flatten()
+                })
+            })
+            .or_else(|| std::env::var(taco_agents::present_mcp::ENV_VAR).ok().filter(|u| !u.is_empty()));
         let name = format!("taco-{}", self.next_session.fetch_add(1, Ordering::Relaxed) + 1);
         let system = session::system_prompt(&cwd, project_notes(&cwd).as_deref());
+        let has_present = present_mcp_url.is_some();
         let slot = Slot {
             root: cwd,
-            session: Mutex::new(Session::new(system)),
+            present_mcp_url,
+            session: Mutex::new(Session::new_with_present(system, has_present)),
             cancel: AtomicBool::new(false),
             busy: AtomicBool::new(false),
         };
@@ -252,6 +266,7 @@ fn start_prompt(shared: &Arc<Shared>, id: Value, params: &Value) {
                     events: &events,
                     approver: &approver,
                     cancel: &slot.cancel,
+                    present_mcp_url: slot.present_mcp_url.as_deref(),
                 };
                 session::run_turn(&mut session, &text, &turn).map_err(|e| e.to_string())
             }

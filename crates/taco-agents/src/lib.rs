@@ -24,6 +24,8 @@ pub mod error;
 pub mod host;
 pub mod inbox;
 pub mod model;
+pub mod present;
+pub mod present_mcp;
 pub mod review;
 pub mod rpc;
 pub mod status;
@@ -39,6 +41,10 @@ pub use inbox::{
     ApprovalDecision, Change, Inbox, InboxError, Pending, PermissionRequest, RequestId, ResolvedBy, Submitted,
 };
 pub use model::{Outcome, StopReason, ToolKind};
+pub use present::{
+    EditorViewInfo, ElementKind, HighlightStyle, MarkTarget, NamedElement, PRESENT_PROTOCOL_VERSION, PresentCommand,
+    PresentEnvelope, PresentHub, TextRange, Tone, UiSnapshot,
+};
 pub use status::{AgentEvent, AgentSnapshot, AgentStatus, Tokens};
 pub use wire::{AGENTS_ALPN, AgentRequest, AgentResponse, NodeInfo, PendingView, StartSpec};
 pub use worktree::{Worktree, WorktreeManager};

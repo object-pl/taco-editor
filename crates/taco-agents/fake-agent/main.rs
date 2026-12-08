@@ -9,6 +9,7 @@
 //! - `crash`: writes to stderr and exits with status 3.
 //! - `unknown`: calls a client method that does not exist, then ends the turn.
 //! - `run <command>`: asks permission to run a command (nothing is run).
+//! - `present <tool> <json>`: calls the presentation MCP server (`TACO_PRESENT_MCP_URL`) and echoes its reply.
 //! - `mode`: says the session mode (`TACO_FAKE_MODES=1` offers the modes of the Claude adapter).
 //!
 //! `edit <file> [text]` writes the text (a fixed line by default).
@@ -164,6 +165,19 @@ impl Fake {
                     json!({"sessionUpdate": "usage_update", "used": 1500, "size": 200000, "cost": {"amount": 0.0125, "currency": "USD"}}),
                 );
             }
+            "present" => {
+                let (tool, raw_args) = argument.split_once(' ').unwrap_or((argument, "{}"));
+                let args: Value = serde_json::from_str(raw_args).unwrap_or_else(|_| json!({}));
+                let url = std::env::var("TACO_PRESENT_MCP_URL").unwrap_or_default();
+                let reply = match call_present_mcp(&url, tool, &args) {
+                    Ok((text, is_err)) => format!("present {tool} ok={} {text}", !is_err),
+                    Err(e) => format!("present {tool} err: {e}"),
+                };
+                self.update(
+                    session,
+                    json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": reply}}),
+                );
+            }
             "mode" => {
                 let text = format!("mode:{}", self.mode);
                 self.update(
@@ -190,6 +204,36 @@ impl Fake {
         }
         if self.cancelled { "cancelled" } else { "end_turn" }
     }
+}
+
+fn call_present_mcp(url: &str, tool: &str, args: &Value) -> io::Result<(String, bool)> {
+    use std::io::Read;
+    use std::net::TcpStream;
+    let bad = |m: &str| io::Error::new(io::ErrorKind::InvalidInput, m.to_owned());
+    let rest = url.strip_prefix("http://127.0.0.1:").ok_or_else(|| bad("missing TACO_PRESENT_MCP_URL"))?;
+    let (port, path) = rest.split_once('/').ok_or_else(|| bad("bad url"))?;
+    let port: u16 = port.parse().map_err(|_| bad("bad port"))?;
+    let body = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {"name": tool, "arguments": args}
+    })
+    .to_string();
+    let mut stream = TcpStream::connect(("127.0.0.1", port))?;
+    write!(
+        stream,
+        "POST /{path} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    )?;
+    stream.flush()?;
+    let mut response = String::new();
+    stream.read_to_string(&mut response)?;
+    let (_, raw) = response.split_once("\r\n\r\n").ok_or_else(|| bad("no body"))?;
+    let v: Value = serde_json::from_str(raw.trim()).map_err(|e| bad(&e.to_string()))?;
+    let is_err = v["result"]["isError"].as_bool().unwrap_or(false);
+    let text = v["result"]["content"][0]["text"].as_str().unwrap_or("").to_owned();
+    Ok((text, is_err))
 }
 
 fn main() {

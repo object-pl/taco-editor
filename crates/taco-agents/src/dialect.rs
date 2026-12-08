@@ -30,6 +30,15 @@ pub trait Dialect: Send + Sync {
     fn methods(&self) -> &'static Methods;
     fn initialize_params(&self) -> Value;
     fn new_session_params(&self, cwd: &str) -> Value;
+    fn new_session_params_with_mcp(&self, cwd: &str, mcp_servers: &[Value]) -> Value {
+        let mut params = self.new_session_params(cwd);
+        if !mcp_servers.is_empty()
+            && let Some(obj) = params.as_object_mut()
+        {
+            obj.insert("mcpServers".into(), Value::Array(mcp_servers.to_vec()));
+        }
+        params
+    }
     fn session_id(&self, result: &Value) -> Result<String>;
     /// The parameters of the call that puts a new session into the mode in which the agent asks before it
     /// acts, when the agent offers one and the session is not in it already. Taco decides what is

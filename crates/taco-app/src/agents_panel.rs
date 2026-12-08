@@ -103,6 +103,7 @@ enum Event {
     Polled {
         nodes: Vec<NodeView>,
         activity: Option<(String, String, Vec<String>, u64)>,
+        present: crate::present::PresentPollResult,
     },
     /// The outcome of an action, in words; the next frame polls again.
     Done {
@@ -484,7 +485,11 @@ impl AgentsPanel {
 }
 
 /// One poll of every node.
-fn poll(conn: &dyn AgentsConnector, watch: Option<(String, String, u64)>) -> Event {
+fn poll(
+    conn: &dyn AgentsConnector,
+    watch: Option<(String, String, u64)>,
+    present_req: crate::present::PresentPollRequest,
+) -> Event {
     let mut nodes = Vec::new();
     for name in conn.nodes() {
         let mut view = NodeView { name: name.clone(), ..NodeView::default() };
@@ -509,7 +514,8 @@ fn poll(conn: &dyn AgentsConnector, watch: Option<(String, String, u64)>) -> Eve
             _ => None,
         }
     });
-    Event::Polled { nodes, activity }
+    let present = crate::present::poll_present(conn, present_req);
+    Event::Polled { nodes, activity, present }
 }
 
 fn said(
@@ -526,6 +532,22 @@ impl App {
     /// Gives the panel the way to the agents of the group. Without one, the panel says so.
     pub fn set_agents_connector(&mut self, connector: Arc<dyn AgentsConnector>) {
         self.agents.connector = Some(connector);
+    }
+
+    pub(crate) fn selected_agent_key(&self, cx: &Cx) -> Option<(String, String)> {
+        self.agents.selected(cx).map(|(n, a)| (n, a.name))
+    }
+
+    pub(crate) fn all_agent_keys(&self) -> Vec<(String, String)> {
+        self.agents.rows().into_iter().map(|(n, a)| (n, a.name)).collect()
+    }
+
+    pub(crate) fn agents_review_open(&self) -> bool {
+        self.agents.review.is_some()
+    }
+
+    pub(crate) fn request_agents_poll_now(&mut self) {
+        self.agents.next_poll = 0.0;
     }
 
     fn agents_say(&mut self, text: impl Into<String>, error: bool) {
@@ -566,14 +588,15 @@ impl App {
             self.agents.next_poll = now + POLL;
             let watch = self.agents.activity.as_ref().map(|(n, a, next, _)| (n.clone(), a.clone(), *next));
             let watch = watch.or_else(|| self.agents.selected(cx).map(|(n, a)| (n, a.name, 0)));
-            self.agents.spawn(move |conn| poll(conn, watch));
+            let present_req = self.present_poll_request(cx);
+            self.agents.spawn(move |conn| poll(conn, watch, present_req));
         }
         cx.request_frame_at(now + 0.25);
     }
 
     fn on_agents_event(&mut self, cx: &mut Cx, event: Event) {
         match event {
-            Event::Polled { nodes, activity } => {
+            Event::Polled { nodes, activity, present } => {
                 self.agents.polling = false;
                 self.agents.polled_once = true;
                 let mut fresh = Vec::new();
@@ -630,6 +653,10 @@ impl App {
                     && self.agents.activity.as_ref().is_none_or(|(n, a, _, _)| n != &node || a != &snap.name)
                 {
                     self.agents.activity = Some((node, snap.name, 0, Vec::new()));
+                }
+                self.on_present_polled(cx, present);
+                if self.needs_initial_present_poll(cx) {
+                    self.agents.next_poll = 0.0;
                 }
                 cx.notify();
             }
@@ -1537,7 +1564,13 @@ impl App {
             .on_action("button::press", move |cx| send(cx, q, Msg::Agents(AgentsMsg::Review)))
             .access(Access::new(Role::Button).label("Review changes"));
 
-        let mut header_actions = div().row().items_center().gap(4.0).no_shrink().child(review_btn);
+        let mut header_actions = div()
+            .row()
+            .items_center()
+            .gap(4.0)
+            .no_shrink()
+            .children(self.present_header_controls(cx, node, &snap.name, wide))
+            .child(review_btn);
         if matches!(snap.status, AgentStatus::Working | AgentStatus::Starting | AgentStatus::WaitingForApproval) {
             header_actions = header_actions.child(icon_button(
                 cx,
@@ -1801,14 +1834,11 @@ impl App {
             )))
             .child(button(cx, Id::new("agent-send"), "Send", ButtonKind::Secondary, msg(AgentsMsg::Prompt)));
 
-        div()
-            .col()
-            .grow(1.0)
-            .child(chat_header)
-            .child(div().h(1.0).bg(t.line).no_shrink())
-            .child(viewport)
-            .child(div().h(1.0).bg(t.line).no_shrink())
-            .child(prompt_bar)
+        let mut col = div().col().grow(1.0).child(chat_header).child(div().h(1.0).bg(t.line).no_shrink());
+        if let Some(strip) = self.present_marks_strip(cx, node, &snap.name, wide) {
+            col = col.child(strip).child(div().h(1.0).bg(t.line).no_shrink());
+        }
+        col.child(viewport).child(div().h(1.0).bg(t.line).no_shrink()).child(prompt_bar)
     }
 
     /// Simple new-session composer: two dropdown pickers (Model and Machine), a prompt box, and

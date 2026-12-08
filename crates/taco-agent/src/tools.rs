@@ -72,6 +72,8 @@ pub struct ToolCtx<'a> {
     pub command_timeout: Duration,
     /// Environment variables a command does not inherit (the model key).
     pub hidden_env: &'a [String],
+    /// Optional loopback MCP URL for display-only presentation tools.
+    pub present_mcp_url: Option<&'a str>,
 }
 
 pub struct ToolResult {
@@ -100,7 +102,11 @@ fn schema(properties: Value, required: &[&str]) -> Value {
 }
 
 pub fn definitions() -> Vec<ToolDef> {
-    vec![
+    definitions_with_present(false)
+}
+
+pub fn definitions_with_present(include_present: bool) -> Vec<ToolDef> {
+    let mut defs = vec![
         ToolDef {
             name: "read_file",
             description: "Read a text file. The result has a line number before each line (do not copy the numbers into edits). \
@@ -172,7 +178,94 @@ pub fn definitions() -> Vec<ToolDef> {
                 &["command"],
             ),
         },
+    ];
+    if include_present {
+        defs.extend(present_definitions());
+    }
+    defs
+}
+
+fn present_definitions() -> Vec<ToolDef> {
+    let range = json!({
+        "type": "object",
+        "properties": {
+            "start_line": {"type": "integer", "minimum": 1},
+            "end_line": {"type": "integer", "minimum": 1},
+            "start_column": {"type": "integer", "minimum": 1},
+            "end_column": {"type": "integer", "minimum": 1}
+        },
+        "required": ["start_line", "end_line"]
+    });
+    vec![
+        ToolDef {
+            name: "taco_ui_state",
+            description: "Inspect what the user currently sees in Taco: open tabs, active file, visible lines, cursor, visible panels and markable elements.",
+            parameters: schema(json!({}), &[]),
+        },
+        ToolDef {
+            name: "taco_open_file",
+            description: "Open a file of this repository in the editor and move the cursor to a 1-based line and column. Display only.",
+            parameters: schema(
+                json!({
+                    "path": {"type": "string"},
+                    "line": {"type": "integer", "minimum": 1},
+                    "column": {"type": "integer", "minimum": 1}
+                }),
+                &["path"],
+            ),
+        },
+        ToolDef {
+            name: "taco_highlight",
+            description: "Highlight text ranges in a file with anchored decorations that move with edits. Display only.",
+            parameters: schema(
+                json!({
+                    "path": {"type": "string"},
+                    "ranges": {"type": "array", "items": range},
+                    "style": {"type": "string", "enum": ["underline", "background", "box"]},
+                    "tone": {"type": "string", "enum": ["note", "cue", "warning"]},
+                    "label": {"type": "string"}
+                }),
+                &["path", "ranges", "style", "tone"],
+            ),
+        },
+        ToolDef {
+            name: "taco_mark",
+            description: "Draw a labeled rectangle around a text range or a named UI element (panel, tab, tree item, button). Never pass pixels. Display only.",
+            parameters: schema(
+                json!({
+                    "target": {"description": "Text range object or named element"},
+                    "tone": {"type": "string", "enum": ["note", "cue", "warning"]},
+                    "label": {"type": "string"}
+                }),
+                &["target"],
+            ),
+        },
+        ToolDef {
+            name: "taco_show_diff",
+            description: "Open the read-only diff view for a file of this branch. Display only.",
+            parameters: schema(
+                json!({
+                    "path": {"type": "string"},
+                    "base": {"type": "string"},
+                    "old_text": {"type": "string"},
+                    "new_text": {"type": "string"}
+                }),
+                &["path"],
+            ),
+        },
+        ToolDef {
+            name: "taco_clear",
+            description: "Clear one highlight/mark/diff by id, or all presentation items when id is omitted.",
+            parameters: schema(json!({"id": {"type": "string"}}), &[]),
+        },
     ]
+}
+
+fn is_present_tool(name: &str) -> bool {
+    matches!(
+        name,
+        "taco_ui_state" | "taco_open_file" | "taco_highlight" | "taco_mark" | "taco_show_diff" | "taco_clear"
+    )
 }
 
 fn arg_str<'a>(args: &'a Value, name: &str) -> Option<&'a str> {
@@ -294,9 +387,21 @@ pub fn execute(call_id: &str, name: &str, args: &Value, ctx: &ToolCtx<'_>) -> To
         "edit_file" => edit_file(call_id, args, ctx),
         "create_file" => create_file(call_id, args, ctx),
         "run_command" => run_command(call_id, args, ctx),
+        name if is_present_tool(name) => call_present(name, args, ctx),
         other => ToolResult::err(format!(
             "there is no tool named {other}; the tools are read_file, list_dir, search_text, edit_file, create_file and run_command"
         )),
+    }
+}
+
+fn call_present(name: &str, args: &Value, ctx: &ToolCtx<'_>) -> ToolResult {
+    let Some(url) = ctx.present_mcp_url else {
+        return ToolResult::err("presentation tools are not enabled in this session");
+    };
+    match taco_agents::present_mcp::call_local_mcp(url, name, args) {
+        Ok((text, false)) => ToolResult::ok(text),
+        Ok((text, true)) => ToolResult::err(text),
+        Err(e) => ToolResult::err(format!("presentation server could not be reached: {e}")),
     }
 }
 
@@ -798,6 +903,7 @@ mod tests {
             cancel: &cancel,
             command_timeout: Duration::from_secs(20),
             hidden_env: &["TACO_AGENT_KEY".to_owned(), "HOME".to_owned(), "USERPROFILE".to_owned()],
+            present_mcp_url: None,
         };
         execute("call-1", name, &args, &ctx)
     }

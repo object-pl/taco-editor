@@ -121,6 +121,19 @@ impl Agent {
         policy: AgentPolicy,
         handshake_timeout: Duration,
     ) -> Result<Self> {
+        Self::start_with_mcp(spec, worktree, policy, handshake_timeout, None)
+    }
+
+    /// Like [`Agent::start`], advertising a per-session HTTP MCP presentation server to the agent
+    /// both in ACP `session/new` (`mcpServers`) and in the `TACO_PRESENT_MCP_URL` environment
+    /// variable.
+    pub fn start_with_mcp(
+        spec: AgentSpec,
+        worktree: Worktree,
+        policy: AgentPolicy,
+        handshake_timeout: Duration,
+        present_mcp_url: Option<&str>,
+    ) -> Result<Self> {
         let mut command = Command::new(&spec.command.program);
         command
             .args(&spec.command.args)
@@ -129,6 +142,9 @@ impl Agent {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        if let Some(url) = present_mcp_url {
+            command.env(crate::present_mcp::ENV_VAR, url);
+        }
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
@@ -159,8 +175,22 @@ impl Agent {
             let version = answer.get("protocolVersion").and_then(Value::as_u64).unwrap_or(0);
             let dialect = dialect::for_version(version)?;
             let cwd = std::path::absolute(&worktree.path)?.to_string_lossy().into_owned();
-            let created =
-                conn.call(dialect.methods().new_session, dialect.new_session_params(&cwd), handshake_timeout)?;
+            let mcp_servers: Vec<Value> = present_mcp_url
+                .map(|url| {
+                    serde_json::json!({
+                        "type": "http",
+                        "name": crate::present_mcp::SERVER_NAME,
+                        "url": url,
+                        "headers": []
+                    })
+                })
+                .into_iter()
+                .collect();
+            let created = conn.call(
+                dialect.methods().new_session,
+                dialect.new_session_params_with_mcp(&cwd, &mcp_servers),
+                handshake_timeout,
+            )?;
             let session = dialect.session_id(&created)?;
             // Best effort: an agent that refuses keeps its own mode, and whatever it asks still reaches the inbox.
             if let Some(params) = dialect.ask_mode_params(&created, &session) {
