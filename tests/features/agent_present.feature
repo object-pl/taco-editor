@@ -13,3 +13,14 @@ Feature: Agent presentation on the tablet
     And the tablet shows the mark note "Project files" by "presenter" on "Explorer"
     When the user dismisses the marks on the tablet
     Then the tablet shows no presentation notes by "presenter"
+
+  Scenario: An agent proposes a local web page and the user opens it in the Web panel
+    Given an agent runs on a node on the branch "agent/presenter"
+    And the tablet shows the agents panel
+    When the agent proposes a local static page titled "Local spec" for "Check section 2"
+    Then the tablet shows the web proposal card by "presenter" titled "Local spec"
+    And the Web panel is not open on the tablet
+    When the user opens the proposed web page on the tablet
+    Then the tablet shows the local static page URL in the Web address bar
+    When the user closes the web page on the tablet
+    Then the Web panel is not open on the tablet

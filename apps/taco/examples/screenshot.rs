@@ -5,7 +5,8 @@
 //! Flags: `theme=<id>` (one of the eight themes), `open=src/main.rs` (repeatable), `palette`, `files=query`, `search=text`, `menu=File`,
 //! `panel=<id>` (repeatable on desktop, or the shown panel on a phone window narrower than 600 px such as `412 915 2.625 touch`; `menu=Menu` and `menu=Panels` open its two lists),
 //! `dialog=pair|join|rename|leave`, `junit=path`, `git`, `demo` (fake group and agents data),
-//! `present=highlights|marks|diff` (with `demo`: queues fake agent presentation commands),
+//! `present=highlights|marks|diff|web-ask|web-panel` (with `demo`: queues fake agent presentation commands),
+//! `submenu=<label>` (with `menu=`: opens a submenu item by its accessibility label),
 //! `agent=<index|new|new-picker>` (select an agent chat, open the new-session form, or open its picker),
 //! `terminal=command`, `problems`, `hc`, `touch`, `fold`, `type=text`, `nosidebar`, `frameless` (the
 //! window without a system title bar, as on Windows), `maximized` (with `frameless`),
@@ -23,11 +24,55 @@ use taco_agents::{
     NodeInfo, PRESENT_PROTOCOL_VERSION, PendingView, PresentCommand, PresentEnvelope, TextRange, Tokens, Tone,
 };
 use taco_app::{
-    AgentPicker, AgentsMsg, HostPaths, MenuKind, Msg, PaletteMode, Panel, TaskMsg, WorkspaceSpec, ids, new_app,
+    AgentPicker, AgentsMsg, HostPaths, MenuKind, Msg, PaletteMode, Panel, TaskMsg, WebMsg, WorkspaceSpec, ids, new_app,
 };
 use taco_node::group::{AcceptView, DeviceView, GroupConnector, GroupView, RunningView};
+use taco_platform::{
+    Clipboard, FileWatcher, Insets, Platform, PlatformError, Pty, PtySpec, WebViewCommand, WebViewEvent, WebViewSync,
+};
 use taco_render::Renderer;
-use taco_ui::{Button, Id, Keystroke, Modifiers, TextInput, WindowChrome};
+use taco_ui::{Button, Id, Keystroke, Modifiers, Role, TextInput, WindowChrome};
+
+/// Wraps `DesktopPlatform` for offscreen screenshots so `Panel::Web` renders its `ask` card and
+/// placeholder card even on Linux builds without LGPL WebKitGTK.
+struct ShotPlatform {
+    inner: taco_platform_desktop::DesktopPlatform,
+    webview: bool,
+}
+
+impl Platform for ShotPlatform {
+    fn name(&self) -> &'static str {
+        self.inner.name()
+    }
+    fn clipboard(&mut self) -> &mut dyn Clipboard {
+        self.inner.clipboard()
+    }
+    fn file_watcher(&mut self) -> Result<Box<dyn FileWatcher>, PlatformError> {
+        self.inner.file_watcher()
+    }
+    fn has_pty(&self) -> bool {
+        self.inner.has_pty()
+    }
+    fn spawn_pty(&mut self, spec: &PtySpec) -> Result<Box<dyn Pty>, PlatformError> {
+        self.inner.spawn_pty(spec)
+    }
+    fn insets(&mut self, scale: f32) -> Insets {
+        self.inner.insets(scale)
+    }
+    fn has_webview(&self) -> bool {
+        self.webview || self.inner.has_webview()
+    }
+    fn webview_sync(&mut self, _state: WebViewSync) {}
+    fn webview_command(&mut self, _cmd: WebViewCommand) -> Result<(), PlatformError> {
+        Ok(())
+    }
+    fn webview_poll(&mut self) -> Vec<WebViewEvent> {
+        Vec::new()
+    }
+    fn open_external_url(&mut self, _url: &str) -> Result<(), PlatformError> {
+        Ok(())
+    }
+}
 use taco_update::{Channel, CheckResult, Current, Download, Update, UpdateSource, Version};
 
 struct ShotUpdate(String);
@@ -224,6 +269,15 @@ fn demo_present_envelopes(mode: &str) -> Vec<PresentEnvelope> {
                 ),
             },
         )],
+        "web-ask" | "web-panel" => vec![env(
+            1,
+            PresentCommand::ProposeUrl {
+                id: "p-1".into(),
+                url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ".into(),
+                title: Some("Webview isolation & compositing walkthrough".into()),
+                reason: Some("Explains child-window z-order, ephemeral profiles, and overlay pausing.".into()),
+            },
+        )],
         _ => Vec::new(),
     }
 }
@@ -373,7 +427,10 @@ fn main() {
         app.set_group_connector(Arc::new(DemoGroup));
         app.set_agents_connector(Arc::new(DemoAgents { present: present.clone() }));
     }
-    let mut platform = taco_platform_desktop::DesktopPlatform::new();
+    let mut platform = ShotPlatform {
+        inner: taco_platform_desktop::DesktopPlatform::new(),
+        webview: matches!(present.as_deref(), Some("web-ask" | "web-panel")),
+    };
     ui.set_viewport(w, h, scale);
     let mut now = 0.0;
     macro_rules! frames {
@@ -546,6 +603,19 @@ fn main() {
         let anchor = ui.rect_of(button).expect("the menu button");
         app.handle(&mut ui.cx, Msg::ShowMenu(kind, anchor));
         frames!(4);
+        if let Some(sub) = values("submenu").first() {
+            let tree = ui.accessibility();
+            if let Some(item) = tree.find(Role::MenuItem, sub)
+                && let Some(bounds) = item.bounds()
+            {
+                let inv = 1.0 / f64::from(scale);
+                let (cx, cy) =
+                    (((bounds.x0 + bounds.x1) * 0.5 * inv) as f32, ((bounds.y0 + bounds.y1) * 0.5 * inv) as f32);
+                ui.pointer_down(cx, cy, Button::Primary, Modifiers::NONE, false);
+                ui.pointer_up(cx, cy, Button::Primary, Modifiers::NONE, false);
+                frames!(4);
+            }
+        }
     }
     if let Some(m) = values("hover").first() {
         let r = ui.rect_of(ids::menu_button(m)).expect("the menu button");
@@ -560,6 +630,16 @@ fn main() {
         for _ in 0..10 {
             std::thread::sleep(Duration::from_millis(25));
             frames!(1);
+        }
+        if present.as_deref() == Some("web-panel") {
+            app.handle(
+                &mut ui.cx,
+                Msg::Web(WebMsg::OpenProposal { node: "beta".into(), agent: "fix-totals".into(), id: "p-1".into() }),
+            );
+            frames!(4);
+            let scale = ui.cx.scale;
+            app.sync_webview(&mut ui.cx, &mut platform, scale, false);
+            frames!(2);
         }
     }
     let mut renderer = Renderer::headless().expect("a GPU adapter");
