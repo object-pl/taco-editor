@@ -454,7 +454,7 @@ impl AgentHost {
         {
             let mut state = lock(&self.shared.state);
             let State { slots, inbox } = &mut *state;
-            if let Some(mut slot) = slots.remove(agent) {
+            if let Some(slot) = slots.get_mut(agent) {
                 let _ = slot.agent.stop(inbox, now, STOP_GRACE);
             }
             inbox.cancel_agent(agent, now);
@@ -465,6 +465,11 @@ impl AgentHost {
         let unmerged = manager.unmerged_commits(agent, &base_ref)?;
         let should_delete_branch = delete_branch || unmerged == 0;
         let branch_deleted = manager.safe_remove(agent, &worktree_path, should_delete_branch)?;
+        {
+            let mut state = lock(&self.shared.state);
+            state.slots.remove(agent);
+            state.inbox.cancel_agent(agent, now);
+        }
         Ok(Deleted { agent: agent.to_owned(), branch, branch_deleted })
     }
 
