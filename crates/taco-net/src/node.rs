@@ -19,6 +19,8 @@ use crate::strategy::{PathStrategy, Paths};
 use crate::transport::{DynHandler, Handler, MAX_MESSAGE, Transport, decode_answer, encode_answer};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
+/// Shorter connect deadline when dialing a strictly loopback peer with no relay.
+const LOOPBACK_CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 const REAP_EVERY: Duration = Duration::from_secs(5);
 /// What a call says when this node closed its endpoint for the background.
 const CLOSED_FOR_BACKGROUND: &str = "the network was closed while the app was in the background";
@@ -319,7 +321,10 @@ impl<S: PathStrategy> IrohTransport<S> {
         // While the dial is going on the peer shows as "connecting" (after a moment, see `Dials`).
         let _dialing = self.dials.begin(peer.device);
         let connecting = self.endpoint.connect(addr, self.alpn);
-        let conn = n0_future::time::timeout(CONNECT_TIMEOUT, connecting)
+        let loopback_only =
+            peer.relay.is_none() && !peer.direct.is_empty() && peer.direct.iter().all(|a| a.ip().is_loopback());
+        let timeout = if loopback_only { LOOPBACK_CONNECT_TIMEOUT } else { CONNECT_TIMEOUT };
+        let conn = n0_future::time::timeout(timeout, connecting)
             .await
             .map_err(|_| NetError::Connect { peer: peer.device.short(), reason: "timed out".into() })?
             .map_err(|e| NetError::Connect { peer: peer.device.short(), reason: e.to_string() })?;

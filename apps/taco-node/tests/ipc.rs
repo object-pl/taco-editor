@@ -744,3 +744,96 @@ fn editor_owned_stale_node_accepts_shutdown_and_is_replaced() {
     let _new_server = IpcServer::start_with_version(&dir, new_hub, 2, "0.2.0".into(), true).unwrap();
     assert_eq!(probe_status_for(&dir, 2, "0.2.0"), ProbeStatus::Compatible);
 }
+
+#[test]
+fn restarted_node_restored_stopped_session_appears_under_five_seconds() {
+    use taco_agents::{AgentSnapshot, AgentStatus, NodeInfo};
+
+    struct PhaseAgents {
+        stopped: bool,
+    }
+
+    impl AgentsConnector for PhaseAgents {
+        fn nodes(&self) -> Vec<String> {
+            vec!["desk".into()]
+        }
+        fn call(&self, _node: &str, request: &AgentRequest) -> Result<AgentResponse, String> {
+            Ok(match request {
+                AgentRequest::Info => {
+                    AgentResponse::Info(NodeInfo { node: "desk".into(), repos: vec!["demo".into()], kinds: vec!["claude".into()] })
+                }
+                AgentRequest::List => AgentResponse::Agents(vec![AgentSnapshot {
+                    name: "owoce".into(),
+                    node: "desk".into(),
+                    repo: "demo".into(),
+                    branch: "agent/owoce".into(),
+                    status: if self.stopped { AgentStatus::Stopped } else { AgentStatus::Idle },
+                    task: None,
+                    changed_files: Vec::new(),
+                    tokens: None,
+                    cost: None,
+                    pending_approvals: 0,
+                    version: if self.stopped { 0 } else { 4 },
+                    present_connected: false,
+                    title: Some("Owoce".into()),
+                }]),
+                AgentRequest::Approvals => AgentResponse::Approvals(Vec::new()),
+                AgentRequest::ActivityLog { since, .. } => {
+                    AgentResponse::ActivityLog { entries: Vec::new(), next: *since }
+                }
+                _ => AgentResponse::Done,
+            })
+        }
+        fn place(&self, _repo: &str) -> Result<String, String> {
+            Ok("desk".into())
+        }
+    }
+
+    let dir = temp("restart-latency");
+    let make_services = |stopped: bool| Services {
+        node: "desk".into(),
+        lsp: Arc::new(FakeLsp { targets: Mutex::new(Vec::new()) }),
+        agents: Arc::new(PhaseAgents { stopped }),
+        tasks: Arc::new(FakeTasks { specs: Mutex::new(Vec::new()), cancelled: Arc::new(AtomicBool::new(false)) }),
+        group: Arc::new(FakeGroup),
+        shell: Arc::new(FakeShell),
+    };
+
+    let hub1 = Hub::new("starting");
+    let server1 = IpcServer::start(&dir, hub1.clone()).unwrap();
+    hub1.serve(make_services(false));
+
+    let client = IpcClient::new(&dir, Arc::new(|| {}));
+    let link = client.connectors();
+
+    // Confirm initial live session is visible.
+    let AgentResponse::Agents(initial) = link.agents.call("desk", &AgentRequest::List).unwrap() else {
+        panic!("expected agents list");
+    };
+    assert_eq!(initial[0].status, AgentStatus::Idle);
+
+    // Stop the first node (leaving a brief outage window as in a manual restart), then start a new
+    // node server on a new loopback port with the restored Stopped session.
+    let started = Instant::now();
+    drop(server1);
+    assert!(link.agents.nodes().is_empty(), "offline node reports no agents hosts");
+
+    std::thread::sleep(Duration::from_millis(200));
+    let hub2 = Hub::new("starting");
+    let _server2 = IpcServer::start(&dir, hub2.clone()).unwrap();
+    hub2.serve(make_services(true));
+
+    wait_for("restored stopped session after node restart", || {
+        link.agents.nodes().iter().any(|n| n == "desk")
+            && matches!(
+                link.agents.call("desk", &AgentRequest::List),
+                Ok(AgentResponse::Agents(ref list))
+                    if list.iter().any(|a| a.name == "owoce" && a.status == AgentStatus::Stopped)
+            )
+    });
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed < Duration::from_secs(3),
+        "restarted node took too long to surface restored stopped session: {elapsed:?}"
+    );
+}

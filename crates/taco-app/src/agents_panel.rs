@@ -54,6 +54,9 @@ const ROW_HOLD_SLOP: f32 = 10.0;
 /// How often the nodes are asked.
 const POLL: f64 = 1.0;
 
+/// Faster polling cadence while a previously reachable node is offline or restarting.
+const RECONNECT_POLL: f64 = 0.25;
+
 /// Compact width threshold below which Agents chat header actions shorten their labels.
 const COMPACT_CHAT: f32 = 480.0;
 
@@ -874,17 +877,26 @@ fn poll(
             handles.into_iter().filter_map(|h| h.join().ok()).collect()
         })
     };
+    let healthy: BTreeSet<&str> = nodes.iter().filter(|n| n.error.is_none()).map(|n| n.name.as_str()).collect();
     let activity = watch.and_then(|(node, agent, since)| {
-        if let Ok(AgentResponse::ActivityLog { mut entries, next }) =
-            conn.call(&node, &AgentRequest::ActivityLog { agent: agent.clone(), since })
-        {
-            let fallback = clock.now_unix();
-            for e in &mut entries {
-                if e.at == 0 {
-                    e.at = fallback;
+        if !healthy.contains(node.as_str()) {
+            return None;
+        }
+        match conn.call(&node, &AgentRequest::ActivityLog { agent: agent.clone(), since }) {
+            Ok(AgentResponse::ActivityLog { mut entries, next }) => {
+                let fallback = clock.now_unix();
+                for e in &mut entries {
+                    if e.at == 0 {
+                        e.at = fallback;
+                    }
                 }
+                return Some((node, agent, since, entries, next));
             }
-            return Some((node, agent, since, entries, next));
+            // Never double-wait on a transport/timeout error from a restarting node; only fall back
+            // to legacy `Activity` when the node actually answered (e.g. an older node that does
+            // not recognize `ActivityLog`).
+            Err(_) => return None,
+            Ok(_) => {}
         }
         match conn.call(&node, &AgentRequest::Activity { agent: agent.clone(), since }) {
             Ok(AgentResponse::Activity { lines, next }) => {
@@ -895,6 +907,8 @@ fn poll(
             _ => None,
         }
     });
+    let mut present_req = present_req;
+    present_req.targets.retain(|(node, _, _)| healthy.contains(node.as_str()));
     let present = crate::present::poll_present(conn, present_req);
     Event::Polled { poll_gen, nodes, activity, present }
 }
@@ -1004,7 +1018,8 @@ impl App {
         }
         if !self.agents.polling && now >= self.agents.next_poll {
             self.agents.polling = true;
-            self.agents.next_poll = now + POLL;
+            let interval = if self.agents.disconnected_nodes.is_empty() { POLL } else { RECONNECT_POLL };
+            self.agents.next_poll = now + interval;
             let poll_gen = self.agents.poll_gen;
             let watch_key = self.agents.watched.clone().or_else(|| self.agents.selected(cx).map(|(n, a)| (n, a.name)));
             let watch = watch_key.map(|(n, a)| {

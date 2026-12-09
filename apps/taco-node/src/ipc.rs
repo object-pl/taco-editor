@@ -108,10 +108,10 @@ const BYTES: u8 = 3;
 const EVENT: u8 = 4;
 
 const MAX_FRAME: usize = 16 * 1024 * 1024;
-const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
+const HELLO_TIMEOUT: Duration = Duration::from_secs(3);
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(1);
 /// Longest wait for read-only agent status/activity polls so a restarting node never stalls the UI.
-const POLL_TIMEOUT: Duration = Duration::from_secs(5);
+const POLL_TIMEOUT: Duration = Duration::from_secs(3);
 /// Longest wait for the answer of a node to a mutating agents request (start, resume, prompt, accept).
 const CALL_TIMEOUT: Duration = Duration::from_secs(120);
 /// Longest wait for a host to leave the group (it stops the node first).
@@ -1120,7 +1120,7 @@ impl IpcClient {
         let op = Op::Foreground { foreground, editor: std::process::id() };
         // A node of an earlier version answers with an error or closes the connection: nothing to do
         // about that, and no reason to ask again every second. Only a node that cannot be reached is tried again.
-        let unreachable = match self.open(&op, None, Some(Duration::from_secs(5))) {
+        let unreachable = match self.open(&op, None, Some(POLL_TIMEOUT)) {
             Ok(_) => false,
             Err(e) => {
                 matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused | io::ErrorKind::TimedOut)
@@ -1133,7 +1133,7 @@ impl IpcClient {
 
     /// The name of the node behind the server, `None` when it is not running (and why, in the note).
     pub fn ping(&self) -> io::Result<(Option<String>, String)> {
-        let (_, v) = self.open(&Op::Ping, None, None)?;
+        let (_, v) = self.open(&Op::Ping, None, Some(POLL_TIMEOUT))?;
         let node_protocol = v.get("protocol").and_then(Value::as_u64).map_or(1, |p| p as u32);
         let node_version = v.get("version").and_then(Value::as_str);
         if !versions_compatible(node_version, node_protocol, &self.expected_version, self.expected_protocol) {
@@ -1517,7 +1517,7 @@ impl GroupConnector for IpcGroup {
                 let read = if let Some(mismatch) = client.mismatch() {
                     Ok(GroupView { notes: vec![mismatch], ..GroupView::default() })
                 } else {
-                    client.open(&Op::GroupView, None, None).and_then(|(_, v)| from_json_value::<GroupView>(v))
+                    client.open(&Op::GroupView, None, Some(POLL_TIMEOUT)).and_then(|(_, v)| from_json_value::<GroupView>(v))
                 };
                 let mut cache = shared.lock().unwrap_or_else(|e| e.into_inner());
                 cache.view = read.unwrap_or_else(|e| {

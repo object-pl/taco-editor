@@ -19,7 +19,10 @@ use taco_node_runner::ipc::{IPC_PROTOCOL_VERSION, IpcClient, build_version, prob
 use taco_node_runner::start::{self, Outcome, Supervisor, SystemLauncher, Wait};
 
 /// The least time between two starts of the tray by the editor.
-const RESTART_GAP: Duration = Duration::from_secs(15);
+const RESTART_GAP: Duration = Duration::from_secs(4);
+
+/// Faster wait parameters used when reviving a local node that just restarted.
+const REVIVE_WAIT: Wait = Wait { total: Duration::from_secs(3), poll: Duration::from_millis(50) };
 
 /// Makes sure the tray runs with a compatible version, and returns the connectors that reach the
 /// group through it, with the sentence for the Group panel when there is something to say.
@@ -58,7 +61,7 @@ pub fn connect(dir: &Path) -> (Connectors, Option<String>) {
                     &|pid| start::stop_owned_node(&dir, pid),
                     &start::locate_here,
                     &SystemLauncher,
-                    Wait::default(),
+                    REVIVE_WAIT,
                     build_version(),
                     IPC_PROTOCOL_VERSION,
                 )

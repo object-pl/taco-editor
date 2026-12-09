@@ -1773,3 +1773,102 @@ fn claude_resume_capture_shows_full_reply_and_mcp_notice_in_chat_and_on_disk() {
         host2.shutdown();
     }
 }
+
+#[test]
+fn restarting_node_skips_redundant_calls_and_shows_resume_promptly() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use taco_agents::ActivityEntry;
+
+    // 0 = live Idle, 1 = offline (Info fails), 2 = restarted Stopped (version 0).
+    let phase = Arc::new(AtomicUsize::new(0));
+    let offline_extra_calls = Arc::new(AtomicUsize::new(0));
+
+    struct FlappingNode {
+        phase: Arc<AtomicUsize>,
+        offline_extra_calls: Arc<AtomicUsize>,
+    }
+
+    impl AgentsConnector for FlappingNode {
+        fn nodes(&self) -> Vec<String> {
+            vec!["alpha".into()]
+        }
+        fn call(&self, _node: &str, request: &AgentRequest) -> Result<AgentResponse, String> {
+            let p = self.phase.load(Ordering::SeqCst);
+            if p == 1 {
+                if !matches!(request, AgentRequest::Info) {
+                    self.offline_extra_calls.fetch_add(1, Ordering::SeqCst);
+                }
+                return Err("the link to the node was lost: connection refused".into());
+            }
+            Ok(match request {
+                AgentRequest::Info => AgentResponse::Info(NodeInfo {
+                    node: "alpha".into(),
+                    repos: vec!["demo".into()],
+                    kinds: vec!["claude".into()],
+                }),
+                AgentRequest::List => AgentResponse::Agents(vec![AgentSnapshot {
+                    name: "owoce".into(),
+                    node: "alpha".into(),
+                    repo: "demo".into(),
+                    branch: "agent/owoce".into(),
+                    status: if p == 0 { AgentStatus::Idle } else { AgentStatus::Stopped },
+                    task: None,
+                    changed_files: Vec::new(),
+                    tokens: None,
+                    cost: None,
+                    pending_approvals: 0,
+                    version: if p == 0 { 5 } else { 0 },
+                    present_connected: false,
+                    title: Some("Owoce".into()),
+                }]),
+                AgentRequest::Approvals => AgentResponse::Approvals(Vec::new()),
+                AgentRequest::ActivityLog { since, .. } => {
+                    let entries = vec![
+                        ActivityEntry { at: 1_796_826_500, text: "you: Napisz śliwka".into() },
+                        ActivityEntry { at: 1_796_826_501, text: "agent: śliwka".into() },
+                    ];
+                    let skip = (*since as usize).min(entries.len());
+                    AgentResponse::ActivityLog { entries: entries[skip..].to_vec(), next: entries.len() as u64 }
+                }
+                _ => AgentResponse::Done,
+            })
+        }
+        fn place(&self, _repo: &str) -> Result<String, String> {
+            Ok("alpha".into())
+        }
+    }
+
+    let dir = TempDir::new("restart-fast-recovery");
+    let mut h = Harness::desktop(&dir);
+    h.app.set_agents_connector(Arc::new(FlappingNode {
+        phase: phase.clone(),
+        offline_extra_calls: offline_extra_calls.clone(),
+    }));
+    h.key("ctrl-shift-a");
+    h.until("initial live session prompt bar", |h| {
+        h.tree().find(Role::TextInput, "Prompt for the selected agent").is_some()
+    });
+
+    // Simulate node going offline: poll must not issue ActivityLog/Activity/PresentSync to the dead node.
+    phase.store(1, Ordering::SeqCst);
+    h.until("offline error observed", |h| {
+        h.tree().by_role(Role::Label).iter().any(|n| n.label().is_some_and(|l| l.contains("connection refused")))
+            || h.tree().find(Role::TextInput, "Prompt for the selected agent").is_none()
+    });
+    assert_eq!(
+        offline_extra_calls.load(Ordering::SeqCst),
+        0,
+        "poll must skip ActivityLog/Activity/PresentSync when Info fails on a restarting node"
+    );
+
+    // Bring the node back with the restored Stopped session and measure recovery time.
+    let recovered = Instant::now();
+    phase.store(2, Ordering::SeqCst);
+    h.until("Resume appears promptly after node reconnects", |h| h.tree().find(Role::Button, "Resume").is_some());
+    assert!(
+        recovered.elapsed() < Duration::from_secs(3),
+        "Resume took too long to appear after reconnect: {:?}",
+        recovered.elapsed()
+    );
+    h.assert_a11y_clean();
+}

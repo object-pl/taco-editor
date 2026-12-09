@@ -298,6 +298,17 @@ fn serve_headless(config: crate::runner::RunConfig, wait: bool) -> Result<(), St
             .name("taco-signal".into())
             .spawn(move || {
                 runtime.block_on(async {
+                    #[cfg(unix)]
+                    {
+                        use tokio::signal::unix::{SignalKind, signal};
+                        if let Ok(mut term) = signal(SignalKind::terminate()) {
+                            tokio::select! {
+                                _ = tokio::signal::ctrl_c() => {}
+                                _ = term.recv() => {}
+                            }
+                            return;
+                        }
+                    }
                     let _ = tokio::signal::ctrl_c().await;
                 });
                 stop.store(true, Ordering::SeqCst);
@@ -338,7 +349,7 @@ fn serve_headless(config: crate::runner::RunConfig, wait: bool) -> Result<(), St
             result = Err("the node stopped".to_owned());
             break;
         }
-        std::thread::sleep(std::time::Duration::from_millis(250));
+        std::thread::sleep(std::time::Duration::from_millis(50));
     }
     hub.withdraw("the node is stopping");
     drop(server);

@@ -64,8 +64,28 @@ impl AgentsConnector for NodeAgentsConnector {
         let bytes = wire::encode_request(request).map_err(|e| e.to_string())?;
         let _active = h.activity.begin("agent call");
         let wire_out = h.agents_wire.clone();
-        let answer =
-            h.runtime.block_on(async move { wire_out.call(&peer, bytes).await }).map_err(|e| format!("{node}: {e}"))?;
+        let read_only = matches!(
+            request,
+            AgentRequest::Info
+                | AgentRequest::List
+                | AgentRequest::Approvals
+                | AgentRequest::Activity { .. }
+                | AgentRequest::ActivityLog { .. }
+                | AgentRequest::PresentSync { .. }
+        );
+        let answer = h
+            .runtime
+            .block_on(async move {
+                if read_only {
+                    tokio::time::timeout(std::time::Duration::from_secs(3), wire_out.call(&peer, bytes))
+                        .await
+                        .map_err(|_| "timed out waiting for node".to_owned())?
+                        .map_err(|e| e.to_string())
+                } else {
+                    wire_out.call(&peer, bytes).await.map_err(|e| e.to_string())
+                }
+            })
+            .map_err(|e| format!("{node}: {e}"))?;
         translate_remote_answer(node, remote_proto, &answer)
     }
 
