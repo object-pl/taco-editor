@@ -834,6 +834,154 @@ step!(tablet_closes_web_page, |w, _a| {
     w.driver().act(&Target::find("button", "Close web page"), ActionKind::Click).expect("click Close web page");
 });
 
+step!(agent_present_perm_call, |w, a| {
+    let tool = &a[0];
+    let payload = &a[1];
+    let r = rig(w);
+    r.prompt(&format!("present_perm {tool} {payload}"));
+    r.wait(&format!("present_perm {tool} turn idle"), |r| {
+        r.snapshot().filter(|s| s.status == AgentStatus::Idle).map(|_| ())
+    });
+});
+
+step!(node_inbox_empty, |w, _a| {
+    let r = rig(w);
+    assert!(r.pending().is_empty(), "expected empty ACP approval inbox, got: {:?}", r.pending());
+});
+
+step!(agent_activity_contains, |w, a| {
+    let needle = a[0].clone();
+    let r = rig(w);
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        let lines = r.activity();
+        if lines.iter().any(|l| l.contains(&needle)) {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for agent activity containing {needle:?}; got: {lines:?}"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+});
+
+/// Ensures the tablet has completed its initial `PresentSync` (so `UiSnapshot` is live on the node).
+fn ensure_tablet_present_synced(w: &mut TacoWorld) {
+    w.eventually("Follow agent toggle on tablet", |t| t.find("button", "Follow agent").map(|_| ()));
+    // Pump the headless tablet a few frames so the immediate PresentSync completes.
+    for _ in 0..8 {
+        w.driver().wait(Duration::from_millis(60));
+    }
+}
+
+step!(agent_calls_mcp_sync, |w, a| {
+    ensure_tablet_present_synced(w);
+    let tool = &a[0];
+    let payload = &a[1];
+    let r = rig(w);
+    r.prompt(&format!("present {tool} {payload}"));
+    r.wait(&format!("{tool} turn idle"), |r| r.snapshot().filter(|s| s.status == AgentStatus::Idle).map(|_| ()));
+});
+
+step!(agent_starts_mcp_async, |w, a| {
+    ensure_tablet_present_synced(w);
+    let tool = &a[0];
+    let payload = &a[1];
+    let r = rig(w);
+    r.prompt(&format!("present {tool} {payload}"));
+});
+
+step!(tablet_shows_ui_approval_card, |w, a| {
+    let agent = a[0].clone();
+    let snippet = a[1].clone();
+    w.eventually(&format!("UI approval card for {agent:?} containing {snippet:?}"), |t| {
+        t.by_role("group")
+            .iter()
+            .any(|n| {
+                n.label.as_deref().is_some_and(|l| {
+                    l.starts_with("UI approval request:") && l.contains(&agent) && l.contains(&snippet)
+                })
+            })
+            .then_some(())
+    });
+});
+
+step!(tablet_allows_ui_action_once, |w, _a| {
+    w.eventually("Allow once button on UI approval card", |t| t.find("button", "Allow once").map(|_| ()));
+    // Allow one layout frame so pinned-bottom chat scroll settles before clicking.
+    let _ = w.driver().tree();
+    w.driver().act(&Target::find("button", "Allow once"), ActionKind::Click).expect("click Allow once");
+});
+
+step!(tablet_allows_ui_action_session, |w, _a| {
+    w.eventually("Allow for this session button on UI approval card", |t| {
+        t.find("button", "Allow for this session").map(|_| ())
+    });
+    // Allow one layout frame so pinned-bottom chat scroll settles before clicking.
+    let _ = w.driver().tree();
+    w.driver()
+        .act(&Target::find("button", "Allow for this session"), ActionKind::Click)
+        .expect("click Allow for this session");
+});
+
+step!(agent_finishes_mcp_turn, |w, a| {
+    let needle = a[0].clone();
+    // Wait from the moment of approval (when this step starts), pumping headless tablet frames on
+    // every tick via `driver.wait(...)` so any in-flight poll completes and the next `PresentSync`
+    // delivers the queued `UiActionReply` back to the node.
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let tree = w.driver().tree();
+        let done = {
+            let r = rig(w);
+            r.snapshot().is_some_and(|s| s.status == AgentStatus::Idle)
+                && r.activity().iter().any(|l| l.contains(&needle))
+        };
+        if done {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for MCP turn containing {needle:?}; activity: {:?}\ntree:\n{}",
+            rig(w).activity(),
+            tree.map(|t| t.dump()).unwrap_or_default()
+        );
+        w.driver().wait(Duration::from_millis(80));
+    }
+});
+
+step!(tablet_shows_ui_action_line, |w, a| {
+    let agent = a[0].clone();
+    let snippet = a[1].clone();
+    w.eventually(&format!("UI action line by {agent:?} containing {snippet:?}"), |t| {
+        t.by_role("note")
+            .iter()
+            .any(|n| {
+                n.label
+                    .as_deref()
+                    .is_some_and(|l| l.starts_with("UI action by ") && l.contains(&agent) && l.contains(&snippet))
+            })
+            .then_some(())
+    });
+});
+
+step!(tablet_editor_contains, |w, a| {
+    let file = a[0].clone();
+    let expected = a[1].clone();
+    w.eventually(&format!("editor {file:?} containing {expected:?}"), |t| {
+        t.find("multiline text input", &file)
+            .filter(|n| n.value.as_deref().is_some_and(|v| v.contains(&expected)))
+            .map(|_| ())
+    });
+});
+
+step!(tablet_editor_undo, |w, _a| {
+    w.eventually("multiline editor README.md", |t| t.find("multiline text input", "README.md").map(|_| ()));
+    w.driver().act(&Target::find("multiline text input", "README.md"), ActionKind::Focus).expect("focus README.md");
+    w.driver().key("ctrl-z").expect("press Ctrl+Z to undo");
+});
+
 step!(agent_deleted_from_node, |w, a| {
     let target = a[0].clone();
     let r = rig(w);
@@ -849,7 +997,7 @@ pub fn add(c: cucumber::step::Collection<TacoWorld>) -> cucumber::step::Collecti
     use regex::Regex;
     type Run = for<'a> fn(&'a mut TacoWorld, Context) -> LocalBoxFuture<'a, ()>;
     let re = |p: &str| Regex::new(p).unwrap_or_else(|e| panic!("{p}: {e}"));
-    let steps: [(&str, Run); 48] = [
+    let steps: [(&str, Run); 60] = [
         (r"^the nodes of the group are up and the tablet shows the agents panel$", nodes_up),
         (r#"^an agent runs on a node on the branch "([^"]*)"$"#, agent_runs),
         (r"^no editor window is open on the desktop$", no_editor_window),
@@ -897,6 +1045,21 @@ pub fn add(c: cucumber::step::Collection<TacoWorld>) -> cucumber::step::Collecti
         (r"^the user opens the proposed web page on the tablet$", tablet_opens_proposed_page),
         (r"^the tablet shows the local static page URL in the Web address bar$", tablet_shows_local_url_in_address_bar),
         (r"^the user closes the web page on the tablet$", tablet_closes_web_page),
+        (
+            r#"^the agent requests ACP permission for presentation tool "([^"]*)" with '([^']*)'$"#,
+            agent_present_perm_call,
+        ),
+        (r"^the node approval inbox has no pending requests$", node_inbox_empty),
+        (r#"^the agent activity contains "([^"]*)"$"#, agent_activity_contains),
+        (r#"^the agent calls MCP tool "([^"]*)" with '([^']*)'$"#, agent_calls_mcp_sync),
+        (r#"^the agent starts MCP tool "([^"]*)" with '([^']*)'$"#, agent_starts_mcp_async),
+        (r#"^the tablet shows a UI approval card for "([^"]*)" containing "([^"]*)"$"#, tablet_shows_ui_approval_card),
+        (r"^the user allows the UI action once on the tablet$", tablet_allows_ui_action_once),
+        (r"^the user allows the UI action for this session on the tablet$", tablet_allows_ui_action_session),
+        (r#"^the agent finishes its MCP turn with "([^"]*)"$"#, agent_finishes_mcp_turn),
+        (r#"^the tablet shows a UI action line by "([^"]*)" containing "([^"]*)"$"#, tablet_shows_ui_action_line),
+        (r#"^the tablet editor "([^"]*)" contains "([^"]*)"$"#, tablet_editor_contains),
+        (r"^the user undoes in the tablet editor$", tablet_editor_undo),
         (r#"^the agent "([^"]*)" is gone from the node and its worktree is removed$"#, agent_deleted_from_node),
     ];
     let mut c = c;

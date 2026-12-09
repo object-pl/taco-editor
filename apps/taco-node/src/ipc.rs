@@ -50,9 +50,9 @@ use taco_node::shell::{RemoteTerminal, ShellConnector, TerminalEvent};
 pub const ENDPOINT_FILE: &str = "ipc.json";
 
 /// Current protocol version of the local editor-node IPC handshake. Older nodes that do not report
-/// a protocol version in `Ping` are treated as version `1`. Bumped to `3` after `Activity` became
-/// strictly append-only so a newer editor never silently talks to a stale dev node binary.
-pub const IPC_PROTOCOL_VERSION: u32 = 3;
+/// a protocol version in `Ping` are treated as version `1`. Bumped to `4` for agent UI control wire
+/// fields and actions (`UiSnapshot`, `PresentCommand::UiAction`, `UiAction::ReadBuffer`, etc.).
+pub const IPC_PROTOCOL_VERSION: u32 = 4;
 
 /// Build version string carried in the handshake (`TACO_VERSION` in release builds, else crate version).
 pub fn build_version() -> &'static str {

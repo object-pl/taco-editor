@@ -87,6 +87,45 @@ impl AgentOpenPages {
     }
 }
 
+/// How this device handles UI control and editor editing calls from an agent (`agents.ui_control`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AgentUiControl {
+    /// Show a compact approval in the agent's chat for each state-changing call (default).
+    #[default]
+    Ask,
+    /// Run non-destructive calls automatically and log a short line in the chat; destructive calls still ask.
+    Auto,
+    /// Refuse all state-changing UI control calls with a clear error.
+    Never,
+}
+
+impl AgentUiControl {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            AgentUiControl::Ask => "ask",
+            AgentUiControl::Auto => "auto",
+            AgentUiControl::Never => "never",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<AgentUiControl> {
+        match s {
+            "ask" => Some(AgentUiControl::Ask),
+            "auto" => Some(AgentUiControl::Auto),
+            "never" => Some(AgentUiControl::Never),
+            _ => None,
+        }
+    }
+
+    pub fn to_wire(self) -> taco_agents::UiControlMode {
+        match self {
+            AgentUiControl::Ask => taco_agents::UiControlMode::Ask,
+            AgentUiControl::Auto => taco_agents::UiControlMode::Auto,
+            AgentUiControl::Never => taco_agents::UiControlMode::Never,
+        }
+    }
+}
+
 /// The settings the application reads, with the defaults used for anything the layers leave out.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
@@ -127,6 +166,9 @@ pub struct Settings {
     /// How this device opens web pages proposed by an agent (`agents.open_pages`): `ask` (default),
     /// `auto`, or `never`. A project file cannot escalate this setting to `auto`.
     pub agents_open_pages: AgentOpenPages,
+    /// How this device handles UI control calls from an agent (`agents.ui_control`): `ask` (default),
+    /// `auto`, or `never`. A project file cannot escalate this setting to `auto`.
+    pub agents_ui_control: AgentUiControl,
 }
 
 impl Default for Settings {
@@ -147,6 +189,7 @@ impl Default for Settings {
             updates_check: true,
             updates_install: false,
             agents_open_pages: AgentOpenPages::Ask,
+            agents_ui_control: AgentUiControl::Ask,
         }
     }
 }
@@ -290,7 +333,261 @@ impl Settings {
                 None => bad("agents.open_pages", "\"ask\", \"auto\" or \"never\""),
             }
         }
+        if let Some(v) = get(table, "agents.ui_control") {
+            match v.as_str().and_then(AgentUiControl::parse) {
+                Some(mode) => s.agents_ui_control = mode,
+                None => bad("agents.ui_control", "\"ask\", \"auto\" or \"never\""),
+            }
+        }
         (s, problems)
+    }
+}
+
+/// Schema metadata for one Taco setting, shared by settings UI validation and `taco_get_setting` /
+/// `taco_set_setting`.
+#[derive(Clone, Copy, Debug)]
+pub struct SettingSpec {
+    pub key: &'static str,
+    pub value_type: &'static str,
+    /// True for security- or group-affecting settings that ALWAYS require explicit user approval.
+    pub sensitive: bool,
+    pub description: &'static str,
+}
+
+pub const SETTING_SPECS: &[SettingSpec] = &[
+    SettingSpec {
+        key: "theme",
+        value_type: "string (theme id)",
+        sensitive: false,
+        description: "Active theme id (light, dark, ember, tidewater, contrast-night, dune, parchment, contrast-day, or a user theme id)",
+    },
+    SettingSpec {
+        key: "reduced_motion",
+        value_type: "boolean",
+        sensitive: false,
+        description: "Disable animations and transitions",
+    },
+    SettingSpec {
+        key: "auto_save",
+        value_type: "boolean",
+        sensitive: false,
+        description: "Automatically save changed buffers shortly after edits",
+    },
+    SettingSpec {
+        key: "editor.tab_size",
+        value_type: "integer (1..=16)",
+        sensitive: false,
+        description: "Number of spaces per indentation level",
+    },
+    SettingSpec {
+        key: "files.exclude",
+        value_type: "array of strings",
+        sensitive: false,
+        description: "Folder and file names excluded from Explorer and search",
+    },
+    SettingSpec {
+        key: "terminal.shell",
+        value_type: "string",
+        sensitive: true,
+        description: "Program started in the terminal panel",
+    },
+    SettingSpec {
+        key: "lsp.rust",
+        value_type: "string",
+        sensitive: true,
+        description: "Rust language server command or \"off\"",
+    },
+    SettingSpec {
+        key: "session.remote",
+        value_type: "string",
+        sensitive: true,
+        description: "Git remote URL for session synchronization",
+    },
+    SettingSpec {
+        key: "session.adapter",
+        value_type: "enum (\"http\" | \"git\")",
+        sensitive: true,
+        description: "Transport adapter for session synchronization",
+    },
+    SettingSpec {
+        key: "session.token_env",
+        value_type: "string",
+        sensitive: true,
+        description: "Environment variable name holding the session remote token",
+    },
+    SettingSpec {
+        key: "session.token_file",
+        value_type: "string",
+        sensitive: true,
+        description: "Path to a private file holding the session remote token",
+    },
+    SettingSpec {
+        key: "network.relay",
+        value_type: "string",
+        sensitive: true,
+        description: "Relay configuration for the node (public, none, or relay URL)",
+    },
+    SettingSpec {
+        key: "updates.check",
+        value_type: "boolean",
+        sensitive: true,
+        description: "Check the release feed for updates automatically",
+    },
+    SettingSpec {
+        key: "updates.install",
+        value_type: "boolean",
+        sensitive: true,
+        description: "Install updates automatically without asking",
+    },
+    SettingSpec {
+        key: "agents.open_pages",
+        value_type: "enum (\"ask\" | \"auto\" | \"never\")",
+        sensitive: true,
+        description: "How this device handles web pages proposed by agents",
+    },
+    SettingSpec {
+        key: "agents.ui_control",
+        value_type: "enum (\"ask\" | \"auto\" | \"never\")",
+        sensitive: true,
+        description: "How this device handles UI control and editor editing calls from agents",
+    },
+];
+
+pub fn find_setting_spec(key: &str) -> Option<&'static SettingSpec> {
+    SETTING_SPECS.iter().find(|s| s.key == key)
+}
+
+/// Whether modifying `key` affects security, updates, consent, or group sync (always asks).
+pub fn is_sensitive_setting(key: &str) -> bool {
+    find_setting_spec(key).is_none_or(|s| s.sensitive)
+}
+
+/// Validates a JSON value against Taco's settings schema and converts it into a [`toml::Value`].
+pub fn validate_setting_json(key: &str, value: &serde_json::Value, user_theme_ids: &[String]) -> Result<Value, String> {
+    let Some(_spec) = find_setting_spec(key) else {
+        let valid: Vec<&str> = SETTING_SPECS.iter().map(|s| s.key).collect();
+        return Err(format!("unknown setting `{key}`; valid settings are {}", valid.join(", ")));
+    };
+    let toml_val = match key {
+        "theme" => {
+            let s = value.as_str().ok_or_else(|| "setting `theme` must be a theme id string".to_owned())?;
+            if let Some(t) = <taco_ui::Theme as taco_ui::ThemeExt>::by_id(s) {
+                Value::String(t.id.to_owned())
+            } else if user_theme_ids.iter().any(|id| id == s) {
+                Value::String(s.to_owned())
+            } else {
+                let mut ids: Vec<String> =
+                    <taco_ui::Theme as taco_ui::ThemeExt>::ids().into_iter().map(str::to_owned).collect();
+                ids.extend(user_theme_ids.iter().cloned());
+                return Err(format!("unknown theme `{s}`; valid themes are {}", ids.join(", ")));
+            }
+        }
+        "reduced_motion" | "auto_save" | "updates.check" | "updates.install" => {
+            let b = value.as_bool().ok_or_else(|| format!("setting `{key}` must be true or false"))?;
+            Value::Boolean(b)
+        }
+        "editor.tab_size" => {
+            let n = value
+                .as_i64()
+                .filter(|n| (1..=16).contains(n))
+                .ok_or_else(|| "setting `editor.tab_size` must be an integer from 1 to 16".to_owned())?;
+            Value::Integer(n)
+        }
+        "files.exclude" => {
+            let arr =
+                value.as_array().ok_or_else(|| "setting `files.exclude` must be an array of strings".to_owned())?;
+            let mut items = Vec::with_capacity(arr.len());
+            for item in arr {
+                let s = item.as_str().ok_or_else(|| "setting `files.exclude` must contain only strings".to_owned())?;
+                items.push(Value::String(s.to_owned()));
+            }
+            Value::Array(items)
+        }
+        "terminal.shell" | "lsp.rust" => {
+            let s = value.as_str().ok_or_else(|| format!("setting `{key}` must be a string"))?;
+            Value::String(s.to_owned())
+        }
+        "session.remote" | "session.token_env" | "session.token_file" | "network.relay" => {
+            let s = value
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| format!("setting `{key}` must be a non-empty string"))?;
+            Value::String(s.to_owned())
+        }
+        "session.adapter" => match value.as_str() {
+            Some("http") => Value::String("http".into()),
+            Some("git") => Value::String("git".into()),
+            _ => return Err("setting `session.adapter` must be \"http\" or \"git\"".into()),
+        },
+        "agents.open_pages" => match value.as_str().and_then(AgentOpenPages::parse) {
+            Some(mode) => Value::String(mode.as_str().into()),
+            None => return Err("setting `agents.open_pages` must be \"ask\", \"auto\" or \"never\"".into()),
+        },
+        "agents.ui_control" => match value.as_str().and_then(AgentUiControl::parse) {
+            Some(mode) => Value::String(mode.as_str().into()),
+            None => return Err("setting `agents.ui_control` must be \"ask\", \"auto\" or \"never\"".into()),
+        },
+        _ => return Err(format!("setting `{key}` is not writable")),
+    };
+    // Double-check against Settings::from_table so validation stays 100% consistent.
+    let mut probe = SettingsLayers::new();
+    probe.set_value(Layer::Machine, key, toml_val.clone());
+    let (_, problems) = probe.resolved();
+    if let Some(first) = problems.first() {
+        return Err(first.clone());
+    }
+    Ok(toml_val)
+}
+
+impl Settings {
+    /// Returns the structured JSON value of a single known setting.
+    pub fn value_json(&self, key: &str) -> Option<serde_json::Value> {
+        use serde_json::json;
+        Some(match key {
+            "theme" => json!(self.theme),
+            "reduced_motion" => json!(self.reduced_motion),
+            "auto_save" => json!(self.auto_save),
+            "editor.tab_size" => json!(self.tab_size),
+            "files.exclude" => json!(self.exclude),
+            "terminal.shell" => json!(self.shell),
+            "lsp.rust" => json!(self.lsp_rust),
+            "session.remote" => json!(self.session_remote),
+            "session.adapter" => json!(match self.session_adapter {
+                crate::session::Adapter::Http => "http",
+                crate::session::Adapter::GitCli => "git",
+            }),
+            "session.token_env" => json!(self.session_token_env),
+            "session.token_file" => json!(self.session_token_file),
+            "network.relay" => json!(self.network_relay),
+            "updates.check" => json!(self.updates_check),
+            "updates.install" => json!(self.updates_install),
+            "agents.open_pages" => json!(self.agents_open_pages.as_str()),
+            "agents.ui_control" => json!(self.agents_ui_control.as_str()),
+            _ => return None,
+        })
+    }
+
+    /// Structured snapshot of every known setting (current value, default, diff flag, origin layer).
+    pub fn snapshot(&self, layers: &SettingsLayers) -> Vec<taco_agents::SettingInfo> {
+        let defaults = Settings::default();
+        SETTING_SPECS
+            .iter()
+            .filter_map(|spec| {
+                let current = self.value_json(spec.key)?;
+                let default = defaults.value_json(spec.key)?;
+                Some(taco_agents::SettingInfo {
+                    key: spec.key.to_owned(),
+                    differs_from_default: current != default,
+                    value_json: current.to_string(),
+                    default_json: default.to_string(),
+                    origin: layers.origin(spec.key).map(|l| l.name().to_owned()),
+                    value_type: spec.value_type.to_owned(),
+                    sensitive: spec.sensitive,
+                    description: spec.description.to_owned(),
+                })
+            })
+            .collect()
     }
 }
 
@@ -387,6 +684,14 @@ impl SettingsLayers {
                 get(&trusted, "agents.open_pages").and_then(Value::as_str).and_then(AgentOpenPages::parse);
             if trusted_mode != Some(AgentOpenPages::Auto) {
                 s.agents_open_pages = trusted_mode.unwrap_or(AgentOpenPages::Ask);
+            }
+        }
+        // A repository's project settings file must not escalate `agents.ui_control` to `auto`.
+        if s.agents_ui_control == AgentUiControl::Auto {
+            let trusted_mode =
+                get(&trusted, "agents.ui_control").and_then(Value::as_str).and_then(AgentUiControl::parse);
+            if trusted_mode != Some(AgentUiControl::Auto) {
+                s.agents_ui_control = trusted_mode.unwrap_or(AgentUiControl::Ask);
             }
         }
         (s, problems)

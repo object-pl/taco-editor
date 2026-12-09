@@ -11,13 +11,15 @@ use std::rc::Rc;
 use rustaco_core::{DecorationId, Rope, Stickiness, char_to_position, line_len};
 use taco_agents::{
     AgentRequest, AgentResponse, AgentsConnector, EditorViewInfo, ElementKind, HighlightStyle, MarkTarget,
-    NamedElement, PRESENT_PROTOCOL_VERSION, PresentCommand, PresentEnvelope, TextRange, Tone, UiSnapshot,
+    NamedElement, PRESENT_PROTOCOL_VERSION, PresentCommand, PresentEnvelope, TextRange, Tone, UiActionReply,
+    UiSnapshot,
 };
 use taco_render::{Color, Rect, Scene, TextStyle};
-use taco_ui::widgets::{ButtonKind, DiffHandles, DiffModel, PanelHeader, button, diff_view, dock_panel_id};
+use taco_ui::widgets::{ButtonKind, PanelHeader, button, dock_panel_id};
 use taco_ui::{Access, Cx, Element, Id, Role, Theme, canvas, div, text};
 
 use crate::app::{App, Msg, ids, send};
+use crate::diff_widget::{DiffHandles, DiffModel, diff_view};
 use crate::editors::pane_title;
 use crate::features::spans_of;
 use crate::icons::{ExtraIcon, Icon, SIZE_SMALL, extra_icon_sized, icon_sized};
@@ -39,7 +41,7 @@ pub enum PresentMsg {
 /// Request built on the UI thread before spawning the background agents poll.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct PresentPollRequest {
-    pub targets: Vec<(String, String, u64)>,
+    pub targets: Vec<(String, String, u64, Vec<UiActionReply>)>,
     pub ui: UiSnapshot,
 }
 
@@ -47,6 +49,9 @@ pub(crate) struct PresentPollRequest {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct PresentPollResult {
     pub updates: Vec<(String, String, Vec<PresentEnvelope>, u64)>,
+    /// `(node, agent, reply_ids)` whose `PresentSync` reached the node (or the agent is gone),
+    /// so those replies can now be removed from `ui_control.outbox_replies`.
+    pub delivered_replies: Vec<(String, String, Vec<String>)>,
     pub unsupported_nodes: Vec<String>,
 }
 
@@ -109,6 +114,74 @@ pub fn tone_color(theme: &Theme, tone: Tone) -> Color {
         Tone::Note => theme.accent,
         Tone::Warning => theme.note,
     }
+}
+
+/// Logical line count of `rope` (matches `wc -l` / `str::lines().count()`):
+/// an empty buffer has 0 lines, `"a\nb\n"` has 2 lines (excluding ropey's phantom empty line
+/// after the trailing newline), and `"a\nb\n\n"` has 3 lines (a genuine blank final line counts).
+pub fn logical_line_count(rope: &Rope) -> usize {
+    let n = rope.len_chars();
+    if n == 0 {
+        return 0;
+    }
+    let lines = rope.len_lines();
+    if rope.char(n - 1) == '\n' { lines.saturating_sub(1) } else { lines }
+}
+
+/// Converts a 1-based [`TextRange`] into a char-offset range inside `rope` for editing
+/// (`taco_edit_file`). Unlike [`text_range_to_char_range`] (which clamps highlights), this rejects
+/// out-of-bounds line numbers instead of silently editing the wrong line, and treats
+/// `start_line == logical_line_count + 1` as a clean EOF append (returning `needs_leading_newline =
+/// true` when the existing non-empty buffer does not end with a newline).
+pub fn edit_range_to_char_range(rope: &Rope, range: &TextRange) -> Result<(Range<usize>, bool), String> {
+    if range.start_line == 0 || range.end_line < range.start_line {
+        return Err(format!("invalid 1-based line range {}..={}", range.start_line, range.end_line));
+    }
+    let lines = logical_line_count(rope);
+    let len = rope.len_chars();
+    let start_1 = range.start_line as usize;
+    let end_1 = range.end_line as usize;
+
+    // Empty file: allow inserting at line 1.
+    if lines == 0 {
+        if start_1 == 1 && end_1 == 1 {
+            return Ok((0..0, false));
+        }
+        return Err(format!("line range {start_1}..={end_1} is out of bounds for an empty file"));
+    }
+
+    // Pure append after the last line (`start_line == lines + 1, end_line == lines + 1`).
+    if start_1 == lines + 1 && end_1 == lines + 1 {
+        let needs_nl = len > 0 && rope.char(len - 1) != '\n';
+        return Ok((len..len, needs_nl));
+    }
+
+    if start_1 > lines || end_1 > lines + 1 {
+        return Err(format!(
+            "line range {start_1}..={end_1} is out of bounds for file with {lines} line(s) (use start_line = {}, end_line = {} to append at end)",
+            lines + 1,
+            lines + 1
+        ));
+    }
+
+    let start_line = start_1 - 1;
+    let start_line_len = line_len(rope, start_line);
+    let start_col = range.start_column.map_or(0, |c| c.saturating_sub(1) as usize).min(start_line_len);
+    let start = rope.line_to_char(start_line) + start_col;
+
+    let end = if end_1 == lines + 1 {
+        len
+    } else {
+        let end_line = end_1 - 1;
+        let end_line_len = line_len(rope, end_line);
+        let end_col = range.end_column.map_or(end_line_len, |c| (c as usize).min(end_line_len));
+        rope.line_to_char(end_line) + end_col
+    };
+
+    if end < start {
+        return Err("edit range end precedes start".into());
+    }
+    Ok((start.min(len)..end.min(len), false))
 }
 
 /// Converts a 1-based [`TextRange`] into a char-offset range inside `rope`, clamped to the document.
@@ -190,8 +263,12 @@ fn known_buttons() -> Vec<(String, Id)> {
 /// Resolves a symbolic panel name or id to its canonical dock panel id.
 pub fn resolve_panel_id(name: &str) -> Option<String> {
     let needle = name.trim();
+    let dashed = needle.replace('_', "-");
     for p in Panel::ALL {
-        if p.id().eq_ignore_ascii_case(needle) || p.title().eq_ignore_ascii_case(needle) {
+        if p.id().eq_ignore_ascii_case(needle)
+            || p.id().eq_ignore_ascii_case(&dashed)
+            || p.title().eq_ignore_ascii_case(needle)
+        {
             return Some(p.id().to_owned());
         }
     }
@@ -210,18 +287,24 @@ pub fn resolve_panel_id(name: &str) -> Option<String> {
 pub(crate) fn poll_present(conn: &dyn AgentsConnector, req: PresentPollRequest) -> PresentPollResult {
     let mut out = PresentPollResult::default();
     let mut bad_nodes = BTreeSet::new();
-    for (node, agent, since) in req.targets {
+    for (node, agent, since, action_replies) in req.targets {
         if bad_nodes.contains(&node) {
             continue;
         }
+        let reply_ids: Vec<String> = action_replies.iter().map(|r| r.id.clone()).collect();
+        let mut ui = req.ui.clone();
+        ui.action_replies = action_replies;
         let wire_req = AgentRequest::PresentSync {
             version: PRESENT_PROTOCOL_VERSION,
             agent: agent.clone(),
             since,
-            ui: Some(req.ui.clone()),
+            ui: Some(Box::new(ui)),
         };
         match conn.call(&node, &wire_req) {
             Ok(AgentResponse::PresentSync { version, commands, next }) if version == PRESENT_PROTOCOL_VERSION => {
+                if !reply_ids.is_empty() {
+                    out.delivered_replies.push((node.clone(), agent.clone(), reply_ids));
+                }
                 out.updates.push((node, agent, commands, next));
             }
             Ok(AgentResponse::PresentSync { .. }) => {
@@ -231,6 +314,12 @@ pub(crate) fn poll_present(conn: &dyn AgentsConnector, req: PresentPollRequest) 
                 if msg.contains("request:") || msg.contains("decode") || msg.contains("unknown") =>
             {
                 bad_nodes.insert(node);
+            }
+            Ok(AgentResponse::Error(msg)) if msg.contains("no agent named") => {
+                // Session no longer exists on the node; drop any stale replies for it.
+                if !reply_ids.is_empty() {
+                    out.delivered_replies.push((node, agent, reply_ids));
+                }
             }
             Ok(_) | Err(_) => {}
         }
@@ -280,20 +369,44 @@ impl App {
     }
 
     /// Builds the presentation poll request for the background thread.
-    pub(crate) fn present_poll_request(&self, cx: &Cx) -> PresentPollRequest {
+    ///
+    /// Pending `UiActionReply` entries are cloned (not removed) so a transient network failure,
+    /// timeout, or superseded poll never drops a reply; they are acknowledged in
+    /// [`Self::on_present_polled`] only after `PresentSync` confirms delivery.
+    pub(crate) fn present_poll_request(&mut self, cx: &Cx) -> PresentPollRequest {
+        let ui = self.ui_snapshot(cx);
+        let mut seen = BTreeSet::new();
         let mut targets = Vec::new();
         for (node, agent) in self.followed_agents(cx) {
             if self.present.unsupported_nodes.contains(&node) {
                 continue;
             }
+            seen.insert((node.clone(), agent.clone()));
             let since = self.present.cursors.get(&(node.clone(), agent.clone())).copied().unwrap_or(0);
-            targets.push((node, agent, since));
+            let replies = self.peek_ui_action_replies(&node, &agent);
+            targets.push((node, agent, since, replies));
         }
-        PresentPollRequest { targets, ui: self.ui_snapshot(cx) }
+        // Also flush any pending UI-action replies for agents that are no longer followed.
+        let extra_keys: Vec<(String, String)> =
+            self.ui_control.outbox_replies.keys().filter(|k| !seen.contains(*k)).cloned().collect();
+        for (node, agent) in extra_keys {
+            if self.present.unsupported_nodes.contains(&node) {
+                continue;
+            }
+            let since = self.present.cursors.get(&(node.clone(), agent.clone())).copied().unwrap_or(0);
+            let replies = self.peek_ui_action_replies(&node, &agent);
+            if !replies.is_empty() {
+                targets.push((node, agent, since, replies));
+            }
+        }
+        PresentPollRequest { targets, ui }
     }
 
     /// Applies the presentation poll results back on the UI thread.
     pub(crate) fn on_present_polled(&mut self, cx: &mut Cx, result: PresentPollResult) {
+        for (node, agent, ids) in result.delivered_replies {
+            self.ack_ui_action_replies(&node, &agent, &ids);
+        }
         for node in result.unsupported_nodes {
             self.present.unsupported_nodes.insert(node);
         }
@@ -430,6 +543,12 @@ impl App {
                         opened: false,
                     },
                 );
+            }
+            PresentCommand::UiAction { id, action } => {
+                self.on_ui_action(cx, node, agent, id, action);
+            }
+            PresentCommand::WithdrawUiAction { id } => {
+                self.withdraw_ui_action(cx, node, agent, &id);
             }
         }
         cx.notify();
@@ -675,10 +794,13 @@ impl App {
                         cx.read(&buf.editor, |e| {
                             let rope = e.doc.rope();
                             let vis = e.view.visible_lines(rope);
+                            let max_line = logical_line_count(rope).max(1);
                             let vis_1 = if vis.is_empty() {
                                 None
                             } else {
-                                Some((vis.start as u32 + 1, vis.end.max(vis.start + 1) as u32))
+                                let first = (vis.start + 1).min(max_line) as u32;
+                                let last = vis.end.max(vis.start + 1).min(max_line) as u32;
+                                Some((first, last.max(first)))
                             };
                             let prim = e.doc.selections().primary();
                             let head = char_to_position(rope, prim.head);
@@ -717,14 +839,17 @@ impl App {
             }
         }
 
-        UiSnapshot {
+        let mut snap = UiSnapshot {
             active_pane: self.active_pane_id().map(str::to_owned),
             active_file: self.active_buffer_id(cx),
             editors,
             visible_panels,
             elements,
             off_screen_ids: self.present.off_screen.iter().cloned().collect(),
-        }
+            ..UiSnapshot::default()
+        };
+        self.fill_ui_control_snapshot(cx, &mut snap);
+        snap
     }
 
     /// Resolves a named UI element to its last-frame rectangle via `cx.rect_of(...)`.
@@ -1421,5 +1546,45 @@ mod tests {
         let b = Rect::new(5.0, 40.0, 80.0, 20.0);
         assert_eq!(union_rects(&[a, b]), Some(Rect::new(5.0, 20.0, 80.0, 40.0)));
         assert_eq!(union_rects(&[]), None);
+    }
+
+    #[test]
+    fn logical_line_count_matches_newline_terminated_files() {
+        assert_eq!(logical_line_count(&Rope::from_str("")), 0);
+        assert_eq!(logical_line_count(&Rope::from_str("single")), 1);
+        assert_eq!(logical_line_count(&Rope::from_str("single\n")), 1);
+        assert_eq!(logical_line_count(&Rope::from_str("a\nb\n")), 2);
+        assert_eq!(logical_line_count(&Rope::from_str("a\nb\n\n")), 3);
+        let mut s = String::new();
+        for i in 1..=602 {
+            s.push_str(&format!("line {i}\n"));
+        }
+        assert_eq!(logical_line_count(&Rope::from_str(&s)), 602);
+        s.push_str("<!-- test agenta -->\n");
+        assert_eq!(logical_line_count(&Rope::from_str(&s)), 603);
+    }
+
+    #[test]
+    fn edit_range_handles_eof_append_and_rejects_out_of_bounds() {
+        let rope_nl = Rope::from_str("first\nsecond\n");
+        assert_eq!(logical_line_count(&rope_nl), 2);
+        let (r, needs_nl) = edit_range_to_char_range(&rope_nl, &TextRange::lines(3, 3)).unwrap();
+        assert_eq!(r, rope_nl.len_chars()..rope_nl.len_chars());
+        assert!(!needs_nl, "file already ends with newline");
+
+        let rope_no_nl = Rope::from_str("first\nsecond");
+        assert_eq!(logical_line_count(&rope_no_nl), 2);
+        let (r, needs_nl) = edit_range_to_char_range(&rope_no_nl, &TextRange::lines(3, 3)).unwrap();
+        assert_eq!(r, rope_no_nl.len_chars()..rope_no_nl.len_chars());
+        assert!(needs_nl, "file lacks trailing newline so append needs leading separator");
+
+        let empty = Rope::from_str("");
+        assert_eq!(edit_range_to_char_range(&empty, &TextRange::lines(1, 1)).unwrap(), (0..0, false));
+        assert!(edit_range_to_char_range(&empty, &TextRange::lines(2, 2)).is_err());
+
+        // Out-of-bounds line numbers fail instead of clamping to the wrong line.
+        assert!(edit_range_to_char_range(&rope_nl, &TextRange::lines(0, 1)).is_err());
+        assert!(edit_range_to_char_range(&rope_nl, &TextRange::lines(4, 4)).is_err());
+        assert!(edit_range_to_char_range(&rope_nl, &TextRange::lines(2, 1)).is_err());
     }
 }

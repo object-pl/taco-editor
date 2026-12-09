@@ -119,6 +119,7 @@ struct Candidate {
     version: u64,
     saved: u64,
     conflict: bool,
+    changed_by_agent: bool,
 }
 
 impl App {
@@ -134,6 +135,7 @@ impl App {
                 version: cx.read(&b.editor, |e| e.doc.model().version()),
                 saved: b.saved,
                 conflict: b.conflict,
+                changed_by_agent: b.changed_by_agent.is_some(),
             })
             .collect()
     }
@@ -153,7 +155,13 @@ impl App {
         let mut due = Vec::new();
         let mut wake: Option<f64> = None;
         for c in self.autosave_candidates(cx) {
-            if c.conflict {
+            if c.conflict || c.changed_by_agent {
+                if c.changed_by_agent
+                    && c.version == c.saved
+                    && let Some(b) = self.buffer_mut(&c.id)
+                {
+                    b.changed_by_agent = None;
+                }
                 self.autosave.forget(&c.id);
                 continue;
             }
@@ -179,13 +187,14 @@ impl App {
     /// Writes every buffer with edits now: the window lost the focus, a tab was left, the
     /// workspace is being switched or the window is closing. Does nothing when auto save is off.
     pub(crate) fn auto_save_flush(&mut self, cx: &mut Cx) {
+        self.sync_clean_buffers(cx);
         if !self.settings.auto_save {
             return;
         }
         let now = cx.now();
         let mut due = Vec::new();
         for c in self.autosave_candidates(cx) {
-            if c.conflict {
+            if c.conflict || c.changed_by_agent {
                 self.autosave.forget(&c.id);
                 continue;
             }
@@ -202,7 +211,7 @@ impl App {
     /// Writes one buffer quietly; a conflict is refused without a word, it is marked already.
     fn auto_save_buffer(&mut self, cx: &mut Cx, id: &str) {
         let Some(b) = self.live().and_then(|l| l.buffer(id)) else { return };
-        if b.conflict {
+        if b.conflict || b.changed_by_agent.is_some() {
             return;
         }
         let version = cx.read(&b.editor, |e| e.doc.model().version());

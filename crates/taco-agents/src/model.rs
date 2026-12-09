@@ -236,6 +236,9 @@ pub struct RawPermission {
     pub tool: ToolCall,
     pub options: Vec<PermissionOption>,
     pub edits: Vec<EditPreview>,
+    /// Optional raw MCP/adapter tool name from `_meta.claudeCode.toolName` (used to classify
+    /// `taco-present` MCP server calls without relying solely on display title).
+    pub meta_tool_name: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]

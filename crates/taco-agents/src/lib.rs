@@ -42,8 +42,11 @@ pub use inbox::{
 };
 pub use model::{Outcome, StopReason, ToolKind};
 pub use present::{
-    EditorViewInfo, ElementKind, HighlightStyle, MarkTarget, NamedElement, PRESENT_PROTOCOL_VERSION, PresentCommand,
-    PresentEnvelope, PresentHub, TextRange, Tone, UiSnapshot, validate_web_url,
+    CommandArgSpec, CommandInfo, EditorGroupInfo, EditorViewInfo, ElementKind, FileEditSpec, FocusedInfo,
+    HighlightStyle, LayoutInfo, MarkTarget, NamedElement, PRESENT_PROTOCOL_VERSION, PRESENT_TOOL_NAMES, PanelState,
+    PresentCommand, PresentEnvelope, PresentHub, PresentToolClass, SettingInfo, SettingLayer, TabState, TextRange,
+    ThemeInfo, Tone, UiAction, UiActionReply, UiControlMode, UiEvent, UiSnapshot, classify_present_mcp_tool,
+    classify_present_tool_name, extract_present_mcp_tool, validate_web_url,
 };
 pub use status::{AgentEvent, AgentSnapshot, AgentStatus, Tokens, derive_session_title};
 pub use wire::{

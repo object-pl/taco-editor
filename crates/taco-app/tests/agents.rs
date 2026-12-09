@@ -195,6 +195,7 @@ impl AgentsConnector for FakeCluster {
                         version: 2,
                         present_connected: false,
                         title: None,
+                        kind: Some("claude".into()),
                     },
                     AgentSnapshot {
                         name: "bench-parser".into(),
@@ -210,6 +211,7 @@ impl AgentsConnector for FakeCluster {
                         version: 1,
                         present_connected: false,
                         title: None,
+                        kind: Some("codex".into()),
                     },
                 ])
             }
@@ -227,6 +229,7 @@ impl AgentsConnector for FakeCluster {
                 version: 1,
                 present_connected: false,
                 title: None,
+                kind: Some("claude".into()),
             }]),
             AgentRequest::Approvals if node == "beta" => {
                 if *self.pending_cleared.lock().unwrap() {
@@ -416,8 +419,23 @@ fn approval_request_shows_inline_and_allow_sends_signed_decision() {
     assert_eq!(decided.len(), 1);
     assert_eq!(decided[0].0, "beta");
     assert!(!decided[0].1.is_empty(), "decision bytes must be signed");
-    // Approval card clears from the chat.
+    // Approval card clears from the chat, and the Agents panel header shows a concise summary
+    // ("allowed: run a shell command") rather than the raw shell command text.
     assert!(h.tree().find(Role::Button, "Allow once").is_none());
+    h.until("header status shows concise allowed summary", |h| {
+        h.tree().by_role(Role::Status).into_iter().any(|n| {
+            n.label().is_some_and(|l| l.starts_with("Agent status"))
+                && n.value() == Some("allowed: run a shell command")
+        })
+    });
+    let tree = h.tree();
+    let header_status = tree
+        .by_role(Role::Status)
+        .into_iter()
+        .find(|n| n.label().is_some_and(|l| l.starts_with("Agent status")))
+        .and_then(|n| n.value())
+        .unwrap_or_default();
+    assert!(!header_status.contains("cargo test"), "header must not leak raw shell command: {header_status}");
     h.assert_a11y_clean();
 }
 
@@ -586,6 +604,7 @@ fn start_session_before_first_poll_starts_when_nodes_arrive_and_keeps_agent_stat
                             version: 1,
                             present_connected: false,
                             title: s.title.clone(),
+                            kind: Some(s.kind.clone()),
                         })
                         .collect(),
                 ),
@@ -716,6 +735,7 @@ fn chat_transcript_text_can_be_selected_and_copied_including_code_blocks_plans_t
                     version: 1,
                     present_connected: false,
                     title: None,
+                    kind: Some("claude".into()),
                 }]),
                 AgentRequest::Approvals => AgentResponse::Approvals(Vec::new()),
                 AgentRequest::Activity { since, .. } => AgentResponse::Activity {
@@ -847,6 +867,7 @@ fn blocked_taco_present_mcp_shows_a_notice_with_docs_link_instead_of_an_error() 
                     version: 1,
                     present_connected: false,
                     title: None,
+                    kind: Some("claude".into()),
                 }]),
                 AgentRequest::Approvals => AgentResponse::Approvals(Vec::new()),
                 AgentRequest::Activity { since, .. } => AgentResponse::Activity {
@@ -935,6 +956,7 @@ fn blocked_taco_present_mcp_notice_is_hidden_when_user_scope_server_is_connected
                     version: 1,
                     present_connected: true,
                     title: None,
+                    kind: Some("claude".into()),
                 }]),
                 AgentRequest::Approvals => AgentResponse::Approvals(Vec::new()),
                 AgentRequest::Activity { since, .. } => AgentResponse::Activity {
@@ -966,7 +988,7 @@ fn blocked_taco_present_mcp_notice_is_hidden_when_user_scope_server_is_connected
         h.tree()
             .by_role(Role::TextInput)
             .iter()
-            .any(|n| n.label().is_some_and(|l| l.starts_with("Message from managed-claude")))
+            .any(|n| n.label().is_some_and(|l| l.starts_with("Message from claude")))
     });
     let tree = h.tree();
     assert!(
@@ -1021,6 +1043,7 @@ fn polish_prompt_transliterates_slug_keeps_polish_title_strips_agent_prefix_and_
                             version: 1,
                             present_connected: false,
                             title: s.title.clone(),
+                            kind: Some(s.kind.clone()),
                         })
                         .collect(),
                 ),
@@ -1074,22 +1097,22 @@ fn polish_prompt_transliterates_slug_keeps_polish_title_strips_agent_prefix_and_
             .any(|n| n.value().is_some_and(|v| v.contains("started cześć, krótko w Rust on mz1")))
     });
 
-    // Session row and chat header show the Polish title and keep the ASCII branch visible.
+    // Session row and dropdown keep the Polish title, while message authors use the agent kind ("claude").
     h.until("agent reply rendered", |h| {
         h.tree()
             .by_role(Role::TextInput)
             .iter()
-            .any(|n| n.label().is_some_and(|l| l.starts_with("Message from cześć, krótko w Rust")))
+            .any(|n| n.label().is_some_and(|l| l.starts_with("Message from claude")))
     });
     let tree = h.tree();
     let row = tree.by_role(Role::ListBoxOption)[0].label().unwrap_or_default();
     assert!(row.contains("cześć, krótko w Rust") && row.contains("agent/czesc-krotko-w-rust"), "{row}");
 
-    // Visual chat message drops the literal "agent: " prefix while keeping role in the a11y label.
+    // Visual chat message drops the literal "agent: " prefix while keeping agent kind in the a11y label.
     let reply = tree
         .by_role(Role::TextInput)
         .into_iter()
-        .find(|n| n.label().is_some_and(|l| l.starts_with("Message from cześć, krótko w Rust")))
+        .find(|n| n.label().is_some_and(|l| l.starts_with("Message from claude")))
         .expect("agent message");
     let reply_text = reply.text().unwrap_or_default();
     assert_eq!(reply_text, "Cześć! Zażółć gęślą jaźń.");
@@ -1146,6 +1169,7 @@ fn chat_messages_show_local_times_today_and_earlier_days_with_hover_focus_full_t
                     version: 1,
                     present_connected: false,
                     title: None,
+                    kind: Some("claude".into()),
                 }]),
                 AgentRequest::Approvals => AgentResponse::Approvals(Vec::new()),
                 AgentRequest::ActivityLog { since, .. } => AgentResponse::ActivityLog {
@@ -1202,7 +1226,7 @@ fn chat_messages_show_local_times_today_and_earlier_days_with_hover_focus_full_t
     // Message and notice accessibility labels still include the full date and time (including arrival fallback).
     assert!(tree.find(Role::TextInput, "User message, 2026-12-08 23:15:45").is_some());
     assert!(tree.find(Role::TextInput, "Tool output, 2026-12-09 12:20:25").is_some());
-    assert!(tree.find(Role::TextInput, "Message from clock-test, 2026-12-09 12:20:55").is_some());
+    assert!(tree.find(Role::TextInput, "Message from claude, 2026-12-09 12:20:55").is_some());
     assert!(tree.find(Role::TextInput, "Session notice, 2026-12-09 15:30:45").is_some());
 
     // Focusing a message's timestamp badge expands it to the full date and time.
@@ -1293,6 +1317,7 @@ fn delete_session_dialog_handles_finished_running_unmerged_branch_and_delete_all
         version: 1,
         present_connected: false,
         title: None,
+        kind: Some("claude".into()),
     };
     let cluster = Arc::new(DeletableCluster {
         sessions: Mutex::new(vec![
@@ -1397,6 +1422,7 @@ fn stopped_restored_session_offers_review_delete_and_resume() {
                     version: 1,
                     present_connected: false,
                     title: Some("Fix totals after restart".into()),
+                    kind: Some("claude".into()),
                 }]),
                 AgentRequest::Approvals => AgentResponse::Approvals(Vec::new()),
                 AgentRequest::ActivityLog { since, .. } => {
@@ -1542,6 +1568,7 @@ fn restarted_node_marks_session_stopped_immediately_and_shows_first_reply_after_
                     version: if phase == 1 { 0 } else { 2 },
                     present_connected: true,
                     title: Some("Banan".into()),
+                    kind: Some("claude".into()),
                 }]),
                 AgentRequest::Approvals => AgentResponse::Approvals(Vec::new()),
                 AgentRequest::ActivityLog { since, .. } => {
@@ -1820,6 +1847,7 @@ fn restarting_node_skips_redundant_calls_and_shows_resume_promptly() {
                     version: if p == 0 { 5 } else { 0 },
                     present_connected: false,
                     title: Some("Owoce".into()),
+                    kind: Some("claude".into()),
                 }]),
                 AgentRequest::Approvals => AgentResponse::Approvals(Vec::new()),
                 AgentRequest::ActivityLog { since, .. } => {

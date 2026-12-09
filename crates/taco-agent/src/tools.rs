@@ -270,20 +270,127 @@ fn present_definitions() -> Vec<ToolDef> {
             description: "Clear one highlight/mark/diff by id, or all presentation items when id is omitted.",
             parameters: schema(json!({"id": {"type": "string"}}), &[]),
         },
+        ToolDef {
+            name: "taco_list_commands",
+            description: "List every command known to Taco's command palette (id, title, args, enabled, destructive). Read-only.",
+            parameters: schema(
+                json!({
+                    "query": {"type": "string"},
+                    "category": {"type": "string"}
+                }),
+                &[],
+            ),
+        },
+        ToolDef {
+            name: "taco_run_command",
+            description: "Run a Taco command palette command (panels, layout presets, splits, tabs, themes, toggles). Governed by agents.ui_control.",
+            parameters: schema(
+                json!({
+                    "id": {"type": "string"},
+                    "args": {"type": "object"}
+                }),
+                &["id"],
+            ),
+        },
+        ToolDef {
+            name: "taco_get_setting",
+            description: "Read one Taco setting by key or all settings and non-default overrides. Read-only.",
+            parameters: schema(json!({"key": {"type": "string"}}), &[]),
+        },
+        ToolDef {
+            name: "taco_set_setting",
+            description: "Set a Taco setting in machine, group, or project settings. Governed by agents.ui_control; security/group settings always ask.",
+            parameters: schema(
+                json!({
+                    "key": {"type": "string"},
+                    "value": {},
+                    "layer": {"type": "string", "enum": ["machine", "group", "project"]}
+                }),
+                &["key", "value"],
+            ),
+        },
+        ToolDef {
+            name: "taco_edit_file",
+            description: "Edit a file inside the editor's open workspace (NOT the agent's git worktree) inside Taco's open editor tab with full Undo support; leaves the buffer unsaved (exempt from auto-save) until saved. Governed by agents.ui_control.",
+            parameters: schema(
+                json!({
+                    "path": {"type": "string"},
+                    "edits": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "range": range,
+                                "old_text": {"type": "string"},
+                                "new_text": {"type": "string"}
+                            },
+                            "required": ["new_text"]
+                        }
+                    }
+                }),
+                &["path", "edits"],
+            ),
+        },
+        ToolDef {
+            name: "taco_save_file",
+            description: "Save an open editor buffer to disk in the editor's open workspace (NOT the agent's git worktree) through Taco's save path. Governed by agents.ui_control.",
+            parameters: schema(json!({"path": {"type": "string"}}), &[]),
+        },
+        ToolDef {
+            name: "taco_create_file",
+            description: "Create a new file in the editor's open workspace (NOT the agent's git worktree) and open it in an editor tab. Governed by agents.ui_control.",
+            parameters: schema(
+                json!({
+                    "path": {"type": "string"},
+                    "content": {"type": "string"}
+                }),
+                &["path"],
+            ),
+        },
+        ToolDef {
+            name: "taco_rename_path",
+            description: "Rename a file or folder inside the editor's open workspace (NOT the agent's git worktree), updating open tabs. Governed by agents.ui_control.",
+            parameters: schema(
+                json!({
+                    "from": {"type": "string"},
+                    "to": {"type": "string"}
+                }),
+                &["from", "to"],
+            ),
+        },
+        ToolDef {
+            name: "taco_delete_path",
+            description: "Delete a file or folder inside the editor's open workspace (NOT the agent's git worktree) through Explorer's trash/delete flow. Always asks.",
+            parameters: schema(json!({"path": {"type": "string"}}), &["path"]),
+        },
+        ToolDef {
+            name: "taco_ui_events",
+            description: "Inspect recent user actions in Taco so the agent can follow what the user does. Read-only.",
+            parameters: schema(
+                json!({
+                    "since": {"type": "integer", "minimum": 0},
+                    "limit": {"type": "integer", "minimum": 1, "maximum": 200}
+                }),
+                &[],
+            ),
+        },
+        ToolDef {
+            name: "taco_read_buffer",
+            description: "Read the current in-memory buffer text from the editor's open workspace (NOT the agent's git worktree), including unsaved edits. Without start_line/end_line, returns at most 200 lines plus total_lines. Read-only (DisplayOnly).",
+            parameters: schema(
+                json!({
+                    "path": {"type": "string"},
+                    "start_line": {"type": "integer", "minimum": 1},
+                    "end_line": {"type": "integer", "minimum": 1}
+                }),
+                &["path"],
+            ),
+        },
     ]
 }
 
 fn is_present_tool(name: &str) -> bool {
-    matches!(
-        name,
-        "taco_ui_state"
-            | "taco_open_file"
-            | "taco_highlight"
-            | "taco_mark"
-            | "taco_show_diff"
-            | "taco_propose_url"
-            | "taco_clear"
-    )
+    taco_agents::classify_present_tool_name(name).is_some()
 }
 
 fn arg_str<'a>(args: &'a Value, name: &str) -> Option<&'a str> {

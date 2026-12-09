@@ -148,6 +148,112 @@ pub fn editor_number(id: &str) -> Option<usize> {
     (2..=MOST_EDITORS).contains(&n).then_some(n)
 }
 
+/// Named layout presets available from the command palette and `view.layout_preset`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LayoutPreset {
+    Default,
+    Focus,
+    Coding,
+    Agents,
+    Review,
+}
+
+impl LayoutPreset {
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "default" => Some(Self::Default),
+            "focus" => Some(Self::Focus),
+            "coding" => Some(Self::Coding),
+            "agents" => Some(Self::Agents),
+            "review" => Some(Self::Review),
+            _ => None,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Default => "Default",
+            Self::Focus => "Focus",
+            Self::Coding => "Coding",
+            Self::Agents => "Agents",
+            Self::Review => "Review",
+        }
+    }
+}
+
+/// Builds one of Taco's named layout presets, keeping every panel in the tree.
+pub fn preset_layout(preset: LayoutPreset) -> Layout {
+    let mut layout = default_layout();
+    match preset {
+        LayoutPreset::Default => {}
+        LayoutPreset::Focus => {
+            layout.open = vec![Panel::Editor.id().to_owned()];
+        }
+        LayoutPreset::Coding => {
+            layout.open =
+                vec![Panel::Explorer.id().to_owned(), Panel::Editor.id().to_owned(), Panel::Terminal.id().to_owned()];
+        }
+        LayoutPreset::Agents => {
+            layout.dock_panel(Panel::Agents.id(), taco_ui::dock::DockSide::Right);
+            layout.open =
+                vec![Panel::Explorer.id().to_owned(), Panel::Editor.id().to_owned(), Panel::Agents.id().to_owned()];
+        }
+        LayoutPreset::Review => {
+            layout.dock_panel(Panel::Changes.id(), taco_ui::dock::DockSide::Left);
+            layout.dock_panel(Panel::Agents.id(), taco_ui::dock::DockSide::Right);
+            layout.open =
+                vec![Panel::Changes.id().to_owned(), Panel::Editor.id().to_owned(), Panel::Agents.id().to_owned()];
+        }
+    }
+    layout
+}
+
+/// Symbolic dock region of `panel_id` in `layout` (`left`, `right`, `top`, `bottom`, or `center`).
+pub fn panel_docked_side(layout: &Layout, panel_id: &str) -> String {
+    fn find(node: &Node, panel_id: &str, depth: usize) -> Option<&'static str> {
+        match node {
+            Node::Panel { id, .. } => (id == panel_id).then_some("center"),
+            Node::Split { dir, children, .. } => {
+                let len = children.len();
+                for (i, child) in children.iter().enumerate() {
+                    if let Some(inner) = find(child, panel_id, depth + 1) {
+                        if inner != "center" && depth > 0 {
+                            return Some(inner);
+                        }
+                        if len >= 2 {
+                            return Some(match (*dir, i, i + 1 == len) {
+                                (Dir::Row, 0, _) => "left",
+                                (Dir::Row, _, true) => "right",
+                                (Dir::Col, 0, _) => "top",
+                                (Dir::Col, _, true) => "bottom",
+                                _ => "center",
+                            });
+                        }
+                        return Some(inner);
+                    }
+                }
+                None
+            }
+        }
+    }
+    layout.root.as_ref().and_then(|r| find(r, panel_id, 0)).unwrap_or("center").to_owned()
+}
+
+/// Compact symbolic summary of the visible dock tree (no pixel coordinates), e.g. `row(explorer, col(editor, terminal))`.
+pub fn layout_tree_summary(layout: &Layout) -> String {
+    fn fmt(node: &Node) -> String {
+        match node {
+            Node::Panel { id, .. } => id.clone(),
+            Node::Split { dir, children, .. } => {
+                let tag = if *dir == Dir::Row { "row" } else { "col" };
+                let parts: Vec<String> = children.iter().map(fmt).collect();
+                format!("{tag}({})", parts.join(", "))
+            }
+        }
+    }
+    layout.visible_tree().as_ref().map_or_else(|| "empty".to_owned(), fmt)
+}
+
 /// The layout a window starts with, and the one "View: Reset layout" brings back: the explorer in
 /// a column at the left, the editor above a row of the other panels, which are hidden. The
 /// weights are px of a window of about 1280 x 720; only their proportions count.
@@ -361,6 +467,64 @@ impl App {
     pub(crate) fn reset_layout(&mut self, cx: &mut Cx) {
         cx.update(&self.dock, |d, _| d.reset(default_layout()));
         self.say("Layout reset");
+    }
+
+    /// Applies one of the named layout presets.
+    pub(crate) fn apply_layout_preset(&mut self, cx: &mut Cx, preset: LayoutPreset) {
+        cx.update(&self.dock, |d, _| d.reset(preset_layout(preset)));
+        if preset == LayoutPreset::Coding {
+            self.ensure_terminal(cx);
+        }
+        self.say(format!("Layout preset: {}", preset.label()));
+    }
+
+    /// Moves a panel to an edge of the work area or beside `target`, showing it.
+    pub(crate) fn move_panel_dock(
+        &mut self,
+        cx: &mut Cx,
+        panel_id: &str,
+        side: taco_ui::dock::DockSide,
+        target: Option<&str>,
+    ) -> Result<(), String> {
+        let has_panel = cx.read(&self.dock, |d| d.layout.panel_ids().iter().any(|p| p == panel_id));
+        if !has_panel {
+            return Err(format!("unknown panel `{panel_id}`"));
+        }
+        if let Some(target_id) = target {
+            let has_target = cx.read(&self.dock, |d| d.layout.panel_ids().iter().any(|p| p == target_id));
+            if !has_target {
+                return Err(format!("unknown target panel `{target_id}`"));
+            }
+            if target_id == panel_id {
+                return Err("target panel must be different from the moved panel".into());
+            }
+            cx.update(&self.dock, |d, _| {
+                d.layout.move_panel(panel_id, target_id, side);
+                d.revision += 1;
+            });
+        } else {
+            cx.update(&self.dock, |d, _| d.dock(panel_id, side));
+        }
+        if let Some(p) = Panel::from_id(panel_id) {
+            self.prepare_panel(cx, p);
+        }
+        self.say(format!("Moved panel {panel_id}"));
+        Ok(())
+    }
+
+    /// Maximizes or restores a panel by id.
+    pub(crate) fn toggle_maximize_panel(&mut self, cx: &mut Cx, panel_id: &str) -> Result<bool, String> {
+        let exists = cx.read(&self.dock, |d| d.layout.panel_ids().iter().any(|p| p == panel_id));
+        if !exists {
+            return Err(format!("unknown panel `{panel_id}`"));
+        }
+        cx.update(&self.dock, |d, _| {
+            if !d.layout.is_open(panel_id) {
+                d.show(panel_id);
+            }
+            d.toggle_maximize(panel_id);
+        });
+        Ok(cx.read(&self.dock, |d| d.maximized() == Some(panel_id)))
     }
 
     /// The dock state of a new window.

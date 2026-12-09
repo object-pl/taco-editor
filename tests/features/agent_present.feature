@@ -24,3 +24,29 @@ Feature: Agent presentation on the tablet
     Then the tablet shows the local static page URL in the Web address bar
     When the user closes the web page on the tablet
     Then the Web panel is not open on the tablet
+
+  Scenario: Presentation MCP calls bypass the ACP approvals inbox
+    Given an agent runs on a node on the branch "agent/presenter"
+    And the tablet shows the agents panel
+    When the agent requests ACP permission for presentation tool "taco_open_file" with '{"path":"src/main.rs","line":2}'
+    And the agent requests ACP permission for presentation tool "taco_ui_state" with '{}'
+    Then the node approval inbox has no pending requests
+    And the agent activity contains "present_perm taco_ui_state ok=true"
+
+  Scenario: An agent controls the UI and edits a file with approval in chat and undo
+    Given an agent runs on a node on the branch "agent/controller"
+    And the tablet shows the agents panel
+    When the agent calls MCP tool "taco_list_commands" with '{"query":"Set theme"}'
+    Then the agent activity contains "theme.set"
+    When the agent starts MCP tool "taco_run_command" with '{"id":"theme.set","args":{"theme":"light"}}'
+    Then the tablet shows a UI approval card for "controller" containing "switch theme to light"
+    When the user allows the UI action once on the tablet
+    Then the agent finishes its MCP turn with "present taco_run_command ok=true"
+    And the tablet shows a UI action line by "controller" containing "Switched theme to light"
+    When the agent starts MCP tool "taco_edit_file" with '{"path":"README.md","edits":[{"old_text":"# Demo","new_text":"# Agent Demo"}]}'
+    Then the tablet shows a UI approval card for "controller" containing "edit README.md"
+    When the user allows the UI action for this session on the tablet
+    Then the agent finishes its MCP turn with "present taco_edit_file ok=true"
+    And the tablet editor "README.md" contains "# Agent Demo"
+    When the user undoes in the tablet editor
+    Then the tablet editor "README.md" contains "# Demo"

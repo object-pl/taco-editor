@@ -194,6 +194,34 @@ impl Fake {
                     json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": reply}}),
                 );
             }
+            "present_perm" => {
+                // Mimics Claude Code ACP: requests ACP permission for `mcp__taco-present__<tool>`
+                // (kind: "other", no paths/edits) before invoking the local MCP server.
+                let (tool, raw_args) = argument.split_once(' ').unwrap_or((argument, "{}"));
+                let args: Value = serde_json::from_str(raw_args).unwrap_or_else(|_| json!({}));
+                let mcp_name = format!("mcp__taco-present__{tool}");
+                let call = json!({
+                    "toolCallId": format!("mcp-{tool}"),
+                    "title": mcp_name,
+                    "kind": "other",
+                    "status": "pending",
+                    "_meta": {"claudeCode": {"toolName": mcp_name}}
+                });
+                let Some(allowed) = self.permission(session, call) else { return "cancelled" };
+                let reply = if !allowed {
+                    format!("present_perm {tool} denied")
+                } else {
+                    let url = std::env::var("TACO_PRESENT_MCP_URL").unwrap_or_default();
+                    match call_present_mcp(&url, tool, &args) {
+                        Ok((text, is_err)) => format!("present_perm {tool} ok={} {text}", !is_err),
+                        Err(e) => format!("present_perm {tool} err: {e}"),
+                    }
+                };
+                self.update(
+                    session,
+                    json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": reply}}),
+                );
+            }
             "mode" => {
                 let text = format!("mode:{}", self.mode);
                 self.update(

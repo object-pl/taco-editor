@@ -72,7 +72,7 @@ pub struct Agent {
 
 /// Splits a path into components with `.` and `..` resolved, without touching the disk.
 fn components(path: &str) -> Vec<String> {
-    let path = path.strip_prefix("\\\\?\\").unwrap_or(path);
+    let path = path.strip_prefix("\\\\?\\UNC\\").or_else(|| path.strip_prefix("\\\\?\\")).unwrap_or(path);
     let mut out: Vec<String> = Vec::new();
     for part in path.replace('\\', "/").split('/') {
         match part {
@@ -185,6 +185,12 @@ impl Agent {
             .stderr(Stdio::piped());
         if let Some(url) = present_mcp_url {
             command.env(crate::present_mcp::ENV_VAR, url);
+            // Claude Code ends an MCP tool call after 60 s by default. A UI action can wait that
+            // long for the person to approve it, so give the editor tools the same limit as the
+            // node (`DEFAULT_ACTION_TIMEOUT`, 10 minutes) plus a margin, unless already set.
+            if std::env::var_os(MCP_TOOL_TIMEOUT).is_none() {
+                command.env(MCP_TOOL_TIMEOUT, MCP_TOOL_TIMEOUT_MS);
+            }
         }
         #[cfg(windows)]
         {
@@ -364,6 +370,7 @@ impl Agent {
             version: self.version,
             present_connected: false,
             title: self.spec.title.clone(),
+            kind: None,
         }
     }
 
@@ -566,6 +573,7 @@ impl Agent {
             paths,
             outside_worktree: outside,
             edits: raw.edits,
+            meta_tool_name: raw.meta_tool_name,
         };
         match inbox.submit(&self.policy, request, now) {
             Submitted::Decided(outcome, by) => {
@@ -666,6 +674,10 @@ fn tail_of(stderr: &Mutex<VecDeque<String>>) -> String {
     lines.iter().map(String::as_str).collect::<Vec<_>>().join(" | ")
 }
 
+/// Claude Code reads its MCP tool call timeout (milliseconds) from this variable.
+const MCP_TOOL_TIMEOUT: &str = "MCP_TOOL_TIMEOUT";
+const MCP_TOOL_TIMEOUT_MS: &str = "660000";
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -703,5 +715,26 @@ mod tests {
     fn the_task_is_the_first_line() {
         assert_eq!(first_line("\n  Fix the bug\nmore"), "Fix the bug");
         assert_eq!(first_line(&"x".repeat(500)).len(), TASK_CHARS);
+    }
+
+    #[test]
+    fn relative_to_worktree_strips_windows_verbatim_prefixes() {
+        let verbatim = PathBuf::from(r"\\?\D:\a\taco-editor\wt\controller");
+        assert_eq!(
+            relative_to_worktree(&verbatim, r"D:\a\taco-editor\wt\controller\README.md").as_deref(),
+            Some("README.md")
+        );
+        assert_eq!(relative_to_worktree(&verbatim, "README.md").as_deref(), Some("README.md"));
+        assert_eq!(
+            relative_to_worktree(&verbatim, r"\\?\D:\a\taco-editor\wt\controller\src\main.rs").as_deref(),
+            Some("src/main.rs")
+        );
+        assert_eq!(relative_to_worktree(&verbatim, r"D:\a\taco-editor\other\README.md"), None);
+
+        let unc_verbatim = PathBuf::from(r"\\?\UNC\fileserver\share\wt\controller");
+        assert_eq!(
+            relative_to_worktree(&unc_verbatim, r"\\fileserver\share\wt\controller\README.md").as_deref(),
+            Some("README.md")
+        );
     }
 }

@@ -109,9 +109,7 @@ impl App {
 
     /// Whether `id` is a buffer with unsaved changes.
     pub(crate) fn is_tab_dirty(&self, cx: &Cx, id: &str) -> bool {
-        self.live()
-            .and_then(|l| l.buffer(id))
-            .is_some_and(|b| cx.read(&b.editor, |e| e.doc.model().version()) != b.saved)
+        self.live().and_then(|l| l.buffer(id)).is_some_and(|b| b.is_dirty(cx))
     }
 
     // ---- upkeep (touch long-press) ----
@@ -724,11 +722,15 @@ impl App {
             let touch_pane = pane_id.to_owned();
             let touch_tab = tab.id.clone();
 
-            let desc = match (is_pinned, tab.modified) {
-                (true, true) => "pinned, unsaved changes",
-                (true, false) => "pinned",
-                (false, true) => "unsaved changes",
-                (false, false) => "",
+            let agent_changed: Option<&str> =
+                live.buffer(&tab.id).filter(|_| tab.modified).and_then(|b| b.changed_by_agent.as_deref());
+            let desc = match (is_pinned, tab.modified, agent_changed) {
+                (true, true, Some(a)) => format!("pinned, Changed by {a}, not saved"),
+                (false, true, Some(a)) => format!("Changed by {a}, not saved"),
+                (true, true, None) => "pinned, unsaved changes".to_owned(),
+                (true, false, _) => "pinned".to_owned(),
+                (false, true, None) => "unsaved changes".to_owned(),
+                (false, false, _) => String::new(),
             };
 
             let mut e = div()
@@ -741,7 +743,11 @@ impl App {
                 .h(t.bar_height())
                 .no_shrink()
                 .bg(if is_active { t.tab_active } else { Color::TRANSPARENT })
-                .hover_bg(if is_active { t.tab_active } else { t.raised_hover })
+                .hover_bg(if is_active { t.tab_active } else { t.raised_hover });
+            if agent_changed.is_some() {
+                e = e.child(icon_sized(Icon::Agents, t.accent, SIZE_SMALL));
+            }
+            let mut e = e
                 .child(text(&tab.label, t.ui_text(), fg))
                 .on_click(move |cx, _| cx.update(&st_click, |s, _| s.active = click_id.clone()))
                 .on_pointer(move |cx, p| {
@@ -833,9 +839,16 @@ impl App {
                         .description(desc),
                 );
 
+            let dot_color = if agent_changed.is_some() {
+                t.accent
+            } else if look.quiet {
+                t.text_muted
+            } else {
+                t.text
+            };
             if is_pinned {
                 if tab.modified {
-                    e = e.child(text("\u{25CF}", t.ui_text(), if look.quiet { t.text_muted } else { t.text }));
+                    e = e.child(text("\u{25CF}", t.ui_text(), dot_color));
                 }
                 let unpin_pane = pane_id.to_owned();
                 let unpin_tab = tab.id.clone();
@@ -861,7 +874,7 @@ impl App {
                 let close_tab = tab.id.clone();
                 let show_x = is_active || is_hovered || t.touch;
                 let glyph = if tab.modified && !is_hovered && !t.touch {
-                    text("\u{25CF}", t.ui_text(), if look.quiet { t.text_muted } else { t.text })
+                    text("\u{25CF}", t.ui_text(), dot_color)
                 } else if show_x || tab.modified {
                     icon_sized(Icon::Close, fg, SIZE_SMALL)
                 } else {
@@ -964,5 +977,37 @@ impl App {
             .child(content.grow(1.0))
             .access(Access::new(Role::TabPanel).label(panel_label));
         div().id(id).col().child(strip).child(panel)
+    }
+
+    /// Floating tooltip shown under a hovered tab that has unsaved changes made by an agent.
+    pub(crate) fn tab_tooltip_overlay(&self, cx: &Cx) -> Option<Element> {
+        let live = self.live()?;
+        let t = &cx.theme;
+        for pane in &live.panes {
+            let Some(tab_id) = cx.read(&pane.hover, Clone::clone) else { continue };
+            let Some(buf) = live.buffer(&tab_id) else { continue };
+            let dirty = buf.is_dirty(cx);
+            let Some(agent) = buf.changed_by_agent.as_deref().filter(|_| dirty) else { continue };
+            let tab_el_id = ids::tabs_in(&pane.id).with("strip").with(&tab_id);
+            let rect = cx.rect_of(tab_el_id).filter(|r| !r.is_empty())?;
+            let tip = format!("Changed by {agent}, not saved");
+            return Some(
+                div()
+                    .id(taco_ui::Id::new("tab-agent-tooltip"))
+                    .absolute(rect.x, rect.bottom() + 2.0)
+                    .row()
+                    .items_center()
+                    .gap(6.0)
+                    .px(8.0)
+                    .py(4.0)
+                    .bg(t.raised)
+                    .border(t.line_strong)
+                    .hit_transparent()
+                    .child(icon_sized(Icon::Agents, t.accent, SIZE_SMALL))
+                    .child(text(&tip, t.small_mono(), t.text))
+                    .access(Access::new(Role::Tooltip).label(tip)),
+            );
+        }
+        None
     }
 }

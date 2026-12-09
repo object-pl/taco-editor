@@ -104,6 +104,7 @@ impl AgentsConnector for FakePresentConnector {
                 version: 1,
                 present_connected: false,
                 title: None,
+                kind: Some("claude".into()),
             }]),
             AgentRequest::Approvals => AgentResponse::Approvals(Vec::new()),
             AgentRequest::Activity { since, .. } => AgentResponse::Activity { lines: Vec::new(), next: *since },
@@ -115,7 +116,7 @@ impl AgentsConnector for FakePresentConnector {
                         next: *since,
                     });
                 }
-                match self.hub.sync(agent, *since, ui.clone()) {
+                match self.hub.sync(agent, *since, ui.as_deref().cloned()) {
                     Ok((commands, next)) => {
                         AgentResponse::PresentSync { version: PRESENT_PROTOCOL_VERSION, commands, next }
                     }

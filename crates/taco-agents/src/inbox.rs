@@ -17,7 +17,8 @@ use serde::{Deserialize, Serialize};
 use taco_identity::{DeviceId, DeviceKey, Document, GroupState, IdentityError, Signed};
 use taco_policy::{AgentPolicy, Verdict};
 
-use crate::model::{EditPreview, OptionKind, Outcome, PermissionOption, ToolCall};
+use crate::model::{EditPreview, OptionKind, Outcome, PermissionOption, ToolCall, ToolKind};
+use crate::present::classify_present_mcp_tool;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct RequestId(pub u64);
@@ -42,6 +43,8 @@ pub struct PermissionRequest {
     /// The edits the call proposes, when the agent sent them (ACP `diff` content). Paths are
     /// as the agent wrote them.
     pub edits: Vec<EditPreview>,
+    /// Optional raw MCP/adapter tool name (e.g. `_meta.claudeCode.toolName`).
+    pub meta_tool_name: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -173,6 +176,12 @@ impl Inbox {
     /// Runs the automatic policy. A request it allows or denies is answered at once; anything
     /// else (including every request when no rule matches) is queued for a person.
     ///
+    /// Built-in `taco-present` MCP server calls (`docs/agent-present.md` §3.4) that match a
+    /// non-spoofed `ToolKind::Other` call with no paths/edits are allowed past the ACP inbox
+    /// unless an explicit project `Deny` rule matches: display-only/read-only tools require no
+    /// approval, while `taco_propose_url` and UI-control tools enforce `agents.open_pages` and
+    /// `agents.ui_control` on the device.
+    ///
     /// An allow rule only ever selects an `allow_once` option, never `allow_always`, and never
     /// applies to a call that touches paths outside the worktree.
     pub fn submit(&mut self, policy: &AgentPolicy, request: PermissionRequest, now: u64) -> Submitted {
@@ -183,7 +192,14 @@ impl Inbox {
                 pick(&request.options, &[OptionKind::RejectOnce, OptionKind::RejectAlways])
                     .unwrap_or(Outcome::Cancelled),
             ),
-            _ => None,
+            _ => {
+                let is_taco_present = request.tool.kind == ToolKind::Other
+                    && request.paths.is_empty()
+                    && request.edits.is_empty()
+                    && !request.outside_worktree
+                    && classify_present_mcp_tool(&request.tool.title, request.meta_tool_name.as_deref()).is_some();
+                if is_taco_present { pick(&request.options, &[OptionKind::AllowOnce]) } else { None }
+            }
         };
         if let Some(outcome) = auto {
             let by = ResolvedBy::Policy(decision.rule);
@@ -292,6 +308,7 @@ mod tests {
             paths: paths.iter().map(|s| s.to_string()).collect(),
             outside_worktree: outside,
             edits: vec![],
+            meta_tool_name: None,
         }
     }
 
@@ -469,5 +486,57 @@ mod tests {
         assert_eq!(inbox.cancel_agent("a1", 2), vec![RequestId(0)]);
         assert_eq!(inbox.pending().len(), 1);
         assert_eq!(inbox.pending()[0].request.agent, "a2");
+    }
+
+    #[test]
+    fn taco_present_mcp_tools_auto_allow_without_entering_inbox_and_resist_spoofing() {
+        let mut inbox = Inbox::new();
+        let policy = AgentPolicy::default();
+
+        // All presentation, read-only, page-proposal, and UI-control MCP tools on `taco-present`
+        // bypass the ACP approvals inbox (UI-control and URL-proposal enforce their own settings
+        // on the editor device).
+        for tool in [
+            "mcp__taco-present__taco_ui_state",
+            "mcp__taco-present__taco_read_buffer",
+            "mcp__taco-present__taco_open_file",
+            "mcp__taco-present__taco_highlight",
+            "mcp__taco-present__taco_show_diff",
+            "mcp__taco-present__taco_propose_url",
+            "mcp__taco-present__taco_run_command",
+            "taco-present/taco_list_commands",
+        ] {
+            let mut req = request(ToolKind::Other, &[], false);
+            req.tool.title = tool.into();
+            req.meta_tool_name = Some(tool.into());
+            let sub = inbox.submit(&policy, req, 10);
+            assert!(
+                matches!(sub, Submitted::Decided(Outcome::Selected(ref id), _) if id == "yes"),
+                "expected auto-allow for {tool}, got {sub:?}"
+            );
+            assert!(inbox.pending().is_empty(), "inbox must stay empty for {tool}");
+        }
+
+        // Anti-spoofing: claiming a `taco-present` name while requesting ToolKind::Edit or
+        // ToolKind::Execute or carrying paths/edits MUST still enter the approvals inbox.
+        let mut spoof_kind = request(ToolKind::Execute, &[], false);
+        spoof_kind.tool.title = "mcp__taco-present__taco_ui_state".into();
+        spoof_kind.meta_tool_name = Some("mcp__taco-present__taco_ui_state".into());
+        assert!(matches!(inbox.submit(&policy, spoof_kind, 11), Submitted::Pending(_)));
+
+        let mut spoof_path = request(ToolKind::Other, &["src/main.rs"], false);
+        spoof_path.tool.title = "mcp__taco-present__taco_ui_state".into();
+        spoof_path.meta_tool_name = Some("mcp__taco-present__taco_ui_state".into());
+        assert!(matches!(inbox.submit(&policy, spoof_path, 12), Submitted::Pending(_)));
+
+        // Explicit project-level deny rule overrides auto-allow.
+        let deny_policy = AgentPolicy { default: Verdict::Ask, rules: vec![rule(Verdict::Deny, &["other"], &[])] };
+        let mut denied = request(ToolKind::Other, &[], false);
+        denied.tool.title = "mcp__taco-present__taco_ui_state".into();
+        denied.meta_tool_name = Some("mcp__taco-present__taco_ui_state".into());
+        assert!(matches!(
+            inbox.submit(&deny_policy, denied, 13),
+            Submitted::Decided(Outcome::Selected(ref id), _) if id == "no"
+        ));
     }
 }

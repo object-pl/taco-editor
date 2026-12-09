@@ -142,6 +142,8 @@ struct PendingDelete {
     name: String,
     full_path: PathBuf,
     is_dir: bool,
+    /// When initiated by `taco_delete_path`, `(node, agent, action_id)` to reply to when finished.
+    agent_reply: Option<(String, String, String)>,
 }
 
 /// Tracks a touch gesture on the Explorer tree for tap, scroll drag, and long-press context menu.
@@ -271,7 +273,7 @@ impl App {
             } else {
                 std::fs::remove_file(&pending.full_path).map_err(|e| e.to_string())
             };
-            match result {
+            match &result {
                 Ok(()) => {
                     self.mark_deleted_tabs(cx, &pending.id, pending.is_dir);
                     self.rescan(cx);
@@ -282,6 +284,9 @@ impl App {
                     }
                 }
                 Err(e) => self.say(format!("Cannot delete {}: {e}", pending.name)),
+            }
+            if let Some((node, agent, action_id)) = pending.agent_reply {
+                self.finish_agent_delete(node, agent, action_id, &pending.id, used_trash, result);
             }
             cx.notify();
         }
@@ -800,7 +805,8 @@ impl App {
                     return;
                 };
                 self.close_file_dialog(cx);
-                self.files.pending_delete = Some(PendingDelete { id: target, name, full_path, is_dir });
+                self.files.pending_delete =
+                    Some(PendingDelete { id: target, name, full_path, is_dir, agent_reply: None });
                 cx.notify();
             }
         }
@@ -815,6 +821,35 @@ impl App {
         }
     }
 
+    /// Queues a delete requested by an approved `taco_delete_path` action through the exact same
+    /// trash/remove service path as Explorer Delete.
+    pub(crate) fn queue_agent_delete(
+        &mut self,
+        _cx: &mut Cx,
+        target: &str,
+        node: String,
+        agent: String,
+        action_id: String,
+    ) -> Result<(), String> {
+        let slot = self.active_slot().ok_or_else(|| "no workspace is open".to_owned())?;
+        if slot.is_multi_root() && slot.folders.iter().any(|f| f.key == target) {
+            return Err("cannot delete a workspace root folder".to_owned());
+        }
+        let full_path = slot.local_path(target).ok_or_else(|| "deleting requires a local workspace".to_owned())?;
+        if !full_path.exists() {
+            return Err(format!("`{target}` does not exist"));
+        }
+        let is_dir = full_path.is_dir();
+        let name = basename_of(target).to_owned();
+        self.files.pending_delete = Some(PendingDelete {
+            id: target.to_owned(),
+            name,
+            full_path,
+            is_dir,
+            agent_reply: Some((node, agent, action_id)),
+        });
+        Ok(())
+    }
     pub(crate) fn reveal_in_tree(&self, cx: &mut Cx, id: &str) {
         let Some(live) = self.live() else { return };
         let tree = live.tree;
@@ -837,7 +872,7 @@ impl App {
 
     /// Updates open buffers, media tabs, panes, views, tree state and syntax language after a file
     /// or folder is renamed on disk.
-    fn update_tabs_after_rename(&mut self, cx: &mut Cx, old_id: &str, new_id: &str, is_dir: bool) {
+    pub(crate) fn update_tabs_after_rename(&mut self, cx: &mut Cx, old_id: &str, new_id: &str, is_dir: bool) {
         let old_prefix = format!("{old_id}/");
         let new_prefix = format!("{new_id}/");
         let map_id = |id: &str| -> Option<String> {

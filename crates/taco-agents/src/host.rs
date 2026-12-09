@@ -279,10 +279,12 @@ impl Slot {
     }
 
     fn snapshot(&self, node: &str, present_connected: bool) -> AgentSnapshot {
+        let kind = (!self.kind.is_empty()).then(|| self.kind.clone());
         match &self.agent {
             Some(a) => {
                 let mut snap = a.snapshot();
                 snap.present_connected = present_connected;
+                snap.kind = kind;
                 snap
             }
             None => AgentSnapshot {
@@ -299,6 +301,7 @@ impl Slot {
                 version: 0,
                 present_connected: false,
                 title: self.title.clone(),
+                kind,
             },
         }
     }
@@ -623,6 +626,7 @@ impl AgentHost {
                 if let Some(live) = slot.agent.as_mut() {
                     live.cancel(inbox, now)?;
                 }
+                self.shared.present.cancel_pending(&agent);
                 Ok(AgentResponse::Done)
             }
             AgentRequest::Decide { signed } => {
@@ -673,7 +677,8 @@ impl AgentHost {
                         next: since,
                     });
                 }
-                let (commands, next) = self.shared.present.sync(&agent, since, ui).map_err(AgentError::Protocol)?;
+                let (commands, next) =
+                    self.shared.present.sync(&agent, since, ui.map(|b| *b)).map_err(AgentError::Protocol)?;
                 Ok(AgentResponse::PresentSync { version: PRESENT_PROTOCOL_VERSION, commands, next })
             }
             AgentRequest::DeleteInfo { agent } => self.delete_info(&agent).map(AgentResponse::DeleteInfo),

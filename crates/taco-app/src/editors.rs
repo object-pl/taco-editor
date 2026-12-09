@@ -35,7 +35,7 @@ pub struct Pane {
     pub(crate) hover: Entity<Option<String>>,
     /// The ids of its tabs in order: pinned tabs first, then unpinned buffers and diff tabs.
     pub files: Vec<String>,
-    /// The ids of pinned tabs in this pane.
+    /// The ids of pinned tabs in this pane (skipped by bulk close commands).
     pub pinned: HashSet<String>,
     /// The carets and scroll of this pane's view of each buffer in it.
     pub(crate) views: Vec<(String, Entity<ViewSlot>)>,
@@ -216,11 +216,7 @@ impl App {
                         b.label.clone()
                     };
                     let t = Tab::new(&b.id, &label);
-                    return Some(if cx.read(&b.editor, |e| e.doc.model().version()) != b.saved {
-                        t.modified()
-                    } else {
-                        t
-                    });
+                    return Some(if b.is_dirty(cx) { t.modified() } else { t });
                 }
                 if let Some(m) = live.media(id) {
                     let label = if m.deleted { format!("{} (deleted)", m.label) } else { m.label.clone() };

@@ -27,7 +27,7 @@ use crate::commands;
 use crate::editors::pane_title;
 use crate::icons::{ExtraIcon, Icon, SIZE, SIZE_SMALL, extra_icon_sized, icon_sized};
 use crate::panels::{Panel, editor_number};
-use crate::settings::AgentOpenPages;
+use crate::settings::{AgentOpenPages, AgentUiControl};
 use crate::termview::terminal_view;
 
 /// How much of its strength the find-in-files field has at rest.
@@ -130,6 +130,9 @@ impl App {
         }
         for overlay in self.present_overlay(cx) {
             root = root.child(overlay);
+        }
+        if let Some(tip) = self.tab_tooltip_overlay(cx) {
+            root = root.child(tip);
         }
         if let Some((kind, anchor)) = self.menu {
             root = root.child(self.menu_popup(cx, kind, anchor));
@@ -1191,6 +1194,23 @@ impl App {
                         send(cx, q, Msg::Command("agents.open_pages_never"))
                     })
                     .checked(open_pages == AgentOpenPages::Never),
+                ],
+            ));
+            // Agent UI control (`agents.ui_control`): ask (default), auto, or never.
+            let ui_control = self.settings.agents_ui_control;
+            items.push(MenuItem::submenu(
+                "Agent UI control",
+                vec![
+                    MenuItem::new("Ask before acting", None, move |cx| {
+                        send(cx, q, Msg::Command("agents.ui_control_ask"))
+                    })
+                    .checked(ui_control == AgentUiControl::Ask),
+                    MenuItem::new("Allow automatically", None, move |cx| {
+                        send(cx, q, Msg::Command("agents.ui_control_auto"))
+                    })
+                    .checked(ui_control == AgentUiControl::Auto),
+                    MenuItem::new("Never allow", None, move |cx| send(cx, q, Msg::Command("agents.ui_control_never")))
+                        .checked(ui_control == AgentUiControl::Never),
                 ],
             ));
         } else {
