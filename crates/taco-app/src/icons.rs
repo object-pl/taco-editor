@@ -35,6 +35,7 @@ pub enum ExtraIcon {
     ListBullets,
     Copy,
     Info,
+    PushPin,
 }
 
 impl ExtraIcon {
@@ -86,11 +87,13 @@ impl ExtraIcon {
             Self::Copy => '\u{e1cc}',
             // ph-info-thin
             Self::Info => '\u{e2ce}',
+            // ph-push-pin-thin
+            Self::PushPin => '\u{e3e2}',
         }
     }
 
     #[cfg(test)]
-    const ALL: [Self; 23] = [
+    const ALL: [Self; 24] = [
         Self::Play,
         Self::Stop,
         Self::Plus,
@@ -114,6 +117,7 @@ impl ExtraIcon {
         Self::ListBullets,
         Self::Copy,
         Self::Info,
+        Self::PushPin,
     ];
 }
 

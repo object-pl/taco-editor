@@ -22,7 +22,7 @@ use rustaco_core::{Edit, Rope};
 use taco_render::Color;
 use taco_ui::widgets::{
     DiffHandles, DiffModel, HunkAction, ListState, PanelHeader, RowContent, Spans, Tab, TabsLook, TabsState, diff_view,
-    icon_button, list, tabs_in,
+    icon_button, list,
 };
 use taco_ui::{Cx, Element, Entity, Id, Theme, div, text};
 
@@ -428,6 +428,7 @@ impl App {
             }
             if let Some(p) = self.live_mut().and_then(|l| l.pane_mut(&pane)) {
                 p.files.retain(|f| f != id);
+                p.pinned.remove(id);
             }
         }
         if let Some(focus) = focus {
@@ -466,10 +467,6 @@ impl App {
         })?;
         let actions = self.hunk_actions(source, &active);
         let content = diff_view(cx, view_id(&active), &title, &handles, &model, &actions);
-        let q = self.queue;
-        let owner = pane.to_owned();
-        let close = Rc::new(move |cx: &mut Cx, id: &str| send(cx, q, Msg::CloseIn(owner.clone(), id.to_owned())));
-        let items = self.pane_items(cx, pane);
         let look = TabsLook {
             quiet: live.panes.len() > 1 && live.active().id != pane,
             label: if pane == "editor" {
@@ -478,7 +475,7 @@ impl App {
                 format!("Open files in {}", crate::editors::pane_title(pane))
             },
         };
-        let strip = tabs_in(cx, ids::tabs_in(pane), &live.pane(pane)?.tabs, &items, Some(close), None, content, &look);
+        let strip = self.editor_tabs(cx, pane, None, content, &look);
         Some(div().col().child(strip.grow(1.0)).clip())
     }
 

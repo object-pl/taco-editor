@@ -35,6 +35,9 @@ pub const COMMANDS: &[Command] = &[
     c!("file.save", "File: Save", Some("ctrl-s")),
     c!("file.save_all", "File: Save all", Some("ctrl-shift-s")),
     c!("file.close", "File: Close tab", Some("ctrl-w")),
+    c!("file.copy_path", "File: Copy path", None),
+    c!("file.copy_relative_path", "File: Copy relative path", None),
+    c!("file.reveal_in_explorer", "File: Reveal in Explorer", None),
     c!("file.reload", "File: Reload from disk", None),
     c!("file.open", "Go to file...", Some("ctrl-p")),
     c!("folder.open", "File: Open folder... (Ctrl+K Ctrl+O)", None),
@@ -55,6 +58,12 @@ pub const COMMANDS: &[Command] = &[
     c!("view.editor_3", "View: Focus editor 3", Some("ctrl-3")),
     c!("view.move_editor", "View: Move editor to next panel", None),
     c!("view.close_editor", "View: Close editor panel", None),
+    c!("view.close_others", "View: Close others", None),
+    c!("view.close_right", "View: Close to the right", None),
+    c!("view.close_saved", "View: Close saved", None),
+    c!("view.close_all", "View: Close all", None),
+    c!("view.pin_tab", "View: Pin tab", None),
+    c!("view.unpin_tab", "View: Unpin tab", None),
     c!("view.next_region", "View: Focus the next region", Some("f6")),
     c!("view.previous_region", "View: Focus the previous region", Some("shift-f6")),
     c!("view.terminal", "View: Toggle terminal", Some("ctrl-j")),
@@ -142,6 +151,9 @@ pub fn keymap() -> Keymap {
     // Second keys for the tabs, as in other editors: Ctrl+Tab and Ctrl+Shift+Tab step through them.
     k.bind("ctrl-tab", "command::tab.next", Some("App"));
     k.bind("ctrl-shift-tab", "command::tab.previous", Some("App"));
+    // Context menu for the focused tab strip, mirroring `tree::menu` in the Explorer tree.
+    k.bind("shift-f10", "tabs::menu", Some("TabList"));
+    k.bind("alt-enter", "tabs::menu", Some("TabList"));
     k
 }
 

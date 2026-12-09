@@ -19,6 +19,8 @@
 //! so its outline shows), `update` or `update=<version>` (shows the update notice under the top bar),
 //! `add-folder=<path>` (repeatable: adds another root folder to the workspace),
 //! `explorer-menu=<header|node_id>` (opens the Explorer header "..." menu or a row's context menu),
+//! `pin=<path>` (repeatable: pins the open tab in the main editor),
+//! `tab-menu=<path>` (opens the tab context menu for `<path>` in the main editor),
 //! `file-dialog=new-file|delete|delete-permanent` (opens the New file or Delete confirmation dialog).
 
 use std::sync::Arc;
@@ -32,8 +34,8 @@ use taco_agents::{
     TextRange, Tokens, Tone,
 };
 use taco_app::{
-    AgentPicker, AgentsMsg, FileMsg, HostPaths, MenuKind, Msg, PaletteMode, Panel, TaskMsg, WebMsg, WorkspaceSpec, ids,
-    new_app,
+    AgentPicker, AgentsMsg, FileMsg, HostPaths, MenuKind, Msg, PaletteMode, Panel, TabMsg, TaskMsg, WebMsg,
+    WorkspaceSpec, ids, new_app,
 };
 use taco_node::group::{AcceptView, DeviceView, GroupConnector, GroupView, RunningView};
 use taco_platform::{
@@ -530,6 +532,10 @@ fn main() {
         app.handle(&mut ui.cx, Msg::Open(path));
         frames!(4);
     }
+    for path in values("pin") {
+        app.handle(&mut ui.cx, Msg::Tabs(TabMsg::Pin { pane: "editor".into(), tab: path }));
+        frames!(3);
+    }
     if flag("fold") {
         app.run_command(&mut ui.cx, "editor.fold");
         frames!(3);
@@ -738,6 +744,18 @@ fn main() {
                 )),
             );
         }
+        frames!(4);
+    }
+    if let Some(tm) = values("tab-menu").first() {
+        let anchor = ui.rect_of(ids::tabs_in("editor").with("strip").with(tm)).unwrap_or_default();
+        app.handle(
+            &mut ui.cx,
+            Msg::Tabs(TabMsg::ShowMenu {
+                pane: "editor".into(),
+                tab: tm.clone(),
+                anchor: taco_render::Rect::new(anchor.x + 12.0, anchor.bottom(), 1.0, 1.0),
+            }),
+        );
         frames!(4);
     }
     if let Some(fd) = &file_dialog {

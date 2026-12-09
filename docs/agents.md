@@ -51,6 +51,8 @@ offers it, so the edit reaches the inbox.
 A Rust agent that starts the `claude` already installed on the machine, without Node.js, is an experiment and is
 not packaged or installed by anything: `docs/claude-adapter-spike.md`. As an agent kind it is `program = ".../taco-agent-claude"`.
 
+The setup for working on this repository from Taco with a Claude Code session, including the editor tools under an organization's managed settings, is in `docs/develop-in-taco.md`.
+
 ## Editor tools when the organization blocks client MCP servers
 
 Every session gets a loopback presentation MCP server named `taco-present` (see `docs/agent-present.md`), passed both in the ACP `session/new` `mcpServers` list and in the `TACO_PRESENT_MCP_URL` environment variable.

@@ -406,6 +406,7 @@ impl App for UiShell {
                 None => root,
             }
         });
+        self.push_clipboard(&mut *cx.platform);
         if let Some(hook) = &mut self.post_frame {
             hook(&mut self.ui.cx, &mut *cx.platform, scale, edit_menu_open);
         }

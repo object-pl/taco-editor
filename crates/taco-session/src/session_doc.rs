@@ -73,6 +73,9 @@ pub struct UiTab {
     pub selections: Vec<Selection>,
     pub scroll: Scroll,
     pub folds: Vec<FoldRange>,
+    /// Whether the tab is pinned to the start of its tab strip.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pinned: bool,
 }
 
 /// The UI state of a session (spec 6): tabs, layout, cursors, selections, scroll, folds.
@@ -191,11 +194,18 @@ mod tests {
                 selections: vec![Selection { anchor: Pos { line: 1, col: 0 }, head: Pos { line: 2, col: 5 } }],
                 scroll: Scroll { top_line: 10, left_col: 0 },
                 folds: vec![FoldRange { start_line: 20, end_line: 30 }],
+                pinned: true,
             }],
             active_tab: Some(0),
             layout: serde_json::json!({"sidebar": 240}),
         };
         let back: UiState = serde_json::from_slice(&serde_json::to_vec(&ui).unwrap()).unwrap();
         assert_eq!(back, ui);
+        // Older session documents without `pinned` default to unpinned.
+        let legacy: UiTab = serde_json::from_str(
+            r#"{"path":"README.md","cursors":[],"selections":[],"scroll":{"top_line":0,"left_col":0},"folds":[]}"#,
+        )
+        .unwrap();
+        assert!(!legacy.pinned);
     }
 }

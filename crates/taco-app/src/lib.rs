@@ -46,6 +46,7 @@ mod session_app;
 pub mod settings;
 pub mod status;
 pub mod syntax;
+pub mod tab_menu;
 mod tasks;
 pub mod terminal;
 mod termview;
@@ -69,6 +70,7 @@ pub use phone::{PHONE_SHORT_SIDE, SWIPE_DISTANCE, SWIPE_EDGE, SWIPE_SLOPE, Swipe
 pub use present::PresentMsg;
 pub use session_app::{Dialog, PairDialog, Phase, RestoreSummary, SessionAction, SessionSlot};
 pub use settings::AgentOpenPages;
+pub use tab_menu::{CloseConfirm, TabMenuTarget, TabMsg};
 pub use tasks::TaskMsg;
 pub use updates::{UpdateLauncher, UpdateMsg};
 pub use web_panel::{UrlProposal, WebMsg};
