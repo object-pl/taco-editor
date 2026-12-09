@@ -134,9 +134,16 @@ struct NodeView {
 /// What a worker thread sends back.
 enum Event {
     Polled {
+        poll_gen: u64,
         nodes: Vec<NodeView>,
         activity: Option<(String, String, Vec<ActivityEntry>, u64)>,
         present: crate::present::PresentPollResult,
+    },
+    /// The host answered a prompt/action saying this session is stopped (e.g., right after a node restart).
+    SessionStopped {
+        node: String,
+        agent: String,
+        error: String,
     },
     /// The outcome of an action, in words; the next frame polls again.
     Done {
@@ -298,8 +305,12 @@ pub(crate) struct AgentsPanel {
     rx: Receiver<Event>,
     polling: bool,
     polled_once: bool,
+    /// Monotonic generation of the latest requested poll; older in-flight polls are ignored when superseded.
+    poll_gen: u64,
     next_poll: f64,
     nodes: Vec<NodeView>,
+    /// Nodes that previously errored or disappeared and whose cached session transcripts should resync on reconnect.
+    disconnected_nodes: BTreeSet<String>,
     known_requests: BTreeSet<(String, u64)>,
     form: StartForm,
     /// Open dropdown picker in the new-session form, anchored to its trigger button.
@@ -341,8 +352,10 @@ impl Default for AgentsPanel {
             rx,
             polling: false,
             polled_once: false,
+            poll_gen: 0,
             next_poll: 0.0,
             nodes: Vec::new(),
+            disconnected_nodes: BTreeSet::new(),
             known_requests: BTreeSet::new(),
             form: StartForm::default(),
             open_picker: None,
@@ -515,9 +528,22 @@ enum ChatItem {
     System { text: String, error: bool },
 }
 
-fn is_blocked_present_mcp_line(line: &str) -> bool {
-    let s = line.strip_prefix("error: ").unwrap_or(line);
-    s.contains("taco-present") && (s.contains("disableSideloadFlags") || s.contains("starts without MCP server"))
+fn split_blocked_present_mcp_line(line: &str) -> Option<(String, Option<String>)> {
+    let s = line.strip_prefix("error: ").or_else(|| line.strip_prefix("agent: ")).unwrap_or(line).trim();
+    if !(s.contains("taco-present") && (s.contains("disableSideloadFlags") || s.contains("starts without MCP server")))
+    {
+        return None;
+    }
+    // If an adapter emitted the warning without a trailing newline right before the real reply,
+    // keep the trailing reply text instead of hiding it along with the MCP notice.
+    if let Some(pos) = s.find("approved.") {
+        let end = pos + "approved.".len();
+        let notice = s[..end].trim().to_owned();
+        let rest = s[end..].trim();
+        let trailing = (!rest.is_empty()).then(|| rest.to_owned());
+        return Some((notice, trailing));
+    }
+    Some((s.to_owned(), None))
 }
 
 fn line_uses_present_tool(line: &str) -> bool {
@@ -631,17 +657,21 @@ fn build_chat_items(
         items.push(TimedChatItem { at, item: ChatItem::User(first.to_owned()) });
     }
     let mut in_code_fence = false;
+    let push_assistant = |items: &mut Vec<TimedChatItem>, at: u64, text: &str| {
+        if let Some(TimedChatItem { item: ChatItem::Assistant(prev), .. }) = items.last_mut() {
+            prev.push('\n');
+            prev.push_str(text);
+        } else {
+            items.push(TimedChatItem { at, item: ChatItem::Assistant(text.to_owned()) });
+        }
+    };
     for entry in log {
         let raw = entry.text.as_str();
         let at = if entry.at > 0 { entry.at } else { fallback_at };
         if in_code_fence {
-            let kept = raw.trim_end_matches(['\r', '\n']);
-            if let Some(TimedChatItem { item: ChatItem::Assistant(prev), .. }) = items.last_mut() {
-                prev.push('\n');
-                prev.push_str(kept);
-            } else {
-                items.push(TimedChatItem { at, item: ChatItem::Assistant(kept.to_owned()) });
-            }
+            let body = raw.strip_prefix("agent: ").unwrap_or(raw);
+            let kept = body.trim_end_matches(['\r', '\n']);
+            push_assistant(&mut items, at, kept);
             if kept.trim_start().starts_with("```") {
                 in_code_fence = false;
             }
@@ -651,14 +681,29 @@ fn build_chat_items(
         if line.is_empty() {
             continue;
         }
+        if let Some(body) = raw.strip_prefix("agent: ") {
+            let trimmed = body.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if trimmed.starts_with("```") {
+                in_code_fence = true;
+                push_assistant(&mut items, at, trimmed);
+                continue;
+            }
+            if let Some((detail, trailing)) = split_blocked_present_mcp_line(trimmed) {
+                items.push(TimedChatItem { at, item: ChatItem::PresentMcpBlocked(detail) });
+                if let Some(rest) = trailing {
+                    push_assistant(&mut items, at, &rest);
+                }
+                continue;
+            }
+            push_assistant(&mut items, at, body.trim_end());
+            continue;
+        }
         if line.starts_with("```") {
             in_code_fence = true;
-            if let Some(TimedChatItem { item: ChatItem::Assistant(prev), .. }) = items.last_mut() {
-                prev.push('\n');
-                prev.push_str(line);
-            } else {
-                items.push(TimedChatItem { at, item: ChatItem::Assistant(line.to_owned()) });
-            }
+            push_assistant(&mut items, at, line);
             continue;
         }
         if let Some(prompt) = line.strip_prefix("you: ") {
@@ -683,9 +728,11 @@ fn build_chat_items(
             }
             continue;
         }
-        if is_blocked_present_mcp_line(line) {
-            let detail = line.strip_prefix("error: ").unwrap_or(line).to_owned();
+        if let Some((detail, trailing)) = split_blocked_present_mcp_line(line) {
             items.push(TimedChatItem { at, item: ChatItem::PresentMcpBlocked(detail) });
+            if let Some(rest) = trailing {
+                push_assistant(&mut items, at, &rest);
+            }
             continue;
         }
         if let Some(err) = line.strip_prefix("error: ") {
@@ -703,13 +750,7 @@ fn build_chat_items(
             items.push(TimedChatItem { at, item: ChatItem::System { text: line.to_owned(), error: false } });
             continue;
         }
-        let assistant_line = line.strip_prefix("agent: ").unwrap_or(line);
-        if let Some(TimedChatItem { item: ChatItem::Assistant(prev), .. }) = items.last_mut() {
-            prev.push('\n');
-            prev.push_str(assistant_line);
-        } else {
-            items.push(TimedChatItem { at, item: ChatItem::Assistant(assistant_line.to_owned()) });
-        }
+        push_assistant(&mut items, at, line);
     }
     items
 }
@@ -795,15 +836,17 @@ impl AgentsPanel {
     }
 }
 
-/// One poll of every node.
+/// One poll of every node. Nodes are queried in parallel so a slow or restarting remote peer
+/// never delays fresh status updates from the local node.
 fn poll(
+    poll_gen: u64,
     conn: &dyn AgentsConnector,
     watch: Option<(String, String, u64)>,
     present_req: crate::present::PresentPollRequest,
     clock: &ChatClock,
 ) -> Event {
-    let mut nodes = Vec::new();
-    for name in conn.nodes() {
+    let names = conn.nodes();
+    let poll_one = |name: String| {
         let mut view = NodeView { name: name.clone(), ..NodeView::default() };
         match conn.call(&name, &AgentRequest::Info) {
             Ok(AgentResponse::Info(info)) => view.info = Some(info),
@@ -818,8 +861,16 @@ fn poll(
                 view.pending = p;
             }
         }
-        nodes.push(view);
-    }
+        view
+    };
+    let nodes: Vec<NodeView> = if names.len() <= 1 {
+        names.into_iter().map(poll_one).collect()
+    } else {
+        std::thread::scope(|s| {
+            let handles: Vec<_> = names.into_iter().map(|n| s.spawn(move || poll_one(n))).collect();
+            handles.into_iter().filter_map(|h| h.join().ok()).collect()
+        })
+    };
     let activity = watch.and_then(|(node, agent, since)| {
         if let Ok(AgentResponse::ActivityLog { mut entries, next }) =
             conn.call(&node, &AgentRequest::ActivityLog { agent: agent.clone(), since })
@@ -842,7 +893,7 @@ fn poll(
         }
     });
     let present = crate::present::poll_present(conn, present_req);
-    Event::Polled { nodes, activity, present }
+    Event::Polled { poll_gen, nodes, activity, present }
 }
 
 fn said(
@@ -886,6 +937,13 @@ impl App {
     }
 
     pub(crate) fn request_agents_poll_now(&mut self) {
+        self.agents.next_poll = 0.0;
+    }
+
+    /// Forces a fresh poll immediately, superseding any slow in-flight poll from before a node restart.
+    fn force_agents_poll_now(&mut self) {
+        self.agents.poll_gen = self.agents.poll_gen.wrapping_add(1);
+        self.agents.polling = false;
         self.agents.next_poll = 0.0;
     }
 
@@ -944,6 +1002,7 @@ impl App {
         if !self.agents.polling && now >= self.agents.next_poll {
             self.agents.polling = true;
             self.agents.next_poll = now + POLL;
+            let poll_gen = self.agents.poll_gen;
             let watch_key = self.agents.watched.clone().or_else(|| self.agents.selected(cx).map(|(n, a)| (n, a.name)));
             let watch = watch_key.map(|(n, a)| {
                 let since = self.agents.activity_cache.get(&(n.clone(), a.clone())).map_or(0, |(next, _)| *next);
@@ -951,16 +1010,56 @@ impl App {
             });
             let present_req = self.present_poll_request(cx);
             let clock = self.agents.clock.clone();
-            self.agents.spawn(move |conn| poll(conn, watch, present_req, &clock));
+            self.agents.spawn(move |conn| poll(poll_gen, conn, watch, present_req, &clock));
         }
         cx.request_frame_at(now + 0.25);
     }
 
     fn on_agents_event(&mut self, cx: &mut Cx, event: Event) {
         match event {
-            Event::Polled { nodes, activity, present } => {
+            Event::Polled { poll_gen, nodes, activity, present } => {
+                if poll_gen < self.agents.poll_gen {
+                    return;
+                }
                 self.agents.polling = false;
                 self.agents.polled_once = true;
+                // Detect nodes that went offline or restarted so their sessions immediately reflect
+                // `Stopped` and their activity caches resync from the restarted host.
+                let prev_live: BTreeSet<(String, String)> = self
+                    .agents
+                    .nodes
+                    .iter()
+                    .flat_map(|n| {
+                        n.agents
+                            .iter()
+                            .filter(|a| a.status != AgentStatus::Stopped || a.version > 0)
+                            .map(|a| (n.name.clone(), a.name.clone()))
+                    })
+                    .collect();
+                let new_names: BTreeSet<String> = nodes.iter().map(|n| n.name.clone()).collect();
+                for old in &self.agents.nodes {
+                    if !new_names.contains(&old.name) {
+                        self.agents.disconnected_nodes.insert(old.name.clone());
+                    }
+                }
+                let mut resync_activity = false;
+                for n in &nodes {
+                    if n.error.is_some() {
+                        self.agents.disconnected_nodes.insert(n.name.clone());
+                        continue;
+                    }
+                    if self.agents.disconnected_nodes.remove(&n.name) {
+                        self.agents.activity_cache.retain(|(node, _), _| node != &n.name);
+                        resync_activity = true;
+                    }
+                    for a in &n.agents {
+                        let key = (n.name.clone(), a.name.clone());
+                        if a.status == AgentStatus::Stopped && a.version == 0 && prev_live.contains(&key) {
+                            self.agents.activity_cache.remove(&key);
+                            resync_activity = true;
+                        }
+                    }
+                }
                 let mut fresh = Vec::new();
                 for n in &nodes {
                     for p in &n.pending {
@@ -997,12 +1096,19 @@ impl App {
                         l.selected = if count == 0 { None } else { Some(l.selected.unwrap_or(0).min(count - 1)) };
                     });
                 }
-                if let Some((node, agent, entries, next)) = activity {
+                if !resync_activity && let Some((node, agent, entries, next)) = activity {
                     let slot = self.agents.activity_cache.entry((node, agent)).or_insert_with(|| (0, Vec::new()));
-                    slot.0 = next;
-                    slot.1.extend(entries);
-                    let excess = slot.1.len().saturating_sub(200);
-                    slot.1.drain(..excess);
+                    if next < slot.0 {
+                        // The host restarted with a shorter activity log: reset and re-fetch from 0.
+                        slot.0 = 0;
+                        slot.1.clear();
+                        resync_activity = true;
+                    } else {
+                        slot.0 = next;
+                        slot.1.extend(entries);
+                        let excess = slot.1.len().saturating_sub(200);
+                        slot.1.drain(..excess);
+                    }
                 }
                 // Keep the watched session aligned with the selected session while preserving cached entries.
                 if let Some((node, snap)) = self.agents.selected(cx) {
@@ -1011,9 +1117,25 @@ impl App {
                     self.agents.watched = None;
                 }
                 self.on_present_polled(cx, present);
-                if self.needs_initial_present_poll(cx) {
+                if resync_activity || self.needs_initial_present_poll(cx) {
                     self.agents.next_poll = 0.0;
                 }
+                cx.notify();
+            }
+            Event::SessionStopped { node, agent, error } => {
+                if let Some(snap) = self
+                    .agents
+                    .nodes
+                    .iter_mut()
+                    .find(|n| n.name == node)
+                    .and_then(|n| n.agents.iter_mut().find(|a| a.name == agent))
+                {
+                    snap.status = AgentStatus::Stopped;
+                    snap.version = 0;
+                }
+                self.agents.activity_cache.remove(&(node, agent));
+                self.agents_say(error, true);
+                self.force_agents_poll_now();
                 cx.notify();
             }
             Event::Done { said, close_review } => {
@@ -1025,7 +1147,7 @@ impl App {
                 if close_review {
                     self.close_review(cx);
                 }
-                self.agents.next_poll = 0.0;
+                self.force_agents_poll_now();
                 cx.notify();
             }
             Event::ReviewOpened { node, agent, summary } => {
@@ -1700,11 +1822,16 @@ impl App {
         cx.update(&scroll, |s, _| s.pinned_bottom = true);
         let name = snap.name.clone();
         let display = session_title(&snap).to_owned();
-        self.agents.spawn(move |conn| Event::Done {
-            said: said(conn.call(&node, &AgentRequest::Prompt { agent: name, text: prompt }), |_| {
+        self.agents.spawn(move |conn| {
+            let res = said(conn.call(&node, &AgentRequest::Prompt { agent: name.clone(), text: prompt }), |_| {
                 Some(format!("sent a prompt to {display}"))
-            }),
-            close_review: false,
+            });
+            match res {
+                Err(error) if error.contains("is stopped; resume it first") => {
+                    Event::SessionStopped { node, agent: name, error }
+                }
+                said => Event::Done { said, close_review: false },
+            }
         });
     }
 
@@ -3663,6 +3790,16 @@ mod tests {
             .map(|t| t.item)
             .collect();
         assert_eq!(from_err, vec![ChatItem::PresentMcpBlocked(msg.to_owned())]);
+
+        // Even if an adapter emits the MCP notice and the agent reply on the same line without a newline,
+        // the reply text is preserved as a separate Assistant item and never swallowed.
+        let combined = format!("agent: {msg} Napisałem słowo „banan”.");
+        let split: Vec<ChatItem> =
+            build_chat_items(None, &[entry(&combined)], false, 1_700_000_000).into_iter().map(|t| t.item).collect();
+        assert_eq!(
+            split,
+            vec![ChatItem::PresentMcpBlocked(msg.to_owned()), ChatItem::Assistant("Napisałem słowo „banan”.".into())]
+        );
     }
 
     #[test]

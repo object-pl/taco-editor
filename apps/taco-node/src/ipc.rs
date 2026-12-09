@@ -109,7 +109,9 @@ const EVENT: u8 = 4;
 const MAX_FRAME: usize = 16 * 1024 * 1024;
 const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
-/// Longest wait for the answer of a node to an agents request.
+/// Longest wait for read-only agent status/activity polls so a restarting node never stalls the UI.
+const POLL_TIMEOUT: Duration = Duration::from_secs(5);
+/// Longest wait for the answer of a node to a mutating agents request (start, resume, prompt, accept).
 const CALL_TIMEOUT: Duration = Duration::from_secs(120);
 /// Longest wait for a host to leave the group (it stops the node first).
 const LEAVE_TIMEOUT: Duration = Duration::from_secs(30);
@@ -1210,7 +1212,7 @@ impl AgentsConnector for IpcAgents {
         if self.0.mismatch().is_some() {
             return vec!["this machine".into()];
         }
-        match self.0.open(&Op::AgentsNodes, None, None) {
+        match self.0.open(&Op::AgentsNodes, None, Some(POLL_TIMEOUT)) {
             Ok((_, v)) => serde_json::from_value(v).unwrap_or_default(),
             Err(_) if self.0.check_mismatch().is_some() => vec!["this machine".into()],
             Err(_) => Vec::new(),
@@ -1221,9 +1223,18 @@ impl AgentsConnector for IpcAgents {
         if let Some(msg) = self.0.mismatch() {
             return Err(msg);
         }
+        let timeout = match request {
+            AgentRequest::Info
+            | AgentRequest::List
+            | AgentRequest::Approvals
+            | AgentRequest::Activity { .. }
+            | AgentRequest::ActivityLog { .. }
+            | AgentRequest::PresentSync { .. } => POLL_TIMEOUT,
+            _ => CALL_TIMEOUT,
+        };
         let bytes = wire::encode_request(request).map_err(|e| e.to_string())?;
         let op = Op::AgentsCall { node: node.to_owned() };
-        let (mut stream, _) = match self.0.open(&op, Some(&bytes), Some(CALL_TIMEOUT)) {
+        let (mut stream, _) = match self.0.open(&op, Some(&bytes), Some(timeout)) {
             Ok(s) => s,
             Err(e) => {
                 let text = e.to_string();
@@ -1235,7 +1246,7 @@ impl AgentsConnector for IpcAgents {
                 return Err(text);
             }
         };
-        stream.set_read_timeout(Some(CALL_TIMEOUT)).map_err(|e| e.to_string())?;
+        stream.set_read_timeout(Some(timeout)).map_err(|e| e.to_string())?;
         match read_frame(&mut stream) {
             Ok((BYTES, answer)) => match wire::decode_response(&answer) {
                 Ok(AgentResponse::Error(msg)) if wire::is_decode_error(&msg) => {

@@ -1503,3 +1503,118 @@ fn version_mismatch_and_older_device_errors_render_clearly() {
     h.until("remote older-device error shown", |h| h.tree().find(Role::Label, remote_msg).is_some());
     h.assert_a11y_clean();
 }
+
+#[test]
+fn restarted_node_marks_session_stopped_immediately_and_shows_first_reply_after_resume() {
+    use std::sync::atomic::{AtomicU8, Ordering};
+    use taco_agents::ActivityEntry;
+
+    // Phase 0: running (Idle) before restart
+    // Phase 1: node restarted -> host has session Stopped (version=0), Prompt returns "is stopped; resume it first"
+    // Phase 2: resumed (Idle, version=1) -> first prompt emits blocked MCP notice + reply
+    struct RestartingCluster {
+        phase: AtomicU8,
+        log: Mutex<Vec<ActivityEntry>>,
+    }
+    impl AgentsConnector for RestartingCluster {
+        fn nodes(&self) -> Vec<String> {
+            vec!["beta".into()]
+        }
+        fn call(&self, node: &str, request: &AgentRequest) -> Result<AgentResponse, String> {
+            let phase = self.phase.load(Ordering::SeqCst);
+            Ok(match request {
+                AgentRequest::Info => AgentResponse::Info(NodeInfo {
+                    node: node.to_owned(),
+                    repos: vec!["demo".into()],
+                    kinds: vec!["claude".into()],
+                }),
+                AgentRequest::List => AgentResponse::Agents(vec![AgentSnapshot {
+                    name: "banan".into(),
+                    node: node.to_owned(),
+                    repo: "demo".into(),
+                    branch: "agent/banan".into(),
+                    status: if phase == 1 { AgentStatus::Stopped } else { AgentStatus::Idle },
+                    task: Some("Napisz banan".into()),
+                    changed_files: Vec::new(),
+                    tokens: None,
+                    cost: None,
+                    pending_approvals: 0,
+                    version: if phase == 1 { 0 } else { 2 },
+                    present_connected: true,
+                    title: Some("Banan".into()),
+                }]),
+                AgentRequest::Approvals => AgentResponse::Approvals(Vec::new()),
+                AgentRequest::ActivityLog { since, .. } => {
+                    let all = self.log.lock().unwrap();
+                    let skip = (*since as usize).min(all.len());
+                    AgentResponse::ActivityLog { entries: all[skip..].to_vec(), next: all.len() as u64 }
+                }
+                AgentRequest::Prompt { agent, text } => {
+                    if phase == 1 {
+                        return Ok(AgentResponse::Error(format!("{agent} is stopped; resume it first")));
+                    }
+                    let mut log = self.log.lock().unwrap();
+                    log.push(ActivityEntry { at: 1_796_826_700, text: format!("you: {text}") });
+                    log.push(ActivityEntry {
+                        at: 1_796_826_701,
+                        text: "agent: Session s-1 starts without MCP server taco-present: Your organization's managed settings (disableSideloadFlags) let Claude Code use MCP servers only from sources that your administrator approved.".into(),
+                    });
+                    log.push(ActivityEntry { at: 1_796_826_702, text: "agent: Napisałem słowo „banan”.".into() });
+                    log.push(ActivityEntry { at: 1_796_826_702, text: "turn ended: EndTurn".into() });
+                    AgentResponse::Done
+                }
+                AgentRequest::Resume { agent, .. } => {
+                    self.phase.store(2, Ordering::SeqCst);
+                    self.log
+                        .lock()
+                        .unwrap()
+                        .push(ActivityEntry { at: 1_796_826_690, text: format!("resumed session on agent/{agent}") });
+                    AgentResponse::Resumed { loaded_conversation: true }
+                }
+                _ => AgentResponse::Done,
+            })
+        }
+        fn place(&self, _repo: &str) -> Result<String, String> {
+            Ok("beta".into())
+        }
+    }
+
+    let cluster = Arc::new(RestartingCluster {
+        phase: AtomicU8::new(0),
+        log: Mutex::new(vec![
+            ActivityEntry { at: 1_796_826_500, text: "you: Napisz banan".into() },
+            ActivityEntry { at: 1_796_826_510, text: "agent: banan".into() },
+            ActivityEntry { at: 1_796_826_510, text: "turn ended: EndTurn".into() },
+        ]),
+    });
+
+    let dir = project("restart-immediate-stopped");
+    let mut h = Harness::desktop(&dir);
+    h.app.set_agents_connector(cluster.clone());
+    h.key("ctrl-shift-a");
+    h.until("initial prompt bar ready", |h| h.tree().find(Role::TextInput, "Prompt for the selected agent").is_some());
+
+    // Simulate node restart right before user hits Send: Prompt answers "is stopped; resume it first"
+    // and the UI must immediately mark the session Stopped and show Resume without waiting for slow polls.
+    cluster.phase.store(1, Ordering::SeqCst);
+    h.click(Id::new("agent-prompt"));
+    h.type_text("co napisałeś?");
+    h.key("enter");
+    h.until("Resume button appears immediately after stopped prompt answer", |h| {
+        h.tree().find(Role::Button, "Resume").is_some()
+    });
+    h.assert_a11y_clean();
+
+    // Resume and send the first prompt after Resume: reply must appear even when present_connected hides MCP notice.
+    h.click(Id::new("agent-resume"));
+    h.until("prompt bar restored after Resume", |h| {
+        h.tree().find(Role::TextInput, "Prompt for the selected agent").is_some()
+    });
+    h.click(Id::new("agent-prompt"));
+    h.type_text("co napisałeś?");
+    h.key("enter");
+    h.until("first reply after Resume shown in chat", |h| {
+        h.tree().by_role(Role::TextInput).iter().any(|n| n.text().as_deref() == Some("Napisałem słowo „banan”."))
+    });
+    h.assert_a11y_clean();
+}
