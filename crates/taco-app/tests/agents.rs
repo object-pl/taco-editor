@@ -1347,3 +1347,105 @@ fn delete_session_dialog_handles_finished_running_unmerged_branch_and_delete_all
     assert_eq!(cluster.deleted.lock().unwrap().last(), Some(&("beta".into(), "old-stopped".into(), false)));
     h.assert_a11y_clean();
 }
+
+#[test]
+fn stopped_restored_session_offers_review_delete_and_resume() {
+    use taco_agents::ActivityEntry;
+
+    struct ResumableCluster {
+        status: Mutex<AgentStatus>,
+        log: Mutex<Vec<ActivityEntry>>,
+        resumed: Mutex<Vec<(String, String)>>,
+    }
+    impl AgentsConnector for ResumableCluster {
+        fn nodes(&self) -> Vec<String> {
+            vec!["beta".into()]
+        }
+        fn call(&self, node: &str, request: &AgentRequest) -> Result<AgentResponse, String> {
+            Ok(match request {
+                AgentRequest::Info => AgentResponse::Info(NodeInfo {
+                    node: node.to_owned(),
+                    repos: vec!["demo".into()],
+                    kinds: vec!["claude".into()],
+                }),
+                AgentRequest::List => AgentResponse::Agents(vec![AgentSnapshot {
+                    name: "fix-totals".into(),
+                    node: node.to_owned(),
+                    repo: "demo".into(),
+                    branch: "agent/fix-totals".into(),
+                    status: self.status.lock().unwrap().clone(),
+                    task: Some("Fix totals".into()),
+                    changed_files: vec!["src/lib.rs".into()],
+                    tokens: None,
+                    cost: None,
+                    pending_approvals: 0,
+                    version: 1,
+                    present_connected: false,
+                    title: Some("Fix totals after restart".into()),
+                }]),
+                AgentRequest::Approvals => AgentResponse::Approvals(Vec::new()),
+                AgentRequest::ActivityLog { since, .. } => {
+                    let all = self.log.lock().unwrap();
+                    let skip = (*since as usize).min(all.len());
+                    AgentResponse::ActivityLog { entries: all[skip..].to_vec(), next: all.len() as u64 }
+                }
+                AgentRequest::Resume { agent, .. } => {
+                    self.resumed.lock().unwrap().push((node.to_owned(), agent.clone()));
+                    *self.status.lock().unwrap() = AgentStatus::Idle;
+                    self.log
+                        .lock()
+                        .unwrap()
+                        .push(ActivityEntry { at: 1_796_826_700, text: format!("resumed session on agent/{agent}") });
+                    AgentResponse::Resumed { loaded_conversation: true }
+                }
+                _ => AgentResponse::Done,
+            })
+        }
+        fn place(&self, _repo: &str) -> Result<String, String> {
+            Ok("beta".into())
+        }
+    }
+
+    let cluster = Arc::new(ResumableCluster {
+        status: Mutex::new(AgentStatus::Stopped),
+        log: Mutex::new(vec![
+            ActivityEntry { at: 1_796_826_500, text: "you: Fix totals".into() },
+            ActivityEntry { at: 1_796_826_520, text: "agent: Updated src/lib.rs.".into() },
+        ]),
+        resumed: Mutex::new(Vec::new()),
+    });
+
+    let dir = project("resume-stopped");
+    let mut h = Harness::desktop(&dir);
+    h.app.set_agents_connector(cluster.clone());
+    h.click(Id::new("rail").with("agent-sessions"));
+    h.key("ctrl-shift-a");
+
+    h.until("stopped session shown with Resume button", |h| {
+        h.tree().find(Role::Button, "Resume").is_some() && h.tree().find(Role::Button, "Review changes").is_some()
+    });
+    let tree = h.tree();
+    assert!(
+        tree.by_role(Role::ListBoxOption)
+            .iter()
+            .any(|n| n.label().is_some_and(|l| l.contains("Fix totals after restart") && l.contains("stopped"))),
+        "{}",
+        tree.dump()
+    );
+    assert!(tree.find(Role::Button, "Stop agent").is_none(), "stopped session hides Stop button");
+    h.assert_a11y_clean();
+
+    // Chat header menu also offers Resume session and Delete session.
+    h.click(Id::new("agent-chat-actions"));
+    assert!(h.tree().find(Role::MenuItem, "Resume session").is_some());
+    assert!(h.tree().find(Role::MenuItem, "Delete session...").is_some());
+    h.key("escape");
+
+    // Clicking Resume sends AgentRequest::Resume and restores the prompt input once Idle.
+    h.click(Id::new("agent-resume"));
+    h.until("session resumed to idle with prompt bar", |h| {
+        h.tree().find(Role::TextInput, "Prompt for the selected agent").is_some()
+    });
+    assert_eq!(*cluster.resumed.lock().unwrap(), vec![("beta".into(), "fix-totals".into())]);
+    h.assert_a11y_clean();
+}

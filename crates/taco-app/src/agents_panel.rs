@@ -98,6 +98,7 @@ pub enum AgentsMsg {
     PickKind(String),
     PickRepo(String),
     Start,
+    Resume { node: String, agent: String },
     Prompt,
     Cancel,
     Stop,
@@ -692,6 +693,7 @@ fn build_chat_items(
             continue;
         }
         if line.starts_with("started on ")
+            || line.starts_with("resumed ")
             || line.starts_with("approval answered")
             || line.starts_with("approval cancelled")
             || line.starts_with("turn ended:")
@@ -1198,6 +1200,7 @@ impl App {
                 }
             }
             AgentsMsg::Start => self.start_agent(cx),
+            AgentsMsg::Resume { node, agent } => self.resume_agent(cx, &node, &agent),
             AgentsMsg::Prompt => self.prompt_agent(cx),
             AgentsMsg::Cancel => {
                 self.simple_agent_action(cx, "cancelled the turn of", |agent| AgentRequest::Cancel { agent })
@@ -1656,6 +1659,34 @@ impl App {
         });
     }
 
+    fn resume_agent(&mut self, cx: &mut Cx, node: &str, agent: &str) {
+        self.agents.close_picker();
+        let rows = self.agents.rows();
+        let display = rows
+            .iter()
+            .position(|(n, a)| n == node && a.name == agent)
+            .map(|idx| {
+                let title = session_title(&rows[idx].1).to_owned();
+                self.select_agent_index(cx, idx);
+                self.show_panel(cx, Panel::Agents);
+                title
+            })
+            .unwrap_or_else(|| agent.to_owned());
+        self.agents_say(format!("resuming {display}..."), false);
+        let (node, agent) = (node.to_owned(), agent.to_owned());
+        self.agents.spawn(move |conn| Event::Done {
+            said: said(conn.call(&node, &AgentRequest::Resume { agent, kind: None }), |r| match r {
+                AgentResponse::Resumed { loaded_conversation: true } => Some(format!("resumed {display}")),
+                AgentResponse::Resumed { loaded_conversation: false } => {
+                    Some(format!("resumed {display} (new conversation)"))
+                }
+                AgentResponse::Done => Some(format!("resumed {display}")),
+                _ => None,
+            }),
+            close_review: false,
+        });
+    }
+
     fn prompt_agent(&mut self, cx: &mut Cx) {
         let Some((node, snap)) = self.agents.selected(cx) else {
             return self.agents_say("select an agent first", true);
@@ -1917,24 +1948,23 @@ impl App {
                 SessionActionMenu::Row(idx) => {
                     let (node, snap) = rows.get(idx)?;
                     let running = is_session_running(&snap.status);
+                    let stopped = matches!(snap.status, AgentStatus::Stopped | AgentStatus::Error(_));
                     let del_label = if running { "Stop and delete..." } else { "Delete session..." };
                     let (n_del, a_del) = (node.clone(), snap.name.clone());
-                    (
-                        "Session actions",
-                        vec![
-                            MenuItem::new("Open chat", None, move |cx| {
-                                send(cx, q, Msg::Agents(AgentsMsg::Select(idx)))
-                            }),
-                            MenuItem::separator(),
-                            MenuItem::new(del_label, None, move |cx| {
-                                send(
-                                    cx,
-                                    q,
-                                    Msg::Agents(AgentsMsg::RequestDelete { node: n_del.clone(), agent: a_del.clone() }),
-                                )
-                            }),
-                        ],
-                    )
+                    let mut items = vec![MenuItem::new("Open chat", None, move |cx| {
+                        send(cx, q, Msg::Agents(AgentsMsg::Select(idx)))
+                    })];
+                    if stopped {
+                        let (n_res, a_res) = (node.clone(), snap.name.clone());
+                        items.push(MenuItem::new("Resume session", None, move |cx| {
+                            send(cx, q, Msg::Agents(AgentsMsg::Resume { node: n_res.clone(), agent: a_res.clone() }))
+                        }));
+                    }
+                    items.push(MenuItem::separator());
+                    items.push(MenuItem::new(del_label, None, move |cx| {
+                        send(cx, q, Msg::Agents(AgentsMsg::RequestDelete { node: n_del.clone(), agent: a_del.clone() }))
+                    }));
+                    ("Session actions", items)
                 }
                 SessionActionMenu::SessionsHeader => {
                     let finished = rows.iter().filter(|(_, a)| !is_session_running(&a.status)).count();
@@ -1957,18 +1987,20 @@ impl App {
                 SessionActionMenu::ChatHeader => {
                     let (node, snap) = self.agents.selected(cx)?;
                     let running = is_session_running(&snap.status);
+                    let stopped = matches!(snap.status, AgentStatus::Stopped | AgentStatus::Error(_));
                     let del_label = if running { "Stop and delete..." } else { "Delete session..." };
-                    let (n_del, a_del) = (node, snap.name);
-                    (
-                        "Session actions",
-                        vec![MenuItem::new(del_label, None, move |cx| {
-                            send(
-                                cx,
-                                q,
-                                Msg::Agents(AgentsMsg::RequestDelete { node: n_del.clone(), agent: a_del.clone() }),
-                            )
-                        })],
-                    )
+                    let (n_del, a_del) = (node.clone(), snap.name.clone());
+                    let mut items = Vec::new();
+                    if stopped {
+                        items.push(MenuItem::new("Resume session", None, move |cx| {
+                            send(cx, q, Msg::Agents(AgentsMsg::Resume { node: node.clone(), agent: snap.name.clone() }))
+                        }));
+                        items.push(MenuItem::separator());
+                    }
+                    items.push(MenuItem::new(del_label, None, move |cx| {
+                        send(cx, q, Msg::Agents(AgentsMsg::RequestDelete { node: n_del.clone(), agent: a_del.clone() }))
+                    }));
+                    ("Session actions", items)
                 }
             };
             return Some(menu(
@@ -2628,6 +2660,7 @@ impl App {
             .no_shrink()
             .children(self.present_header_controls(cx, node, &snap.name, wide))
             .child(review_btn);
+        let stopped = matches!(snap.status, AgentStatus::Stopped | AgentStatus::Error(_));
         if matches!(snap.status, AgentStatus::Working | AgentStatus::Starting | AgentStatus::WaitingForApproval) {
             header_actions = header_actions.child(icon_button(
                 cx,
@@ -2639,15 +2672,17 @@ impl App {
                 msg(AgentsMsg::Cancel),
             ));
         }
-        header_actions = header_actions.child(icon_button(
-            cx,
-            Id::new("agent-stop"),
-            "Stop agent",
-            action_h,
-            None,
-            extra_icon_sized(ExtraIcon::Stop, t.text_muted, SIZE_SMALL),
-            msg(AgentsMsg::Stop),
-        ));
+        if !stopped {
+            header_actions = header_actions.child(icon_button(
+                cx,
+                Id::new("agent-stop"),
+                "Stop agent",
+                action_h,
+                None,
+                extra_icon_sized(ExtraIcon::Stop, t.text_muted, SIZE_SMALL),
+                msg(AgentsMsg::Stop),
+            ));
+        }
         let chat_actions_id = Id::new("agent-chat-actions");
         let chat_actions_open = matches!(self.agents.action_menu, Some((SessionActionMenu::ChatHeader, _)));
         header_actions = header_actions.child(
@@ -3262,33 +3297,69 @@ impl App {
                 viewport.child(div().absolute_right(1.0, top).w(4.0).h(thumb).bg(t.scroll_thumb).hit_transparent());
         }
 
-        // Bottom prompt composer.
-        let on_prompt = InputHooks {
-            on_submit: Some(Rc::new(move |cx, _| send(cx, q, Msg::Agents(AgentsMsg::Prompt)))),
-            ..InputHooks::default()
+        // Bottom prompt composer (or Resume bar when the session is stopped).
+        let bottom_bar = if stopped {
+            let resume_node = node.to_owned();
+            let resume_agent = snap.name.clone();
+            let caption = match &snap.status {
+                AgentStatus::Error(_) => {
+                    format!("Session failed on {}. Resume to continue in this worktree.", snap.branch)
+                }
+                _ => format!("Session stopped on {}. Resume to continue in this worktree.", snap.branch),
+            };
+            div()
+                .row()
+                .items_center()
+                .justify_between()
+                .gap(8.0)
+                .px(10.0)
+                .py(8.0)
+                .bg(t.raised)
+                .no_shrink()
+                .child(
+                    div()
+                        .row()
+                        .items_center()
+                        .gap(6.0)
+                        .grow(1.0)
+                        .child(icon_sized(Icon::Paused, t.text_muted, SIZE_SMALL))
+                        .child(text(caption, t.ui_text(), t.text_muted).wrapped().grow(1.0)),
+                )
+                .child(button(cx, Id::new("agent-resume"), "Resume", ButtonKind::Primary, move |cx| {
+                    send(
+                        cx,
+                        q,
+                        Msg::Agents(AgentsMsg::Resume { node: resume_node.clone(), agent: resume_agent.clone() }),
+                    )
+                }))
+        } else {
+            let on_prompt = InputHooks {
+                on_submit: Some(Rc::new(move |cx, _| send(cx, q, Msg::Agents(AgentsMsg::Prompt)))),
+                ..InputHooks::default()
+            };
+            div()
+                .row()
+                .items_center()
+                .gap(6.0)
+                .px(8.0)
+                .py(6.0)
+                .no_shrink()
+                .child(div().grow(1.0).child(input(
+                    cx,
+                    Id::new("agent-prompt"),
+                    "Prompt for the selected agent",
+                    &format!("Message {display}..."),
+                    &w.prompt,
+                    on_prompt,
+                )))
+                .child(button(cx, Id::new("agent-send"), "Send", ButtonKind::Secondary, msg(AgentsMsg::Prompt)))
         };
-        let prompt_bar = div()
-            .row()
-            .items_center()
-            .gap(6.0)
-            .px(8.0)
-            .py(6.0)
-            .no_shrink()
-            .child(div().grow(1.0).child(input(
-                cx,
-                Id::new("agent-prompt"),
-                "Prompt for the selected agent",
-                &format!("Message {display}..."),
-                &w.prompt,
-                on_prompt,
-            )))
-            .child(button(cx, Id::new("agent-send"), "Send", ButtonKind::Secondary, msg(AgentsMsg::Prompt)));
 
         let mut col = div().col().grow(1.0).child(chat_header).child(div().h(1.0).bg(t.line).no_shrink());
         if let Some(strip) = self.present_marks_strip(cx, node, &snap.name, wide) {
             col = col.child(strip).child(div().h(1.0).bg(t.line).no_shrink());
         }
-        col.child(viewport).child(div().h(1.0).bg(t.line).no_shrink()).child(prompt_bar)
+        col.child(viewport).child(div().h(1.0).bg(t.line).no_shrink()).child(bottom_bar)
     }
 
     /// Simple new-session composer: session switcher dropdown at the top, two dropdown pickers
