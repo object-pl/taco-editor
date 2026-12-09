@@ -197,3 +197,104 @@ Because native webviews (`WebView2`, `Android WebView`, optional `WebKitGTK`) ar
 - **User-configurable opening (`agents.open_pages`)**: Original §2.1 fixed consent to always require a click. Per owner's decision, this is now a per-device setting (`ask` default, `auto`, `never`), with autoplay kept off in all modes including `auto`.
 - **Linux WebKitGTK gated OFF by default**: Because `libwebkit2gtk-4.1` is LGPL-2.1 and Taco allows permissive licences only, the Linux webview in `taco-platform-desktop` is behind the optional `linux-webview` cargo feature (OFF by default). Default Linux builds link zero GTK/WebKitGTK libraries and behave like `never` (opening proposed URLs in the external browser).
 - **`deny.toml` scoped exceptions for unused `wry` targets**: `wry` itself is `Apache-2.0 OR MIT` and its Windows dependencies (`webview2-com`, `windows`, `dunce`, etc.) are all MIT/Apache-2.0/BSD. However, `wry` declares Android-only (`kuchikiki` → `cssparser`/`selectors`) and Linux/Apple-only (`dirs` → `option-ext`) MPL-2.0 transitive dependencies that Taco never compiles on default builds; `deny.toml` adds scoped crate exceptions for those five unused-target crates so `cargo deny check` passes without allowing MPL-2.0 globally.
+
+---
+
+## 3. Phase 3: Full UI Control, Settings, Editor Editing & Policy Classification
+
+Phase 3 extends the existing per-session `taco-present` MCP server so an agent session can perform every UI and editing action the person at the keyboard can perform — without pixel guessing, using Taco's own command table, settings schema, editor buffers (with full Undo), and Explorer file operations.
+
+### 3.1 Generic MCP Tool Surface
+
+All tools live on the same per-session loopback HTTP MCP server (`http://127.0.0.1:<port>/mcp/<token>`) and follow the `taco_*` naming convention so they never collide with an agent's own filesystem/shell tools (such as `taco-agent`'s `edit_file` or `run_command`). Every tool uses small, stable symbolic IDs and never accepts or returns pixel coordinates.
+
+#### Read-Only Inspection Tools (never prompt for approval)
+
+| Tool | Arguments | Purpose |
+|---|---|---|
+| `taco_ui_state` | `{}` | Enriched structured snapshot of the current UI: `panels` (id, title, visible, docked side, maximized), `editor_groups` and `tabs` (path, title, kind, dirty, pinned, active), active `theme` (id, name, dark, high_contrast) and `layout` (mode, maximized panel, symbolic split tree), `focused` element, `open_dialogs`, `settings_overrides` (only settings differing from default), active `ui_control` mode, plus Phase 1 fields (`editors`, `visible_panels`, `elements`, `off_screen_ids`). |
+| `taco_list_commands` | `{ query?, category? }` | Lists every command registered in Taco's command palette (`id`, `title`, `category`, `args` schema, live `enabled` boolean, and `destructive` boolean). Adding a new command to `crates/taco-app/src/commands.rs` automatically exposes it to agents. |
+| `taco_get_setting` | `{ key? }` | Reads one setting (value, default, whether it differs from default, origin layer, type, sensitivity) or all known settings when `key` is omitted. |
+| `taco_ui_events` | `{ since?, limit? }` | Returns recent user actions recorded on the device (file opened/saved/closed, command run, panel toggled, theme/setting changed) so the agent can follow what the person at the keyboard does. |
+
+#### Display-Only Presentation Tools (Phase 1 & 2, never prompt in the ACP inbox)
+
+| Tool | Arguments | Policy |
+|---|---|---|
+| `taco_open_file` | `{ path, line?, column? }` | Display-only; no approval. |
+| `taco_highlight` | `{ path, ranges, style, tone, label? }` | Display-only; no approval. |
+| `taco_mark` | `{ target, tone?, label? }` | Display-only; no approval. |
+| `taco_show_diff` | `{ path, base?, old_text?, new_text? }` | Display-only; no approval. |
+| `taco_clear` | `{ id? }` | Display-only; no approval. |
+| `taco_propose_url` | `{ url, title?, reason? }` | Governed solely by `agents.open_pages` (`ask` / `auto` / `never`) on the device; never goes through the ACP approvals inbox. |
+
+#### State-Changing UI Control & Editor Editing Tools
+
+| Tool | Arguments | Purpose |
+|---|---|---|
+| `taco_run_command` | `{ id, args? }` | Executes any palette command through the exact same `App::run_command_with_args` code path as the user (same undo, layout persistence, and status messages). Covers panels (`panel.show`, `panel.hide`, `panel.toggle`, `panel.move`, `panel.maximize`, per-panel `view.show_*`/`view.hide_*`), layout presets (`view.layout_preset`, `view.layout_*`), splits, closing/pinning tabs, themes (`theme.set`, `theme.<id>`), toggles, undo/redo, and explorer actions. |
+| `taco_set_setting` | `{ key, value, layer? }` | Sets a setting in `machine` (default), `group`, or `project` settings, validated against the same schema (`Settings::from_table` / `SETTING_SPECS`) used by the settings UI. |
+| `taco_edit_file` | `{ path, edits: [{ range? \| old_text?, new_text }] }` | Edits a workspace file directly through the open `RustacoEditor` buffer (opening the tab if not open yet) as a single atomic, undoable edit transaction (`Ctrl+Z` / `editor.undo` reverts it). Supports 1-based `TextRange` edits and exact `old_text` replacement. |
+| `taco_save_file` | `{ path? }` | Saves the named open buffer (or the active buffer when `path` is omitted) via the same code path as `Ctrl+S`. |
+| `taco_create_file` | `{ path, content? }` | Creates a new file inside the workspace/worktree, rescans Explorer, and opens it in an editor tab. Refuses to overwrite an existing file. |
+| `taco_rename_path` | `{ from, to }` | Renames a file or folder inside the workspace/worktree, updates open tabs, and rescans Explorer (same code path as Explorer Rename). |
+| `taco_delete_path` | `{ path }` | Deletes a file or folder inside the workspace/worktree through the same system-trash / permanent-delete logic and tab marking as Explorer Delete. **Always destructive.** |
+
+All file paths are validated against the session's workspace/worktree on both node and device (`..`, absolute paths outside the workspace/worktree, and `.git/...` are rejected).
+
+### 3.2 Request–Reply Wire Flow (`agent -> node -> device -> node -> agent`)
+
+Presentation commands in Phases 1–2 were one-way (fire-and-forget). UI control actions need synchronous feedback (validation results, rejection by the user, or `agents.ui_control = "never"` errors):
+
+1. `PresentCommand::UiAction { id, action }` is appended to `PresentCommand` (preserving `postcard` discriminant order).
+2. `PresentHub::call_tool` validates arguments and paths on the node, checks whether a device is connected and whether `ui.ui_control == Never`, enqueues `PresentCommand::UiAction`, and waits on a per-action condition variable (woken immediately on reply, cancel, session stop, or timeout).
+3. On the device, `App` receives `UiAction` in `PresentSync`, evaluates `agents.ui_control` + per-session consent + destructive classification, either executes immediately or queues a compact inline approval card in the agent's chat, and returns a `UiActionReply { id, ok, summary, data }` on the next `PresentSync` poll (triggering an immediate poll upon completion or user click).
+4. Every executed action appends a short, visible line to the agent's chat stream (e.g., `UI: Closed panel Terminal`, `UI: Edited src/main.rs (1 edit)`).
+
+### 3.3 Permissions (`agents.ui_control`) & Destructive Guard
+
+Controlled per device by `agents.ui_control` in `machine.toml` / `group.toml` (**Settings → Agent UI control** and command palette):
+
+```toml
+[agents]
+ui_control = "ask"   # "ask" (default), "auto", or "never"
+```
+
+| Value | Non-destructive UI control calls | Destructive calls |
+|---|---|---|
+| `ask` *(default)* | Shows a compact inline approval card in the agent's chat and updates the approvals badge: `"Agent wants to: <action>"` with **Allow once**, **Allow for this session**, and **Reject**. | Shows a destructive approval card with **Allow once** and **Reject** only (no session-wide allow). |
+| `auto` | Executes immediately through the user's code path and logs a short action line in the chat. | **Still asks** with **Allow once** and **Reject** only. |
+| `never` | Refused immediately with a clear error naming `agents.ui_control = "never"`. | Refused immediately with a clear error. |
+
+Security boundaries:
+- **No project escalation**: Like `agents.open_pages`, `.taco/settings.toml` (`Layer::Project`) may restrict `agents.ui_control` to `never` or `ask`, but **cannot** escalate it to `auto`.
+- **Destructive classification** (always asks under `ask` and `auto`; never covered by "Allow for this session"):
+  - `taco_delete_path` and `file.delete`
+  - Security- or group-affecting settings (`terminal.shell`, `lsp.rust`, `session.*`, `network.relay`, `updates.*`, `agents.open_pages`, `agents.ui_control`) and any write to `layer = "group"`
+  - Commands that quit Taco, leave/modify the group or session (`group.leave`, `device.*`, `session.*`), remove workspace folders (`folder.remove`), modify update/agent consent settings, or spawn/run external processes (`terminal.new`, `terminal.remote`, `task.build`, `tests.run_*`).
+
+### 3.4 Node-Side ACP Policy Classification for `taco-present` MCP Tools
+
+When an external ACP agent (such as Claude Code via `@agentclientprotocol/claude-agent-acp`) invokes a tool on the `taco-present` MCP server, the adapter may send an ACP `session/request_permission` request to the node before calling the HTTP MCP endpoint.
+
+To prevent read-only/display-only presentation calls from flooding the approvals inbox and to prevent state-changing UI control calls from double-prompting:
+
+- **Where classification lives**: `crates/taco-agents/src/present.rs` defines `PresentToolClass` and `classify_present_mcp_tool(title, meta_tool_name)`, and `Inbox::submit` in `crates/taco-agents/src/inbox.rs` enforces it as the node's built-in policy for the `taco-present` server.
+- **Classification table**:
+  - `ReadOnly` (`taco_ui_state`, `taco_list_commands`, `taco_get_setting`, `taco_ui_events`) → auto-allowed by node policy (never enters the approvals inbox).
+  - `DisplayOnly` (`taco_open_file`, `taco_highlight`, `taco_mark`, `taco_show_diff`, `taco_clear`) → auto-allowed by node policy (changes nothing on disk or settings).
+  - `OpenPage` (`taco_propose_url`) → auto-allowed past the ACP inbox so consent is governed solely by `agents.open_pages` on the device.
+  - `UiControl` / `DestructiveUiControl` (`taco_run_command`, `taco_set_setting`, `taco_edit_file`, `taco_save_file`, `taco_create_file`, `taco_rename_path`, `taco_delete_path`) → auto-allowed past the generic ACP inbox so consent is governed solely by `agents.ui_control` and the destructive guard on the device (one clear `"Agent wants to: ..."` approval instead of two).
+- **Anti-spoofing & project-policy precedence**:
+  - Classification matches **only** when `tool.kind == ToolKind::Other`, `paths` and `edits` are empty, `outside_worktree == false`, and the exact MCP tool identifier (from `_meta.claudeCode.toolName` or exact `mcp__taco-present__<tool>` / `taco-present:<tool>` / `<tool>` title) is one of the registered `taco-present` tools.
+  - An explicit `Verdict::Deny` rule in `.taco/policy.toml` always wins over the built-in auto-allow.
+  - Auto-allow always selects `AllowOnce` (never `AllowAlways`) and records `ResolvedBy::Policy(None)` in the inbox audit trail.
+
+### 3.5 Long-Line Diff View (`taco_show_diff`, Review & Saved/Git Diffs)
+
+To keep changes at the end of long lines (such as Markdown table rows) clearly visible in both `taco_show_diff` and Review:
+
+- **Word-level highlighting**: Changed spans inside paired modified lines are expanded to word boundaries so whole changed tokens/words are highlighted in strong theme tones (`t.note.faded(0.42)` on removed lines, `t.cue.faded(0.42)` on added lines) rather than fragmented single characters.
+- **Soft wrapping by default (with toggle)**: Long diff lines wrap into visual continuation rows (`↪`) fitted to the viewport width in both Unified and Split modes, preserving syntax colours and word-level highlights on every wrapped segment. A **"Wrap"** toggle in the diff header lets users switch to unwrapped mode; when unwrapped, rows automatically shift horizontally to keep the first changed word in view.
+- **Changed-fragment preview in "Changes"**: Each hunk item in the left **"Changes"** list previews a window centered around the changed fragment (with `…` when offset from column 1) instead of truncating at the unchanged start of the line. Short lines whose change lies near the start continue to show the line from column 1.
+
