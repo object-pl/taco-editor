@@ -127,11 +127,7 @@ impl App {
             .filter_map(|(_, label)| {
                 let i = slot.folders.iter().position(|f| f.label == label)?;
                 let detail = slot.folders[i].root.as_ref().map(|p| p.display().to_string());
-                Some(crate::app::PaletteItem {
-                    label: label.to_owned(),
-                    detail,
-                    run: Msg::RemoveWorkspaceFolder(i),
-                })
+                Some(crate::app::PaletteItem { label: label.to_owned(), detail, run: Msg::RemoveWorkspaceFolder(i) })
             })
             .collect()
     }
@@ -239,11 +235,7 @@ impl App {
             self.open_folder(cx, path);
             return;
         }
-        if self.slots[self.active]
-            .folders
-            .iter()
-            .any(|f| f.root.as_deref().is_some_and(|r| same_folder(r, &path)))
-        {
+        if self.slots[self.active].folders.iter().any(|f| f.root.as_deref().is_some_and(|r| same_folder(r, &path))) {
             self.say(format!("{} is already in the workspace", display_name(&path)));
             return;
         }
@@ -355,8 +347,7 @@ impl App {
                 self.close_tab(cx, &pane, &id);
             }
         }
-        let old_keys: Vec<String> = self
-            .slots[self.active]
+        let old_keys: Vec<String> = self.slots[self.active]
             .folders
             .iter()
             .enumerate()

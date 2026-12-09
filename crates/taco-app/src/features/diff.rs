@@ -320,16 +320,15 @@ impl App {
         }
         let result = match op {
             HunkOp::Revert => self.revert_hunk(cx, &model, &path, hunk),
-            HunkOp::Stage => match (
-                self.slots.get(self.active).and_then(|s| s.resolve_local_root_and_rel(&path)),
-                source,
-            ) {
-                (Some((root, rel)), Source::WorkingTree) => {
-                    // The patch names the file; the model's old side is the index's.
-                    gitcli::stage_patch(root, &model.hunk_patch(hunk, &rel))
+            HunkOp::Stage => {
+                match (self.slots.get(self.active).and_then(|s| s.resolve_local_root_and_rel(&path)), source) {
+                    (Some((root, rel)), Source::WorkingTree) => {
+                        // The patch names the file; the model's old side is the index's.
+                        gitcli::stage_patch(root, &model.hunk_patch(hunk, &rel))
+                    }
+                    _ => Err("Only changes of the working tree can be staged".to_owned()),
                 }
-                _ => Err("Only changes of the working tree can be staged".to_owned()),
-            },
+            }
         };
         match result {
             Ok(()) => {

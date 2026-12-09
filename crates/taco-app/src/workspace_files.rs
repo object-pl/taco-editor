@@ -239,7 +239,11 @@ fn basename_of(id: &str) -> &str {
     id.rsplit('/').next().unwrap_or(id)
 }
 
-fn collect_visible_nodes(nodes: &[TreeNode], expanded: &std::collections::HashSet<String>, out: &mut Vec<(String, bool)>) {
+fn collect_visible_nodes(
+    nodes: &[TreeNode],
+    expanded: &std::collections::HashSet<String>,
+    out: &mut Vec<(String, bool)>,
+) {
     for n in nodes {
         out.push((n.id.clone(), n.folder));
         if n.folder && expanded.contains(&n.id) {
@@ -294,9 +298,7 @@ impl App {
     pub(crate) fn files_upkeep(&mut self, cx: &mut Cx) {
         let now = cx.now();
         let touch_entity = self.files.touch;
-        let hold = cx.read(&touch_entity, |t| {
-            t.finger.filter(|_| !t.moved && !t.fired).map(|_| (t.start, t.at))
-        });
+        let hold = cx.read(&touch_entity, |t| t.finger.filter(|_| !t.moved && !t.fired).map(|_| (t.start, t.at)));
         let Some(((rx, ry), started)) = hold else { return };
         if now - started < LONG_PRESS_SECS {
             cx.request_frame_at(started + LONG_PRESS_SECS);
@@ -428,11 +430,7 @@ impl App {
         {
             return Some(parent_workspace_id(&active).to_owned());
         }
-        if slot.is_multi_root() {
-            slot.folders.first().map(|f| f.key.clone())
-        } else {
-            Some(String::new())
-        }
+        if slot.is_multi_root() { slot.folders.first().map(|f| f.key.clone()) } else { Some(String::new()) }
     }
 
     /// Determines the default target node for Rename / Delete from menu or palette.
@@ -581,10 +579,8 @@ impl App {
             }
             ExplorerMenuTarget::Node(node_id) => {
                 let slot = self.active_slot()?;
-                let root_index = slot
-                    .is_multi_root()
-                    .then(|| slot.folders.iter().position(|f| f.key == node_id))
-                    .flatten();
+                let root_index =
+                    slot.is_multi_root().then(|| slot.folders.iter().position(|f| f.key == node_id)).flatten();
                 let is_dir = root_index.is_some() || slot.ws.is_dir(Path::new(&node_id));
                 let target_dir = if is_dir { node_id.clone() } else { parent_workspace_id(&node_id).to_owned() };
                 let dir_file = target_dir.clone();
@@ -708,19 +704,15 @@ impl App {
             Delete { target: String, name: String, is_dir: bool },
         }
         let action = match &self.files.dialog {
-            Some(FileDialog::NewFile { dir, input, template, .. }) => Action::NewFile {
-                dir: dir.clone(),
-                raw: cx.read(input, |i| i.text.clone()),
-                template: *template,
-            },
+            Some(FileDialog::NewFile { dir, input, template, .. }) => {
+                Action::NewFile { dir: dir.clone(), raw: cx.read(input, |i| i.text.clone()), template: *template }
+            }
             Some(FileDialog::NewFolder { dir, input, .. }) => {
                 Action::NewFolder { dir: dir.clone(), raw: cx.read(input, |i| i.text.clone()) }
             }
-            Some(FileDialog::Rename { target, is_dir, input, .. }) => Action::Rename {
-                target: target.clone(),
-                is_dir: *is_dir,
-                raw: cx.read(input, |i| i.text.clone()),
-            },
+            Some(FileDialog::Rename { target, is_dir, input, .. }) => {
+                Action::Rename { target: target.clone(), is_dir: *is_dir, raw: cx.read(input, |i| i.text.clone()) }
+            }
             Some(FileDialog::Delete { target, name, is_dir }) => {
                 Action::Delete { target: target.clone(), name: name.clone(), is_dir: *is_dir }
             }
@@ -856,9 +848,7 @@ impl App {
                     let prev_id = b.id.clone();
                     b.id = updated.clone();
                     b.label = basename_of(&updated).to_owned();
-                    let first_line = cx.read(&b.editor, |e| {
-                        e.doc.rope().line(0).to_string()
-                    });
+                    let first_line = cx.read(&b.editor, |e| e.doc.rope().line(0).to_string());
                     let next_lang = language_id(&updated, &first_line);
                     if next_lang != b.language {
                         b.language = next_lang;
@@ -959,11 +949,8 @@ impl App {
         match dlg {
             FileDialog::NewFile { dir, input: input_entity, template, error } => {
                 title = "New file";
-                let where_text = if dir.is_empty() {
-                    "Create in workspace root".to_owned()
-                } else {
-                    format!("Create in {dir}/")
-                };
+                let where_text =
+                    if dir.is_empty() { "Create in workspace root".to_owned() } else { format!("Create in {dir}/") };
                 body = body.child(text(where_text, t.small_mono(), t.text_muted).wrapped());
                 let hooks = InputHooks {
                     on_submit: Some(Rc::new(move |cx, _| send(cx, q, Msg::Files(FileMsg::Submit)))),
@@ -985,14 +972,11 @@ impl App {
                     for &tpl in chunk {
                         let selected = *template == tpl;
                         let kind = if selected { ButtonKind::Secondary } else { ButtonKind::Ghost };
-                        let mut btn = button(
-                            cx,
-                            Id::new("file-template").with(tpl.label()),
-                            tpl.label(),
-                            kind,
-                            move |cx| send(cx, q, Msg::Files(FileMsg::SelectTemplate(tpl))),
-                        )
-                        .access(Access::new(Role::Button).label(tpl.label()).toggled(selected));
+                        let mut btn =
+                            button(cx, Id::new("file-template").with(tpl.label()), tpl.label(), kind, move |cx| {
+                                send(cx, q, Msg::Files(FileMsg::SelectTemplate(tpl)))
+                            })
+                            .access(Access::new(Role::Button).label(tpl.label()).toggled(selected));
                         if selected {
                             btn = btn.bg(t.selection);
                         }
@@ -1065,9 +1049,7 @@ impl App {
                             "Permanently delete folder \"{name}\" and all of its contents? This cannot be undone — this platform has no trash."
                         )
                     } else {
-                        format!(
-                            "Permanently delete \"{name}\"? This cannot be undone — this platform has no trash."
-                        )
+                        format!("Permanently delete \"{name}\"? This cannot be undone — this platform has no trash.")
                     };
                     body = body.child(text(prompt, t.ui_text(), t.note).wrapped());
                     buttons.push(button(
@@ -1082,12 +1064,10 @@ impl App {
             }
         }
 
-        let content = div()
-            .col()
-            .w(width)
-            .child(body)
-            .child(div().h(1.0).bg(t.line).no_shrink())
-            .child(div().row().items_center().justify_end().gap(8.0).px(16.0).py(10.0).bg(t.raised).children(buttons));
+        let content =
+            div().col().w(width).child(body).child(div().h(1.0).bg(t.line).no_shrink()).child(
+                div().row().items_center().justify_end().gap(8.0).px(16.0).py(10.0).bg(t.raised).children(buttons),
+            );
         let dismiss: Rc<dyn Fn(&mut Cx)> = Rc::new(move |cx| send(cx, q, Msg::Files(FileMsg::Cancel)));
         Some(dialog(cx, ids::file_dialog(), title, dismiss, content))
     }

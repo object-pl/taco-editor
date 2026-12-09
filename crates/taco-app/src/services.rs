@@ -257,12 +257,7 @@ impl App {
     /// Makes the watcher follow the active workspace and all of its local root folders.
     fn keep_watch(&mut self, cx: &mut Cx, platform: &mut dyn Platform) {
         let active = self.active;
-        let roots = self
-            .slots
-            .get(active)
-            .filter(|s| s.live.is_some())
-            .map(|s| s.local_roots())
-            .unwrap_or_default();
+        let roots = self.slots.get(active).filter(|s| s.live.is_some()).map(|s| s.local_roots()).unwrap_or_default();
         if roots.is_empty() {
             self.services.watch = None;
             self.services.watched_slot = None;
@@ -285,12 +280,8 @@ impl App {
                             WatchedRoot { key, root, canonical }
                         })
                         .collect();
-                    self.services.watch = Some(Watch {
-                        watcher,
-                        roots: watched_roots,
-                        folders: HashSet::new(),
-                        refused: HashSet::new(),
-                    });
+                    self.services.watch =
+                        Some(Watch { watcher, roots: watched_roots, folders: HashSet::new(), refused: HashSet::new() });
                 }
                 Err(e) => {
                     self.services.watch_failed = Some(active);

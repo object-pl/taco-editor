@@ -820,12 +820,20 @@ impl App {
                         .items_center()
                         .gap(6.0)
                         .no_shrink()
-                        .child(button(cx, Id::new("deleted-recreate").with(pane), "Save to recreate", ButtonKind::Secondary, move |cx| {
-                            send(cx, q, Msg::Command("file.save"))
-                        }))
-                        .child(button(cx, Id::new("deleted-close").with(pane), "Close tab", ButtonKind::Ghost, move |cx| {
-                            send(cx, q, Msg::CloseIn(close_pane.clone(), close_id.clone()))
-                        })),
+                        .child(button(
+                            cx,
+                            Id::new("deleted-recreate").with(pane),
+                            "Save to recreate",
+                            ButtonKind::Secondary,
+                            move |cx| send(cx, q, Msg::Command("file.save")),
+                        ))
+                        .child(button(
+                            cx,
+                            Id::new("deleted-close").with(pane),
+                            "Close tab",
+                            ButtonKind::Ghost,
+                            move |cx| send(cx, q, Msg::CloseIn(close_pane.clone(), close_id.clone())),
+                        )),
                 );
             div().col().grow(1.0).child(banner).child(div().h(1.0).bg(t.line).no_shrink()).child(slot_el.grow(1.0))
         } else {

@@ -192,7 +192,13 @@ impl WorkspaceFolder {
         let ws = LocalWorkspace::open(root.into())?;
         let name = ws.name();
         let path = ws.root().to_owned();
-        Ok(WorkspaceFolder { key: name.clone(), label: name.clone(), base_name: name, ws: Rc::new(ws), root: Some(path) })
+        Ok(WorkspaceFolder {
+            key: name.clone(),
+            label: name.clone(),
+            base_name: name,
+            ws: Rc::new(ws),
+            root: Some(path),
+        })
     }
 
     pub fn from_parts(name: String, ws: Rc<dyn Workspace>, root: Option<PathBuf>) -> WorkspaceFolder {
@@ -245,9 +251,10 @@ impl MultiWorkspace {
                 None => return Ok(None),
             }
         };
-        let folder = self.folders.iter().find(|f| f.key == first.as_ref()).ok_or_else(|| {
-            io::Error::new(io::ErrorKind::NotFound, format!("unknown workspace folder {}", first))
-        })?;
+        let folder =
+            self.folders.iter().find(|f| f.key == first.as_ref()).ok_or_else(|| {
+                io::Error::new(io::ErrorKind::NotFound, format!("unknown workspace folder {}", first))
+            })?;
         let rest: PathBuf = comps.collect();
         Ok(Some((folder, rest)))
     }
@@ -290,11 +297,7 @@ impl Workspace for MultiWorkspace {
 /// Returns a [`Workspace`] covering `folders`: the single folder directly when there is one, or a
 /// [`MultiWorkspace`] when there are two or more.
 pub fn workspace_for_folders(folders: &[WorkspaceFolder]) -> Rc<dyn Workspace> {
-    if folders.len() == 1 {
-        folders[0].ws.clone()
-    } else {
-        Rc::new(MultiWorkspace::new(folders.to_vec()))
-    }
+    if folders.len() == 1 { folders[0].ws.clone() } else { Rc::new(MultiWorkspace::new(folders.to_vec())) }
 }
 
 /// Walks all folders of a workspace. For a single-folder workspace the tree and file ids are

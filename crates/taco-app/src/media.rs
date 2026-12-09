@@ -185,7 +185,14 @@ pub(crate) fn media_view(
 ) -> Element {
     let t = cx.theme.clone();
     let container_id = crate::app::ids::media_in(pane, &tab.id);
-    let mut root = div().id(container_id).focusable().col().grow(1.0).bg(t.paper).focus_ring(Color::TRANSPARENT);
+    let mut root = div()
+        .id(container_id)
+        .focusable()
+        .col()
+        .grow(1.0)
+        .bg(t.paper)
+        .focus_ring(Color::TRANSPARENT)
+        .access(Access::new(Role::Group).label(&tab.id));
 
     if tab.deleted {
         let close_pane = pane.to_owned();
@@ -208,13 +215,9 @@ pub(crate) fn media_view(
                     .child(extra_icon_sized(ExtraIcon::Warning, t.note, SIZE_SMALL))
                     .child(text("This file was deleted on disk.", t.ui_text(), t.note).wrapped()),
             )
-            .child(button(
-                cx,
-                Id::new("media-deleted-close").with(pane),
-                "Close tab",
-                ButtonKind::Ghost,
-                move |cx| send(cx, queue, Msg::CloseIn(close_pane.clone(), close_id.clone())),
-            ));
+            .child(button(cx, Id::new("media-deleted-close").with(pane), "Close tab", ButtonKind::Ghost, move |cx| {
+                send(cx, queue, Msg::CloseIn(close_pane.clone(), close_id.clone()))
+            }));
         root = root.child(banner).child(div().h(1.0).bg(t.line).no_shrink());
     }
 

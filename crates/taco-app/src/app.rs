@@ -452,10 +452,7 @@ impl Slot {
     /// Every local root in this workspace as `(prefix_key_if_multi, root_path)`.
     pub fn local_roots(&self) -> Vec<(Option<String>, PathBuf)> {
         let multi = self.is_multi_root();
-        self.folders
-            .iter()
-            .filter_map(|f| f.root.as_ref().map(|r| (multi.then(|| f.key.clone()), r.clone())))
-            .collect()
+        self.folders.iter().filter_map(|f| f.root.as_ref().map(|r| (multi.then(|| f.key.clone()), r.clone()))).collect()
     }
 
     /// Recomputes unique root keys, the composite [`Workspace`], primary `root` and display `name`.
