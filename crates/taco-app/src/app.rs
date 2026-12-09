@@ -144,6 +144,23 @@ pub mod ids {
     pub fn file_dialog_cancel() -> Id {
         Id::new("file-dialog-cancel")
     }
+    /// Context menu popup for editor tabs.
+    pub fn tab_menu() -> Id {
+        Id::new("tab-menu")
+    }
+    /// Confirmation dialog when bulk-closing tabs with unsaved changes.
+    pub fn close_dialog() -> Id {
+        Id::new("close-confirm-dialog")
+    }
+    pub fn close_dialog_save() -> Id {
+        Id::new("close-confirm-save")
+    }
+    pub fn close_dialog_discard() -> Id {
+        Id::new("close-confirm-discard")
+    }
+    pub fn close_dialog_cancel() -> Id {
+        Id::new("close-confirm-cancel")
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -260,6 +277,8 @@ pub enum Msg {
     Update(crate::updates::UpdateMsg),
     /// Workspace file operations, Explorer menus and dialogs (see `workspace_files`).
     Files(crate::workspace_files::FileMsg),
+    /// Editor tab context menu, pinning, and bulk close actions (see `tab_menu`).
+    Tabs(crate::tab_menu::TabMsg),
 }
 
 /// The message queue, an entity so closures can carry its handle.
@@ -370,6 +389,7 @@ impl Live {
                 cx.remove(*view);
             }
             cx.remove(pane.tabs);
+            cx.remove(pane.hover);
         }
         cx.remove(self.search_input);
         cx.remove(self.search_list);
@@ -624,6 +644,8 @@ pub struct App {
     pub(crate) updates: crate::updates::Updates,
     /// Explorer context menus, touch long-press, and New/Rename/Delete dialogs (`workspace_files`).
     pub(crate) files: crate::workspace_files::WorkspaceFilesState,
+    /// Editor tab context menu, touch long-press, and bulk-close confirmation (`tab_menu`).
+    pub(crate) tab_menu: crate::tab_menu::TabMenuState,
 }
 
 /// Height of a terminal row and the font size behind it.
@@ -697,6 +719,7 @@ impl App {
             folders: crate::folders::FolderState::new(cx),
             updates: Default::default(),
             files: crate::workspace_files::WorkspaceFilesState::new(cx),
+            tab_menu: crate::tab_menu::TabMenuState::new(cx),
         };
         app.load_host_settings();
         app.read_user_themes();
@@ -1293,6 +1316,8 @@ impl App {
 
     pub(crate) fn open_palette(&mut self, cx: &mut Cx, mode: PaletteMode) {
         self.menu = None;
+        self.files.menu = None;
+        self.tab_menu.menu = None;
         if self.palette.is_none() {
             self.restore_focus = cx.focused_id();
         }
@@ -1381,7 +1406,7 @@ impl App {
     }
 
     /// Empties the field and the results; the tree comes back.
-    fn search_clear(&mut self, cx: &mut Cx) {
+    pub(crate) fn search_clear(&mut self, cx: &mut Cx) {
         let Some(live) = self.live_mut() else { return };
         live.results = SearchResults::default();
         let (input, list) = (live.search_input, live.search_list);
@@ -1673,6 +1698,7 @@ impl App {
             c if self.update_command(cx, c) => {}
             c if self.web_settings_command(cx, c) => {}
             c if self.file_command(cx, c) => {}
+            c if self.tab_command(cx, c) => {}
             "settings.open_project" => {
                 let path = self.slots.get(self.active).map_or_else(
                     || PROJECT_SETTINGS.to_owned(),
@@ -1781,6 +1807,7 @@ impl App {
             Msg::Tasks(m) => self.handle_tasks(cx, m),
             Msg::ShowMenu(kind, anchor) => {
                 self.files.menu = None;
+                self.tab_menu.menu = None;
                 self.agents.close_picker();
                 if self.menu.is_none() {
                     self.restore_focus = cx.focused_id();
@@ -1830,6 +1857,7 @@ impl App {
             Msg::Present(p) => self.handle_present(cx, p),
             Msg::Web(w) => self.handle_web(cx, w),
             Msg::Files(f) => self.handle_file_msg(cx, f),
+            Msg::Tabs(t) => self.handle_tab_msg(cx, t),
         }
     }
 
@@ -1866,6 +1894,7 @@ impl App {
         self.save_layout_if_changed(cx);
         self.update_present_visibility(cx);
         self.files_upkeep(cx);
+        self.tab_menu_upkeep(cx);
         let active = self.active_buffer_id(cx);
         let Some(live) = self.slots.get_mut(self.active).and_then(|s| s.live.as_mut()) else { return };
         let mut more = false;

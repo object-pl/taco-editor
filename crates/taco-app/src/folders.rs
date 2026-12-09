@@ -405,6 +405,7 @@ impl App {
                     *f = new_id;
                 }
             }
+            pane.pinned = pane.pinned.iter().map(|id| map(id).unwrap_or_else(|| id.clone())).collect();
             for (b, _) in &mut pane.views {
                 if let Some(new_id) = map(b) {
                     *b = new_id;

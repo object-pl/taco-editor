@@ -13,6 +13,8 @@
 //! workspace follow it every frame, so a layout that comes back from `layout.json`, a reset or a
 //! panel closed from its menu needs no other bookkeeping.
 
+use std::collections::HashSet;
+
 use taco_ui::dock::DockSide;
 use taco_ui::widgets::{Tab, TabsState, ViewSlot, dock_panel_id};
 use taco_ui::{Cx, Entity, Id, RustacoEditor};
@@ -29,8 +31,12 @@ pub struct Pane {
     /// The panel id: `editor`, `editor-2`, ...
     pub id: String,
     pub tabs: Entity<TabsState>,
-    /// The ids of its tabs in order: buffers and diff tabs.
+    /// The tab the pointer is currently over in this pane's tab strip.
+    pub(crate) hover: Entity<Option<String>>,
+    /// The ids of its tabs in order: pinned tabs first, then unpinned buffers and diff tabs.
     pub files: Vec<String>,
+    /// The ids of pinned tabs in this pane.
+    pub pinned: HashSet<String>,
     /// The carets and scroll of this pane's view of each buffer in it.
     pub(crate) views: Vec<(String, Entity<ViewSlot>)>,
     /// The pane this one was split from and on which side of it, kept in the session so that
@@ -43,7 +49,9 @@ impl Pane {
         Pane {
             id: id.to_owned(),
             tabs: cx.new_entity(TabsState::default()),
+            hover: cx.new_entity(None),
             files: Vec::new(),
+            pinned: HashSet::new(),
             views: Vec::new(),
             split: None,
         }
@@ -51,6 +59,26 @@ impl Pane {
 
     pub fn has(&self, id: &str) -> bool {
         self.files.iter().any(|f| f == id)
+    }
+
+    pub fn is_pinned(&self, id: &str) -> bool {
+        self.pinned.contains(id)
+    }
+
+    /// Keeps pinned tabs before unpinned tabs while preserving the relative order within each group.
+    pub(crate) fn normalize_tab_order(&mut self) {
+        self.pinned.retain(|p| self.files.iter().any(|f| f == p));
+        let mut pinned_files = Vec::with_capacity(self.pinned.len());
+        let mut unpinned_files = Vec::with_capacity(self.files.len());
+        for f in self.files.drain(..) {
+            if self.pinned.contains(&f) {
+                pinned_files.push(f);
+            } else {
+                unpinned_files.push(f);
+            }
+        }
+        self.files = pinned_files;
+        self.files.extend(unpinned_files);
     }
 
     pub(crate) fn view(&self, buffer: &str) -> Option<Entity<ViewSlot>> {
@@ -131,6 +159,7 @@ impl Live {
             release_view(cx, self.buffer(buffer).map(|b| b.editor), *view, &siblings);
         }
         cx.remove(pane.tabs);
+        cx.remove(pane.hover);
     }
 }
 
@@ -284,6 +313,7 @@ impl App {
         for pane in &mut live.panes {
             pane.files.retain(|f| buffers.contains(f) || media.contains(f) || diffs.contains(f));
             pane.files.dedup();
+            pane.normalize_tab_order();
         }
         for id in &buffers {
             if !live.panes.iter().any(|p| p.has(id)) {
@@ -385,7 +415,11 @@ impl App {
             if !live.panes[target].has(f) {
                 live.panes[target].files.push(f.clone());
             }
+            if pane.is_pinned(f) {
+                live.panes[target].pinned.insert(f.clone());
+            }
         }
+        live.panes[target].normalize_tab_order();
         let target_id = live.panes[target].id.clone();
         if live.active_pane == id {
             live.active_pane = target_id;
@@ -453,6 +487,52 @@ impl App {
         self.close_armed = None;
     }
 
+    /// Pins tab `id` in `pane_id`, moving it to the end of the pinned section at the start of the strip.
+    pub(crate) fn pin_tab(&mut self, cx: &mut Cx, pane_id: &str, id: &str) {
+        let Some(live) = self.live_mut() else { return };
+        let Some(pane) = live.pane_mut(pane_id) else { return };
+        if !pane.has(id) {
+            return;
+        }
+        if pane.is_pinned(id) {
+            self.say(format!("{id} is already pinned"));
+            return;
+        }
+        if let Some(pos) = pane.files.iter().position(|f| f == id) {
+            let item = pane.files.remove(pos);
+            let insert_at = pane.files.iter().take_while(|f| pane.pinned.contains(*f)).count();
+            pane.files.insert(insert_at, item);
+        }
+        pane.pinned.insert(id.to_owned());
+        self.say(format!("Pinned {id}"));
+        cx.notify();
+    }
+
+    /// Unpins tab `id` in `pane_id`, moving it right after the remaining pinned tabs.
+    pub(crate) fn unpin_tab(&mut self, cx: &mut Cx, pane_id: &str, id: &str) {
+        let Some(live) = self.live_mut() else { return };
+        let Some(pane) = live.pane_mut(pane_id) else { return };
+        if !pane.has(id) {
+            return;
+        }
+        if !pane.pinned.remove(id) {
+            self.say(format!("{id} is not pinned"));
+            return;
+        }
+        if let Some(pos) = pane.files.iter().position(|f| f == id) {
+            let item = pane.files.remove(pos);
+            let insert_at = pane.files.iter().take_while(|f| pane.pinned.contains(*f)).count();
+            pane.files.insert(insert_at, item);
+        }
+        self.say(format!("Unpinned {id}"));
+        cx.notify();
+    }
+
+    /// Whether tab `id` is pinned in `pane_id`.
+    pub fn is_tab_pinned(&self, pane_id: &str, id: &str) -> bool {
+        self.live().and_then(|l| l.pane(pane_id)).is_some_and(|p| p.is_pinned(id))
+    }
+
     /// Takes tab `id` out of a pane; the next tab opens. The buffer stays. Returns whether the
     /// pane has no tabs left, after removing a pane that is not the first.
     pub(crate) fn remove_tab(&mut self, cx: &mut Cx, pane_id: &str, id: &str) {
@@ -460,6 +540,7 @@ impl App {
         let Some(pane) = live.pane_mut(pane_id) else { return };
         let Some(at) = pane.files.iter().position(|f| f == id) else { return };
         pane.files.remove(at);
+        pane.pinned.remove(id);
         let tabs = pane.tabs;
         let next = pane.files.get(at.min(pane.files.len().saturating_sub(1))).cloned();
         let was_open = cx.read(&tabs, |t| t.active == id);
@@ -499,6 +580,17 @@ impl App {
 
     /// The same for the panel `from` (the "Split right" and "Split down" of the menu of an editor panel).
     pub(crate) fn split_editor_panel(&mut self, cx: &mut Cx, from: Option<String>, side: DockSide) {
+        self.split_editor_panel_with_file(cx, from, None, side);
+    }
+
+    /// Splits `from` on `side`, opening `file` in the new editor panel (or `from`'s active buffer when `None`).
+    pub(crate) fn split_editor_panel_with_file(
+        &mut self,
+        cx: &mut Cx,
+        from: Option<String>,
+        file: Option<String>,
+        side: DockSide,
+    ) {
         let Some(live) = self.live() else {
             self.say("Open a folder before splitting the editor");
             return;
@@ -509,7 +601,8 @@ impl App {
         }
         let Some(from) = from.filter(|f| live.pane(f).is_some()) else { return };
         let Some(id) = (2..=MOST_EDITORS).map(editor_panel_id).find(|id| live.pane(id).is_none()) else { return };
-        let file = self.buffer_in(cx, &from);
+        let file =
+            file.filter(|f| live.buffer(f).is_some() || live.media(f).is_some()).or_else(|| self.buffer_in(cx, &from));
         // On a narrow screen two columns do not hold code: the new editor goes below.
         let width = cx.rect_of(App::dock_id()).map_or(f32::INFINITY, |r| r.w);
         let side = match side {
