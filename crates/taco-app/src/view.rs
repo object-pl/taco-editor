@@ -17,7 +17,7 @@ use taco_render::{Color, Rect};
 use taco_ui::widgets::{
     ButtonKind, DockPanel, GAP, InputHooks, InputLook, MenuEdges, MenuItem, PanelHeader, RowContent, TabsLook,
     TreeCallbacks, button, dialog, dock_rounded, editor_slot_with, icon_button, input_with, list, menu_with,
-    status_region, tabs_in, tree,
+    status_region, tree,
 };
 use taco_ui::{Access, Button, Cx, Element, Id, PointerPhase, Role, Side, WindowRequest, canvas, div, text};
 
@@ -137,6 +137,9 @@ impl App {
         if let Some(menu) = self.explorer_menu_popup(cx) {
             root = root.child(menu);
         }
+        if let Some(menu) = self.tab_menu_popup(cx) {
+            root = root.child(menu);
+        }
         if let Some(picker) = self.agents_picker_popup(cx) {
             root = root.child(picker);
         }
@@ -146,6 +149,8 @@ impl App {
         if let Some(dialog) = self.dialog_popup(cx) {
             root = root.child(dialog);
         } else if let Some(dialog) = self.file_dialog_popup(cx) {
+            root = root.child(dialog);
+        } else if let Some(dialog) = self.close_confirm_dialog_popup(cx) {
             root = root.child(dialog);
         } else if let Some(dialog) = self.update_dialog_popup(cx) {
             root = root.child(dialog);
@@ -721,15 +726,10 @@ impl App {
             return (header, diff);
         }
         let q = self.queue;
-        let items = self.pane_items(cx, pane);
         if let (Some(live), Some(active_media)) = (self.live(), self.live().and_then(|l| l.pane_media(cx, pane)))
             && let Some(media) = live.media(&active_media)
         {
-            let pane_entity = live.pane(pane).expect("the editor panel has a pane");
-            let tabs = pane_entity.tabs;
             let body = crate::media::media_view(cx, pane, media, q);
-            let owner = pane.to_owned();
-            let close = Rc::new(move |cx: &mut Cx, id: &str| send(cx, q, Msg::CloseIn(owner.clone(), id.to_owned())));
             let several = live.panes.len() > 1;
             let is_active = live.active().id == pane;
             let status = (is_active || !several).then(|| text(media.status_summary(), t.small_mono(), t.text_muted));
@@ -741,7 +741,7 @@ impl App {
                     format!("Open files in {}", pane_title(pane))
                 },
             };
-            let strip = tabs_in(cx, ids::tabs_in(pane), &tabs, &items, Some(close), status, body, &look);
+            let strip = self.editor_tabs(cx, pane, status, body, &look);
             let mut header = header.counter(active_media);
             if self.phone.on && pane != "editor" {
                 let close_pane = pane.to_owned();
@@ -791,7 +791,6 @@ impl App {
         let mut hooks = self.editor_hooks(cx, &active);
         // Two panels can show the same file: each keeps its own carets and scroll.
         hooks.mirror = pane_entity.view(&active);
-        let tabs = pane_entity.tabs;
         let slot_el = editor_slot_with(cx, ids::editor_in(pane, &active), &editor, &hooks);
         let slot = if is_deleted {
             let close_pane = pane.to_owned();
@@ -839,8 +838,6 @@ impl App {
         } else {
             slot_el
         };
-        let owner = pane.to_owned();
-        let close = Rc::new(move |cx: &mut Cx, id: &str| send(cx, q, Msg::CloseIn(owner.clone(), id.to_owned())));
         // The panel the keys act on shows the caret position; the others have the tab strip a
         // step quieter. With one editor there is nothing to tell apart.
         let several = live.panes.len() > 1;
@@ -868,7 +865,7 @@ impl App {
                 format!("Open files in {}", pane_title(pane))
             },
         };
-        let strip = tabs_in(cx, ids::tabs_in(pane), &tabs, &items, Some(close), status, slot, &look);
+        let strip = self.editor_tabs(cx, pane, status, slot, &look);
         let diff_pane = pane.to_owned();
         let split_pane = pane.to_owned();
         let diff_btn = icon_button(
