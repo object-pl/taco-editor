@@ -601,3 +601,132 @@ fn sessions_survive_node_restart_and_support_review_resume_and_delete() {
     let AgentResponse::Agents(list) = fx.call(AgentRequest::List) else { panic!("not list") };
     assert!(list.is_empty(), "deleted sessions must not reappear: {list:?}");
 }
+
+#[test]
+fn resumed_session_first_prompt_reply_reaches_transcript_in_both_modes() {
+    if !have_git() {
+        return;
+    }
+    let mut fx = Fixture::new();
+    let group_fn = {
+        let gk = GroupKey::generate();
+        let desktop = DeviceKey::generate();
+        let group = GroupState::create(&gk, &desktop, "desktop", 1).unwrap();
+        Arc::new(move || group.clone())
+    };
+    let make_host = |worktrees: PathBuf, repo: PathBuf, group: Arc<dyn Fn() -> GroupState + Send + Sync>| {
+        let mut loadable = taco_exec::Command::new(FAKE, &[]);
+        loadable.env.push(("TACO_FAKE_LOAD_SESSION".into(), "1".into()));
+        loadable.env.push(("TACO_FAKE_SESSION_ID".into(), "sess-resume-stream-1".into()));
+        loadable.env.push(("TACO_FAKE_REPLAY".into(), "1".into()));
+        let config = HostConfig::new("node-a", worktrees, group)
+            .repo("demo", repo)
+            .kind("fake", taco_exec::Command::new(FAKE, &[]))
+            .kind("claude-like", loadable);
+        AgentHost::start(config)
+    };
+
+    fx.host = make_host(fx.root.join("worktrees"), fx.repo.clone(), group_fn.clone());
+    fx.connector = InProcess::new(vec![fx.host.clone()]);
+
+    // Start two sessions: one with loadSession: true, one with loadSession: false.
+    for (name, kind) in [("loaded-s", "claude-like"), ("fresh-s", "fake")] {
+        assert_eq!(
+            fx.call(AgentRequest::Start(StartSpec {
+                name: name.into(),
+                kind: kind.into(),
+                repo: "demo".into(),
+                base: String::new(),
+                task: "say banan".into(),
+                title: None,
+            })),
+            AgentResponse::Done
+        );
+        fx.wait("initial turn idle", |fx| (fx.snapshot(name).status == AgentStatus::Idle).then_some(()));
+    }
+
+    // Restart the host so both sessions come back as stopped.
+    fx.host.shutdown();
+    fx.host = make_host(fx.root.join("worktrees"), fx.repo.clone(), group_fn);
+    fx.connector = InProcess::new(vec![fx.host.clone()]);
+
+    // Helper: poll ActivityLog incrementally while a streamed turn runs (just like the editor).
+    let run_first_and_second_prompt = |fx: &Fixture, name: &str, expect_loaded: bool| {
+        let AgentResponse::ActivityLog { entries: initial, next: mut cursor } =
+            fx.call(AgentRequest::ActivityLog { agent: name.into(), since: 0 })
+        else {
+            panic!("not activity log")
+        };
+        let mut seen: Vec<String> = initial.into_iter().map(|e| e.text).collect();
+
+        assert_eq!(
+            fx.call(AgentRequest::Resume { agent: name.into(), kind: None }),
+            AgentResponse::Resumed { loaded_conversation: expect_loaded }
+        );
+        // Poll right after Resume.
+        let AgentResponse::ActivityLog { entries, next } =
+            fx.call(AgentRequest::ActivityLog { agent: name.into(), since: cursor })
+        else {
+            panic!("not activity log")
+        };
+        cursor = next;
+        seen.extend(entries.into_iter().map(|e| e.text));
+
+        // First prompt after Resume: streams a leading MCP notice line followed by multi-chunk Polish reply.
+        let streamed = "stream Session s-1 starts without MCP server taco-present: disableSideloadFlags.\\n\\n|Napisałem |słowo |„banan”.";
+        assert_eq!(fx.call(AgentRequest::Prompt { agent: name.into(), text: streamed.into() }), AgentResponse::Done);
+        // Poll aggressively every 5ms mid-stream until Idle (and once more after Idle).
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let AgentResponse::ActivityLog { entries, next } =
+                fx.call(AgentRequest::ActivityLog { agent: name.into(), since: cursor })
+            else {
+                panic!("not activity log")
+            };
+            cursor = next;
+            seen.extend(entries.into_iter().map(|e| e.text));
+            if fx.snapshot(name).status == AgentStatus::Idle {
+                let AgentResponse::ActivityLog { entries, next } =
+                    fx.call(AgentRequest::ActivityLog { agent: name.into(), since: cursor })
+                else {
+                    panic!("not activity log")
+                };
+                cursor = next;
+                seen.extend(entries.into_iter().map(|e| e.text));
+                break;
+            }
+            assert!(Instant::now() < deadline, "timed out waiting for first prompt after resume on {name}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+
+        // The incrementally polled transcript must have the complete first reply as its own entry before EndTurn.
+        let reply_pos = seen
+            .iter()
+            .position(|l| l == "agent: Napisałem słowo „banan”.")
+            .unwrap_or_else(|| panic!("first prompt reply missing on {name} (loaded={expect_loaded}): {seen:?}"));
+        let end_pos = seen[reply_pos..]
+            .iter()
+            .position(|l| l == "turn ended: EndTurn")
+            .map(|p| reply_pos + p)
+            .unwrap_or_else(|| panic!("turn ended missing after reply on {name}: {seen:?}"));
+        assert!(reply_pos < end_pos);
+        assert!(!seen.iter().any(|l| l.contains("replayed history")), "replay must not duplicate: {seen:?}");
+
+        // Second prompt also reaches the transcript cleanly.
+        assert_eq!(
+            fx.call(AgentRequest::Prompt { agent: name.into(), text: "stream druga |odpowiedź".into() }),
+            AgentResponse::Done
+        );
+        fx.wait("second turn idle", |fx| (fx.snapshot(name).status == AgentStatus::Idle).then_some(()));
+        let AgentResponse::ActivityLog { entries, .. } =
+            fx.call(AgentRequest::ActivityLog { agent: name.into(), since: cursor })
+        else {
+            panic!("not activity log")
+        };
+        seen.extend(entries.into_iter().map(|e| e.text));
+        assert!(seen.iter().any(|l| l == "agent: druga odpowiedź"), "second reply missing on {name}: {seen:?}");
+    };
+
+    run_first_and_second_prompt(&fx, "loaded-s", true);
+    run_first_and_second_prompt(&fx, "fresh-s", false);
+}

@@ -108,6 +108,18 @@ impl Fake {
                     json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": argument}}),
                 );
             }
+            "stream" => {
+                for (i, chunk) in argument.split('|').enumerate() {
+                    if i > 0 {
+                        std::thread::sleep(std::time::Duration::from_millis(20));
+                    }
+                    let text = chunk.replace("\\n", "\n");
+                    self.update(
+                        session,
+                        json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}}),
+                    );
+                }
+            }
             "run" => {
                 // A command the agent wants to run; nothing is executed.
                 let call = json!({

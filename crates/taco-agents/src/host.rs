@@ -87,18 +87,24 @@ impl HostConfig {
 }
 
 /// The last lines of what an agent said and did, numbered so a client asks for what is new.
+///
+/// Committed `entries` are strictly append-only and never mutated in place: streaming
+/// `agent_message_chunk` fragments accumulate in `pending_message` until a newline, length
+/// limit or any non-message event commits the completed line. That way incremental pollers
+/// using `Activity` / `ActivityLog` (`since` -> `next`) never lose chunks that arrive after a
+/// mid-stream poll, and separate lines (such as a startup notice followed by a reply) are never
+/// merged into one entry.
 #[derive(Default)]
 struct Activity {
     first: u64,
     entries: VecDeque<ActivityEntry>,
-    open_message: bool,
+    pending_message: Option<(u64, String)>,
     /// Tool call id -> human title, so `ToolUpdate` completion lines use the title instead of raw ids.
     tool_titles: HashMap<String, String>,
 }
 
 impl Activity {
-    fn push(&mut self, at: u64, line: String) {
-        self.open_message = false;
+    fn push_committed(&mut self, at: u64, line: String) {
         self.entries.push_back(ActivityEntry { at, text: line.chars().take(LINE_CHARS).collect() });
         while self.entries.len() > ACTIVITY_LINES {
             self.entries.pop_front();
@@ -106,17 +112,41 @@ impl Activity {
         }
     }
 
-    fn message(&mut self, at: u64, text: &str) {
-        if self.open_message
-            && let Some(last) = self.entries.back_mut()
-        {
-            if last.text.chars().count() < LINE_CHARS {
-                last.text.push_str(text);
+    fn flush_message(&mut self) {
+        if let Some((at, raw)) = self.pending_message.take() {
+            let trimmed = raw.trim_end_matches('\r');
+            if !trimmed.is_empty() {
+                self.push_committed(at, format!("agent: {trimmed}"));
             }
+        }
+    }
+
+    fn push(&mut self, at: u64, line: String) {
+        self.flush_message();
+        self.push_committed(at, line);
+    }
+
+    fn message(&mut self, at: u64, text: &str) {
+        if text.is_empty() {
             return;
         }
-        self.push(at, format!("agent: {text}"));
-        self.open_message = true;
+        let mut parts = text.split('\n').peekable();
+        while let Some(part) = parts.next() {
+            let ended_with_newline = parts.peek().is_some();
+            if !part.is_empty() {
+                let (_, buf) = self.pending_message.get_or_insert_with(|| (at, String::new()));
+                let room = LINE_CHARS.saturating_sub(buf.chars().count());
+                if room > 0 {
+                    buf.extend(part.chars().take(room));
+                }
+                if buf.chars().count() >= LINE_CHARS && !ended_with_newline {
+                    self.flush_message();
+                }
+            }
+            if ended_with_newline {
+                self.flush_message();
+            }
+        }
     }
 
     fn next(&self) -> u64 {
@@ -138,11 +168,21 @@ impl Activity {
             let drain = entries.len() - ACTIVITY_LINES;
             entries.drain(..drain);
         }
-        Self { first: 0, entries: entries.into(), open_message: false, tool_titles: HashMap::new() }
+        Self { first: 0, entries: entries.into(), pending_message: None, tool_titles: HashMap::new() }
     }
 
     fn all_entries(&self) -> Vec<ActivityEntry> {
-        self.entries.iter().cloned().collect()
+        let mut out: Vec<ActivityEntry> = self.entries.iter().cloned().collect();
+        if let Some((at, raw)) = &self.pending_message {
+            let trimmed = raw.trim_end_matches('\r');
+            if !trimmed.is_empty() {
+                out.push(ActivityEntry {
+                    at: *at,
+                    text: format!("agent: {trimmed}").chars().take(LINE_CHARS).collect(),
+                });
+            }
+        }
+        out
     }
 }
 
@@ -469,6 +509,7 @@ impl AgentHost {
         let mut state = lock(&self.shared.state);
         let State { slots, inbox } = &mut *state;
         for slot in slots.values_mut() {
+            slot.activity.flush_message();
             if let Some(mut agent) = slot.agent.take() {
                 let _ = agent.stop(inbox, now, Duration::from_millis(500));
                 let _ = agent.refresh_changed_files();
@@ -553,6 +594,7 @@ impl AgentHost {
                     let _ = live.refresh_changed_files();
                     slot.changed_files = live.snapshot().changed_files;
                 }
+                slot.activity.flush_message();
                 slot.status = AgentStatus::Stopped;
                 let _ = slot.refresh_changed_files();
                 self.shared.present.unregister(&agent);
@@ -961,5 +1003,49 @@ fn drive(shared: &Shared, stop: &AtomicBool) {
         if !busy {
             std::thread::sleep(Duration::from_millis(10));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn incremental_activity_polling_never_loses_streamed_message_chunks() {
+        let mut activity = Activity::default();
+        let mut cursor = 0u64;
+        let mut seen = Vec::new();
+        let mut poll = |a: &Activity| {
+            let (entries, next) = a.since_entries(cursor);
+            cursor = next;
+            seen.extend(entries.into_iter().map(|e| e.text));
+        };
+
+        activity.push(10, "you: co napisałeś?".into());
+        poll(&activity);
+
+        // Stream a leading notice line and then a multi-chunk Polish reply, polling between chunks.
+        activity.message(11, "");
+        poll(&activity);
+        activity.message(11, "Session s-1 starts without MCP server taco-present: disableSideloadFlags.\n\n");
+        poll(&activity);
+        activity.message(12, "Napisałem ");
+        poll(&activity);
+        activity.message(12, "słowo ");
+        poll(&activity);
+        activity.message(12, "„banan”.");
+        poll(&activity);
+        activity.push(13, "turn ended: EndTurn".into());
+        poll(&activity);
+
+        assert_eq!(
+            seen,
+            vec![
+                "you: co napisałeś?",
+                "agent: Session s-1 starts without MCP server taco-present: disableSideloadFlags.",
+                "agent: Napisałem słowo „banan”.",
+                "turn ended: EndTurn",
+            ]
+        );
     }
 }
