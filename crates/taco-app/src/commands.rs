@@ -100,6 +100,50 @@ pub const COMMANDS: &[Command] = &[
     c!("agents.open_pages_ask", "Settings: Agent pages — ask before opening", None),
     c!("agents.open_pages_auto", "Settings: Agent pages — open automatically", None),
     c!("agents.open_pages_never", "Settings: Agent pages — never embed (external browser)", None),
+    c!("agents.ui_control_ask", "Settings: Agent UI control — ask before acting", None),
+    c!("agents.ui_control_auto", "Settings: Agent UI control — allow automatically", None),
+    c!("agents.ui_control_never", "Settings: Agent UI control — never allow", None),
+    c!("panel.show", "View: Show panel", None),
+    c!("panel.hide", "View: Hide panel", None),
+    c!("panel.toggle", "View: Toggle panel", None),
+    c!("panel.move", "View: Move panel", None),
+    c!("panel.maximize", "View: Maximize or restore panel", None),
+    c!("view.show_explorer", "View: Open explorer panel", None),
+    c!("view.hide_explorer", "View: Close explorer panel", None),
+    c!("view.show_editor", "View: Open editor panel", None),
+    c!("view.hide_editor", "View: Close editor panel (hide)", None),
+    c!("view.show_changes", "View: Open source control panel", None),
+    c!("view.hide_changes", "View: Close source control panel", None),
+    c!("view.show_terminal", "View: Open terminal panel", None),
+    c!("view.hide_terminal", "View: Close terminal panel", None),
+    c!("view.show_problems", "View: Open problems panel", None),
+    c!("view.hide_problems", "View: Close problems panel", None),
+    c!("view.show_tasks", "View: Open tasks panel", None),
+    c!("view.hide_tasks", "View: Close tasks panel", None),
+    c!("view.show_tests", "View: Open test explorer panel", None),
+    c!("view.hide_tests", "View: Close test explorer panel", None),
+    c!("view.show_references", "View: Open references panel", None),
+    c!("view.hide_references", "View: Close references panel", None),
+    c!("view.show_agents", "View: Open agents panel", None),
+    c!("view.hide_agents", "View: Close agents panel", None),
+    c!("view.show_web", "View: Open web panel", None),
+    c!("view.hide_web", "View: Close web panel", None),
+    c!("view.show_group", "View: Open group panel", None),
+    c!("view.hide_group", "View: Close group panel", None),
+    c!("view.layout_preset", "View: Apply layout preset", None),
+    c!("view.layout_default", "View: Layout — Default", None),
+    c!("view.layout_focus", "View: Layout — Focus (editor only)", None),
+    c!("view.layout_coding", "View: Layout — Coding (explorer, editor, terminal)", None),
+    c!("view.layout_agents", "View: Layout — Agents (explorer, editor, agents)", None),
+    c!("view.layout_review", "View: Layout — Review (source control, editor, agents)", None),
+    c!("explorer.collapse_all", "Explorer: Collapse all folders", None),
+    c!("explorer.refresh", "Explorer: Refresh", None),
+    c!("editor.undo", "Editor: Undo", None),
+    c!("editor.redo", "Editor: Redo", None),
+    c!("tab.activate", "Tab: Activate tab", None),
+    c!("tab.pin", "Tab: Toggle pin tab", None),
+    c!("tab.close_others", "Tab: Close other tabs", None),
+    c!("tab.close_all", "Tab: Close all tabs", None),
     c!("session.open", "Session: Open (wait for the other device)", None),
     c!("session.take", "Session: Take session", None),
     c!("session.release", "Session: Release session", None),
@@ -111,9 +155,135 @@ pub const COMMANDS: &[Command] = &[
     c!("group.leave", "Group: Leave this group", None),
     c!("device.rename", "Device: Rename this device", None),
     c!("theme.choose", "Theme: Choose theme", None),
+    c!("theme.set", "Theme: Set theme", None),
+    c!("theme.light", "Theme: Light", None),
+    c!("theme.dark", "Theme: Dark", None),
+    c!("theme.ember", "Theme: Ember", None),
+    c!("theme.tidewater", "Theme: Tidewater", None),
+    c!("theme.contrast_night", "Theme: Contrast Night", None),
+    c!("theme.dune", "Theme: Dune", None),
+    c!("theme.parchment", "Theme: Parchment", None),
+    c!("theme.contrast_day", "Theme: Contrast Day", None),
     c!("theme.toggle_contrast", "Theme: Toggle high contrast", Some("ctrl-alt-h")),
     c!("theme.toggle_motion", "Theme: Toggle reduced motion", Some("ctrl-alt-m")),
 ];
+
+/// Argument specifications for commands that accept parameters through `taco_run_command`.
+pub fn command_args(id: &str) -> Vec<taco_agents::CommandArgSpec> {
+    use taco_agents::CommandArgSpec;
+    let panels = || {
+        crate::panels::Panel::ALL.iter().map(|p| p.id().to_owned()).collect::<Vec<_>>()
+    };
+    let sides = || vec!["left".into(), "right".into(), "top".into(), "bottom".into()];
+    let presets = || vec!["default".into(), "focus".into(), "coding".into(), "agents".into(), "review".into()];
+    let themes = || {
+        <taco_ui::Theme as taco_ui::ThemeExt>::ids().into_iter().map(str::to_owned).collect::<Vec<_>>()
+    };
+    match id {
+        "panel.show" | "panel.hide" | "panel.toggle" | "panel.maximize" => vec![CommandArgSpec {
+            name: "panel".into(),
+            arg_type: "string".into(),
+            required: true,
+            description: "Panel id or title (e.g. 'terminal', 'explorer', 'agents', 'editor-2')".into(),
+            choices: panels(),
+        }],
+        "panel.move" => vec![
+            CommandArgSpec {
+                name: "panel".into(),
+                arg_type: "string".into(),
+                required: true,
+                description: "Panel id or title to move".into(),
+                choices: panels(),
+            },
+            CommandArgSpec {
+                name: "side".into(),
+                arg_type: "string".into(),
+                required: true,
+                description: "Edge or side to dock on".into(),
+                choices: sides(),
+            },
+            CommandArgSpec {
+                name: "target".into(),
+                arg_type: "string".into(),
+                required: false,
+                description: "Optional target panel id to dock beside (dock edge of window if omitted)".into(),
+                choices: panels(),
+            },
+        ],
+        "view.layout_preset" => vec![CommandArgSpec {
+            name: "preset".into(),
+            arg_type: "string".into(),
+            required: true,
+            description: "Layout preset name".into(),
+            choices: presets(),
+        }],
+        "theme.set" => vec![CommandArgSpec {
+            name: "theme".into(),
+            arg_type: "string".into(),
+            required: true,
+            description: "Built-in or user theme id".into(),
+            choices: themes(),
+        }],
+        "tab.activate" | "tab.pin" => vec![
+            CommandArgSpec {
+                name: "path".into(),
+                arg_type: "string".into(),
+                required: id == "tab.activate",
+                description: "Workspace-relative path of the tab (defaults to active tab for tab.pin)".into(),
+                choices: Vec::new(),
+            },
+            CommandArgSpec {
+                name: "pane".into(),
+                arg_type: "string".into(),
+                required: false,
+                description: "Optional editor pane id (e.g. 'editor', 'editor-2')".into(),
+                choices: Vec::new(),
+            },
+        ],
+        "file.close" => vec![CommandArgSpec {
+            name: "path".into(),
+            arg_type: "string".into(),
+            required: false,
+            description: "Optional tab path to close (defaults to active tab)".into(),
+            choices: Vec::new(),
+        }],
+        _ => Vec::new(),
+    }
+}
+
+/// Whether running `id` is destructive, security/group-affecting, quits Taco, or runs external
+/// processes — and therefore ALWAYS requires explicit user approval regardless of `agents.ui_control`.
+pub fn is_destructive_command(id: &str) -> bool {
+    matches!(
+        id,
+        "file.delete"
+            | "folder.remove"
+            | "group.leave"
+            | "device.pair"
+            | "device.join"
+            | "device.rename"
+            | "session.open"
+            | "session.take"
+            | "session.release"
+            | "session.fork"
+            | "updates.install_now"
+            | "updates.toggle_install"
+            | "updates.toggle_check"
+            | "agents.open_pages_ask"
+            | "agents.open_pages_auto"
+            | "agents.open_pages_never"
+            | "agents.ui_control_ask"
+            | "agents.ui_control_auto"
+            | "agents.ui_control_never"
+            | "terminal.new"
+            | "terminal.remote"
+            | "task.build"
+            | "tests.run_all"
+            | "tests.run_failed"
+            | "tests.run_caret"
+            | "app.quit"
+    )
+}
 
 /// The category of a title: "View" in "View: Toggle side bar". A title without a "Category: " prefix
 /// ("Go to file...") has none.

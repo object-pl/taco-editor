@@ -40,8 +40,10 @@ use crate::features::spans_of;
 use crate::icons::{ExtraIcon, Icon, SIZE_SMALL, extra_icon_sized, icon_sized};
 use crate::panels::Panel;
 
-/// How often the nodes are asked.
+/// How often the nodes are asked when idle.
 const POLL: f64 = 1.0;
+/// Faster poll interval while an agent is active or waiting on a UI action reply.
+const FAST_POLL: f64 = 0.15;
 
 /// Minimum width of the Agents panel to show the session list and chat side by side.
 const WIDE_PANEL: f32 = 540.0;
@@ -587,15 +589,24 @@ impl App {
             self.on_agents_event(cx, event);
         }
         let now = cx.now();
+        if self.has_pending_ui_replies() {
+            self.agents.next_poll = 0.0;
+        }
         if !self.agents.polling && now >= self.agents.next_poll {
             self.agents.polling = true;
-            self.agents.next_poll = now + POLL;
+            let active_agent = self.agents.nodes.iter().any(|n| {
+                n.agents.iter().any(|a| {
+                    matches!(a.status, AgentStatus::Working | AgentStatus::Starting | AgentStatus::WaitingForApproval)
+                })
+            });
+            let interval = if active_agent || self.pending_ui_actions_count() > 0 { FAST_POLL } else { POLL };
+            self.agents.next_poll = now + interval;
             let watch = self.agents.activity.as_ref().map(|(n, a, next, _)| (n.clone(), a.clone(), *next));
             let watch = watch.or_else(|| self.agents.selected(cx).map(|(n, a)| (n, a.name, 0)));
             let present_req = self.present_poll_request(cx);
             self.agents.spawn(move |conn| poll(conn, watch, present_req));
         }
-        cx.request_frame_at(now + 0.25);
+        cx.request_frame_at(now + if self.has_pending_ui_replies() { 0.05 } else { 0.25 });
     }
 
     fn on_agents_event(&mut self, cx: &mut Cx, event: Event) {
@@ -659,7 +670,7 @@ impl App {
                     self.agents.activity = Some((node, snap.name, 0, Vec::new()));
                 }
                 self.on_present_polled(cx, present);
-                if self.needs_initial_present_poll(cx) {
+                if self.needs_initial_present_poll(cx) || self.has_pending_ui_replies() {
                     self.agents.next_poll = 0.0;
                 }
                 cx.notify();
@@ -763,6 +774,7 @@ impl App {
                     .iter()
                     .position(|(node, snap)| {
                         !self.agents.pending_for(node, &snap.name).is_empty()
+                            || !self.pending_ui_actions_for(node, &snap.name).is_empty()
                             || snap.status == AgentStatus::WaitingForApproval
                     })
                     .or_else(|| (!rows.is_empty()).then_some(0));
@@ -1130,7 +1142,7 @@ impl App {
     // ---- badges & status ----
 
     pub(crate) fn pending_approvals_count(&self) -> usize {
-        self.agents.nodes.iter().map(|n| n.pending.len()).sum()
+        self.agents.nodes.iter().map(|n| n.pending.len()).sum::<usize>() + self.pending_ui_actions_count()
     }
 
     pub(crate) fn agents_counter(&self) -> Option<String> {
@@ -1316,7 +1328,8 @@ impl App {
                 let is_selected = selected == Some(i) && !self.agents.creating;
                 let ring = selected == Some(i) && focused;
                 let status = status_word(&a.status);
-                let pending_n = self.agents.pending_for(node, &a.name).len().max(a.pending_approvals);
+                let pending_n = self.agents.pending_for(node, &a.name).len().max(a.pending_approvals)
+                    + self.pending_ui_actions_for(node, &a.name).len();
                 let waiting = pending_n > 0 || a.status == AgentStatus::WaitingForApproval;
                 let (badge_icon, status_color) = match &a.status {
                     AgentStatus::Working | AgentStatus::Starting => {
@@ -1616,9 +1629,18 @@ impl App {
         };
         let items = build_chat_items(snap.task.as_deref(), log, !pending.is_empty());
         let web_cards = self.web_proposal_cards(cx, node, &snap.name);
+        let ui_log_rows = self.ui_action_log_rows(cx, node, &snap.name);
+        let ui_approval_cards = self.ui_control_approval_cards(cx, node, &snap.name);
+        let pending_ui_ids: Vec<String> =
+            self.pending_ui_actions_for(node, &snap.name).into_iter().map(|p| p.id.clone()).collect();
 
         let mut stream_children: Vec<Element> = Vec::new();
-        if items.is_empty() && pending.is_empty() && web_cards.is_empty() {
+        if items.is_empty()
+            && pending.is_empty()
+            && web_cards.is_empty()
+            && ui_log_rows.is_empty()
+            && ui_approval_cards.is_empty()
+        {
             stream_children.push(text("No messages yet. Send a prompt below.", t.ui_text(), t.text_muted).wrapped());
         } else {
             for item in &items {
@@ -1749,6 +1771,12 @@ impl App {
             stream_children.push(card);
         }
 
+        // Short visible UI action lines for every UI action taken by this agent.
+        stream_children.extend(ui_log_rows);
+
+        // Inline UI-control approval cards (`agents.ui_control = "ask"` or destructive actions).
+        stream_children.extend(ui_approval_cards);
+
         // Inline URL proposal cards queued by `taco_propose_url`.
         stream_children.extend(web_cards);
 
@@ -1765,9 +1793,14 @@ impl App {
             cx.update(&w.focus_seen, |s, _| *s = focused);
             if let (Some(fid), Some(vp)) = (focused, cx.rect_of(vp_id))
                 && let Some(r) = cx.rect_of(fid)
-                && pending
+                && (pending
                     .iter()
                     .any(|p| ["req-diff", "req-allow", "req-reject"].iter().any(|b| Id::new(b).with(p.id) == fid))
+                    || pending_ui_ids.iter().any(|uid| {
+                        ["ui-act-allow", "ui-act-session", "ui-act-reject"]
+                            .iter()
+                            .any(|b| Id::new(b).with(uid) == fid)
+                    }))
             {
                 if r.y < vp.y {
                     cx.update(&w.chat_scroll, |s, _| s.scroll_by(r.y - vp.y - 8.0));

@@ -31,6 +31,8 @@ pub struct Pane {
     pub tabs: Entity<TabsState>,
     /// The ids of its tabs in order: buffers and diff tabs.
     pub files: Vec<String>,
+    /// Tabs pinned by the user or agent in this pane (skipped by "Close other tabs" / "Close all tabs").
+    pub pinned: std::collections::BTreeSet<String>,
     /// The carets and scroll of this pane's view of each buffer in it.
     pub(crate) views: Vec<(String, Entity<ViewSlot>)>,
     /// The pane this one was split from and on which side of it, kept in the session so that
@@ -44,6 +46,7 @@ impl Pane {
             id: id.to_owned(),
             tabs: cx.new_entity(TabsState::default()),
             files: Vec::new(),
+            pinned: std::collections::BTreeSet::new(),
             views: Vec::new(),
             split: None,
         }
@@ -51,6 +54,10 @@ impl Pane {
 
     pub fn has(&self, id: &str) -> bool {
         self.files.iter().any(|f| f == id)
+    }
+
+    pub fn is_pinned(&self, id: &str) -> bool {
+        self.pinned.contains(id)
     }
 
     pub(crate) fn view(&self, buffer: &str) -> Option<Entity<ViewSlot>> {
@@ -284,6 +291,7 @@ impl App {
         for pane in &mut live.panes {
             pane.files.retain(|f| buffers.contains(f) || media.contains(f) || diffs.contains(f));
             pane.files.dedup();
+            pane.pinned.retain(|f| pane.files.contains(f));
         }
         for id in &buffers {
             if !live.panes.iter().any(|p| p.has(id)) {
@@ -460,6 +468,7 @@ impl App {
         let Some(pane) = live.pane_mut(pane_id) else { return };
         let Some(at) = pane.files.iter().position(|f| f == id) else { return };
         pane.files.remove(at);
+        pane.pinned.remove(id);
         let tabs = pane.tabs;
         let next = pane.files.get(at.min(pane.files.len().saturating_sub(1))).cloned();
         let was_open = cx.read(&tabs, |t| t.active == id);
@@ -607,6 +616,39 @@ impl App {
         }
         self.remove_editor_panel(cx, &id);
         self.say(format!("Closed {}", pane_title(&id)));
+    }
+
+    /// Toggles the pinned state of tab `id` in `pane`. Returns the new pinned state.
+    pub(crate) fn toggle_pin_tab(&mut self, pane_id: &str, id: &str) -> Option<bool> {
+        let pane = self.live_mut()?.pane_mut(pane_id)?;
+        if !pane.has(id) {
+            return None;
+        }
+        let pinned = if pane.pinned.remove(id) {
+            false
+        } else {
+            pane.pinned.insert(id.to_owned());
+            true
+        };
+        Some(pinned)
+    }
+
+    /// Closes all unpinned tabs in `pane_id` except `keep` (when provided).
+    pub(crate) fn close_tabs_except(&mut self, cx: &mut Cx, pane_id: &str, keep: Option<&str>) {
+        let targets: Vec<String> = self
+            .live()
+            .and_then(|l| l.pane(pane_id))
+            .map(|p| {
+                p.files
+                    .iter()
+                    .filter(|f| keep != Some(f.as_str()) && !p.is_pinned(f))
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default();
+        for tab in targets {
+            self.close_tab(cx, pane_id, &tab);
+        }
     }
 
     /// The rail's Editor button: shows every editor panel, or hides them all.

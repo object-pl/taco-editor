@@ -252,6 +252,8 @@ pub enum Msg {
     Agents(crate::agents_panel::AgentsMsg),
     /// Agent presentation controls (follow toggle, dismiss marks, close diff, reveal off-screen).
     Present(crate::present::PresentMsg),
+    /// Agent UI-control approval card buttons (Allow once / Allow for this session / Reject).
+    UiControl(crate::ui_control::UiControlMsg),
     /// Embedded Web panel and agent URL proposal card actions.
     Web(crate::web_panel::WebMsg),
     /// Open a shell on this node of the group (an item of the palette of devices).
@@ -608,6 +610,8 @@ pub struct App {
     pub(crate) agents: crate::agents_panel::AgentsPanel,
     /// Agent presentation overlays, anchored highlights, and follow state (`present`).
     pub(crate) present: crate::present::PresentState,
+    /// Agent UI control approvals, action log, and user UI events (`ui_control`).
+    pub(crate) ui_control: crate::ui_control::UiControlState,
     /// Embedded Web panel state and agent URL proposals (`web_panel`).
     pub(crate) web: crate::web_panel::WebPanelState,
     /// The group panel: the devices of the group.
@@ -689,6 +693,7 @@ impl App {
             tasks: crate::tasks::TasksState::new(cx),
             agents: Default::default(),
             present: Default::default(),
+            ui_control: Default::default(),
             web: Default::default(),
             group: Default::default(),
             remote: Default::default(),
@@ -947,6 +952,7 @@ impl App {
             Err(e) => self.say(format!("Could not write the {} settings: {e}", layer.name())),
         }
         self.apply_settings(cx);
+        self.record_ui_event("setting", format!("Set {path} ({})", layer.name()), None);
     }
 
     // ---- buffers ----
@@ -1038,6 +1044,7 @@ impl App {
             }
         }
         self.activate_tab(cx, path);
+        self.record_ui_event("file.open", format!("Opened {path}"), Some(path.to_owned()));
     }
 
     fn open_host_settings(&mut self, cx: &mut Cx, layer: Layer) {
@@ -1125,6 +1132,7 @@ impl App {
             }
         }
         self.say(format!("Closed {id}"));
+        self.record_ui_event("tab.close", format!("Closed {id}"), Some(id.to_owned()));
     }
 
     fn save_buffer(&mut self, cx: &mut Cx, id: &str) {
@@ -1167,6 +1175,7 @@ impl App {
                 }
                 if !quiet {
                     self.say(format!("Saved {id}"));
+                    self.record_ui_event("file.save", format!("Saved {id}"), Some(id.to_owned()));
                 }
                 match kind {
                     BufferKind::Host(layer) => {
@@ -1672,6 +1681,8 @@ impl App {
             c if self.agents_command(cx, c) => {}
             c if self.update_command(cx, c) => {}
             c if self.web_settings_command(cx, c) => {}
+            c if self.ui_control_settings_command(cx, c) => {}
+            c if self.extra_ui_command(cx, c) => {}
             c if self.file_command(cx, c) => {}
             "settings.open_project" => {
                 let path = self.slots.get(self.active).map_or_else(
@@ -1727,7 +1738,10 @@ impl App {
             Msg::Open(path) => self.open_file(cx, &path),
             Msg::Close(id) => self.close_buffer(cx, &id),
             Msg::CloseIn(pane, id) => self.close_tab(cx, &pane, &id),
-            Msg::Command(id) => self.run_command(cx, id),
+            Msg::Command(id) => {
+                self.record_ui_event("command", format!("Ran command {id}"), Some(id.to_owned()));
+                self.run_command(cx, id);
+            }
             Msg::RemoteTerminal(node) => self.open_remote_terminal(cx, node),
             Msg::Update(m) => self.handle_update(cx, m),
             Msg::SetTheme(id) => self.set_setting(cx, Layer::Machine, "theme", Value::String(id.into())),
@@ -1828,6 +1842,7 @@ impl App {
             Msg::Session(action) => self.session_action(cx, action),
             Msg::Agents(a) => self.agents_action(cx, a),
             Msg::Present(p) => self.handle_present(cx, p),
+            Msg::UiControl(u) => self.handle_ui_control(cx, u),
             Msg::Web(w) => self.handle_web(cx, w),
             Msg::Files(f) => self.handle_file_msg(cx, f),
         }

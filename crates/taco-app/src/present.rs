@@ -11,7 +11,8 @@ use std::rc::Rc;
 use rustaco_core::{DecorationId, Rope, Stickiness, char_to_position, line_len};
 use taco_agents::{
     AgentRequest, AgentResponse, AgentsConnector, EditorViewInfo, ElementKind, HighlightStyle, MarkTarget,
-    NamedElement, PRESENT_PROTOCOL_VERSION, PresentCommand, PresentEnvelope, TextRange, Tone, UiSnapshot,
+    NamedElement, PRESENT_PROTOCOL_VERSION, PresentCommand, PresentEnvelope, TextRange, Tone, UiActionReply,
+    UiSnapshot,
 };
 use taco_render::{Color, Rect, Scene, TextStyle};
 use taco_ui::widgets::{ButtonKind, DiffHandles, DiffModel, PanelHeader, button, diff_view, dock_panel_id};
@@ -39,7 +40,7 @@ pub enum PresentMsg {
 /// Request built on the UI thread before spawning the background agents poll.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct PresentPollRequest {
-    pub targets: Vec<(String, String, u64)>,
+    pub targets: Vec<(String, String, u64, Vec<UiActionReply>)>,
     pub ui: UiSnapshot,
 }
 
@@ -210,15 +211,17 @@ pub fn resolve_panel_id(name: &str) -> Option<String> {
 pub(crate) fn poll_present(conn: &dyn AgentsConnector, req: PresentPollRequest) -> PresentPollResult {
     let mut out = PresentPollResult::default();
     let mut bad_nodes = BTreeSet::new();
-    for (node, agent, since) in req.targets {
+    for (node, agent, since, action_replies) in req.targets {
         if bad_nodes.contains(&node) {
             continue;
         }
+        let mut ui = req.ui.clone();
+        ui.action_replies = action_replies;
         let wire_req = AgentRequest::PresentSync {
             version: PRESENT_PROTOCOL_VERSION,
             agent: agent.clone(),
             since,
-            ui: Some(req.ui.clone()),
+            ui: Some(ui),
         };
         match conn.call(&node, &wire_req) {
             Ok(AgentResponse::PresentSync { version, commands, next }) if version == PRESENT_PROTOCOL_VERSION => {
@@ -280,16 +283,33 @@ impl App {
     }
 
     /// Builds the presentation poll request for the background thread.
-    pub(crate) fn present_poll_request(&self, cx: &Cx) -> PresentPollRequest {
+    pub(crate) fn present_poll_request(&mut self, cx: &Cx) -> PresentPollRequest {
+        let ui = self.ui_snapshot(cx);
+        let mut seen = BTreeSet::new();
         let mut targets = Vec::new();
         for (node, agent) in self.followed_agents(cx) {
             if self.present.unsupported_nodes.contains(&node) {
                 continue;
             }
+            seen.insert((node.clone(), agent.clone()));
             let since = self.present.cursors.get(&(node.clone(), agent.clone())).copied().unwrap_or(0);
-            targets.push((node, agent, since));
+            let replies = self.take_ui_action_replies(&node, &agent);
+            targets.push((node, agent, since, replies));
         }
-        PresentPollRequest { targets, ui: self.ui_snapshot(cx) }
+        // Also flush any pending UI-action replies for agents that are no longer followed.
+        let extra_keys: Vec<(String, String)> =
+            self.ui_control.outbox_replies.keys().filter(|k| !seen.contains(*k)).cloned().collect();
+        for (node, agent) in extra_keys {
+            if self.present.unsupported_nodes.contains(&node) {
+                continue;
+            }
+            let since = self.present.cursors.get(&(node.clone(), agent.clone())).copied().unwrap_or(0);
+            let replies = self.take_ui_action_replies(&node, &agent);
+            if !replies.is_empty() {
+                targets.push((node, agent, since, replies));
+            }
+        }
+        PresentPollRequest { targets, ui }
     }
 
     /// Applies the presentation poll results back on the UI thread.
@@ -430,6 +450,9 @@ impl App {
                         opened: false,
                     },
                 );
+            }
+            PresentCommand::UiAction { id, action } => {
+                self.on_ui_action(cx, node, agent, id, action);
             }
         }
         cx.notify();
@@ -717,14 +740,17 @@ impl App {
             }
         }
 
-        UiSnapshot {
+        let mut snap = UiSnapshot {
             active_pane: self.active_pane_id().map(str::to_owned),
             active_file: self.active_buffer_id(cx),
             editors,
             visible_panels,
             elements,
             off_screen_ids: self.present.off_screen.iter().cloned().collect(),
-        }
+            ..UiSnapshot::default()
+        };
+        self.fill_ui_control_snapshot(cx, &mut snap);
+        snap
     }
 
     /// Resolves a named UI element to its last-frame rectangle via `cx.rect_of(...)`.
