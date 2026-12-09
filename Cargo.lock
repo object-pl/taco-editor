@@ -8573,6 +8573,7 @@ version = "0.0.0"
 dependencies = [
  "ksni",
  "png",
+ "serde_json",
  "taco-node",
  "taco-node-runner",
  "taco-pair",
