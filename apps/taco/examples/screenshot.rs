@@ -7,7 +7,8 @@
 //! `dialog=pair|join|rename|leave`, `junit=path`, `git`, `demo` (fake group and agents data),
 //! `present=highlights|marks|diff|diff-long|ui-approval|ui-actions|web-ask|web-panel` (with `demo`: queues fake agent presentation commands),
 //! `submenu=<label>` (with `menu=`: opens a submenu item by its accessibility label),
-//! `agent=<index|new|new-picker|session-picker>` (select an agent chat, open the new-session form, or open a picker),
+//! `agent=<index|stopped|new|new-picker|session-picker>` (select an agent chat, open the new-session form, or open a picker),
+//! `version-mismatch` (demo connector reporting a local Taco node protocol/build version mismatch),
 //! `focus-sessions` (focus the Agent sessions list so the selected row outline shows),
 //! `select-chat` (highlight a text selection in the active agent chat message),
 //! `present-blocked` (with `demo`: include a blocked `taco-present` MCP notice in the chat),
@@ -179,6 +180,43 @@ impl GroupConnector for DemoGroup {
         vault.memory_mb = Some(32 * 1024);
 
         GroupView { group: "0123abcd".into(), devices: vec![alpha, beta, slate, vault], notes: Vec::new() }
+    }
+}
+
+struct VersionMismatchGroup;
+
+impl GroupConnector for VersionMismatchGroup {
+    fn view(&self) -> GroupView {
+        GroupView {
+            group: String::new(),
+            devices: Vec::new(),
+            notes: vec![
+                "The Taco node on this machine is version 0.1.0 (protocol 1), the editor is 0.2.0 (protocol 2); restart Taco"
+                    .into(),
+            ],
+        }
+    }
+}
+
+struct VersionMismatchAgents;
+
+impl AgentsConnector for VersionMismatchAgents {
+    fn nodes(&self) -> Vec<String> {
+        vec!["this machine".into()]
+    }
+
+    fn call(&self, _node: &str, _request: &AgentRequest) -> Result<AgentResponse, String> {
+        Err(
+            "The Taco node on this machine is version 0.1.0 (protocol 1), the editor is 0.2.0 (protocol 2); restart Taco"
+                .into(),
+        )
+    }
+
+    fn place(&self, _repo: &str) -> Result<String, String> {
+        Err(
+            "The Taco node on this machine is version 0.1.0 (protocol 1), the editor is 0.2.0 (protocol 2); restart Taco"
+                .into(),
+        )
     }
 }
 
@@ -416,21 +454,38 @@ impl AgentsConnector for DemoAgents {
                     title: None,
                 },
             ]),
-            AgentRequest::List => AgentResponse::Agents(vec![AgentSnapshot {
-                name: "zazolc-gesla-jazn".into(),
-                node: "alpha".into(),
-                repo: "demo".into(),
-                branch: "agent/zazolc-gesla-jazn".into(),
-                status: AgentStatus::Idle,
-                task: Some("Zażółć gęślą jaźń — opisy w src/util".into()),
-                changed_files: vec!["src/util/mod.rs".into()],
-                tokens: Some(Tokens { spent: 6_800, context_used: None, context_size: None }),
-                cost: None,
-                pending_approvals: 0,
-                version: 2,
-                present_connected: false,
-                title: Some("Zażółć gęślą jaźń".into()),
-            }]),
+            AgentRequest::List => AgentResponse::Agents(vec![
+                AgentSnapshot {
+                    name: "zazolc-gesla-jazn".into(),
+                    node: "alpha".into(),
+                    repo: "demo".into(),
+                    branch: "agent/zazolc-gesla-jazn".into(),
+                    status: AgentStatus::Idle,
+                    task: Some("Zażółć gęślą jaźń — opisy w src/util".into()),
+                    changed_files: vec!["src/util/mod.rs".into()],
+                    tokens: Some(Tokens { spent: 6_800, context_used: None, context_size: None }),
+                    cost: None,
+                    pending_approvals: 0,
+                    version: 2,
+                    present_connected: false,
+                    title: Some("Zażółć gęślą jaźń".into()),
+                },
+                AgentSnapshot {
+                    name: "restore-parser-cache".into(),
+                    node: "alpha".into(),
+                    repo: "demo".into(),
+                    branch: "agent/restore-parser-cache".into(),
+                    status: AgentStatus::Stopped,
+                    task: Some("Persist parser cache across restarts".into()),
+                    changed_files: vec!["src/cache.rs".into(), "tests/cache.rs".into()],
+                    tokens: Some(Tokens { spent: 9_400, context_used: Some(12_100), context_size: Some(128_000) }),
+                    cost: None,
+                    pending_approvals: 0,
+                    version: 2,
+                    present_connected: false,
+                    title: Some("Restore parser cache".into()),
+                },
+            ]),
             AgentRequest::Approvals if node == "beta" => {
                 if matches!(self.present.as_deref(), Some("ui-approval" | "ui-actions")) {
                     AgentResponse::Approvals(Vec::new())
@@ -485,6 +540,25 @@ impl AgentsConnector for DemoAgents {
                     ActivityEntry { at: today + 60, text: "}".into() },
                     ActivityEntry { at: today + 60, text: "```".into() },
                 ]);
+                let total = entries.len() as u64;
+                AgentResponse::ActivityLog { entries: if *since >= total { Vec::new() } else { entries }, next: total }
+            }
+            AgentRequest::ActivityLog { agent, since } if agent == "restore-parser-cache" => {
+                let yesterday = 1_796_826_645_u64 - (18 * 3600 + 5 * 60);
+                let entries = vec![
+                    ActivityEntry { at: yesterday, text: "started on agent/restore-parser-cache in demo".into() },
+                    ActivityEntry { at: yesterday, text: "you: Persist parser cache across restarts".into() },
+                    ActivityEntry { at: yesterday + 18, text: "Read src/cache.rs".into() },
+                    ActivityEntry { at: yesterday + 42, text: "Edit src/cache.rs (+38 -6)".into() },
+                    ActivityEntry {
+                        at: yesterday + 65,
+                        text:
+                            "agent: Persisted the parser cache next to the worktrees and added a restart recovery test."
+                                .into(),
+                    },
+                    ActivityEntry { at: yesterday + 65, text: "turn ended: EndTurn".into() },
+                    ActivityEntry { at: yesterday + 120, text: "stopped".into() },
+                ];
                 let total = entries.len() as u64;
                 AgentResponse::ActivityLog { entries: if *since >= total { Vec::new() } else { entries }, next: total }
             }
@@ -559,7 +633,11 @@ fn main() {
     }
     let present = values("present").first().cloned();
     let web_url = values("web-url").first().cloned();
-    if flag("demo") {
+    if flag("version-mismatch") {
+        app.set_chat_clock(Arc::new(|| 1_796_826_645_u64), Some(3600));
+        app.set_group_connector(Arc::new(VersionMismatchGroup));
+        app.set_agents_connector(Arc::new(VersionMismatchAgents));
+    } else if flag("demo") {
         app.set_chat_clock(Arc::new(|| 1_796_826_645_u64), Some(3600));
         app.set_group_connector(Arc::new(DemoGroup));
         app.set_agents_connector(Arc::new(DemoAgents {
@@ -591,7 +669,7 @@ fn main() {
         frames!(3);
     }
     frames!(4);
-    if flag("demo") {
+    if flag("demo") || flag("version-mismatch") {
         for _ in 0..8 {
             std::thread::sleep(Duration::from_millis(25));
             frames!(1);
@@ -652,7 +730,7 @@ fn main() {
             app.handle(&mut ui.cx, Msg::TogglePanel(p));
             frames!(4);
         }
-        if flag("demo") {
+        if flag("demo") || flag("version-mismatch") {
             for _ in 0..8 {
                 std::thread::sleep(Duration::from_millis(25));
                 frames!(1);
@@ -671,6 +749,13 @@ fn main() {
                     &mut ui.cx,
                     Msg::Agents(AgentsMsg::RequestDelete { node: "alpha".into(), agent: "zazolc-gesla-jazn".into() }),
                 );
+                for _ in 0..8 {
+                    std::thread::sleep(Duration::from_millis(25));
+                    frames!(1);
+                }
+            }
+            "stopped" => {
+                app.handle(&mut ui.cx, Msg::Agents(AgentsMsg::Select(3)));
                 for _ in 0..8 {
                     std::thread::sleep(Duration::from_millis(25));
                     frames!(1);

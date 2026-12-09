@@ -14,28 +14,29 @@
 //! `pump` per agent at a time.
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use serde::{Deserialize, Serialize};
 use taco_identity::{GroupState, Signed};
 use taco_policy::{AgentPolicy, ProjectPolicy};
 
-use crate::agent::{Agent, AgentSpec};
+use crate::agent::{Agent, AgentSpec, ResumeMode};
 use crate::error::{AgentError, Result};
 use crate::inbox::{ApprovalDecision, Inbox, ResolvedBy};
 use crate::model::ToolStatus;
 use crate::present::{PRESENT_PROTOCOL_VERSION, PresentHub};
 use crate::present_mcp::PresentMcpServer;
 use crate::review;
-use crate::status::{AgentEvent, AgentStatus, derive_session_title};
+use crate::status::{AgentEvent, AgentSnapshot, AgentStatus, derive_session_title};
 use crate::wire::{
     ActivityEntry, AgentRequest, AgentResponse, DeleteInfo, Deleted, NodeInfo, PendingView, StartSpec, decode_request,
     encode_response,
 };
-use crate::worktree::{WorktreeManager, validate_name};
+use crate::worktree::{self, Worktree, WorktreeManager, validate_name};
 
 const HANDSHAKE: Duration = Duration::from_secs(60);
 const STOP_GRACE: Duration = Duration::from_secs(3);
@@ -43,6 +44,7 @@ const PUMP: Duration = Duration::from_millis(5);
 const FILES_EVERY: Duration = Duration::from_secs(1);
 const ACTIVITY_LINES: usize = 400;
 const LINE_CHARS: usize = 2000;
+const STORE_FILE: &str = "sessions.json";
 
 pub struct HostConfig {
     /// The node's name, shown next to every agent.
@@ -85,18 +87,24 @@ impl HostConfig {
 }
 
 /// The last lines of what an agent said and did, numbered so a client asks for what is new.
+///
+/// Committed `entries` are strictly append-only and never mutated in place: streaming
+/// `agent_message_chunk` fragments accumulate in `pending_message` until a newline, length
+/// limit or any non-message event commits the completed line. That way incremental pollers
+/// using `Activity` / `ActivityLog` (`since` -> `next`) never lose chunks that arrive after a
+/// mid-stream poll, and separate lines (such as a startup notice followed by a reply) are never
+/// merged into one entry.
 #[derive(Default)]
 struct Activity {
     first: u64,
     entries: VecDeque<ActivityEntry>,
-    open_message: bool,
+    pending_message: Option<(u64, String)>,
     /// Tool call id -> human title, so `ToolUpdate` completion lines use the title instead of raw ids.
     tool_titles: HashMap<String, String>,
 }
 
 impl Activity {
-    fn push(&mut self, at: u64, line: String) {
-        self.open_message = false;
+    fn push_committed(&mut self, at: u64, line: String) {
         self.entries.push_back(ActivityEntry { at, text: line.chars().take(LINE_CHARS).collect() });
         while self.entries.len() > ACTIVITY_LINES {
             self.entries.pop_front();
@@ -104,17 +112,41 @@ impl Activity {
         }
     }
 
-    fn message(&mut self, at: u64, text: &str) {
-        if self.open_message
-            && let Some(last) = self.entries.back_mut()
-        {
-            if last.text.chars().count() < LINE_CHARS {
-                last.text.push_str(text);
+    fn flush_message(&mut self) {
+        if let Some((at, raw)) = self.pending_message.take() {
+            let trimmed = raw.trim_end_matches('\r');
+            if !trimmed.is_empty() {
+                self.push_committed(at, format!("agent: {trimmed}"));
             }
+        }
+    }
+
+    fn push(&mut self, at: u64, line: String) {
+        self.flush_message();
+        self.push_committed(at, line);
+    }
+
+    fn message(&mut self, at: u64, text: &str) {
+        if text.is_empty() {
             return;
         }
-        self.push(at, format!("agent: {text}"));
-        self.open_message = true;
+        let mut parts = text.split('\n').peekable();
+        while let Some(part) = parts.next() {
+            let ended_with_newline = parts.peek().is_some();
+            if !part.is_empty() {
+                let (_, buf) = self.pending_message.get_or_insert_with(|| (at, String::new()));
+                let room = LINE_CHARS.saturating_sub(buf.chars().count());
+                if room > 0 {
+                    buf.extend(part.chars().take(room));
+                }
+                if buf.chars().count() >= LINE_CHARS && !ended_with_newline {
+                    self.flush_message();
+                }
+            }
+            if ended_with_newline {
+                self.flush_message();
+            }
+        }
     }
 
     fn next(&self) -> u64 {
@@ -130,15 +162,225 @@ impl Activity {
         let skip = since.saturating_sub(self.first) as usize;
         (self.entries.iter().skip(skip).cloned().collect(), self.next())
     }
+
+    fn from_entries(mut entries: Vec<ActivityEntry>) -> Self {
+        if entries.len() > ACTIVITY_LINES {
+            let drain = entries.len() - ACTIVITY_LINES;
+            entries.drain(..drain);
+        }
+        Self { first: 0, entries: entries.into(), pending_message: None, tool_titles: HashMap::new() }
+    }
+
+    fn all_entries(&self) -> Vec<ActivityEntry> {
+        let mut out: Vec<ActivityEntry> = self.entries.iter().cloned().collect();
+        if let Some((at, raw)) = &self.pending_message {
+            let trimmed = raw.trim_end_matches('\r');
+            if !trimmed.is_empty() {
+                out.push(ActivityEntry {
+                    at: *at,
+                    text: format!("agent: {trimmed}").chars().take(LINE_CHARS).collect(),
+                });
+            }
+        }
+        out
+    }
+}
+
+/// Persisted session metadata saved in `<worktrees>/sessions.json` so sessions survive node restarts.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+struct PersistedStore {
+    #[serde(default)]
+    sessions: BTreeMap<String, PersistedSession>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct PersistedSession {
+    name: String,
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    kind: String,
+    repo: String,
+    #[serde(default)]
+    base: String,
+    #[serde(default)]
+    created_at: u64,
+    #[serde(default)]
+    last_status: String,
+    #[serde(default)]
+    acp_session_id: Option<String>,
+    #[serde(default)]
+    task: Option<String>,
+    #[serde(default)]
+    activity: Vec<ActivityEntry>,
+}
+
+fn status_tag(status: &AgentStatus) -> String {
+    match status {
+        AgentStatus::Starting => "starting".into(),
+        AgentStatus::Idle => "idle".into(),
+        AgentStatus::Working => "working".into(),
+        AgentStatus::WaitingForApproval => "waiting_for_approval".into(),
+        AgentStatus::Error(e) => format!("error: {e}"),
+        AgentStatus::Stopped => "stopped".into(),
+    }
+}
+
+fn load_store(worktrees: &Path) -> PersistedStore {
+    let path = worktrees.join(STORE_FILE);
+    std::fs::read_to_string(&path).ok().and_then(|raw| serde_json::from_str(&raw).ok()).unwrap_or_default()
+}
+
+fn save_store(worktrees: &Path, slots: &BTreeMap<String, Slot>) {
+    let mut store = PersistedStore::default();
+    for slot in slots.values() {
+        store.sessions.insert(slot.name.clone(), slot.to_persisted());
+    }
+    let Ok(bytes) = serde_json::to_vec_pretty(&store) else { return };
+    if std::fs::create_dir_all(worktrees).is_err() {
+        return;
+    }
+    let path = worktrees.join(STORE_FILE);
+    let tmp = worktrees.join(format!("{STORE_FILE}.tmp"));
+    if std::fs::write(&tmp, bytes).is_err() {
+        return;
+    }
+    if std::fs::rename(&tmp, &path).is_err() {
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::rename(&tmp, &path);
+    }
 }
 
 struct Slot {
-    agent: Agent,
+    name: String,
+    title: Option<String>,
+    kind: String,
     repo: PathBuf,
     repo_name: String,
     base: String,
+    worktree: Worktree,
+    created_at: u64,
+    acp_session_id: Option<String>,
+    /// Live child process; `None` when stopped or restored across a node restart.
+    agent: Option<Agent>,
+    status: AgentStatus,
+    task: Option<String>,
+    changed_files: Vec<String>,
     activity: Activity,
     refreshed: Instant,
+}
+
+impl Slot {
+    fn status(&self) -> AgentStatus {
+        match &self.agent {
+            Some(a) => a.status().clone(),
+            None => self.status.clone(),
+        }
+    }
+
+    fn snapshot(&self, node: &str, present_connected: bool) -> AgentSnapshot {
+        match &self.agent {
+            Some(a) => {
+                let mut snap = a.snapshot();
+                snap.present_connected = present_connected;
+                snap
+            }
+            None => AgentSnapshot {
+                name: self.name.clone(),
+                node: node.to_owned(),
+                repo: self.repo_name.clone(),
+                branch: self.worktree.branch.clone(),
+                status: self.status.clone(),
+                task: self.task.clone(),
+                changed_files: self.changed_files.clone(),
+                tokens: None,
+                cost: None,
+                pending_approvals: 0,
+                version: 0,
+                present_connected: false,
+                title: self.title.clone(),
+            },
+        }
+    }
+
+    fn refresh_changed_files(&mut self) -> Result<()> {
+        match &mut self.agent {
+            Some(a) => a.refresh_changed_files(),
+            None => {
+                self.changed_files = worktree::changed_files(&self.worktree.path)?;
+                Ok(())
+            }
+        }
+    }
+
+    fn to_persisted(&self) -> PersistedSession {
+        let status = self.status();
+        let task = self.agent.as_ref().and_then(|a| a.snapshot().task).or_else(|| self.task.clone());
+        PersistedSession {
+            name: self.name.clone(),
+            title: self.title.clone(),
+            kind: self.kind.clone(),
+            repo: self.repo_name.clone(),
+            base: self.base.clone(),
+            created_at: self.created_at,
+            last_status: status_tag(&status),
+            acp_session_id: self.acp_session_id.clone(),
+            task,
+            activity: self.activity.all_entries(),
+        }
+    }
+}
+
+/// Rebuilds the host's sessions on start from git worktrees inside `config.worktrees` paired with
+/// saved session metadata in `sessions.json`. Restored sessions start as `AgentStatus::Stopped`.
+fn restore_slots(config: &HostConfig) -> BTreeMap<String, Slot> {
+    let store = load_store(&config.worktrees);
+    let mut slots = BTreeMap::new();
+    let default_kind = config.kinds.keys().next().cloned().unwrap_or_default();
+    for (repo_name, repo_path) in &config.repos {
+        let root = config.worktrees.join(repo_name);
+        let manager = WorktreeManager::new(repo_path, &root);
+        let Ok(worktrees) = manager.list() else { continue };
+        let current_base = review::current_branch(repo_path).unwrap_or_else(|_| "HEAD".into());
+        for wt in worktrees {
+            if validate_name(&wt.name).is_err() || !wt.path.is_dir() || manager.verify_inside_root(&wt.path).is_err() {
+                continue;
+            }
+            if slots.contains_key(&wt.name) {
+                continue;
+            }
+            let saved = store.sessions.get(&wt.name).filter(|s| s.repo == *repo_name);
+            let base = saved.map(|s| s.base.clone()).filter(|b| !b.is_empty()).unwrap_or_else(|| current_base.clone());
+            let kind = saved.map(|s| s.kind.clone()).filter(|k| !k.is_empty()).unwrap_or_else(|| default_kind.clone());
+            let title = saved.and_then(|s| s.title.clone());
+            let created_at = saved.map_or(0, |s| s.created_at);
+            let acp_session_id = saved.and_then(|s| s.acp_session_id.clone());
+            let task = saved.and_then(|s| s.task.clone());
+            let activity = Activity::from_entries(saved.map(|s| s.activity.clone()).unwrap_or_default());
+            let changed_files = worktree::changed_files(&wt.path).unwrap_or_default();
+            slots.insert(
+                wt.name.clone(),
+                Slot {
+                    name: wt.name.clone(),
+                    title,
+                    kind,
+                    repo: repo_path.clone(),
+                    repo_name: repo_name.clone(),
+                    base,
+                    worktree: wt,
+                    created_at,
+                    acp_session_id,
+                    agent: None,
+                    status: AgentStatus::Stopped,
+                    task,
+                    changed_files,
+                    activity,
+                    refreshed: Instant::now(),
+                },
+            );
+        }
+    }
+    slots
 }
 
 struct State {
@@ -219,6 +461,7 @@ fn describe(event: &AgentEvent, activity: &mut Activity, now: u64) {
             }
         }
         AgentEvent::TurnEnded(stop) => activity.push(now, format!("turn ended: {stop:?}")),
+        AgentEvent::Status(AgentStatus::Idle) => activity.flush_message(),
         AgentEvent::Status(AgentStatus::Error(e)) => activity.push(now, format!("error: {e}")),
         AgentEvent::Status(AgentStatus::Stopped) => activity.push(now, "stopped".to_owned()),
         _ => {}
@@ -226,13 +469,14 @@ fn describe(event: &AgentEvent, activity: &mut Activity, now: u64) {
 }
 
 impl AgentHost {
-    /// Creates the host and starts the thread that drives its agents.
+    /// Creates the host, restores any owned sessions from disk, and starts the driving thread.
     pub fn start(config: HostConfig) -> Arc<AgentHost> {
         let present = Arc::new(PresentHub::new());
         let present_mcp = PresentMcpServer::start(present.clone()).ok();
+        let restored = restore_slots(&config);
         let shared = Arc::new(Shared {
             config,
-            state: Mutex::new(State { slots: BTreeMap::new(), inbox: Inbox::new() }),
+            state: Mutex::new(State { slots: restored, inbox: Inbox::new() }),
             review: Mutex::new(()),
             present,
             present_mcp,
@@ -259,15 +503,22 @@ impl AgentHost {
         Some(server.url(&token))
     }
 
-    /// Ends every agent's session, for a node that is shutting down. The worktrees and branches stay: the
-    /// work of an agent is never thrown away by a restart.
+    /// Ends every agent's session, for a node that is shutting down. The worktrees, branches and
+    /// session state stay: the work of an agent is never thrown away by a restart.
     pub fn shutdown(&self) {
         let now = (self.shared.config.clock)();
         let mut state = lock(&self.shared.state);
         let State { slots, inbox } = &mut *state;
         for slot in slots.values_mut() {
-            let _ = slot.agent.stop(inbox, now, Duration::from_millis(500));
+            slot.activity.flush_message();
+            if let Some(mut agent) = slot.agent.take() {
+                let _ = agent.stop(inbox, now, Duration::from_millis(500));
+                let _ = agent.refresh_changed_files();
+                slot.changed_files = agent.snapshot().changed_files;
+                slot.status = AgentStatus::Stopped;
+            }
         }
+        save_store(&self.shared.config.worktrees, slots);
     }
 
     /// Answers one request. Never panics on a bad one; the answer is `Error` with the reason.
@@ -299,19 +550,22 @@ impl AgentHost {
             AgentRequest::List => {
                 let mut state = lock(&self.shared.state);
                 // An agent that has ended and whose worktree was removed is not listed any more.
+                let before = state.slots.len();
                 state.slots.retain(|_, s| {
-                    let ended = matches!(s.agent.status(), AgentStatus::Stopped | AgentStatus::Error(_));
-                    !(ended && !s.agent.worktree().path.exists())
+                    let ended = matches!(s.status(), AgentStatus::Stopped | AgentStatus::Error(_));
+                    !(ended && !s.worktree.path.exists())
                 });
+                if state.slots.len() != before {
+                    save_store(&config.worktrees, &state.slots);
+                }
                 let mut out = Vec::new();
                 for slot in state.slots.values_mut() {
                     if slot.refreshed.elapsed() >= FILES_EVERY {
-                        let _ = slot.agent.refresh_changed_files();
+                        let _ = slot.refresh_changed_files();
                         slot.refreshed = Instant::now();
                     }
-                    let mut snap = slot.agent.snapshot();
-                    snap.present_connected = self.shared.present.is_mcp_connected(&snap.name);
-                    out.push(snap);
+                    let present_connected = self.shared.present.is_mcp_connected(&slot.name);
+                    out.push(slot.snapshot(&config.node, present_connected));
                 }
                 Ok(AgentResponse::Agents(out))
             }
@@ -336,23 +590,39 @@ impl AgentHost {
                 let mut state = lock(&self.shared.state);
                 let State { slots, inbox } = &mut *state;
                 let slot = slots.get_mut(&agent).ok_or_else(|| unknown(&agent))?;
-                slot.agent.stop(inbox, now, STOP_GRACE)?;
-                let _ = slot.agent.refresh_changed_files();
+                if let Some(mut live) = slot.agent.take() {
+                    live.stop(inbox, now, STOP_GRACE)?;
+                    let _ = live.refresh_changed_files();
+                    slot.changed_files = live.snapshot().changed_files;
+                }
+                slot.activity.flush_message();
+                slot.status = AgentStatus::Stopped;
+                let _ = slot.refresh_changed_files();
                 self.shared.present.unregister(&agent);
+                save_store(&config.worktrees, slots);
                 Ok(AgentResponse::Done)
             }
             AgentRequest::Prompt { agent, text } => {
                 let mut state = lock(&self.shared.state);
                 let slot = state.slots.get_mut(&agent).ok_or_else(|| unknown(&agent))?;
-                slot.agent.prompt(&text)?;
+                let live = slot
+                    .agent
+                    .as_mut()
+                    .ok_or_else(|| AgentError::Protocol(format!("{agent} is stopped; resume it first")))?;
+                live.prompt(&text)?;
+                slot.task = live.snapshot().task;
+                slot.status = live.status().clone();
                 slot.activity.push(now, format!("you: {}", text.lines().next().unwrap_or("")));
+                save_store(&config.worktrees, &state.slots);
                 Ok(AgentResponse::Done)
             }
             AgentRequest::Cancel { agent } => {
                 let mut state = lock(&self.shared.state);
                 let State { slots, inbox } = &mut *state;
                 let slot = slots.get_mut(&agent).ok_or_else(|| unknown(&agent))?;
-                slot.agent.cancel(inbox, now)?;
+                if let Some(live) = slot.agent.as_mut() {
+                    live.cancel(inbox, now)?;
+                }
                 self.shared.present.cancel_pending(&agent);
                 Ok(AgentResponse::Done)
             }
@@ -378,7 +648,7 @@ impl AgentHost {
                 {
                     let state = lock(&self.shared.state);
                     let slot = state.slots.get(&agent).ok_or_else(|| unknown(&agent))?;
-                    if matches!(slot.agent.status(), AgentStatus::Working | AgentStatus::WaitingForApproval) {
+                    if matches!(slot.status(), AgentStatus::Working | AgentStatus::WaitingForApproval) {
                         return Err(AgentError::Protocol(format!(
                             "{agent} is still working; cancel its turn or wait before accepting"
                         )));
@@ -390,8 +660,9 @@ impl AgentHost {
                 let done = review::accept(&repo, &worktree, &branch, &message)?;
                 let mut state = lock(&self.shared.state);
                 if let Some(slot) = state.slots.get_mut(&agent) {
-                    let _ = slot.agent.refresh_changed_files();
+                    let _ = slot.refresh_changed_files();
                     slot.activity.push(now, format!("accepted into {} as {}", done.into, done.commit));
+                    save_store(&config.worktrees, &state.slots);
                 }
                 Ok(AgentResponse::Accepted(done))
             }
@@ -411,6 +682,9 @@ impl AgentHost {
             AgentRequest::Delete { agent, delete_branch } => {
                 self.delete_agent(&agent, delete_branch, now).map(AgentResponse::Deleted)
             }
+            AgentRequest::Resume { agent, kind } => self
+                .resume_agent(&agent, kind, now)
+                .map(|loaded| AgentResponse::Resumed { loaded_conversation: loaded }),
         }
     }
 
@@ -418,17 +692,9 @@ impl AgentHost {
         let (repo, repo_name, branch, base, running) = {
             let state = lock(&self.shared.state);
             let slot = state.slots.get(agent).ok_or_else(|| unknown(agent))?;
-            let running = matches!(
-                slot.agent.status(),
-                AgentStatus::Starting | AgentStatus::Working | AgentStatus::WaitingForApproval
-            );
-            (
-                slot.repo.clone(),
-                slot.repo_name.clone(),
-                slot.agent.worktree().branch.clone(),
-                slot.base.clone(),
-                running,
-            )
+            let running =
+                matches!(slot.status(), AgentStatus::Starting | AgentStatus::Working | AgentStatus::WaitingForApproval);
+            (slot.repo.clone(), slot.repo_name.clone(), slot.worktree.branch.clone(), slot.base.clone(), running)
         };
         let _one = self.shared.review.lock().unwrap_or_else(|e| e.into_inner());
         let base_ref = review::current_branch(&repo).unwrap_or(base);
@@ -445,8 +711,8 @@ impl AgentHost {
             (
                 slot.repo.clone(),
                 slot.repo_name.clone(),
-                slot.agent.worktree().path.clone(),
-                slot.agent.worktree().branch.clone(),
+                slot.worktree.path.clone(),
+                slot.worktree.branch.clone(),
                 slot.base.clone(),
             )
         };
@@ -456,8 +722,11 @@ impl AgentHost {
         {
             let mut state = lock(&self.shared.state);
             let State { slots, inbox } = &mut *state;
-            if let Some(slot) = slots.get_mut(agent) {
-                let _ = slot.agent.stop(inbox, now, STOP_GRACE);
+            if let Some(slot) = slots.get_mut(agent)
+                && let Some(mut live) = slot.agent.take()
+            {
+                let _ = live.stop(inbox, now, STOP_GRACE);
+                slot.status = AgentStatus::Stopped;
             }
             inbox.cancel_agent(agent, now);
             self.shared.present.unregister(agent);
@@ -471,6 +740,7 @@ impl AgentHost {
             let mut state = lock(&self.shared.state);
             state.slots.remove(agent);
             state.inbox.cancel_agent(agent, now);
+            save_store(&self.shared.config.worktrees, &state.slots);
         }
         Ok(Deleted { agent: agent.to_owned(), branch, branch_deleted })
     }
@@ -478,8 +748,89 @@ impl AgentHost {
     fn paths_of(&self, agent: &str) -> Result<(PathBuf, PathBuf, String)> {
         let state = lock(&self.shared.state);
         let slot = state.slots.get(agent).ok_or_else(|| unknown(agent))?;
-        let wt = slot.agent.worktree();
-        Ok((slot.repo.clone(), wt.path.clone(), wt.branch.clone()))
+        Ok((slot.repo.clone(), slot.worktree.path.clone(), slot.worktree.branch.clone()))
+    }
+
+    fn resume_agent(&self, name: &str, kind_override: Option<String>, now: u64) -> Result<bool> {
+        let config = &self.shared.config;
+        validate_name(name)?;
+        let (repo, repo_name, base, worktree, title, saved_kind, prev_session, has_transcript) = {
+            let state = lock(&self.shared.state);
+            let slot = state.slots.get(name).ok_or_else(|| unknown(name))?;
+            if !matches!(slot.status(), AgentStatus::Stopped | AgentStatus::Error(_)) {
+                return Err(AgentError::Protocol(format!("an agent named `{name}` is already running")));
+            }
+            (
+                slot.repo.clone(),
+                slot.repo_name.clone(),
+                slot.base.clone(),
+                slot.worktree.clone(),
+                slot.title.clone(),
+                slot.kind.clone(),
+                slot.acp_session_id.clone(),
+                !slot.activity.entries.is_empty(),
+            )
+        };
+        let kind = kind_override
+            .filter(|k| !k.is_empty())
+            .or_else(|| (!saved_kind.is_empty()).then_some(saved_kind))
+            .or_else(|| config.kinds.keys().next().cloned())
+            .ok_or_else(|| AgentError::Protocol("this node has no agent kind configured".into()))?;
+        let command = config
+            .kinds
+            .get(&kind)
+            .ok_or_else(|| AgentError::Protocol(format!("this node does not run an agent named `{kind}`")))?
+            .clone();
+        let manager = WorktreeManager::new(&repo, config.worktrees.join(&repo_name));
+        let worktree = if worktree.path.is_dir() { worktree } else { manager.create(name, &base)? };
+        let policy = read_policy(&repo);
+        let agent_spec =
+            AgentSpec { name: name.to_owned(), command, node: config.node.clone(), repo: repo_name, title };
+        let token = self.shared.present.register(name, repo.clone(), worktree.path.clone(), worktree.branch.clone());
+        let mcp_url = self.shared.present_mcp.as_ref().map(|s| s.url(&token));
+        let (agent, mode) = match Agent::resume_with_mcp(
+            agent_spec,
+            worktree,
+            policy,
+            HANDSHAKE,
+            mcp_url.as_deref(),
+            prev_session.as_deref(),
+            has_transcript,
+        ) {
+            Ok(ok) => ok,
+            Err(e) => {
+                self.shared.present.unregister(name);
+                return Err(e);
+            }
+        };
+        let loaded = mode == ResumeMode::Loaded;
+        let new_session_id = agent.session_id().to_owned();
+        let mut state = lock(&self.shared.state);
+        let slot = state.slots.get_mut(name).ok_or_else(|| unknown(name))?;
+        if !matches!(slot.status(), AgentStatus::Stopped | AgentStatus::Error(_)) {
+            self.shared.present.unregister(name);
+            return Err(AgentError::Protocol(format!("an agent named `{name}` is already running")));
+        }
+        slot.kind = kind;
+        slot.acp_session_id = Some(new_session_id);
+        slot.status = agent.status().clone();
+        slot.worktree = agent.worktree().clone();
+        slot.agent = Some(agent);
+        let _ = slot.refresh_changed_files();
+        slot.refreshed = Instant::now();
+        let notice = match mode {
+            ResumeMode::Loaded => format!("resumed session on {}", slot.worktree.branch),
+            ResumeMode::UnsupportedNewConversation => format!(
+                "resumed on {} with a new conversation (this agent does not support loading a previous conversation)",
+                slot.worktree.branch
+            ),
+            ResumeMode::FreshConversation => {
+                format!("resumed on {} with a new conversation", slot.worktree.branch)
+            }
+        };
+        slot.activity.push(now, notice);
+        save_store(&config.worktrees, &state.slots);
+        Ok(loaded)
     }
 
     fn start_agent(&self, spec: StartSpec) -> Result<()> {
@@ -501,7 +852,7 @@ impl AgentHost {
         {
             let mut state = lock(&self.shared.state);
             if let Some(slot) = state.slots.get(&spec.name) {
-                if !matches!(slot.agent.status(), AgentStatus::Stopped | AgentStatus::Error(_)) {
+                if !matches!(slot.status(), AgentStatus::Stopped | AgentStatus::Error(_)) {
                     return Err(AgentError::Protocol(format!("an agent named `{}` is already running", spec.name)));
                 }
                 state.slots.remove(&spec.name);
@@ -512,13 +863,19 @@ impl AgentHost {
         let worktree = manager.create(&spec.name, &base)?;
         let policy = read_policy(&repo);
         let title = spec.title.as_deref().and_then(derive_session_title).or_else(|| derive_session_title(&spec.task));
-        let agent_spec =
-            AgentSpec { name: spec.name.clone(), command, node: config.node.clone(), repo: spec.repo.clone(), title };
+        let agent_spec = AgentSpec {
+            name: spec.name.clone(),
+            command,
+            node: config.node.clone(),
+            repo: spec.repo.clone(),
+            title: title.clone(),
+        };
         let token =
             self.shared.present.register(&spec.name, repo.clone(), worktree.path.clone(), worktree.branch.clone());
         let mcp_url = self.shared.present_mcp.as_ref().map(|s| s.url(&token));
         // The handshake can take seconds with a real adapter: not under the lock.
-        let mut agent = match Agent::start_with_mcp(agent_spec, worktree, policy, HANDSHAKE, mcp_url.as_deref()) {
+        let mut agent = match Agent::start_with_mcp(agent_spec, worktree.clone(), policy, HANDSHAKE, mcp_url.as_deref())
+        {
             Ok(agent) => agent,
             Err(e) => {
                 self.shared.present.unregister(&spec.name);
@@ -532,13 +889,34 @@ impl AgentHost {
             agent.prompt(&spec.task)?;
             activity.push(now, format!("you: {}", spec.task.lines().next().unwrap_or("")));
         }
+        let session_id = agent.session_id().to_owned();
+        let status = agent.status().clone();
+        let task = agent.snapshot().task;
         let mut state = lock(&self.shared.state);
         if state.slots.contains_key(&spec.name) {
             return Err(AgentError::Protocol(format!("an agent named `{}` is already running", spec.name)));
         }
-        state
-            .slots
-            .insert(spec.name, Slot { agent, repo, repo_name: spec.repo, base, activity, refreshed: Instant::now() });
+        state.slots.insert(
+            spec.name.clone(),
+            Slot {
+                name: spec.name,
+                title,
+                kind: spec.kind,
+                repo,
+                repo_name: spec.repo,
+                base,
+                worktree,
+                created_at: now,
+                acp_session_id: Some(session_id),
+                agent: Some(agent),
+                status,
+                task,
+                changed_files: Vec::new(),
+                activity,
+                refreshed: Instant::now(),
+            },
+        );
+        save_store(&config.worktrees, &state.slots);
         Ok(())
     }
 }
@@ -548,6 +926,10 @@ impl Drop for AgentHost {
         self.stop.store(true, Ordering::Relaxed);
         if let Some(thread) = self.thread.lock().unwrap_or_else(|e| e.into_inner()).take() {
             let _ = thread.join();
+        }
+        let state = lock(&self.shared.state);
+        if !state.slots.is_empty() {
+            save_store(&self.shared.config.worktrees, &state.slots);
         }
         // The slots go with the shared state; every agent kills its process when dropped.
     }
@@ -582,30 +964,104 @@ fn drive(shared: &Shared, stop: &AtomicBool) {
         {
             let now = (shared.config.clock)();
             let mut state = lock(&shared.state);
+            let mut dirty = false;
             let State { slots, inbox } = &mut *state;
             for slot in slots.values_mut() {
-                match slot.agent.pump(inbox, now, PUMP) {
-                    Ok(events) => {
-                        for event in &events {
-                            busy = true;
-                            describe(event, &mut slot.activity, now);
-                            if matches!(event, AgentEvent::TurnEnded(_)) {
-                                let _ = slot.agent.refresh_changed_files();
-                                slot.refreshed = Instant::now();
+                let Some(live) = slot.agent.as_mut() else { continue };
+                // Drain already-buffered protocol messages in one tick (bounded so one chatty
+                // adapter never starves other slots), even when intermediate notifications such as
+                // `available_commands_update` or auth status produce zero `AgentEvent`s.
+                for step in 0..64 {
+                    let wait = if step == 0 { PUMP } else { Duration::ZERO };
+                    match live.pump_step(inbox, now, wait) {
+                        Ok((events, received)) => {
+                            if received {
+                                busy = true;
+                            }
+                            for event in &events {
+                                busy = true;
+                                describe(event, &mut slot.activity, now);
+                                match event {
+                                    AgentEvent::TurnEnded(_) => {
+                                        let _ = live.refresh_changed_files();
+                                        slot.changed_files = live.snapshot().changed_files;
+                                        slot.refreshed = Instant::now();
+                                        dirty = true;
+                                    }
+                                    AgentEvent::Status(status) => {
+                                        slot.status = status.clone();
+                                        if matches!(status, AgentStatus::Stopped | AgentStatus::Error(_)) {
+                                            dirty = true;
+                                        }
+                                    }
+                                    _ => {}
+                                }
+                            }
+                            if !received {
+                                break;
                             }
                         }
-                    }
-                    Err(e) => {
-                        let line = format!("error: {e}");
-                        if slot.activity.entries.back().map(|e| e.text.as_str()) != Some(line.as_str()) {
-                            slot.activity.push(now, line);
+                        Err(e) => {
+                            let line = format!("error: {e}");
+                            if slot.activity.entries.back().map(|e| e.text.as_str()) != Some(line.as_str()) {
+                                slot.activity.push(now, line);
+                                dirty = true;
+                            }
+                            break;
                         }
                     }
                 }
+            }
+            if dirty {
+                save_store(&shared.config.worktrees, slots);
             }
         }
         if !busy {
             std::thread::sleep(Duration::from_millis(10));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn incremental_activity_polling_never_loses_streamed_message_chunks() {
+        let mut activity = Activity::default();
+        let mut cursor = 0u64;
+        let mut seen = Vec::new();
+        let mut poll = |a: &Activity| {
+            let (entries, next) = a.since_entries(cursor);
+            cursor = next;
+            seen.extend(entries.into_iter().map(|e| e.text));
+        };
+
+        activity.push(10, "you: co napisałeś?".into());
+        poll(&activity);
+
+        // Stream a leading notice line and then a multi-chunk Polish reply, polling between chunks.
+        activity.message(11, "");
+        poll(&activity);
+        activity.message(11, "Session s-1 starts without MCP server taco-present: disableSideloadFlags.\n\n");
+        poll(&activity);
+        activity.message(12, "Napisałem ");
+        poll(&activity);
+        activity.message(12, "słowo ");
+        poll(&activity);
+        activity.message(12, "„banan”.");
+        poll(&activity);
+        activity.push(13, "turn ended: EndTurn".into());
+        poll(&activity);
+
+        assert_eq!(
+            seen,
+            vec![
+                "you: co napisałeś?",
+                "agent: Session s-1 starts without MCP server taco-present: disableSideloadFlags.",
+                "agent: Napisałem słowo „banan”.",
+                "turn ended: EndTurn",
+            ]
+        );
     }
 }

@@ -22,6 +22,8 @@ jobs:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all --check
+      # The release jobs build with --locked; a dependency added without its Cargo.lock entry fails here first.
+      - run: cargo metadata --locked --format-version 1 > /dev/null
       - run: cargo clippy --workspace --all-targets
       # The session tests commit to local repositories and need a git identity.
       - run: git config --global user.name "Taco CI" && git config --global user.email "ci@taco.invalid"

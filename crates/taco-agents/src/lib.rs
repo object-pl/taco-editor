@@ -32,7 +32,7 @@ pub mod status;
 pub mod wire;
 pub mod worktree;
 
-pub use agent::{Agent, AgentSpec, relative_to_worktree};
+pub use agent::{Agent, AgentSpec, ResumeMode, relative_to_worktree};
 pub use connector::{AgentsConnector, InProcess};
 pub use dialect::{Dialect, V1};
 pub use error::AgentError;

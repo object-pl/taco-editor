@@ -57,6 +57,9 @@ const POLL: f64 = 1.0;
 /// Faster poll interval while an agent is active or waiting on a UI action reply.
 const FAST_POLL: f64 = 0.15;
 
+/// Faster polling cadence while a previously reachable node is offline or restarting.
+const RECONNECT_POLL: f64 = 0.25;
+
 /// Compact width threshold below which Agents chat header actions shorten their labels.
 const COMPACT_CHAT: f32 = 480.0;
 
@@ -101,6 +104,7 @@ pub enum AgentsMsg {
     PickKind(String),
     PickRepo(String),
     Start,
+    Resume { node: String, agent: String },
     Prompt,
     Cancel,
     Stop,
@@ -136,9 +140,16 @@ struct NodeView {
 /// What a worker thread sends back.
 enum Event {
     Polled {
+        poll_gen: u64,
         nodes: Vec<NodeView>,
-        activity: Option<(String, String, Vec<ActivityEntry>, u64)>,
+        activity: Option<(String, String, u64, Vec<ActivityEntry>, u64)>,
         present: crate::present::PresentPollResult,
+    },
+    /// The host answered a prompt/action saying this session is stopped (e.g., right after a node restart).
+    SessionStopped {
+        node: String,
+        agent: String,
+        error: String,
     },
     /// The outcome of an action, in words; the next frame polls again.
     Done {
@@ -300,8 +311,12 @@ pub(crate) struct AgentsPanel {
     rx: Receiver<Event>,
     polling: bool,
     polled_once: bool,
+    /// Monotonic generation of the latest requested poll; older in-flight polls are ignored when superseded.
+    poll_gen: u64,
     next_poll: f64,
     nodes: Vec<NodeView>,
+    /// Nodes that previously errored or disappeared and whose cached session transcripts should resync on reconnect.
+    disconnected_nodes: BTreeSet<String>,
     known_requests: BTreeSet<(String, u64)>,
     form: StartForm,
     /// Open dropdown picker in the new-session form, anchored to its trigger button.
@@ -343,8 +358,10 @@ impl Default for AgentsPanel {
             rx,
             polling: false,
             polled_once: false,
+            poll_gen: 0,
             next_poll: 0.0,
             nodes: Vec::new(),
+            disconnected_nodes: BTreeSet::new(),
             known_requests: BTreeSet::new(),
             form: StartForm::default(),
             open_picker: None,
@@ -517,9 +534,25 @@ enum ChatItem {
     System { text: String, error: bool },
 }
 
-fn is_blocked_present_mcp_line(line: &str) -> bool {
-    let s = line.strip_prefix("error: ").unwrap_or(line);
-    s.contains("taco-present") && (s.contains("disableSideloadFlags") || s.contains("starts without MCP server"))
+fn split_blocked_present_mcp_line(line: &str) -> Option<(String, Option<String>)> {
+    let s = line.strip_prefix("error: ").or_else(|| line.strip_prefix("agent: ")).unwrap_or(line).trim();
+    if !(s.contains("taco-present")
+        && (s.contains("disableSideloadFlags")
+            || s.contains("starts without MCP server")
+            || s.contains("failed to start")))
+    {
+        return None;
+    }
+    // If an adapter emitted the warning without a trailing newline right before the real reply,
+    // keep the trailing reply text instead of hiding it along with the MCP notice.
+    if let Some(pos) = s.find("approved.") {
+        let end = pos + "approved.".len();
+        let notice = s[..end].trim().to_owned();
+        let rest = s[end..].trim();
+        let trailing = (!rest.is_empty()).then(|| rest.to_owned());
+        return Some((notice, trailing));
+    }
+    Some((s.to_owned(), None))
 }
 
 fn line_uses_present_tool(line: &str) -> bool {
@@ -633,17 +666,21 @@ fn build_chat_items(
         items.push(TimedChatItem { at, item: ChatItem::User(first.to_owned()) });
     }
     let mut in_code_fence = false;
+    let push_assistant = |items: &mut Vec<TimedChatItem>, at: u64, text: &str| {
+        if let Some(TimedChatItem { item: ChatItem::Assistant(prev), .. }) = items.last_mut() {
+            prev.push('\n');
+            prev.push_str(text);
+        } else {
+            items.push(TimedChatItem { at, item: ChatItem::Assistant(text.to_owned()) });
+        }
+    };
     for entry in log {
         let raw = entry.text.as_str();
         let at = if entry.at > 0 { entry.at } else { fallback_at };
         if in_code_fence {
-            let kept = raw.trim_end_matches(['\r', '\n']);
-            if let Some(TimedChatItem { item: ChatItem::Assistant(prev), .. }) = items.last_mut() {
-                prev.push('\n');
-                prev.push_str(kept);
-            } else {
-                items.push(TimedChatItem { at, item: ChatItem::Assistant(kept.to_owned()) });
-            }
+            let body = raw.strip_prefix("agent: ").unwrap_or(raw);
+            let kept = body.trim_end_matches(['\r', '\n']);
+            push_assistant(&mut items, at, kept);
             if kept.trim_start().starts_with("```") {
                 in_code_fence = false;
             }
@@ -653,14 +690,29 @@ fn build_chat_items(
         if line.is_empty() {
             continue;
         }
+        if let Some(body) = raw.strip_prefix("agent: ") {
+            let trimmed = body.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if trimmed.starts_with("```") {
+                in_code_fence = true;
+                push_assistant(&mut items, at, trimmed);
+                continue;
+            }
+            if let Some((detail, trailing)) = split_blocked_present_mcp_line(trimmed) {
+                items.push(TimedChatItem { at, item: ChatItem::PresentMcpBlocked(detail) });
+                if let Some(rest) = trailing {
+                    push_assistant(&mut items, at, &rest);
+                }
+                continue;
+            }
+            push_assistant(&mut items, at, body.trim_end());
+            continue;
+        }
         if line.starts_with("```") {
             in_code_fence = true;
-            if let Some(TimedChatItem { item: ChatItem::Assistant(prev), .. }) = items.last_mut() {
-                prev.push('\n');
-                prev.push_str(line);
-            } else {
-                items.push(TimedChatItem { at, item: ChatItem::Assistant(line.to_owned()) });
-            }
+            push_assistant(&mut items, at, line);
             continue;
         }
         if let Some(prompt) = line.strip_prefix("you: ") {
@@ -685,9 +737,11 @@ fn build_chat_items(
             }
             continue;
         }
-        if is_blocked_present_mcp_line(line) {
-            let detail = line.strip_prefix("error: ").unwrap_or(line).to_owned();
+        if let Some((detail, trailing)) = split_blocked_present_mcp_line(line) {
             items.push(TimedChatItem { at, item: ChatItem::PresentMcpBlocked(detail) });
+            if let Some(rest) = trailing {
+                push_assistant(&mut items, at, &rest);
+            }
             continue;
         }
         if let Some(err) = line.strip_prefix("error: ") {
@@ -695,6 +749,7 @@ fn build_chat_items(
             continue;
         }
         if line.starts_with("started on ")
+            || line.starts_with("resumed ")
             || line.starts_with("approval answered")
             || line.starts_with("approval cancelled")
             || line.starts_with("turn ended:")
@@ -704,13 +759,7 @@ fn build_chat_items(
             items.push(TimedChatItem { at, item: ChatItem::System { text: line.to_owned(), error: false } });
             continue;
         }
-        let assistant_line = line.strip_prefix("agent: ").unwrap_or(line);
-        if let Some(TimedChatItem { item: ChatItem::Assistant(prev), .. }) = items.last_mut() {
-            prev.push('\n');
-            prev.push_str(assistant_line);
-        } else {
-            items.push(TimedChatItem { at, item: ChatItem::Assistant(assistant_line.to_owned()) });
-        }
+        push_assistant(&mut items, at, line);
     }
     items
 }
@@ -796,15 +845,17 @@ impl AgentsPanel {
     }
 }
 
-/// One poll of every node.
+/// One poll of every node. Nodes are queried in parallel so a slow or restarting remote peer
+/// never delays fresh status updates from the local node.
 fn poll(
+    poll_gen: u64,
     conn: &dyn AgentsConnector,
     watch: Option<(String, String, u64)>,
     present_req: crate::present::PresentPollRequest,
     clock: &ChatClock,
 ) -> Event {
-    let mut nodes = Vec::new();
-    for name in conn.nodes() {
+    let names = conn.nodes();
+    let poll_one = |name: String| {
         let mut view = NodeView { name: name.clone(), ..NodeView::default() };
         match conn.call(&name, &AgentRequest::Info) {
             Ok(AgentResponse::Info(info)) => view.info = Some(info),
@@ -819,31 +870,50 @@ fn poll(
                 view.pending = p;
             }
         }
-        nodes.push(view);
-    }
+        view
+    };
+    let nodes: Vec<NodeView> = if names.len() <= 1 {
+        names.into_iter().map(poll_one).collect()
+    } else {
+        std::thread::scope(|s| {
+            let handles: Vec<_> = names.into_iter().map(|n| s.spawn(move || poll_one(n))).collect();
+            handles.into_iter().filter_map(|h| h.join().ok()).collect()
+        })
+    };
+    let healthy: BTreeSet<&str> = nodes.iter().filter(|n| n.error.is_none()).map(|n| n.name.as_str()).collect();
     let activity = watch.and_then(|(node, agent, since)| {
-        if let Ok(AgentResponse::ActivityLog { mut entries, next }) =
-            conn.call(&node, &AgentRequest::ActivityLog { agent: agent.clone(), since })
-        {
-            let fallback = clock.now_unix();
-            for e in &mut entries {
-                if e.at == 0 {
-                    e.at = fallback;
+        if !healthy.contains(node.as_str()) {
+            return None;
+        }
+        match conn.call(&node, &AgentRequest::ActivityLog { agent: agent.clone(), since }) {
+            Ok(AgentResponse::ActivityLog { mut entries, next }) => {
+                let fallback = clock.now_unix();
+                for e in &mut entries {
+                    if e.at == 0 {
+                        e.at = fallback;
+                    }
                 }
+                return Some((node, agent, since, entries, next));
             }
-            return Some((node, agent, entries, next));
+            // Never double-wait on a transport/timeout error from a restarting node; only fall back
+            // to legacy `Activity` when the node actually answered (e.g. an older node that does
+            // not recognize `ActivityLog`).
+            Err(_) => return None,
+            Ok(_) => {}
         }
         match conn.call(&node, &AgentRequest::Activity { agent: agent.clone(), since }) {
             Ok(AgentResponse::Activity { lines, next }) => {
                 let arrived = clock.now_unix();
                 let entries = lines.into_iter().map(|text| ActivityEntry { at: arrived, text }).collect();
-                Some((node, agent, entries, next))
+                Some((node, agent, since, entries, next))
             }
             _ => None,
         }
     });
+    let mut present_req = present_req;
+    present_req.targets.retain(|(node, _, _, _)| healthy.contains(node.as_str()));
     let present = crate::present::poll_present(conn, present_req);
-    Event::Polled { nodes, activity, present }
+    Event::Polled { poll_gen, nodes, activity, present }
 }
 
 fn said(
@@ -891,6 +961,13 @@ impl App {
     }
 
     pub(crate) fn request_agents_poll_now(&mut self) {
+        self.agents.next_poll = 0.0;
+    }
+
+    /// Forces a fresh poll immediately, superseding any slow in-flight poll from before a node restart.
+    fn force_agents_poll_now(&mut self) {
+        self.agents.poll_gen = self.agents.poll_gen.wrapping_add(1);
+        self.agents.polling = false;
         self.agents.next_poll = 0.0;
     }
 
@@ -956,8 +1033,15 @@ impl App {
                     matches!(a.status, AgentStatus::Working | AgentStatus::Starting | AgentStatus::WaitingForApproval)
                 })
             });
-            let interval = if active_agent || self.pending_ui_actions_count() > 0 { FAST_POLL } else { POLL };
+            let interval = if !self.agents.disconnected_nodes.is_empty() {
+                RECONNECT_POLL.min(FAST_POLL)
+            } else if active_agent || self.pending_ui_actions_count() > 0 {
+                FAST_POLL
+            } else {
+                POLL
+            };
             self.agents.next_poll = now + interval;
+            let poll_gen = self.agents.poll_gen;
             let watch_key = self.agents.watched.clone().or_else(|| self.agents.selected(cx).map(|(n, a)| (n, a.name)));
             let watch = watch_key.map(|(n, a)| {
                 let since = self.agents.activity_cache.get(&(n.clone(), a.clone())).map_or(0, |(next, _)| *next);
@@ -965,16 +1049,56 @@ impl App {
             });
             let present_req = self.present_poll_request(cx);
             let clock = self.agents.clock.clone();
-            self.agents.spawn(move |conn| poll(conn, watch, present_req, &clock));
+            self.agents.spawn(move |conn| poll(poll_gen, conn, watch, present_req, &clock));
         }
         cx.request_frame_at(now + if self.has_pending_ui_replies() { 0.05 } else { 0.25 });
     }
 
     fn on_agents_event(&mut self, cx: &mut Cx, event: Event) {
         match event {
-            Event::Polled { nodes, activity, present } => {
+            Event::Polled { poll_gen, nodes, activity, present } => {
+                if poll_gen < self.agents.poll_gen {
+                    return;
+                }
                 self.agents.polling = false;
                 self.agents.polled_once = true;
+                // Detect nodes that went offline or restarted so their sessions immediately reflect
+                // `Stopped` and their activity caches resync from the restarted host.
+                let prev_live: BTreeSet<(String, String)> = self
+                    .agents
+                    .nodes
+                    .iter()
+                    .flat_map(|n| {
+                        n.agents
+                            .iter()
+                            .filter(|a| a.status != AgentStatus::Stopped || a.version > 0)
+                            .map(|a| (n.name.clone(), a.name.clone()))
+                    })
+                    .collect();
+                let new_names: BTreeSet<String> = nodes.iter().map(|n| n.name.clone()).collect();
+                for old in &self.agents.nodes {
+                    if !new_names.contains(&old.name) {
+                        self.agents.disconnected_nodes.insert(old.name.clone());
+                    }
+                }
+                let mut resync_activity = false;
+                for n in &nodes {
+                    if n.error.is_some() {
+                        self.agents.disconnected_nodes.insert(n.name.clone());
+                        continue;
+                    }
+                    if self.agents.disconnected_nodes.remove(&n.name) {
+                        self.agents.activity_cache.retain(|(node, _), _| node != &n.name);
+                        resync_activity = true;
+                    }
+                    for a in &n.agents {
+                        let key = (n.name.clone(), a.name.clone());
+                        if a.status == AgentStatus::Stopped && a.version == 0 && prev_live.contains(&key) {
+                            self.agents.activity_cache.remove(&key);
+                            resync_activity = true;
+                        }
+                    }
+                }
                 let mut fresh = Vec::new();
                 for n in &nodes {
                     for p in &n.pending {
@@ -1011,12 +1135,22 @@ impl App {
                         l.selected = if count == 0 { None } else { Some(l.selected.unwrap_or(0).min(count - 1)) };
                     });
                 }
-                if let Some((node, agent, entries, next)) = activity {
+                if !resync_activity && let Some((node, agent, since, entries, next)) = activity {
                     let slot = self.agents.activity_cache.entry((node, agent)).or_insert_with(|| (0, Vec::new()));
-                    slot.0 = next;
-                    slot.1.extend(entries);
-                    let excess = slot.1.len().saturating_sub(200);
-                    slot.1.drain(..excess);
+                    if next < slot.0 {
+                        // The host restarted with a shorter activity log: reset and re-fetch from 0.
+                        slot.0 = 0;
+                        slot.1.clear();
+                        resync_activity = true;
+                    } else if since == slot.0 {
+                        slot.0 = next;
+                        slot.1.extend(entries);
+                        let excess = slot.1.len().saturating_sub(200);
+                        slot.1.drain(..excess);
+                    } else {
+                        // Cursor moved while this poll was in flight: trigger an immediate poll at the current cursor.
+                        resync_activity = true;
+                    }
                 }
                 // Keep the watched session aligned with the selected session while preserving cached entries.
                 if let Some((node, snap)) = self.agents.selected(cx) {
@@ -1025,9 +1159,25 @@ impl App {
                     self.agents.watched = None;
                 }
                 self.on_present_polled(cx, present);
-                if self.needs_initial_present_poll(cx) || self.has_pending_ui_replies() {
+                if resync_activity || self.needs_initial_present_poll(cx) || self.has_pending_ui_replies() {
                     self.agents.next_poll = 0.0;
                 }
+                cx.notify();
+            }
+            Event::SessionStopped { node, agent, error } => {
+                if let Some(snap) = self
+                    .agents
+                    .nodes
+                    .iter_mut()
+                    .find(|n| n.name == node)
+                    .and_then(|n| n.agents.iter_mut().find(|a| a.name == agent))
+                {
+                    snap.status = AgentStatus::Stopped;
+                    snap.version = 0;
+                }
+                self.agents.activity_cache.remove(&(node, agent));
+                self.agents_say(error, true);
+                self.force_agents_poll_now();
                 cx.notify();
             }
             Event::Done { said, close_review } => {
@@ -1039,7 +1189,7 @@ impl App {
                 if close_review {
                     self.close_review(cx);
                 }
-                self.agents.next_poll = 0.0;
+                self.force_agents_poll_now();
                 cx.notify();
             }
             Event::ReviewOpened { node, agent, summary } => {
@@ -1215,6 +1365,7 @@ impl App {
                 }
             }
             AgentsMsg::Start => self.start_agent(cx),
+            AgentsMsg::Resume { node, agent } => self.resume_agent(cx, &node, &agent),
             AgentsMsg::Prompt => self.prompt_agent(cx),
             AgentsMsg::Cancel => {
                 self.simple_agent_action(cx, "cancelled the turn of", |agent| AgentRequest::Cancel { agent })
@@ -1673,6 +1824,34 @@ impl App {
         });
     }
 
+    fn resume_agent(&mut self, cx: &mut Cx, node: &str, agent: &str) {
+        self.agents.close_picker();
+        let rows = self.agents.rows();
+        let display = rows
+            .iter()
+            .position(|(n, a)| n == node && a.name == agent)
+            .map(|idx| {
+                let title = session_title(&rows[idx].1).to_owned();
+                self.select_agent_index(cx, idx);
+                self.show_panel(cx, Panel::Agents);
+                title
+            })
+            .unwrap_or_else(|| agent.to_owned());
+        self.agents_say(format!("resuming {display}..."), false);
+        let (node, agent) = (node.to_owned(), agent.to_owned());
+        self.agents.spawn(move |conn| Event::Done {
+            said: said(conn.call(&node, &AgentRequest::Resume { agent, kind: None }), |r| match r {
+                AgentResponse::Resumed { loaded_conversation: true } => Some(format!("resumed {display}")),
+                AgentResponse::Resumed { loaded_conversation: false } => {
+                    Some(format!("resumed {display} (new conversation)"))
+                }
+                AgentResponse::Done => Some(format!("resumed {display}")),
+                _ => None,
+            }),
+            close_review: false,
+        });
+    }
+
     fn prompt_agent(&mut self, cx: &mut Cx) {
         let Some((node, snap)) = self.agents.selected(cx) else {
             return self.agents_say("select an agent first", true);
@@ -1686,11 +1865,16 @@ impl App {
         cx.update(&scroll, |s, _| s.pinned_bottom = true);
         let name = snap.name.clone();
         let display = session_title(&snap).to_owned();
-        self.agents.spawn(move |conn| Event::Done {
-            said: said(conn.call(&node, &AgentRequest::Prompt { agent: name, text: prompt }), |_| {
+        self.agents.spawn(move |conn| {
+            let res = said(conn.call(&node, &AgentRequest::Prompt { agent: name.clone(), text: prompt }), |_| {
                 Some(format!("sent a prompt to {display}"))
-            }),
-            close_review: false,
+            });
+            match res {
+                Err(error) if error.contains("is stopped; resume it first") => {
+                    Event::SessionStopped { node, agent: name, error }
+                }
+                said => Event::Done { said, close_review: false },
+            }
         });
     }
 
@@ -1934,24 +2118,23 @@ impl App {
                 SessionActionMenu::Row(idx) => {
                     let (node, snap) = rows.get(idx)?;
                     let running = is_session_running(&snap.status);
+                    let stopped = matches!(snap.status, AgentStatus::Stopped | AgentStatus::Error(_));
                     let del_label = if running { "Stop and delete..." } else { "Delete session..." };
                     let (n_del, a_del) = (node.clone(), snap.name.clone());
-                    (
-                        "Session actions",
-                        vec![
-                            MenuItem::new("Open chat", None, move |cx| {
-                                send(cx, q, Msg::Agents(AgentsMsg::Select(idx)))
-                            }),
-                            MenuItem::separator(),
-                            MenuItem::new(del_label, None, move |cx| {
-                                send(
-                                    cx,
-                                    q,
-                                    Msg::Agents(AgentsMsg::RequestDelete { node: n_del.clone(), agent: a_del.clone() }),
-                                )
-                            }),
-                        ],
-                    )
+                    let mut items = vec![MenuItem::new("Open chat", None, move |cx| {
+                        send(cx, q, Msg::Agents(AgentsMsg::Select(idx)))
+                    })];
+                    if stopped {
+                        let (n_res, a_res) = (node.clone(), snap.name.clone());
+                        items.push(MenuItem::new("Resume session", None, move |cx| {
+                            send(cx, q, Msg::Agents(AgentsMsg::Resume { node: n_res.clone(), agent: a_res.clone() }))
+                        }));
+                    }
+                    items.push(MenuItem::separator());
+                    items.push(MenuItem::new(del_label, None, move |cx| {
+                        send(cx, q, Msg::Agents(AgentsMsg::RequestDelete { node: n_del.clone(), agent: a_del.clone() }))
+                    }));
+                    ("Session actions", items)
                 }
                 SessionActionMenu::SessionsHeader => {
                     let finished = rows.iter().filter(|(_, a)| !is_session_running(&a.status)).count();
@@ -1974,18 +2157,20 @@ impl App {
                 SessionActionMenu::ChatHeader => {
                     let (node, snap) = self.agents.selected(cx)?;
                     let running = is_session_running(&snap.status);
+                    let stopped = matches!(snap.status, AgentStatus::Stopped | AgentStatus::Error(_));
                     let del_label = if running { "Stop and delete..." } else { "Delete session..." };
-                    let (n_del, a_del) = (node, snap.name);
-                    (
-                        "Session actions",
-                        vec![MenuItem::new(del_label, None, move |cx| {
-                            send(
-                                cx,
-                                q,
-                                Msg::Agents(AgentsMsg::RequestDelete { node: n_del.clone(), agent: a_del.clone() }),
-                            )
-                        })],
-                    )
+                    let (n_del, a_del) = (node.clone(), snap.name.clone());
+                    let mut items = Vec::new();
+                    if stopped {
+                        items.push(MenuItem::new("Resume session", None, move |cx| {
+                            send(cx, q, Msg::Agents(AgentsMsg::Resume { node: node.clone(), agent: snap.name.clone() }))
+                        }));
+                        items.push(MenuItem::separator());
+                    }
+                    items.push(MenuItem::new(del_label, None, move |cx| {
+                        send(cx, q, Msg::Agents(AgentsMsg::RequestDelete { node: n_del.clone(), agent: a_del.clone() }))
+                    }));
+                    ("Session actions", items)
                 }
             };
             return Some(menu(
@@ -2219,11 +2404,16 @@ impl App {
         let rows = self.agents.rows();
         let body = if rows.is_empty() {
             let why = match self.agents.nodes.iter().find_map(|n| n.error.clone()) {
+                Some(e) if e.starts_with("The Taco node on this machine") || e.starts_with("device ") => e,
                 Some(e) => format!("A node did not answer: {e}"),
                 None if self.agents.nodes.is_empty() => "No node of the group hosts agents yet.".to_owned(),
                 None => "No sessions yet.".to_owned(),
             };
-            div().col().p(12.0).grow(1.0).child(text(why, t.ui_text(), t.text_muted).wrapped())
+            div()
+                .col()
+                .p(12.0)
+                .grow(1.0)
+                .child(text(&why, t.ui_text(), t.text_muted).wrapped().access(Access::new(Role::Label).label(why)))
         } else {
             self.agents_list_view(cx, w, &rows).grow(1.0)
         };
@@ -2646,6 +2836,7 @@ impl App {
             .no_shrink()
             .children(self.present_header_controls(cx, node, &snap.name, wide))
             .child(review_btn);
+        let stopped = matches!(snap.status, AgentStatus::Stopped | AgentStatus::Error(_));
         if matches!(snap.status, AgentStatus::Working | AgentStatus::Starting | AgentStatus::WaitingForApproval) {
             header_actions = header_actions.child(icon_button(
                 cx,
@@ -2657,15 +2848,17 @@ impl App {
                 msg(AgentsMsg::Cancel),
             ));
         }
-        header_actions = header_actions.child(icon_button(
-            cx,
-            Id::new("agent-stop"),
-            "Stop agent",
-            action_h,
-            None,
-            extra_icon_sized(ExtraIcon::Stop, t.text_muted, SIZE_SMALL),
-            msg(AgentsMsg::Stop),
-        ));
+        if !stopped {
+            header_actions = header_actions.child(icon_button(
+                cx,
+                Id::new("agent-stop"),
+                "Stop agent",
+                action_h,
+                None,
+                extra_icon_sized(ExtraIcon::Stop, t.text_muted, SIZE_SMALL),
+                msg(AgentsMsg::Stop),
+            ));
+        }
         let chat_actions_id = Id::new("agent-chat-actions");
         let chat_actions_open = matches!(self.agents.action_menu, Some((SessionActionMenu::ChatHeader, _)));
         header_actions = header_actions.child(
@@ -2713,21 +2906,19 @@ impl App {
         let ui_approval_cards = self.ui_control_approval_cards(cx, node, &snap.name);
         let hovered_time = cx.read(&w.hovered_time, |h| *h);
         let hover_entity = w.hovered_time;
-        let time_badge = |cx: &Cx, item_idx: usize, short_t: &str, full_t: &str| {
+        let time_badge = |cx: &Cx, item_idx: usize, short_t: &str, full_t: &str, accessible: bool| {
             let tid = Id::new("chat-time").with(item_idx);
-            let expanded = hovered_time == Some(item_idx) || cx.is_focused(tid);
+            let expanded = hovered_time == Some(item_idx) || (accessible && cx.is_focused(tid));
             let shown = if expanded { full_t } else { short_t };
             let enter = hover_entity;
             let leave = hover_entity;
             let mut el = div()
                 .id(tid)
-                .focusable()
                 .row()
                 .items_center()
                 .px(4.0)
                 .h(18.0)
                 .no_shrink()
-                .focus_ring(t.focus)
                 .child(text(shown, t.small_mono(), if expanded { t.text } else { t.text_muted }))
                 .on_hover_enter(move |cx| cx.update(&enter, |h, _| *h = Some(item_idx)))
                 .on_hover_leave(move |cx| {
@@ -2736,8 +2927,13 @@ impl App {
                             *h = None;
                         }
                     });
-                })
-                .access(Access::new(Role::Label).label(format!("Sent at {full_t}")).value(shown.to_owned()));
+                });
+            if accessible {
+                el = el
+                    .focusable()
+                    .focus_ring(t.focus)
+                    .access(Access::new(Role::Label).label(format!("Sent at {full_t}")).value(shown.to_owned()));
+            }
             if expanded {
                 el = el.bg(t.paper).border(t.line);
             }
@@ -2797,7 +2993,12 @@ impl App {
         } else {
             for (item_idx, timed) in items.iter().enumerate() {
                 let (short_t, full_t) = self.agents.clock.format_pair(timed.at);
-                let stamp = time_badge(cx, item_idx, &short_t, &full_t);
+                // Only chat messages with a header row expose a dedicated "Sent at <time>" label
+                // in the accessibility tree; auxiliary rows (system notices, tool outputs, editor
+                // tool notices) already carry the full timestamp in their own TextInput label and
+                // keep the visual hover-to-expand badge without duplicating "Sent at" labels.
+                let is_message = matches!(timed.item, ChatItem::User(_) | ChatItem::Assistant(_) | ChatItem::Plan(_));
+                let stamp = time_badge(cx, item_idx, &short_t, &full_t, is_message);
                 let el = match &timed.item {
                     ChatItem::User(body) => {
                         let body_el = selectable_text(
@@ -3296,33 +3497,69 @@ impl App {
                 viewport.child(div().absolute_right(1.0, top).w(4.0).h(thumb).bg(t.scroll_thumb).hit_transparent());
         }
 
-        // Bottom prompt composer.
-        let on_prompt = InputHooks {
-            on_submit: Some(Rc::new(move |cx, _| send(cx, q, Msg::Agents(AgentsMsg::Prompt)))),
-            ..InputHooks::default()
+        // Bottom prompt composer (or Resume bar when the session is stopped).
+        let bottom_bar = if stopped {
+            let resume_node = node.to_owned();
+            let resume_agent = snap.name.clone();
+            let caption = match &snap.status {
+                AgentStatus::Error(_) => {
+                    format!("Session failed on {}. Resume to continue in this worktree.", snap.branch)
+                }
+                _ => format!("Session stopped on {}. Resume to continue in this worktree.", snap.branch),
+            };
+            div()
+                .row()
+                .items_center()
+                .justify_between()
+                .gap(8.0)
+                .px(10.0)
+                .py(8.0)
+                .bg(t.raised)
+                .no_shrink()
+                .child(
+                    div()
+                        .row()
+                        .items_center()
+                        .gap(6.0)
+                        .grow(1.0)
+                        .child(icon_sized(Icon::Paused, t.text_muted, SIZE_SMALL))
+                        .child(text(caption, t.ui_text(), t.text_muted).wrapped().grow(1.0)),
+                )
+                .child(button(cx, Id::new("agent-resume"), "Resume", ButtonKind::Primary, move |cx| {
+                    send(
+                        cx,
+                        q,
+                        Msg::Agents(AgentsMsg::Resume { node: resume_node.clone(), agent: resume_agent.clone() }),
+                    )
+                }))
+        } else {
+            let on_prompt = InputHooks {
+                on_submit: Some(Rc::new(move |cx, _| send(cx, q, Msg::Agents(AgentsMsg::Prompt)))),
+                ..InputHooks::default()
+            };
+            div()
+                .row()
+                .items_center()
+                .gap(6.0)
+                .px(8.0)
+                .py(6.0)
+                .no_shrink()
+                .child(div().grow(1.0).child(input(
+                    cx,
+                    Id::new("agent-prompt"),
+                    "Prompt for the selected agent",
+                    &format!("Message {display}..."),
+                    &w.prompt,
+                    on_prompt,
+                )))
+                .child(button(cx, Id::new("agent-send"), "Send", ButtonKind::Secondary, msg(AgentsMsg::Prompt)))
         };
-        let prompt_bar = div()
-            .row()
-            .items_center()
-            .gap(6.0)
-            .px(8.0)
-            .py(6.0)
-            .no_shrink()
-            .child(div().grow(1.0).child(input(
-                cx,
-                Id::new("agent-prompt"),
-                "Prompt for the selected agent",
-                &format!("Message {display}..."),
-                &w.prompt,
-                on_prompt,
-            )))
-            .child(button(cx, Id::new("agent-send"), "Send", ButtonKind::Secondary, msg(AgentsMsg::Prompt)));
 
         let mut col = div().col().grow(1.0).child(chat_header).child(div().h(1.0).bg(t.line).no_shrink());
         if let Some(strip) = self.present_marks_strip(cx, node, &snap.name, wide) {
             col = col.child(strip).child(div().h(1.0).bg(t.line).no_shrink());
         }
-        col.child(viewport).child(div().h(1.0).bg(t.line).no_shrink()).child(prompt_bar)
+        col.child(viewport).child(div().h(1.0).bg(t.line).no_shrink()).child(bottom_bar)
     }
 
     /// Simple new-session composer: session switcher dropdown at the top, two dropdown pickers
@@ -3450,10 +3687,17 @@ impl App {
         }
 
         if let Some((err_msg, true)) = &self.agents.message {
-            form_body = form_body.child(text(err_msg, t.small_mono(), t.note).wrapped());
+            form_body = form_body.child(
+                text(err_msg, t.small_mono(), t.note).wrapped().access(Access::new(Role::Label).label(err_msg.clone())),
+            );
         } else if let Some(err) = self.agents.nodes.iter().find_map(|n| n.error.as_deref()) {
-            form_body =
-                form_body.child(text(format!("A node did not answer: {err}"), t.small_mono(), t.note).wrapped());
+            let note = if err.starts_with("The Taco node on this machine") || err.starts_with("device ") {
+                err.to_owned()
+            } else {
+                format!("A node did not answer: {err}")
+            };
+            form_body = form_body
+                .child(text(&note, t.small_mono(), t.note).wrapped().access(Access::new(Role::Label).label(note)));
         }
 
         let on_start = InputHooks {
@@ -3606,6 +3850,16 @@ mod tests {
             .map(|t| t.item)
             .collect();
         assert_eq!(from_err, vec![ChatItem::PresentMcpBlocked(msg.to_owned())]);
+
+        // Even if an adapter emits the MCP notice and the agent reply on the same line without a newline,
+        // the reply text is preserved as a separate Assistant item and never swallowed.
+        let combined = format!("agent: {msg} Napisałem słowo „banan”.");
+        let split: Vec<ChatItem> =
+            build_chat_items(None, &[entry(&combined)], false, 1_700_000_000).into_iter().map(|t| t.item).collect();
+        assert_eq!(
+            split,
+            vec![ChatItem::PresentMcpBlocked(msg.to_owned()), ChatItem::Assistant("Napisałem słowo „banan”.".into())]
+        );
     }
 
     #[test]

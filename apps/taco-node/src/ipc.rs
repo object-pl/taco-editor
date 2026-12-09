@@ -49,15 +49,70 @@ use taco_node::shell::{RemoteTerminal, ShellConnector, TerminalEvent};
 /// The file in the group directory that tells a client where the server is and what the secret is.
 pub const ENDPOINT_FILE: &str = "ipc.json";
 
+/// Current protocol version of the local editor-node IPC handshake. Older nodes that do not report
+/// a protocol version in `Ping` are treated as version `1`. Bumped to `4` for agent UI control wire
+/// fields and actions (`UiSnapshot`, `PresentCommand::UiAction`, `UiAction::ReadBuffer`, etc.).
+pub const IPC_PROTOCOL_VERSION: u32 = 4;
+
+/// Build version string carried in the handshake (`TACO_VERSION` in release builds, else crate version).
+pub fn build_version() -> &'static str {
+    option_env!("TACO_VERSION").filter(|s| !s.is_empty()).unwrap_or(env!("CARGO_PKG_VERSION"))
+}
+
+fn is_dev_version(v: Option<&str>) -> bool {
+    match v.map(str::trim) {
+        None | Some("") | Some("0.0.0") => true,
+        Some(_) => false,
+    }
+}
+
+/// Human-readable version string for error messages.
+pub fn format_version_label(version: Option<&str>, protocol: u32) -> String {
+    match version.map(str::trim).filter(|s| !s.is_empty() && *s != "0.0.0") {
+        Some(v) => format!("{v} (protocol {protocol})"),
+        None => format!("protocol {protocol}"),
+    }
+}
+
+/// Whether a local node and editor speak compatible IPC and wire protocols.
+pub fn versions_compatible(
+    node_version: Option<&str>,
+    node_protocol: u32,
+    editor_version: &str,
+    editor_protocol: u32,
+) -> bool {
+    if node_protocol != editor_protocol {
+        return false;
+    }
+    if is_dev_version(node_version) || is_dev_version(Some(editor_version)) {
+        return true;
+    }
+    node_version.map(str::trim) == Some(editor_version.trim())
+}
+
+/// Clear message shown when the local node runs a different version than the editor.
+pub fn version_mismatch_message(
+    node_version: Option<&str>,
+    node_protocol: u32,
+    editor_version: &str,
+    editor_protocol: u32,
+) -> String {
+    let node_label = format_version_label(node_version, node_protocol);
+    let editor_label = format_version_label(Some(editor_version), editor_protocol);
+    format!("The Taco node on this machine is version {node_label}, the editor is {editor_label}; restart Taco")
+}
+
 const HELLO: u8 = 1;
 const RESPONSE: u8 = 2;
 const BYTES: u8 = 3;
 const EVENT: u8 = 4;
 
 const MAX_FRAME: usize = 16 * 1024 * 1024;
-const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
-/// Longest wait for the answer of a node to an agents request.
+const HELLO_TIMEOUT: Duration = Duration::from_secs(3);
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(1);
+/// Longest wait for read-only agent status/activity polls so a restarting node never stalls the UI.
+const POLL_TIMEOUT: Duration = Duration::from_secs(3);
+/// Longest wait for the answer of a node to a mutating agents request (start, resume, prompt, accept).
 const CALL_TIMEOUT: Duration = Duration::from_secs(120);
 /// Longest wait for a host to leave the group (it stops the node first).
 const LEAVE_TIMEOUT: Duration = Duration::from_secs(30);
@@ -126,6 +181,8 @@ enum Op {
     },
     /// Take this device out of its group: the host stops the node and removes the membership files.
     Leave,
+    /// Ask an editor-owned local node process to shut down cleanly so a newer editor can restart it.
+    Shutdown,
     /// Give this device a new name in the group.
     Rename {
         name: String,
@@ -153,6 +210,10 @@ enum Op {
 #[derive(Deserialize)]
 struct Hello {
     secret: String,
+    #[serde(default)]
+    protocol: Option<u32>,
+    #[serde(default)]
+    version: Option<String>,
     op: Value,
 }
 
@@ -285,6 +346,10 @@ struct HubState {
     reason: String,
     /// Requests of the editor to leave the group, until the host has taken them.
     leaving: Vec<Sender<Result<(), String>>>,
+    /// Set when an editor asked an owned node to shut down cleanly (version upgrade).
+    shutdown: bool,
+    /// True when the editor started this node process and owns its lifecycle.
+    editor_owned: bool,
     /// Which editors of this device are in the front.
     attention: Attention,
     /// What the node was last told about the foreground; `None` before it has been told.
@@ -368,6 +433,25 @@ impl Hub {
         s.reason = reason.to_owned();
     }
 
+    /// Marks whether this node process was started by the editor (so a newer editor may restart it).
+    pub fn set_editor_owned(&self, owned: bool) {
+        self.0.write().unwrap_or_else(|e| e.into_inner()).editor_owned = owned;
+    }
+
+    pub fn is_editor_owned(&self) -> bool {
+        self.0.read().unwrap_or_else(|e| e.into_inner()).editor_owned
+    }
+
+    /// Asks the host loop to shut down cleanly.
+    pub fn request_shutdown(&self) {
+        self.0.write().unwrap_or_else(|e| e.into_inner()).shutdown = true;
+    }
+
+    /// Whether a client asked the host to shut down cleanly.
+    pub fn shutdown_requested(&self) -> bool {
+        self.0.read().unwrap_or_else(|e| e.into_inner()).shutdown
+    }
+
     /// The oldest request of the editor to leave the group, if there is one. The host calls this in
     /// its loop; whoever asked waits for [`LeaveRequest::answer`].
     pub fn take_leave(&self) -> Option<LeaveRequest> {
@@ -393,6 +477,12 @@ pub struct Endpoint {
     pub port: u16,
     pub secret: String,
     pub pid: u32,
+    #[serde(default)]
+    pub protocol: u32,
+    #[serde(default)]
+    pub version: String,
+    #[serde(default)]
+    pub editor_owned: bool,
 }
 
 impl Endpoint {
@@ -427,13 +517,33 @@ pub struct IpcServer {
 impl IpcServer {
     /// Opens a port on the loopback address, makes a new secret and writes `ipc.json` in `dir`.
     pub fn start(dir: &Path, hub: Hub) -> io::Result<IpcServer> {
+        let owned = hub.is_editor_owned();
+        Self::start_with_version(dir, hub, IPC_PROTOCOL_VERSION, build_version().to_owned(), owned)
+    }
+
+    /// Like [`IpcServer::start`], with an explicit protocol/build version and ownership flag (used in tests).
+    pub fn start_with_version(
+        dir: &Path,
+        hub: Hub,
+        protocol: u32,
+        version: String,
+        editor_owned: bool,
+    ) -> io::Result<IpcServer> {
         use rand::RngCore;
+        hub.set_editor_owned(editor_owned);
         std::fs::create_dir_all(dir)?;
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
         listener.set_nonblocking(true)?;
         let mut secret = [0u8; 32];
         rand::rngs::OsRng.fill_bytes(&mut secret);
-        let endpoint = Endpoint { port: listener.local_addr()?.port(), secret: hex(&secret), pid: std::process::id() };
+        let endpoint = Endpoint {
+            port: listener.local_addr()?.port(),
+            secret: hex(&secret),
+            pid: std::process::id(),
+            protocol,
+            version: version.clone(),
+            editor_owned,
+        };
         let file = dir.join(ENDPOINT_FILE);
         write_private(&file, &serde_json::to_vec(&endpoint).map_err(|e| bad(e.to_string()))?)?;
         let stop = Arc::new(AtomicBool::new(false));
@@ -449,11 +559,12 @@ impl IpcServer {
                                 live.fetch_sub(1, Ordering::SeqCst);
                                 continue;
                             }
-                            let (hub, secret, slot) = (hub.clone(), secret.clone(), Slot(live.clone()));
+                            let (hub, secret, version, slot) =
+                                (hub.clone(), secret.clone(), version.clone(), Slot(live.clone()));
                             let _ = std::thread::Builder::new().name("taco-ipc-conn".into()).spawn(move || {
                                 let _slot = slot;
                                 let _ = stream.set_nonblocking(false);
-                                let _ = serve_connection(stream, &hub, &secret);
+                                let _ = serve_connection(stream, &hub, &secret, protocol, &version);
                             });
                         }
                         Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
@@ -497,7 +608,13 @@ fn respond_err(stream: &mut TcpStream, text: &str) -> io::Result<()> {
     write_json(stream, RESPONSE, &json!({ "err": text }))
 }
 
-fn serve_connection(mut stream: TcpStream, hub: &Hub, secret: &str) -> io::Result<()> {
+fn serve_connection(
+    mut stream: TcpStream,
+    hub: &Hub,
+    secret: &str,
+    server_protocol: u32,
+    server_version: &str,
+) -> io::Result<()> {
     let _ = stream.set_nodelay(true);
     stream.set_read_timeout(Some(HELLO_TIMEOUT))?;
     let (tag, payload) = read_frame(&mut stream)?;
@@ -518,6 +635,23 @@ fn serve_connection(mut stream: TcpStream, hub: &Hub, secret: &str) -> io::Resul
             return respond_err(&mut stream, &format!("unknown operation `{name}`"));
         }
     };
+    if !matches!(op, Op::Ping | Op::Shutdown)
+        && let Some(client_protocol) = hello.protocol
+        && !versions_compatible(
+            Some(server_version),
+            server_protocol,
+            hello.version.as_deref().unwrap_or(""),
+            client_protocol,
+        )
+    {
+        let msg = version_mismatch_message(
+            Some(server_version),
+            server_protocol,
+            hello.version.as_deref().unwrap_or(""),
+            client_protocol,
+        );
+        return respond_err(&mut stream, &msg);
+    }
     match op {
         Op::Foreground { foreground, editor } => {
             hub.editor_reported(editor, foreground);
@@ -530,8 +664,15 @@ fn serve_connection(mut stream: TcpStream, hub: &Hub, secret: &str) -> io::Resul
                 json!({
                     "node": services.as_ref().ok().map(|s| s.node.clone()),
                     "reason": services.err().unwrap_or_default(),
+                    "protocol": server_protocol,
+                    "version": server_version,
+                    "editor_owned": hub.is_editor_owned(),
                 }),
             )
+        }
+        Op::Shutdown => {
+            hub.request_shutdown();
+            respond_ok(&mut stream, json!({}))
         }
         Op::GroupView => {
             let view = match hub.services() {
@@ -787,6 +928,10 @@ pub type Revive = Arc<dyn Fn() + Send + Sync>;
 pub struct IpcClient {
     dir: PathBuf,
     revive: Revive,
+    expected_protocol: u32,
+    expected_version: String,
+    /// Non-empty when the local node answers with an incompatible protocol or build version.
+    mismatch: Mutex<Option<String>>,
     /// How often the link asks the node whether it is in a group; `None` for a client that does not.
     poll: Option<Duration>,
     /// The last answer to a ping, for the calls that cannot block (where tasks run): `None` before
@@ -848,25 +993,38 @@ impl IpcClient {
     /// A client that asks the node every second whether it runs and is in a group, which is also how a
     /// tray that was closed is noticed and started again.
     pub fn new(dir: &Path, revive: Revive) -> Arc<IpcClient> {
-        Arc::new(IpcClient {
-            dir: dir.to_owned(),
-            revive,
-            poll: Some(Duration::from_secs(1)),
-            info: Mutex::new(None),
-            // An editor is in the front when it starts.
-            report: Report::new(Some(true)),
-        })
+        Self::with_version(dir, revive, IPC_PROTOCOL_VERSION, build_version().to_owned(), Some(Duration::from_secs(1)))
     }
 
     /// A client that asks only when it is used.
     pub fn quiet(dir: &Path, revive: Revive) -> Arc<IpcClient> {
+        Self::with_version(dir, revive, IPC_PROTOCOL_VERSION, build_version().to_owned(), None)
+    }
+
+    /// Like [`IpcClient::new`] / [`IpcClient::quiet`] with an explicit expected version (for tests).
+    pub fn with_version(
+        dir: &Path,
+        revive: Revive,
+        expected_protocol: u32,
+        expected_version: String,
+        poll: Option<Duration>,
+    ) -> Arc<IpcClient> {
+        let foreground = poll.map(|_| true);
         Arc::new(IpcClient {
             dir: dir.to_owned(),
             revive,
-            poll: None,
+            expected_protocol,
+            expected_version,
+            mismatch: Mutex::new(None),
+            poll,
             info: Mutex::new(None),
-            report: Report::new(None),
+            report: Report::new(foreground),
         })
+    }
+
+    /// The current local node version mismatch message, if one was observed.
+    pub fn mismatch(&self) -> Option<String> {
+        self.mismatch.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     pub fn connectors(self: &Arc<Self>) -> LinkSet {
@@ -900,7 +1058,16 @@ impl IpcClient {
         let endpoint = Endpoint::read(&self.dir)?;
         let mut stream = TcpStream::connect_timeout(&endpoint.addr(), CONNECT_TIMEOUT)?;
         let _ = stream.set_nodelay(true);
-        write_json(&mut stream, HELLO, &json!({ "secret": endpoint.secret, "op": op }))?;
+        write_json(
+            &mut stream,
+            HELLO,
+            &json!({
+                "secret": endpoint.secret,
+                "protocol": self.expected_protocol,
+                "version": self.expected_version,
+                "op": op,
+            }),
+        )?;
         Ok(stream)
     }
 
@@ -953,7 +1120,7 @@ impl IpcClient {
         let op = Op::Foreground { foreground, editor: std::process::id() };
         // A node of an earlier version answers with an error or closes the connection: nothing to do
         // about that, and no reason to ask again every second. Only a node that cannot be reached is tried again.
-        let unreachable = match self.open(&op, None, Some(Duration::from_secs(5))) {
+        let unreachable = match self.open(&op, None, Some(POLL_TIMEOUT)) {
             Ok(_) => false,
             Err(e) => {
                 matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused | io::ErrorKind::TimedOut)
@@ -966,11 +1133,39 @@ impl IpcClient {
 
     /// The name of the node behind the server, `None` when it is not running (and why, in the note).
     pub fn ping(&self) -> io::Result<(Option<String>, String)> {
-        let (_, v) = self.open(&Op::Ping, None, None)?;
+        let (_, v) = self.open(&Op::Ping, None, Some(POLL_TIMEOUT))?;
+        let node_protocol = v.get("protocol").and_then(Value::as_u64).map_or(1, |p| p as u32);
+        let node_version = v.get("version").and_then(Value::as_str);
+        if !versions_compatible(node_version, node_protocol, &self.expected_version, self.expected_protocol) {
+            let msg =
+                version_mismatch_message(node_version, node_protocol, &self.expected_version, self.expected_protocol);
+            *self.mismatch.lock().unwrap_or_else(|e| e.into_inner()) = Some(msg.clone());
+            return Err(io::Error::other(msg));
+        }
+        *self.mismatch.lock().unwrap_or_else(|e| e.into_inner()) = None;
         let node = v.get("node").and_then(Value::as_str).map(str::to_owned);
         let reason = v.get("reason").and_then(Value::as_str).unwrap_or_default().to_owned();
         *self.info.lock().unwrap_or_else(|e| e.into_inner()) = Some(node.clone());
         Ok((node, reason))
+    }
+
+    fn check_mismatch(&self) -> Option<String> {
+        if let Some(msg) = self.mismatch() {
+            return Some(msg);
+        }
+        match probe_status_for(&self.dir, self.expected_protocol, &self.expected_version) {
+            ProbeStatus::Mismatch { node_protocol, node_version, .. } => {
+                let msg = version_mismatch_message(
+                    node_version.as_deref(),
+                    node_protocol,
+                    &self.expected_version,
+                    self.expected_protocol,
+                );
+                *self.mismatch.lock().unwrap_or_else(|e| e.into_inner()) = Some(msg.clone());
+                Some(msg)
+            }
+            _ => None,
+        }
     }
 
     /// What the last ping said: `None` when nothing is known, else the node (`None` inside: no group).
@@ -1015,23 +1210,71 @@ struct IpcAgents(Arc<IpcClient>);
 
 impl AgentsConnector for IpcAgents {
     fn nodes(&self) -> Vec<String> {
-        let Ok((_, v)) = self.0.open(&Op::AgentsNodes, None, None) else { return Vec::new() };
-        serde_json::from_value(v).unwrap_or_default()
+        if self.0.mismatch().is_some() {
+            return vec!["this machine".into()];
+        }
+        match self.0.open(&Op::AgentsNodes, None, Some(POLL_TIMEOUT)) {
+            Ok((_, v)) => serde_json::from_value(v).unwrap_or_default(),
+            Err(_) if self.0.check_mismatch().is_some() => vec!["this machine".into()],
+            Err(_) => Vec::new(),
+        }
     }
 
     fn call(&self, node: &str, request: &AgentRequest) -> Result<AgentResponse, String> {
+        if let Some(msg) = self.0.mismatch() {
+            return Err(msg);
+        }
+        let timeout = match request {
+            AgentRequest::Info
+            | AgentRequest::List
+            | AgentRequest::Approvals
+            | AgentRequest::Activity { .. }
+            | AgentRequest::ActivityLog { .. }
+            | AgentRequest::PresentSync { .. } => POLL_TIMEOUT,
+            _ => CALL_TIMEOUT,
+        };
         let bytes = wire::encode_request(request).map_err(|e| e.to_string())?;
         let op = Op::AgentsCall { node: node.to_owned() };
-        let (mut stream, _) = self.0.open(&op, Some(&bytes), Some(CALL_TIMEOUT)).map_err(|e| e.to_string())?;
-        stream.set_read_timeout(Some(CALL_TIMEOUT)).map_err(|e| e.to_string())?;
+        let (mut stream, _) = match self.0.open(&op, Some(&bytes), Some(timeout)) {
+            Ok(s) => s,
+            Err(e) => {
+                let text = e.to_string();
+                if wire::is_decode_error(&text)
+                    && let Some(msg) = self.0.check_mismatch()
+                {
+                    return Err(msg);
+                }
+                return Err(text);
+            }
+        };
+        stream.set_read_timeout(Some(timeout)).map_err(|e| e.to_string())?;
         match read_frame(&mut stream) {
-            Ok((BYTES, answer)) => wire::decode_response(&answer).map_err(|e| e.to_string()),
+            Ok((BYTES, answer)) => match wire::decode_response(&answer) {
+                Ok(AgentResponse::Error(msg)) if wire::is_decode_error(&msg) => {
+                    if let Some(mismatch) = self.0.check_mismatch() {
+                        Err(mismatch)
+                    } else {
+                        Ok(AgentResponse::Error(msg))
+                    }
+                }
+                Ok(resp) => Ok(resp),
+                Err(e) => {
+                    if let Some(mismatch) = self.0.check_mismatch() {
+                        Err(mismatch)
+                    } else {
+                        Err(e.to_string())
+                    }
+                }
+            },
             Ok(_) => Err("the node link answered with something else than a response".into()),
             Err(e) => Err(format!("the link to the node was lost: {e}")),
         }
     }
 
     fn place(&self, repo: &str) -> Result<String, String> {
+        if let Some(msg) = self.0.mismatch() {
+            return Err(msg);
+        }
         let (_, v) = self
             .0
             .open(&Op::AgentsPlace { repo: repo.to_owned() }, None, Some(CALL_TIMEOUT))
@@ -1271,13 +1514,21 @@ impl GroupConnector for IpcGroup {
             cache.reading = true;
             let (client, shared) = (self.client.clone(), self.cache.clone());
             std::thread::spawn(move || {
-                let read = client.open(&Op::GroupView, None, None).and_then(|(_, v)| from_json_value::<GroupView>(v));
+                let read = if let Some(mismatch) = client.mismatch() {
+                    Ok(GroupView { notes: vec![mismatch], ..GroupView::default() })
+                } else {
+                    client
+                        .open(&Op::GroupView, None, Some(POLL_TIMEOUT))
+                        .and_then(|(_, v)| from_json_value::<GroupView>(v))
+                };
                 let mut cache = shared.lock().unwrap_or_else(|e| e.into_inner());
-                cache.view = read.unwrap_or_else(|e| GroupView {
-                    notes: vec![format!(
-                        "The node of this device does not answer ({e}). The editor tries to start it again."
-                    )],
-                    ..GroupView::default()
+                cache.view = read.unwrap_or_else(|e| {
+                    let note = if let Some(mismatch) = client.check_mismatch() {
+                        mismatch
+                    } else {
+                        format!("The node of this device does not answer ({e}). The editor tries to start it again.")
+                    };
+                    GroupView { notes: vec![note], ..GroupView::default() }
                 });
                 cache.at = Some(Instant::now());
                 cache.reading = false;
@@ -1320,10 +1571,47 @@ impl Drop for Slot {
     }
 }
 
-/// Whether a server answers in `dir`: the file is there, the port accepts and the secret is right.
-pub fn probe(dir: &Path) -> bool {
-    let client = IpcClient::new(dir, Arc::new(|| {}));
-    let Ok(mut stream) = client.connect_once(&Op::Ping) else { return false };
+/// Result of probing the local node's IPC endpoint for reachability and version compatibility.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ProbeStatus {
+    Unreachable,
+    Compatible,
+    Mismatch { pid: u32, node_protocol: u32, node_version: Option<String>, editor_owned: bool },
+}
+
+/// Checks whether a server answers in `dir` and whether its protocol and build version match this build.
+pub fn probe_status(dir: &Path) -> ProbeStatus {
+    probe_status_for(dir, IPC_PROTOCOL_VERSION, build_version())
+}
+
+/// Like [`probe_status`], comparing against an explicit expected protocol and build version.
+pub fn probe_status_for(dir: &Path, expected_protocol: u32, expected_version: &str) -> ProbeStatus {
+    let Ok(endpoint) = Endpoint::read(dir) else { return ProbeStatus::Unreachable };
+    let client = IpcClient::with_version(dir, Arc::new(|| {}), expected_protocol, expected_version.to_owned(), None);
+    let Ok(mut stream) = client.connect_once(&Op::Ping) else { return ProbeStatus::Unreachable };
+    let _ = stream.set_read_timeout(Some(CONNECT_TIMEOUT));
+    let Ok(v) = read_response(&mut stream) else { return ProbeStatus::Unreachable };
+    let node_protocol = v.get("protocol").and_then(Value::as_u64).map_or(1, |p| p as u32);
+    let node_version = v.get("version").and_then(Value::as_str).map(str::to_owned);
+    let editor_owned = v.get("editor_owned").and_then(Value::as_bool).unwrap_or(endpoint.editor_owned)
+        || crate::start::is_owned_pid(dir, endpoint.pid);
+    if versions_compatible(node_version.as_deref(), node_protocol, expected_version, expected_protocol) {
+        ProbeStatus::Compatible
+    } else {
+        ProbeStatus::Mismatch { pid: endpoint.pid, node_protocol, node_version, editor_owned }
+    }
+}
+
+/// Sends a clean shutdown request to the local node over IPC. Returns `true` if acknowledged.
+pub fn request_shutdown(dir: &Path) -> bool {
+    let client = IpcClient::quiet(dir, Arc::new(|| {}));
+    let Ok(mut stream) = client.connect_once(&Op::Shutdown) else { return false };
     let _ = stream.set_read_timeout(Some(CONNECT_TIMEOUT));
     read_response(&mut stream).is_ok()
+}
+
+/// Whether a compatible server answers in `dir`: the file is there, the port accepts, the secret is
+/// right, and its version matches this build.
+pub fn probe(dir: &Path) -> bool {
+    matches!(probe_status(dir), ProbeStatus::Compatible)
 }
