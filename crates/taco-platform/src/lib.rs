@@ -204,6 +204,21 @@ pub trait Platform {
     fn open_external_url(&mut self, _url: &str) -> Result<(), PlatformError> {
         Err(PlatformError::unsupported("opening an external browser", self.name()))
     }
+
+    /// Whether [`Platform::trash`] can move files and folders to the system trash / recycle bin.
+    fn has_trash(&self) -> bool {
+        false
+    }
+
+    /// Moves `path` (file or folder) to the system trash / recycle bin.
+    fn trash(&mut self, _path: &Path) -> Result<(), PlatformError> {
+        Err(PlatformError::unsupported("the system trash", self.name()))
+    }
+
+    /// Opens a local file with the operating system's default application.
+    fn open_with_system_app(&mut self, _path: &Path) -> Result<(), PlatformError> {
+        Err(PlatformError::unsupported("opening files with a system app", self.name()))
+    }
 }
 
 /// What the system's package installer said to a package that was handed to it ([`Platform::install_package`]).
