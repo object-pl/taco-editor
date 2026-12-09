@@ -1149,18 +1149,25 @@ fn chat_messages_show_local_times_today_and_earlier_days_with_hover_focus_full_t
                 }]),
                 AgentRequest::Approvals => AgentResponse::Approvals(Vec::new()),
                 AgentRequest::ActivityLog { since, .. } => AgentResponse::ActivityLog {
-                    entries: if *since >= 4 {
+                    entries: if *since >= 6 {
                         Vec::new()
                     } else {
                         vec![
+                            // Start notice and user prompt share the same timestamp (as AgentHost logs).
+                            ActivityEntry {
+                                at: self.yesterday_utc,
+                                text: "started on agent/clock-test in demo".into(),
+                            },
                             ActivityEntry { at: self.yesterday_utc, text: "you: Check timestamps".into() },
                             ActivityEntry { at: self.earlier_today_utc, text: "Read src/main.rs".into() },
                             ActivityEntry { at: self.earlier_today_utc + 30, text: "agent: All set.".into() },
+                            // Turn-ended notice shares the assistant message timestamp.
+                            ActivityEntry { at: self.earlier_today_utc + 30, text: "turn ended: EndTurn".into() },
                             // Entry with at=0 falls back to device arrival time (now_utc = 15:30:45).
-                            ActivityEntry { at: 0, text: "started on agent/clock-test in demo".into() },
+                            ActivityEntry { at: 0, text: "stopped".into() },
                         ]
                     },
-                    next: 4,
+                    next: 6,
                 },
                 _ => AgentResponse::Done,
             })
@@ -1179,19 +1186,27 @@ fn chat_messages_show_local_times_today_and_earlier_days_with_hover_focus_full_t
     h.until("timed chat loaded", |h| h.tree().find(Role::Label, "Sent at 2026-12-08 23:15:45").is_some());
     let tree = h.tree();
 
-    // Earlier day shows date + HH:MM; today's messages show HH:MM; arrival-fallback uses clock now (15:30).
-    assert_eq!(tree.find(Role::Label, "Sent at 2026-12-08 23:15:45").and_then(|n| n.value()), Some("2026-12-08 23:15"));
-    assert_eq!(tree.find(Role::Label, "Sent at 2026-12-09 12:20:25").and_then(|n| n.value()), Some("12:20"));
-    assert_eq!(tree.find(Role::Label, "Sent at 2026-12-09 12:20:55").and_then(|n| n.value()), Some("12:20"));
-    assert_eq!(tree.find(Role::Label, "Sent at 2026-12-09 15:30:45").and_then(|n| n.value()), Some("15:30"));
-    // Message accessibility labels include the full date and time.
+    // Exactly one "Sent at <time>" label per chat message (User + Assistant), not duplicated by
+    // adjacent system notices or tool output rows.
+    let sent_at_labels: Vec<(&str, Option<&str>)> = tree
+        .by_role(Role::Label)
+        .into_iter()
+        .filter_map(|n| n.label().filter(|l| l.starts_with("Sent at ")).map(|l| (l, n.value())))
+        .collect();
+    assert_eq!(
+        sent_at_labels,
+        vec![("Sent at 2026-12-08 23:15:45", Some("2026-12-08 23:15")), ("Sent at 2026-12-09 12:20:55", Some("12:20"))],
+        "expected exactly one Sent at label per chat message:\n{}",
+        tree.dump()
+    );
+    // Message and notice accessibility labels still include the full date and time (including arrival fallback).
     assert!(tree.find(Role::TextInput, "User message, 2026-12-08 23:15:45").is_some());
     assert!(tree.find(Role::TextInput, "Tool output, 2026-12-09 12:20:25").is_some());
     assert!(tree.find(Role::TextInput, "Message from clock-test, 2026-12-09 12:20:55").is_some());
     assert!(tree.find(Role::TextInput, "Session notice, 2026-12-09 15:30:45").is_some());
 
-    // Focusing a timestamp badge expands it to the full date and time.
-    h.ui.set_focus(Some(Id::new("chat-time").with(2usize)));
+    // Focusing a message's timestamp badge expands it to the full date and time.
+    h.ui.set_focus(Some(Id::new("chat-time").with(3usize)));
     h.frames(2);
     assert_eq!(
         h.tree().find(Role::Label, "Sent at 2026-12-09 12:20:55").and_then(|n| n.value()),

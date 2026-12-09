@@ -2733,21 +2733,19 @@ impl App {
         let web_cards = self.web_proposal_cards(cx, node, &snap.name);
         let hovered_time = cx.read(&w.hovered_time, |h| *h);
         let hover_entity = w.hovered_time;
-        let time_badge = |cx: &Cx, item_idx: usize, short_t: &str, full_t: &str| {
+        let time_badge = |cx: &Cx, item_idx: usize, short_t: &str, full_t: &str, accessible: bool| {
             let tid = Id::new("chat-time").with(item_idx);
-            let expanded = hovered_time == Some(item_idx) || cx.is_focused(tid);
+            let expanded = hovered_time == Some(item_idx) || (accessible && cx.is_focused(tid));
             let shown = if expanded { full_t } else { short_t };
             let enter = hover_entity;
             let leave = hover_entity;
             let mut el = div()
                 .id(tid)
-                .focusable()
                 .row()
                 .items_center()
                 .px(4.0)
                 .h(18.0)
                 .no_shrink()
-                .focus_ring(t.focus)
                 .child(text(shown, t.small_mono(), if expanded { t.text } else { t.text_muted }))
                 .on_hover_enter(move |cx| cx.update(&enter, |h, _| *h = Some(item_idx)))
                 .on_hover_leave(move |cx| {
@@ -2756,8 +2754,13 @@ impl App {
                             *h = None;
                         }
                     });
-                })
-                .access(Access::new(Role::Label).label(format!("Sent at {full_t}")).value(shown.to_owned()));
+                });
+            if accessible {
+                el = el
+                    .focusable()
+                    .focus_ring(t.focus)
+                    .access(Access::new(Role::Label).label(format!("Sent at {full_t}")).value(shown.to_owned()));
+            }
             if expanded {
                 el = el.bg(t.paper).border(t.line);
             }
@@ -2812,7 +2815,12 @@ impl App {
         } else {
             for (item_idx, timed) in items.iter().enumerate() {
                 let (short_t, full_t) = self.agents.clock.format_pair(timed.at);
-                let stamp = time_badge(cx, item_idx, &short_t, &full_t);
+                // Only chat messages with a header row expose a dedicated "Sent at <time>" label
+                // in the accessibility tree; auxiliary rows (system notices, tool outputs, editor
+                // tool notices) already carry the full timestamp in their own TextInput label and
+                // keep the visual hover-to-expand badge without duplicating "Sent at" labels.
+                let is_message = matches!(timed.item, ChatItem::User(_) | ChatItem::Assistant(_) | ChatItem::Plan(_));
+                let stamp = time_badge(cx, item_idx, &short_t, &full_t, is_message);
                 let el = match &timed.item {
                     ChatItem::User(body) => {
                         let body_el = selectable_text(
