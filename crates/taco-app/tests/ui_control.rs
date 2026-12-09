@@ -17,7 +17,7 @@ use taco_agents::{
 use taco_app::{AgentUiControl, App, HostPaths, MenuKind, Msg, Panel, WorkspaceSpec, new_app};
 use taco_platform::Platform;
 use taco_platform::headless::HeadlessPlatform;
-use taco_ui::{A11yTree, Button, Id, Modifiers, Role, Toggled, Ui};
+use taco_ui::{A11yTree, Button, Id, Keystroke, Modifiers, Role, TextInput, Toggled, Ui};
 
 struct TempDir(PathBuf);
 
@@ -119,6 +119,10 @@ struct Harness {
 
 impl Harness {
     fn new(tag: &str, extra_machine_toml: &str) -> Self {
+        Self::new_with_auto_save(tag, false, extra_machine_toml)
+    }
+
+    fn new_with_auto_save(tag: &str, auto_save: bool, extra_machine_toml: &str) -> Self {
         let dir = TempDir::new(tag);
         dir.write("Cargo.toml", "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n");
         dir.write("src/main.rs", "fn main() {\n    let x = 1;\n    println!(\"{x}\");\n}\n");
@@ -127,7 +131,8 @@ impl Harness {
         let host_dir = TempDir::new(&format!("{tag}-host"));
         let machine = host_dir.0.join("machine.toml");
         let group = host_dir.0.join("group.toml");
-        std::fs::write(&machine, format!("auto_save = false\n[lsp]\nrust = \"off\"\n{extra_machine_toml}")).unwrap();
+        std::fs::write(&machine, format!("auto_save = {auto_save}\n[lsp]\nrust = \"off\"\n{extra_machine_toml}"))
+            .unwrap();
         std::fs::write(&group, "").unwrap();
         let host = HostPaths { group: Some(group), machine: Some(machine), identity: None };
 
@@ -442,12 +447,17 @@ fn editor_file_ops_edit_undo_save_create_rename_delete_and_path_restriction() {
     let call = h.spawn_tool("taco_create_file", json!({"path": "src/notes.txt", "content": "hello\n"}));
     let res = h.finish_tool(call).unwrap();
     assert_eq!(res["ok"], true);
+    assert_eq!(res["target"], "editor_workspace");
+    assert_eq!(res["absolute_path"], h.dir.0.join("src/notes.txt").display().to_string());
     assert!(h.dir.0.join("src/notes.txt").exists());
     assert!(h.app.live().unwrap().buffer("src/notes.txt").is_some());
 
     let call = h.spawn_tool("taco_rename_path", json!({"from": "src/notes.txt", "to": "src/renamed.txt"}));
     let res = h.finish_tool(call).unwrap();
     assert_eq!(res["ok"], true);
+    assert_eq!(res["target"], "editor_workspace");
+    assert_eq!(res["absolute_from"], h.dir.0.join("src/notes.txt").display().to_string());
+    assert_eq!(res["absolute_to"], h.dir.0.join("src/renamed.txt").display().to_string());
     assert!(!h.dir.0.join("src/notes.txt").exists());
     assert!(h.dir.0.join("src/renamed.txt").exists());
     assert!(h.app.live().unwrap().buffer("src/renamed.txt").is_some());
@@ -459,6 +469,8 @@ fn editor_file_ops_edit_undo_save_create_rename_delete_and_path_restriction() {
     h.click(Id::new("ui-act-allow").with(&action_id));
     let res = h.finish_tool(call).unwrap();
     assert_eq!(res["ok"], true);
+    assert_eq!(res["target"], "editor_workspace");
+    assert_eq!(res["absolute_path"], h.dir.0.join("src/renamed.txt").display().to_string());
     assert!(!h.dir.0.join("src/renamed.txt").exists());
     assert!(h.app.live().unwrap().buffer("src/renamed.txt").unwrap().deleted);
 
@@ -522,4 +534,213 @@ fn ui_events_and_long_line_markdown_table_diff() {
         dump.contains("added (continued):") && dump.contains("published"),
         "expected wrapped continuation row containing 'published' in:\n{dump}"
     );
+}
+
+#[test]
+fn three_open_files_autosave_isolation_agent_marker_tooltip_read_buffer_and_line_count() {
+    let mut h = Harness::new_with_auto_save("three-files-autosave", true, "[agents]\nui_control = \"auto\"\n");
+    assert!(h.app.settings.auto_save, "auto_save must be enabled for this regression test");
+
+    // Prepare the exact manual-run setup: 602-line README.md, CLAUDE.md, and Cargo.toml open as tabs.
+    let mut readme_orig = String::from("# Taco Editor\n");
+    for i in 2..=602 {
+        readme_orig.push_str(&format!("Documentation line {i}.\n"));
+    }
+    let claude_orig = "# CLAUDE.md\n\nProject instructions.\n";
+    let cargo_orig = "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n";
+    let no_nl_orig = "first line\nlast line without trailing newline";
+    h.dir.write("README.md", &readme_orig);
+    h.dir.write("CLAUDE.md", claude_orig);
+    h.dir.write("Cargo.toml", cargo_orig);
+    h.dir.write("notes.txt", no_nl_orig);
+    h.app.handle(&mut h.ui.cx, Msg::ExplorerRefresh);
+    h.frames(2);
+
+    // Open all three tabs (opening CLAUDE.md via Ctrl+P + Enter as a user/automation would, to
+    // prove opening tabs never inserts a stray newline at position 0 even with auto_save = true).
+    h.app.handle(&mut h.ui.cx, Msg::Open("README.md".into()));
+    h.frames(2);
+    h.ui.key_down(&Keystroke::parse("ctrl-p").unwrap(), None);
+    h.frames(2);
+    h.ui.text_input(&TextInput::Insert("CLAUDE.md".into()));
+    h.frames(2);
+    h.ui.key_down(&Keystroke::parse("enter").unwrap(), None);
+    h.frames(3);
+    h.app.handle(&mut h.ui.cx, Msg::Open("Cargo.toml".into()));
+    h.pump_polls(4);
+
+    // Follow the exact manual-run sequence: hide explorer, switch theme to light, open README.md, append 1 line.
+    let call = h.spawn_tool("taco_run_command", json!({"id": "panel.hide", "args": {"panel": "explorer"}}));
+    assert_eq!(h.finish_tool(call).unwrap()["ok"], true);
+    let call = h.spawn_tool("taco_run_command", json!({"id": "theme.set", "args": {"theme": "light"}}));
+    assert_eq!(h.finish_tool(call).unwrap()["ok"], true);
+    h.call_read("taco_open_file", json!({"path": "README.md"})).unwrap();
+    h.pump_polls(3);
+
+    // Append `<!-- test agenta -->` at the end of README.md (line 603..=603) without saving.
+    let call = h.spawn_tool(
+        "taco_edit_file",
+        json!({
+            "path": "README.md",
+            "edits": [{
+                "range": {"start_line": 603, "end_line": 603},
+                "new_text": "<!-- test agenta -->\n"
+            }]
+        }),
+    );
+    let edit_res = h.finish_tool(call).unwrap();
+    assert_eq!(edit_res["ok"], true);
+    assert_eq!(edit_res["dirty"], true);
+    assert_eq!(edit_res["saved_to_disk"], false);
+    assert_eq!(edit_res["changed_by_agent"], "helper");
+    assert_eq!(edit_res["line_count"], 603, "602 lines + 1 appended line must report 603: {edit_res}");
+    assert_eq!(edit_res["target"], "editor_workspace");
+    let expected_abs = h.dir.0.join("README.md").display().to_string();
+    assert_eq!(edit_res["absolute_path"], expected_abs);
+    let summary = edit_res["summary"].as_str().unwrap();
+    assert!(summary.contains(&expected_abs), "summary must include absolute path: {summary}");
+    assert!(
+        summary.to_lowercase().contains("workspace") && summary.to_lowercase().contains("worktree"),
+        "summary must distinguish editor workspace from agent worktree: {summary}"
+    );
+
+    // Bug #1: README.md has exact change at end only (NO blank line at top); CLAUDE.md and Cargo.toml untouched!
+    let expected_readme = format!("{readme_orig}<!-- test agenta -->\n");
+    let buf_text = |h: &Harness, path: &str| {
+        let ed = h.app.live().unwrap().buffer(path).unwrap().editor;
+        h.ui.cx.read(&ed, |e| e.doc.text())
+    };
+    assert_eq!(buf_text(&h, "README.md"), expected_readme, "README.md must only gain the appended line at EOF");
+    assert!(buf_text(&h, "README.md").starts_with("# Taco Editor\n"), "line 1 must remain intact");
+    assert_eq!(buf_text(&h, "CLAUDE.md"), claude_orig, "CLAUDE.md buffer must be completely untouched");
+    assert_eq!(buf_text(&h, "Cargo.toml"), cargo_orig, "Cargo.toml buffer must be completely untouched");
+    assert_eq!(std::fs::read_to_string(h.dir.0.join("CLAUDE.md")).unwrap(), claude_orig);
+    assert_eq!(std::fs::read_to_string(h.dir.0.join("Cargo.toml")).unwrap(), cargo_orig);
+
+    // Bug #2: auto_save = true must NEVER save an agent-modified buffer on timer, tab switch, or focus loss.
+    h.now += 2.5;
+    h.frames(5);
+    // Switch tabs away and back, plus trigger window pause/close save moments.
+    h.app.handle(&mut h.ui.cx, Msg::Open("CLAUDE.md".into()));
+    h.frames(4);
+    h.app.save_moment(&mut h.ui.cx, taco_platform::SaveMoment::Paused);
+    h.frames(3);
+    h.app.handle(&mut h.ui.cx, Msg::Open("README.md".into()));
+    h.now += 3.0;
+    h.frames(4);
+    assert_eq!(
+        std::fs::read_to_string(h.dir.0.join("README.md")).unwrap(),
+        readme_orig,
+        "README.md on disk must NOT be auto-saved after agent edit"
+    );
+    assert_eq!(h.app.live().unwrap().buffer("README.md").unwrap().changed_by_agent.as_deref(), Some("helper"));
+    assert_eq!(h.app.live().unwrap().buffer("CLAUDE.md").unwrap().changed_by_agent, None);
+    assert_eq!(h.app.live().unwrap().buffer("Cargo.toml").unwrap().changed_by_agent, None);
+
+    // Bug #2 visual/accessibility marker + hover tooltip on the agent-modified tab.
+    let tree = h.tree();
+    let tab_node = tree
+        .by_role(Role::Tab)
+        .into_iter()
+        .find(|n| n.label().is_some_and(|l| l.contains("README.md")))
+        .unwrap_or_else(|| panic!("missing README.md tab in:\n{}", tree.dump()));
+    assert_eq!(
+        tab_node.description(),
+        Some("Changed by helper, not saved"),
+        "agent-modified tab must expose tooltip description"
+    );
+    let tab_bounds = tab_node.bounds().expect("README.md tab bounds");
+    let cx_pt = ((tab_bounds.x0 + tab_bounds.x1) / 2.0) as f32;
+    let cy_pt = ((tab_bounds.y0 + tab_bounds.y1) / 2.0) as f32;
+    h.ui.pointer_move(cx_pt, cy_pt, Modifiers::NONE, false);
+    h.frames(2);
+    let hover_tree = h.tree();
+    assert!(
+        hover_tree.by_role(Role::Tooltip).into_iter().any(|n| n.label() == Some("Changed by helper, not saved")),
+        "hovering agent-modified tab must show tooltip:\n{}",
+        hover_tree.dump()
+    );
+
+    // Bug #3 & #5: `taco_ui_state` reports `dirty: true`, `changed_by_agent: "helper"`, `line_count: 603`,
+    // and `workspace_root`, while untouched tabs report `dirty: false` and `changed_by_agent: null`.
+    h.pump_polls(4);
+    let state = h.call_read("taco_ui_state", json!({})).unwrap();
+    assert_eq!(state["ui"]["workspace_root"], h.dir.0.display().to_string());
+    let tabs: Vec<&Value> = state["ui"]["editor_groups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|g| g["tabs"].as_array().into_iter().flatten())
+        .collect();
+    let readme_tab = tabs.iter().find(|t| t["path"] == "README.md").expect("README.md tab");
+    assert_eq!(readme_tab["dirty"], true);
+    assert_eq!(readme_tab["changed_by_agent"], "helper");
+    assert_eq!(readme_tab["line_count"], 603);
+    for other in ["CLAUDE.md", "Cargo.toml"] {
+        let t = tabs.iter().find(|t| t["path"] == other).unwrap();
+        assert_eq!(t["dirty"], false, "{other} must not be dirty: {t}");
+        assert!(t["changed_by_agent"].is_null(), "{other} must not be changed_by_agent: {t}");
+    }
+
+    // Bug #4: `taco_read_buffer` is read-only (works without approval even under `ask` and `never`) and
+    // returns the live unsaved buffer text plus absolute path and workspace metadata.
+    h.app.run_command(&mut h.ui.cx, "agents.ui_control_never");
+    h.pump_polls(3);
+    let call = h.spawn_tool("taco_read_buffer", json!({"path": "README.md", "start_line": 601, "end_line": 603}));
+    let read_res = h.finish_tool(call).unwrap();
+    assert!(h.app.pending_ui_actions_for("desktop", "helper").is_empty(), "read_buffer must never ask");
+    assert_eq!(read_res["ok"], true);
+    assert_eq!(read_res["absolute_path"], expected_abs);
+    assert_eq!(read_res["target"], "editor_workspace");
+    assert_eq!(read_res["open_in_editor"], true);
+    assert_eq!(read_res["dirty"], true);
+    assert_eq!(read_res["changed_by_agent"], "helper");
+    assert_eq!(read_res["total_lines"], 603);
+    assert_eq!(read_res["start_line"], 601);
+    assert_eq!(read_res["end_line"], 603);
+    assert_eq!(read_res["text"], "Documentation line 601.\nDocumentation line 602.\n<!-- test agenta -->\n");
+
+    // Reading a non-open workspace file returns disk contents (`open_in_editor: false`).
+    let call = h.spawn_tool("taco_read_buffer", json!({"path": "notes.txt"}));
+    let closed_res = h.finish_tool(call).unwrap();
+    assert_eq!(closed_res["open_in_editor"], false);
+    assert_eq!(closed_res["dirty"], false);
+    assert_eq!(closed_res["total_lines"], 2);
+    assert_eq!(closed_res["text"], no_nl_orig);
+
+    // Re-enable `auto` to test:
+    // (a) EOF append on a file without a trailing newline inserts a separator newline cleanly;
+    // (b) explicit `taco_save_file` writes README.md to disk and clears `changed_by_agent` + `dirty`.
+    h.app.run_command(&mut h.ui.cx, "agents.ui_control_auto");
+    h.pump_polls(3);
+    let call = h.spawn_tool(
+        "taco_edit_file",
+        json!({"path": "notes.txt", "edits": [{"range": {"start_line": 3, "end_line": 3}, "new_text": "third line\n"}]}),
+    );
+    let no_nl_res = h.finish_tool(call).unwrap();
+    assert_eq!(no_nl_res["line_count"], 3);
+    assert_eq!(buf_text(&h, "notes.txt"), "first line\nlast line without trailing newline\nthird line\n");
+
+    let call = h.spawn_tool("taco_save_file", json!({"path": "README.md"}));
+    let save_res = h.finish_tool(call).unwrap();
+    assert_eq!(save_res["ok"], true);
+    assert_eq!(save_res["dirty"], false);
+    assert!(save_res["changed_by_agent"].is_null());
+    assert_eq!(save_res["absolute_path"], expected_abs);
+    assert_eq!(save_res["target"], "editor_workspace");
+    assert_eq!(std::fs::read_to_string(h.dir.0.join("README.md")).unwrap(), expected_readme);
+    assert_eq!(h.app.live().unwrap().buffer("README.md").unwrap().changed_by_agent, None);
+
+    // Out-of-bounds edit range and empty `old_text` return clear errors without touching any buffer.
+    let call = h.spawn_tool(
+        "taco_edit_file",
+        json!({"path": "CLAUDE.md", "edits": [{"range": {"start_line": 99, "end_line": 99}, "new_text": "nope"}]}),
+    );
+    assert!(h.finish_tool(call).is_err());
+    assert_eq!(buf_text(&h, "CLAUDE.md"), claude_orig);
+    assert!(
+        h.call_read("taco_edit_file", json!({"path": "CLAUDE.md", "edits": [{"old_text": "", "new_text": "x"}]}))
+            .is_err()
+    );
+    assert_eq!(buf_text(&h, "CLAUDE.md"), claude_orig);
 }

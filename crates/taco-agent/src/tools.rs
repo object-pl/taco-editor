@@ -311,7 +311,7 @@ fn present_definitions() -> Vec<ToolDef> {
         },
         ToolDef {
             name: "taco_edit_file",
-            description: "Edit a workspace file inside Taco's open editor tab with full Undo support. Governed by agents.ui_control.",
+            description: "Edit a file inside the editor's open workspace (NOT the agent's git worktree) inside Taco's open editor tab with full Undo support; leaves the buffer unsaved (exempt from auto-save) until saved. Governed by agents.ui_control.",
             parameters: schema(
                 json!({
                     "path": {"type": "string"},
@@ -333,12 +333,12 @@ fn present_definitions() -> Vec<ToolDef> {
         },
         ToolDef {
             name: "taco_save_file",
-            description: "Save an open editor buffer to disk through Taco's save path. Governed by agents.ui_control.",
+            description: "Save an open editor buffer to disk in the editor's open workspace (NOT the agent's git worktree) through Taco's save path. Governed by agents.ui_control.",
             parameters: schema(json!({"path": {"type": "string"}}), &[]),
         },
         ToolDef {
             name: "taco_create_file",
-            description: "Create a new file in the workspace and open it in an editor tab. Governed by agents.ui_control.",
+            description: "Create a new file in the editor's open workspace (NOT the agent's git worktree) and open it in an editor tab. Governed by agents.ui_control.",
             parameters: schema(
                 json!({
                     "path": {"type": "string"},
@@ -349,7 +349,7 @@ fn present_definitions() -> Vec<ToolDef> {
         },
         ToolDef {
             name: "taco_rename_path",
-            description: "Rename a file or folder inside the workspace, updating open tabs. Governed by agents.ui_control.",
+            description: "Rename a file or folder inside the editor's open workspace (NOT the agent's git worktree), updating open tabs. Governed by agents.ui_control.",
             parameters: schema(
                 json!({
                     "from": {"type": "string"},
@@ -360,7 +360,7 @@ fn present_definitions() -> Vec<ToolDef> {
         },
         ToolDef {
             name: "taco_delete_path",
-            description: "Delete a file or folder inside the workspace through Explorer's trash/delete flow. Always asks.",
+            description: "Delete a file or folder inside the editor's open workspace (NOT the agent's git worktree) through Explorer's trash/delete flow. Always asks.",
             parameters: schema(json!({"path": {"type": "string"}}), &["path"]),
         },
         ToolDef {
@@ -372,6 +372,18 @@ fn present_definitions() -> Vec<ToolDef> {
                     "limit": {"type": "integer", "minimum": 1, "maximum": 200}
                 }),
                 &[],
+            ),
+        },
+        ToolDef {
+            name: "taco_read_buffer",
+            description: "Read the current in-memory buffer text from the editor's open workspace (NOT the agent's git worktree), including unsaved edits. Read-only (DisplayOnly).",
+            parameters: schema(
+                json!({
+                    "path": {"type": "string"},
+                    "start_line": {"type": "integer", "minimum": 1},
+                    "end_line": {"type": "integer", "minimum": 1}
+                }),
+                &["path"],
             ),
         },
     ]

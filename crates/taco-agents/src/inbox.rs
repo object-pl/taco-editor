@@ -498,6 +498,7 @@ mod tests {
         // on the editor device).
         for tool in [
             "mcp__taco-present__taco_ui_state",
+            "mcp__taco-present__taco_read_buffer",
             "mcp__taco-present__taco_open_file",
             "mcp__taco-present__taco_highlight",
             "mcp__taco-present__taco_show_diff",

@@ -212,7 +212,8 @@ All tools live on the same per-session loopback HTTP MCP server (`http://127.0.0
 
 | Tool | Arguments | Purpose |
 |---|---|---|
-| `taco_ui_state` | `{}` | Enriched structured snapshot of the current UI: `panels` (id, title, visible, docked side, maximized), `editor_groups` and `tabs` (path, title, kind, dirty, pinned, active), active `theme` (id, name, dark, high_contrast) and `layout` (mode, maximized panel, symbolic split tree), `focused` element, `open_dialogs`, `settings_overrides` (only settings differing from default), active `ui_control` mode, plus Phase 1 fields (`editors`, `visible_panels`, `elements`, `off_screen_ids`). |
+| `taco_ui_state` | `{}` | Enriched structured snapshot of the current UI: `workspace_root` (absolute path of the editor's open workspace), `panels` (id, title, visible, docked side, maximized), `editor_groups` and `tabs` (path, title, kind, dirty, pinned, active, `changed_by_agent`, logical `line_count`), active `theme` (id, name, dark, high_contrast) and `layout` (mode, maximized panel, symbolic split tree), `focused` element, `open_dialogs`, `settings_overrides` (only settings differing from default), active `ui_control` mode, plus Phase 1 fields (`editors`, `visible_panels`, `elements`, `off_screen_ids`). |
+| `taco_read_buffer` | `{ path, start_line?, end_line? }` | Reads the current live in-memory buffer text (including unsaved agent or user edits) if `path` is open in the editor, or the file from the editor's open workspace on disk if not open, with optional 1-based inclusive line slicing. Returns `absolute_path`, `target: "editor_workspace"`, `open_in_editor`, `dirty`, `changed_by_agent`, logical `total_lines`, and `text`. Works even when `agents.ui_control = "never"`. |
 | `taco_list_commands` | `{ query?, category? }` | Lists every command registered in Taco's command palette (`id`, `title`, `category`, `args` schema, live `enabled` boolean, and `destructive` boolean). Adding a new command to `crates/taco-app/src/commands.rs` automatically exposes it to agents. |
 | `taco_get_setting` | `{ key? }` | Reads one setting (value, default, whether it differs from default, origin layer, type, sensitivity) or all known settings when `key` is omitted. |
 | `taco_ui_events` | `{ since?, limit? }` | Returns recent user actions recorded on the device (file opened/saved/closed, command run, panel toggled, theme/setting changed) so the agent can follow what the person at the keyboard does. |
@@ -221,6 +222,7 @@ All tools live on the same per-session loopback HTTP MCP server (`http://127.0.0
 
 | Tool | Arguments | Policy |
 |---|---|---|
+| `taco_read_buffer` | `{ path, start_line?, end_line? }` | Display-only / read-only; no approval, works under `agents.ui_control = "never"`. |
 | `taco_open_file` | `{ path, line?, column? }` | Display-only; no approval. |
 | `taco_highlight` | `{ path, ranges, style, tone, label? }` | Display-only; no approval. |
 | `taco_mark` | `{ target, tone?, label? }` | Display-only; no approval. |
@@ -234,13 +236,13 @@ All tools live on the same per-session loopback HTTP MCP server (`http://127.0.0
 |---|---|---|
 | `taco_run_command` | `{ id, args? }` | Executes any palette command through the exact same `App::run_command_with_args` code path as the user (same undo, layout persistence, and status messages). Covers panels (`panel.show`, `panel.hide`, `panel.toggle`, `panel.move`, `panel.maximize`, per-panel `view.show_*`/`view.hide_*`), layout presets (`view.layout_preset`, `view.layout_*`), splits, closing/pinning tabs, themes (`theme.set`, `theme.<id>`), toggles, undo/redo, and explorer actions. |
 | `taco_set_setting` | `{ key, value, layer? }` | Sets a setting in `machine` (default), `group`, or `project` settings, validated against the same schema (`Settings::from_table` / `SETTING_SPECS`) used by the settings UI. |
-| `taco_edit_file` | `{ path, edits: [{ range? \| old_text?, new_text }] }` | Edits a workspace file directly through the open `RustacoEditor` buffer (opening the tab if not open yet) as a single atomic, undoable edit transaction (`Ctrl+Z` / `editor.undo` reverts it). Supports 1-based `TextRange` edits and exact `old_text` replacement. |
-| `taco_save_file` | `{ path? }` | Saves the named open buffer (or the active buffer when `path` is omitted) via the same code path as `Ctrl+S`. |
-| `taco_create_file` | `{ path, content? }` | Creates a new file inside the workspace/worktree, rescans Explorer, and opens it in an editor tab. Refuses to overwrite an existing file. |
-| `taco_rename_path` | `{ from, to }` | Renames a file or folder inside the workspace/worktree, updates open tabs, and rescans Explorer (same code path as Explorer Rename). |
-| `taco_delete_path` | `{ path }` | Deletes a file or folder inside the workspace/worktree through the same system-trash / permanent-delete logic and tab marking as Explorer Delete. **Always destructive.** |
+| `taco_edit_file` | `{ path, edits: [{ range? \| old_text?, new_text }] }` | Edits a file in **the editor's open workspace (not the agent's git worktree)** directly through the open `RustacoEditor` buffer (opening the tab if not open yet) as a single atomic, undoable edit transaction (`Ctrl+Z` / `editor.undo` reverts it). Supports strict 1-based `TextRange` edits (including clean EOF append at `line_count + 1`) and exact non-empty `old_text` replacement. The buffer stays **unsaved and exempt from `auto_save`** until the user saves or the agent calls `taco_save_file`, and the tab displays an agent marker and tooltip (`"Changed by <agent>, not saved"`). |
+| `taco_save_file` | `{ path? }` | Saves the named open buffer (or the active buffer when `path` is omitted) to disk in **the editor's open workspace (not the agent's git worktree)** via the same code path as `Ctrl+S`, clearing `changed_by_agent`. |
+| `taco_create_file` | `{ path, content? }` | Creates a new file in **the editor's open workspace (not the agent's git worktree)**, rescans Explorer, and opens it in an editor tab. Refuses to overwrite an existing file. |
+| `taco_rename_path` | `{ from, to }` | Renames a file or folder in **the editor's open workspace (not the agent's git worktree)**, updates open tabs, and rescans Explorer (same code path as Explorer Rename). |
+| `taco_delete_path` | `{ path }` | Deletes a file or folder in **the editor's open workspace (not the agent's git worktree)** through the same system-trash / permanent-delete logic and tab marking as Explorer Delete. **Always destructive.** |
 
-All file paths are validated against the session's workspace/worktree on both node and device (`..`, absolute paths outside the workspace/worktree, and `.git/...` are rejected).
+All file paths are validated against the session's workspace/worktree on both node and device (`..`, absolute paths outside the workspace/worktree, and `.git/...` are rejected). Every file-tool response includes `absolute_path`, `target: "editor_workspace"`, and an explicit `scope_note` so an agent running in a separate git worktree never confuses the editor's open workspace with its own worktree (use `taco_read_buffer` to inspect unsaved or saved editor buffers). Line counts across `taco_ui_state`, `taco_edit_file`, and `taco_read_buffer` report logical lines (matching `wc -l`, excluding a trailing newline's empty sentinel line).
 
 ### 3.2 Request–Reply Wire Flow (`agent -> node -> device -> node -> agent`)
 
@@ -282,7 +284,7 @@ To prevent read-only/display-only presentation calls from flooding the approvals
 - **Where classification lives**: `crates/taco-agents/src/present.rs` defines `PresentToolClass` and `classify_present_mcp_tool(title, meta_tool_name)`, and `Inbox::submit` in `crates/taco-agents/src/inbox.rs` enforces it as the node's built-in policy for the `taco-present` server.
 - **Classification table**:
   - `ReadOnly` (`taco_ui_state`, `taco_list_commands`, `taco_get_setting`, `taco_ui_events`) → auto-allowed by node policy (never enters the approvals inbox).
-  - `DisplayOnly` (`taco_open_file`, `taco_highlight`, `taco_mark`, `taco_show_diff`, `taco_clear`) → auto-allowed by node policy (changes nothing on disk or settings).
+  - `DisplayOnly` (`taco_read_buffer`, `taco_open_file`, `taco_highlight`, `taco_mark`, `taco_show_diff`, `taco_clear`) → auto-allowed by node policy (changes nothing on disk or settings).
   - `OpenPage` (`taco_propose_url`) → auto-allowed past the ACP inbox so consent is governed solely by `agents.open_pages` on the device.
   - `UiControl` / `DestructiveUiControl` (`taco_run_command`, `taco_set_setting`, `taco_edit_file`, `taco_save_file`, `taco_create_file`, `taco_rename_path`, `taco_delete_path`) → auto-allowed past the generic ACP inbox so consent is governed solely by `agents.ui_control` and the destructive guard on the device (one clear `"Agent wants to: ..."` approval instead of two).
 - **Anti-spoofing & project-policy precedence**:

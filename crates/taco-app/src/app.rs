@@ -313,6 +313,9 @@ pub struct Buffer {
     pub conflict: bool,
     /// The file was deleted on disk (via Taco or externally); the tab stays open showing it is gone.
     pub deleted: bool,
+    /// Name of the agent that edited this buffer via `taco_edit_file` (when still unsaved).
+    /// Auto save leaves agent-modified buffers untouched until the user saves or `taco_save_file` runs.
+    pub changed_by_agent: Option<String>,
     /// A hash of the text the disk held when the app last read or wrote it. The file watcher's
     /// echo of our own write carries this text, and is not an outside change.
     pub(crate) disk: u64,
@@ -1019,6 +1022,7 @@ impl App {
             saved,
             conflict: false,
             deleted: false,
+            changed_by_agent: None,
             disk: crate::autosave::text_hash(text),
             syntax: language.and_then(FileSyntax::new),
             language,
@@ -1194,6 +1198,7 @@ impl App {
                     b.saved = version;
                     b.conflict = false;
                     b.deleted = false;
+                    b.changed_by_agent = None;
                     b.disk = crate::autosave::text_hash(&text);
                 }
                 if !quiet {

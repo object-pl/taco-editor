@@ -58,6 +58,7 @@ pub const PRESENT_TOOL_NAMES: &[&str] = &[
     "taco_rename_path",
     "taco_delete_path",
     "taco_ui_events",
+    "taco_read_buffer",
 ];
 
 /// Policy classification for tools of the `taco-present` MCP server (`docs/agent-present.md` §3.4).
@@ -81,7 +82,7 @@ pub fn classify_present_tool_name(name: &str) -> Option<PresentToolClass> {
         "taco_ui_state" | "taco_list_commands" | "taco_get_setting" | "taco_ui_events" => {
             Some(PresentToolClass::ReadOnly)
         }
-        "taco_open_file" | "taco_highlight" | "taco_mark" | "taco_show_diff" | "taco_clear" => {
+        "taco_open_file" | "taco_highlight" | "taco_mark" | "taco_show_diff" | "taco_clear" | "taco_read_buffer" => {
             Some(PresentToolClass::DisplayOnly)
         }
         "taco_propose_url" => Some(PresentToolClass::OpenPage),
@@ -191,13 +192,48 @@ pub struct FileEditSpec {
 /// A state-changing UI control or editor editing action executed on the device (`docs/agent-present.md` §3).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum UiAction {
-    RunCommand { id: String, args_json: Option<String> },
-    SetSetting { key: String, value_json: String, layer: SettingLayer },
-    EditFile { path: String, edits: Vec<FileEditSpec> },
-    SaveFile { path: Option<String> },
-    CreateFile { path: String, content: String },
-    RenamePath { from: String, to: String },
-    DeletePath { path: String },
+    RunCommand {
+        id: String,
+        args_json: Option<String>,
+    },
+    SetSetting {
+        key: String,
+        value_json: String,
+        layer: SettingLayer,
+    },
+    EditFile {
+        path: String,
+        edits: Vec<FileEditSpec>,
+    },
+    SaveFile {
+        path: Option<String>,
+    },
+    CreateFile {
+        path: String,
+        content: String,
+    },
+    RenamePath {
+        from: String,
+        to: String,
+    },
+    DeletePath {
+        path: String,
+    },
+    /// Read-only inspection of the current in-memory buffer text (`taco_read_buffer`, DisplayOnly).
+    /// Appended at the end of `UiAction` to preserve postcard discriminant order.
+    ReadBuffer {
+        path: String,
+        start_line: Option<u32>,
+        end_line: Option<u32>,
+    },
+}
+
+impl UiAction {
+    /// Whether this action is purely read-only (never mutates UI state, settings, or files) and
+    /// therefore bypasses `agents.ui_control` prompts and `never` refusal.
+    pub fn is_read_only(&self) -> bool {
+        matches!(self, Self::ReadBuffer { .. })
+    }
 }
 
 /// Device reply to a [`UiAction`], carried back on the next `PresentSync`.
@@ -228,6 +264,10 @@ pub struct TabState {
     pub dirty: bool,
     pub pinned: bool,
     pub active: bool,
+    /// Name of the agent that modified this buffer via `taco_edit_file` (when still unsaved).
+    pub changed_by_agent: Option<String>,
+    /// Logical line count for text buffers (matches `wc -l`, excluding phantom EOF newline line).
+    pub line_count: Option<u32>,
 }
 
 /// Structured state of one editor group (pane) in `taco_ui_state`.
@@ -318,6 +358,7 @@ pub const KNOWN_PANELS: &[&str] = &[
     "Tasks",
     "Test explorer",
     "References",
+    "Agent sessions",
     "Agents",
     "Web",
     "Group",
@@ -558,6 +599,8 @@ pub struct UiSnapshot {
     pub recent_events: Vec<UiEvent>,
     /// Replies to completed or rejected `PresentCommand::UiAction` requests.
     pub action_replies: Vec<UiActionReply>,
+    /// Absolute path of the active workspace root currently open in the editor (not the agent's worktree).
+    pub workspace_root: Option<String>,
 }
 
 impl UiSnapshot {
@@ -578,6 +621,7 @@ impl UiSnapshot {
             }
         }
         json!({
+            "workspace_root": self.workspace_root,
             "active_pane": self.active_pane,
             "active_file": self.active_file,
             "editors": self.editors,
@@ -1085,7 +1129,7 @@ impl PresentHub {
                         .into(),
                 );
             };
-            if ui.ui_control == UiControlMode::Never {
+            if !action.is_read_only() && ui.ui_control == UiControlMode::Never {
                 return Err(
                     "UI control by agents is disabled on this device (agents.ui_control = \"never\"). Change Settings -> Agent UI control to enable it."
                         .into(),
@@ -1602,6 +1646,35 @@ impl PresentHub {
                     "summary": format!("{} recent UI event(s)", events.len()),
                 }))
             }
+            "taco_read_buffer" => {
+                let raw_path =
+                    args.get("path").and_then(Value::as_str).ok_or_else(|| "missing `path` string".to_owned())?;
+                let path = validate_worktree_path(&worktree, raw_path, false)?;
+                let start_line = match args.get("start_line") {
+                    None | Some(Value::Null) => None,
+                    Some(v) => Some(
+                        v.as_u64()
+                            .and_then(|x| u32::try_from(x).ok())
+                            .filter(|&n| n >= 1)
+                            .ok_or_else(|| "`start_line` must be an integer >= 1".to_owned())?,
+                    ),
+                };
+                let end_line = match args.get("end_line") {
+                    None | Some(Value::Null) => None,
+                    Some(v) => Some(
+                        v.as_u64()
+                            .and_then(|x| u32::try_from(x).ok())
+                            .filter(|&n| n >= 1)
+                            .ok_or_else(|| "`end_line` must be an integer >= 1".to_owned())?,
+                    ),
+                };
+                if let (Some(s), Some(e)) = (start_line, end_line)
+                    && e < s
+                {
+                    return Err(format!("`end_line` ({e}) must be >= `start_line` ({s})"));
+                }
+                self.run_ui_action(&agent, UiAction::ReadBuffer { path, start_line, end_line })
+            }
             other => Err(format!("unknown tool `{other}`; available tools: {}", PRESENT_TOOL_NAMES.join(", "))),
         }
     }
@@ -1780,8 +1853,8 @@ mod tests {
     }
 
     #[test]
-    fn classify_present_mcp_tool_covers_all_17_tools_and_rejects_unknowns() {
-        assert_eq!(PRESENT_TOOL_NAMES.len(), 17);
+    fn classify_present_mcp_tool_covers_all_18_tools_and_rejects_unknowns() {
+        assert_eq!(PRESENT_TOOL_NAMES.len(), 18);
         for name in PRESENT_TOOL_NAMES {
             assert!(classify_present_tool_name(name).is_some(), "missing class for {name}");
             let claude = format!("mcp__taco-present__{name}");
@@ -1795,6 +1868,10 @@ mod tests {
         );
         assert_eq!(
             classify_present_mcp_tool("mcp__taco-present__taco_open_file", None),
+            Some(PresentToolClass::DisplayOnly)
+        );
+        assert_eq!(
+            classify_present_mcp_tool("mcp__taco-present__taco_read_buffer", None),
             Some(PresentToolClass::DisplayOnly)
         );
         assert_eq!(
@@ -1854,6 +1931,8 @@ mod tests {
                     pinned: false,
                     active: true,
                     kind: "file".into(),
+                    changed_by_agent: Some("ctrl".into()),
+                    line_count: Some(1),
                 }],
             }],
             theme: Some(ThemeInfo { id: "dark".into(), name: "Dark".into(), dark: true, high_contrast: false }),

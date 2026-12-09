@@ -244,16 +244,16 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": "taco_edit_file",
-            "description": "Edit a workspace file through Taco's open editor buffer as a single undoable transaction (opening the tab if needed), so the change appears live and Ctrl+Z undoes it. Paths are restricted to the workspace/worktree. Governed by agents.ui_control.",
+            "description": "Edit a file inside the editor's open workspace (NOT the agent's git worktree) through Taco's open editor buffer as a single undoable transaction (opening the tab if needed). The buffer stays unsaved (exempt from auto-save) until the user saves or taco_save_file is called; use taco_read_buffer to verify the buffer text. Governed by agents.ui_control.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "path": {"type": "string", "description": "File path relative to the workspace/worktree"},
+                    "path": {"type": "string", "description": "File path relative to the editor's open workspace"},
                     "edits": {
                         "type": "array",
                         "minItems": 1,
                         "items": edit_item_schema,
-                        "description": "Ordered list of edits (each with either 1-based range or unique old_text, plus new_text)"
+                        "description": "Ordered list of edits (each with either 1-based range or unique non-empty old_text, plus new_text; to append at EOF pass range with start_line = line_count + 1, end_line = line_count + 1)"
                     }
                 },
                 "required": ["path", "edits"]
@@ -261,22 +261,22 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": "taco_save_file",
-            "description": "Save an open editor buffer to disk through Taco's normal save path (Ctrl+S). Saves the active buffer when path is omitted. Governed by agents.ui_control.",
+            "description": "Save an open editor buffer to disk inside the editor's open workspace (NOT the agent's git worktree) through Taco's normal save path (Ctrl+S). Saves the active buffer when path is omitted. Governed by agents.ui_control.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "path": {"type": "string", "description": "Optional workspace-relative path of the buffer to save"}
+                    "path": {"type": "string", "description": "Optional path relative to the editor's open workspace"}
                 },
                 "required": []
             }
         },
         {
             "name": "taco_create_file",
-            "description": "Create a new file inside the workspace/worktree, refresh Explorer, and open it in an editor tab. Fails if the file already exists. Governed by agents.ui_control.",
+            "description": "Create a new file inside the editor's open workspace (NOT the agent's git worktree), refresh Explorer, and open it in an editor tab. Fails if the file already exists. Governed by agents.ui_control.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "path": {"type": "string", "description": "New file path relative to the workspace/worktree"},
+                    "path": {"type": "string", "description": "New file path relative to the editor's open workspace"},
                     "content": {"type": "string", "description": "Initial file content (default empty)"}
                 },
                 "required": ["path"]
@@ -284,23 +284,23 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": "taco_rename_path",
-            "description": "Rename a file or folder inside the workspace/worktree, updating open tabs and Explorer. Governed by agents.ui_control.",
+            "description": "Rename a file or folder inside the editor's open workspace (NOT the agent's git worktree), updating open tabs and Explorer. Governed by agents.ui_control.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "from": {"type": "string", "description": "Existing relative path"},
-                    "to": {"type": "string", "description": "Destination relative path"}
+                    "from": {"type": "string", "description": "Existing path relative to the editor's open workspace"},
+                    "to": {"type": "string", "description": "Destination path relative to the editor's open workspace"}
                 },
                 "required": ["from", "to"]
             }
         },
         {
             "name": "taco_delete_path",
-            "description": "Delete a file or folder inside the workspace/worktree through the same trash/delete logic as Explorer. Always asks for approval (refused when agents.ui_control is 'never').",
+            "description": "Delete a file or folder inside the editor's open workspace (NOT the agent's git worktree) through the same trash/delete logic as Explorer. Always asks for approval (refused when agents.ui_control is 'never').",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "path": {"type": "string", "description": "Relative path of the file or folder to delete"}
+                    "path": {"type": "string", "description": "Path relative to the editor's open workspace to delete"}
                 },
                 "required": ["path"]
             }
@@ -315,6 +315,19 @@ pub fn tool_definitions() -> Value {
                     "limit": {"type": "integer", "minimum": 1, "maximum": 200, "description": "Maximum events to return (default 50)"}
                 },
                 "required": []
+            }
+        },
+        {
+            "name": "taco_read_buffer",
+            "description": "Read the current in-memory buffer text from the editor's open workspace (NOT the agent's git worktree), including unsaved edits, or read the file from the editor's workspace if not currently open in a tab. Read-only (DisplayOnly class).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string", "description": "File path relative to the editor's open workspace"},
+                    "start_line": {"type": "integer", "minimum": 1, "description": "Optional 1-based inclusive start line"},
+                    "end_line": {"type": "integer", "minimum": 1, "description": "Optional 1-based inclusive end line"}
+                },
+                "required": ["path"]
             }
         }
     ])
@@ -584,7 +597,7 @@ mod tests {
         let (status, _) = post(server.port(), &path, &json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
         assert!(status.contains("202"), "{status}");
 
-        // List all 17 presentation and UI-control tools.
+        // List all 18 presentation and UI-control tools.
         let (_, body) = post(server.port(), &path, &json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}));
         let v: Value = serde_json::from_str(&body).unwrap();
         let names: Vec<&str> =
@@ -790,5 +803,115 @@ mod tests {
         let run_val: Value = serde_json::from_str(&run_text).unwrap();
         assert_eq!(run_val["ok"], true);
         assert_eq!(run_val["theme"], "light");
+    }
+
+    #[test]
+    fn mcp_read_buffer_and_file_tool_workspace_descriptions() {
+        let tmp = Tmp::new();
+        let hub = Arc::new(PresentHub::with_action_timeout(std::time::Duration::from_secs(3)));
+        let token = hub.register("reader", tmp.0.clone(), tmp.0.clone(), "agent/reader".into());
+        // Even under UiControlMode::Never, read-only taco_read_buffer must succeed.
+        hub.sync(
+            "reader",
+            0,
+            Some(crate::present::UiSnapshot {
+                ui_control: crate::present::UiControlMode::Never,
+                ..crate::present::UiSnapshot::default()
+            }),
+        )
+        .unwrap();
+        let server = PresentMcpServer::start(hub.clone()).unwrap();
+        let url = server.url(&token);
+
+        // 1. Tool list includes taco_read_buffer and workspace-vs-worktree descriptions on all file tools.
+        let list = tool_definitions();
+        let tools = list.as_array().unwrap();
+        assert_eq!(tools.len(), crate::present::PRESENT_TOOL_NAMES.len());
+        for name in [
+            "taco_read_buffer",
+            "taco_edit_file",
+            "taco_save_file",
+            "taco_create_file",
+            "taco_rename_path",
+            "taco_delete_path",
+        ] {
+            let def =
+                tools.iter().find(|t| t["name"] == name).unwrap_or_else(|| panic!("missing tool definition {name}"));
+            let desc = def["description"].as_str().unwrap().to_lowercase();
+            assert!(
+                desc.contains("workspace") && desc.contains("worktree"),
+                "{name} description must distinguish editor workspace from agent worktree: {desc}"
+            );
+        }
+
+        // 2. Rejects path traversal and invalid line bounds before touching the UI.
+        let (err, is_err) = call_local_mcp(&url, "taco_read_buffer", &json!({"path": "../secret.txt"})).unwrap();
+        assert!(is_err, "{err}");
+        let (err, is_err) =
+            call_local_mcp(&url, "taco_read_buffer", &json!({"path": "README.md", "start_line": 0})).unwrap();
+        assert!(is_err, "{err}");
+        let (err, is_err) =
+            call_local_mcp(&url, "taco_read_buffer", &json!({"path": "README.md", "start_line": 10, "end_line": 5}))
+                .unwrap();
+        assert!(is_err, "{err}");
+
+        // 3. Valid call round-trips over HTTP MCP even when ui_control == Never.
+        let hub_bg = hub.clone();
+        let bg = std::thread::spawn(move || {
+            for _ in 0..80 {
+                let (cmds, _) = hub_bg.sync("reader", 0, None).unwrap();
+                if let Some(PresentCommand::UiAction { id, action }) = cmds.last().map(|e| &e.command) {
+                    assert!(matches!(
+                        action,
+                        crate::present::UiAction::ReadBuffer {
+                            path,
+                            start_line: Some(1),
+                            end_line: Some(2),
+                        } if path == "README.md"
+                    ));
+                    let reply = crate::present::UiActionReply {
+                        id: id.clone(),
+                        ok: true,
+                        summary: "Read README.md".into(),
+                        data_json: Some(
+                            json!({
+                                "path": "README.md",
+                                "absolute_path": "/workspace/README.md",
+                                "target": "editor_workspace",
+                                "open_in_editor": true,
+                                "dirty": true,
+                                "total_lines": 2,
+                                "text": "# Demo\n<!-- test -->\n"
+                            })
+                            .to_string(),
+                        ),
+                    };
+                    hub_bg
+                        .sync(
+                            "reader",
+                            cmds.len() as u64,
+                            Some(crate::present::UiSnapshot {
+                                ui_control: crate::present::UiControlMode::Never,
+                                action_replies: vec![reply],
+                                ..crate::present::UiSnapshot::default()
+                            }),
+                        )
+                        .unwrap();
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(15));
+            }
+            panic!("never observed ReadBuffer action");
+        });
+
+        let (text, is_err) =
+            call_local_mcp(&url, "taco_read_buffer", &json!({"path": "README.md", "start_line": 1, "end_line": 2}))
+                .unwrap();
+        bg.join().unwrap();
+        assert!(!is_err, "{text}");
+        let res: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(res["ok"], true);
+        assert_eq!(res["dirty"], true);
+        assert_eq!(res["text"], "# Demo\n<!-- test -->\n");
     }
 }

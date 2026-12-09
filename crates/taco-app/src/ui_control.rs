@@ -11,7 +11,7 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::Path;
 
-use rustaco_core::Edit;
+use rustaco_core::{Edit, LineEnding};
 use serde_json::{Value, json};
 use taco_agents::{
     CommandInfo, EditorGroupInfo, FileEditSpec, FocusedInfo, LayoutInfo, PanelState, SettingLayer, TabState, ThemeInfo,
@@ -26,7 +26,7 @@ use crate::commands;
 use crate::editors::{pane_title, side_from};
 use crate::icons::{ExtraIcon, Icon, SIZE_SMALL, extra_icon_sized, icon_sized};
 use crate::panels::{LayoutPreset, MOST_EDITORS, Panel, editor_panel_id, layout_tree_summary, panel_docked_side};
-use crate::present::{resolve_panel_id, text_range_to_char_range};
+use crate::present::{edit_range_to_char_range, logical_line_count, resolve_panel_id};
 use crate::settings::{AgentUiControl, Layer, is_sensitive_setting, validate_setting_json};
 use crate::workspace_files::clean_relative_name;
 
@@ -34,6 +34,10 @@ use crate::workspace_files::clean_relative_name;
 const MAX_ACTION_LOG: usize = 120;
 /// Maximum recent user UI events retained for `taco_ui_events`.
 const MAX_EVENTS: usize = 200;
+/// Maximum bytes returned by a single `taco_read_buffer` call.
+const MAX_READ_BUFFER_BYTES: usize = 256 * 1024;
+/// Standard scope note reminding agents that editor file tools act on the editor's workspace.
+const EDITOR_WORKSPACE_NOTE: &str = "Applies to the editor's open workspace, not the agent's git worktree.";
 
 /// Messages emitted by compact UI-control approval cards in the agent chat.
 #[derive(Clone, Debug)]
@@ -163,6 +167,18 @@ impl App {
 
     /// Handles an incoming `PresentCommand::UiAction` from a followed agent.
     pub(crate) fn on_ui_action(&mut self, cx: &mut Cx, node: &str, agent: &str, id: String, action: UiAction) {
+        // Read-only queries (e.g. `taco_read_buffer`, DisplayOnly) run immediately without
+        // prompting, without `agents.ui_control = never` refusal, and without chat action logs.
+        if action.is_read_only() {
+            if let Err(err) = self.prevalidate_ui_action(&action) {
+                self.push_ui_reply(node, agent, UiActionReply { id, ok: false, summary: err, data_json: None });
+                self.request_agents_poll_now();
+                return;
+            }
+            self.execute_ui_action(cx, node, agent, id, action);
+            return;
+        }
+
         let mode = self.settings.agents_ui_control;
         let (label, destructive) = self.describe_ui_action(&action);
 
@@ -276,9 +292,18 @@ impl App {
         match result {
             Ok(()) => {
                 let verb = if used_trash { "Moved to trash" } else { "Deleted" };
-                let summary = format!("{verb} {path}");
-                self.log_ui_action(&node, &agent, summary.clone(), true);
-                let data = json!({ "path": path, "trashed": used_trash }).to_string();
+                let abs = self.editor_workspace_abs(path);
+                let chat_line = format!("{verb} {path}");
+                let summary = format!("{verb} {abs} in the editor's open workspace (not the agent's git worktree)");
+                self.log_ui_action(&node, &agent, chat_line, true);
+                let data = json!({
+                    "path": path,
+                    "absolute_path": abs,
+                    "target": "editor_workspace",
+                    "scope_note": EDITOR_WORKSPACE_NOTE,
+                    "trashed": used_trash,
+                })
+                .to_string();
                 self.push_ui_reply(
                     &node,
                     &agent,
@@ -394,6 +419,7 @@ impl App {
                 let how = if self.files.can_trash { "move to trash" } else { "delete permanently" };
                 (format!("delete {path} ({how})"), true)
             }
+            UiAction::ReadBuffer { path, .. } => (format!("read buffer {path}"), false),
         }
     }
 
@@ -415,7 +441,27 @@ impl App {
                 let user_ids: Vec<String> = self.user_themes.loaded.themes.iter().map(|t| t.id.to_owned()).collect();
                 validate_setting_json(key, &val, &user_ids).map(|_| ())
             }
-            UiAction::EditFile { path, .. } | UiAction::CreateFile { path, .. } | UiAction::DeletePath { path } => {
+            UiAction::EditFile { path, edits } => {
+                clean_workspace_rel(path)?;
+                if edits.is_empty() {
+                    return Err("`edits` must not be empty".into());
+                }
+                for spec in edits {
+                    if let Some(old) = &spec.old_text
+                        && old.is_empty()
+                    {
+                        return Err("`old_text` must not be empty; use `range` to insert text".into());
+                    }
+                    if spec.range.is_none() && spec.old_text.is_none() {
+                        return Err("each edit must specify either `range` or `old_text`".into());
+                    }
+                    if spec.range.is_some() && spec.old_text.is_some() {
+                        return Err("each edit must specify only one of `range` or `old_text`, not both".into());
+                    }
+                }
+                Ok(())
+            }
+            UiAction::CreateFile { path, .. } | UiAction::DeletePath { path } | UiAction::ReadBuffer { path, .. } => {
                 clean_workspace_rel(path)?;
                 Ok(())
             }
@@ -491,15 +537,26 @@ impl App {
                     }
                 }
             }
-            UiAction::EditFile { path, edits } => match self.agent_edit_file(cx, &path, &edits) {
-                Ok((count, line_count, dirty)) => {
-                    let summary =
-                        format!("Edited {path} ({count} {}, undoable)", if count == 1 { "edit" } else { "edits" });
-                    self.log_ui_action(node, agent, summary.clone(), true);
+            UiAction::EditFile { path, edits } => match self.agent_edit_file(cx, agent, &path, &edits) {
+                Ok((count, line_count, dirty, abs_path)) => {
+                    let chat_line = format!(
+                        "Edited {path} ({count} {}, unsaved, undoable)",
+                        if count == 1 { "edit" } else { "edits" }
+                    );
+                    let summary = format!(
+                        "Edited {abs_path} in-memory in the editor's open workspace (not saved to disk yet; not the agent's git worktree; {count} {}, {line_count} lines, undoable)",
+                        if count == 1 { "edit" } else { "edits" }
+                    );
+                    self.log_ui_action(node, agent, chat_line, true);
                     let data = json!({
                         "path": path,
+                        "absolute_path": abs_path,
+                        "target": "editor_workspace",
+                        "scope_note": "Edited in-memory buffer in the editor's open workspace (not saved to disk yet and exempt from auto-save; not the agent's git worktree). Use taco_read_buffer to verify or taco_save_file to write to disk.",
                         "edits_applied": count,
                         "dirty": dirty,
+                        "saved_to_disk": false,
+                        "changed_by_agent": if dirty { Some(agent) } else { None },
                         "line_count": line_count,
                     })
                     .to_string();
@@ -511,10 +568,21 @@ impl App {
                 }
             },
             UiAction::SaveFile { path } => match self.agent_save_file(cx, path.as_deref()) {
-                Ok(saved_path) => {
-                    let summary = format!("Saved {saved_path}");
-                    self.log_ui_action(node, agent, summary.clone(), true);
-                    let data = json!({ "path": saved_path, "saved": true }).to_string();
+                Ok((saved_path, abs_path)) => {
+                    let chat_line = format!("Saved {saved_path}");
+                    let summary =
+                        format!("Saved {abs_path} in the editor's open workspace (not the agent's git worktree)");
+                    self.log_ui_action(node, agent, chat_line, true);
+                    let data = json!({
+                        "path": saved_path,
+                        "absolute_path": abs_path,
+                        "target": "editor_workspace",
+                        "scope_note": EDITOR_WORKSPACE_NOTE,
+                        "saved": true,
+                        "dirty": false,
+                        "changed_by_agent": Value::Null,
+                    })
+                    .to_string();
                     self.push_ui_reply(node, agent, UiActionReply { id, ok: true, summary, data_json: Some(data) });
                 }
                 Err(err) => {
@@ -523,10 +591,20 @@ impl App {
                 }
             },
             UiAction::CreateFile { path, content } => match self.agent_create_file(cx, &path, &content) {
-                Ok(bytes) => {
-                    let summary = format!("Created {path} ({bytes} bytes)");
-                    self.log_ui_action(node, agent, summary.clone(), true);
-                    let data = json!({ "path": path, "bytes": bytes }).to_string();
+                Ok((bytes, abs_path)) => {
+                    let chat_line = format!("Created {path} ({bytes} bytes)");
+                    let summary = format!(
+                        "Created {abs_path} ({bytes} bytes) in the editor's open workspace (not the agent's git worktree)"
+                    );
+                    self.log_ui_action(node, agent, chat_line, true);
+                    let data = json!({
+                        "path": path,
+                        "absolute_path": abs_path,
+                        "target": "editor_workspace",
+                        "scope_note": EDITOR_WORKSPACE_NOTE,
+                        "bytes": bytes,
+                    })
+                    .to_string();
                     self.push_ui_reply(node, agent, UiActionReply { id, ok: true, summary, data_json: Some(data) });
                 }
                 Err(err) => {
@@ -535,10 +613,22 @@ impl App {
                 }
             },
             UiAction::RenamePath { from, to } => match self.agent_rename_path(cx, &from, &to) {
-                Ok(()) => {
-                    let summary = format!("Renamed {from} to {to}");
-                    self.log_ui_action(node, agent, summary.clone(), true);
-                    let data = json!({ "from": from, "to": to }).to_string();
+                Ok((abs_from, abs_to)) => {
+                    let chat_line = format!("Renamed {from} to {to}");
+                    let summary = format!(
+                        "Renamed {abs_from} to {abs_to} in the editor's open workspace (not the agent's git worktree)"
+                    );
+                    self.log_ui_action(node, agent, chat_line, true);
+                    let data = json!({
+                        "from": from,
+                        "to": to,
+                        "absolute_from": abs_from,
+                        "absolute_to": abs_to,
+                        "absolute_path": abs_to,
+                        "target": "editor_workspace",
+                        "scope_note": EDITOR_WORKSPACE_NOTE,
+                    })
+                    .to_string();
                     self.push_ui_reply(node, agent, UiActionReply { id, ok: true, summary, data_json: Some(data) });
                 }
                 Err(err) => {
@@ -556,6 +646,20 @@ impl App {
                     }
                     Err(err) => {
                         self.log_ui_action(node, agent, format!("Delete failed ({path}): {err}"), false);
+                        self.push_ui_reply(node, agent, UiActionReply { id, ok: false, summary: err, data_json: None });
+                    }
+                }
+            }
+            UiAction::ReadBuffer { path, start_line, end_line } => {
+                match self.agent_read_buffer(cx, &path, start_line, end_line) {
+                    Ok((summary, data)) => {
+                        self.push_ui_reply(
+                            node,
+                            agent,
+                            UiActionReply { id, ok: true, summary, data_json: Some(data.to_string()) },
+                        );
+                    }
+                    Err(err) => {
                         self.push_ui_reply(node, agent, UiActionReply { id, ok: false, summary: err, data_json: None });
                     }
                 }
@@ -837,19 +941,104 @@ impl App {
 
     // ---- editor-native file operations ----
 
+    fn editor_workspace_abs(&self, rel: &str) -> String {
+        self.active_slot()
+            .and_then(|s| s.local_path(rel))
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|| rel.to_owned())
+    }
+
+    fn agent_read_buffer(
+        &self,
+        cx: &Cx,
+        raw_path: &str,
+        start_line: Option<u32>,
+        end_line: Option<u32>,
+    ) -> Result<(String, Value), String> {
+        let path = clean_workspace_rel(raw_path)?;
+        let slot = self.active_slot().ok_or_else(|| "no workspace is open".to_owned())?;
+        let abs_path = self.editor_workspace_abs(&path);
+
+        let (full_text, open_in_editor, dirty, changed_by_agent) =
+            if let Some(buf) = self.live().and_then(|l| l.buffer(&path)) {
+                let (text, version) = cx.read(&buf.editor, |e| (e.doc.text(), e.doc.model().version()));
+                let dirty = version != buf.saved;
+                let changed_by = if dirty { buf.changed_by_agent.clone() } else { None };
+                (text, true, dirty, changed_by)
+            } else {
+                let bytes = slot
+                    .ws
+                    .read(Path::new(&path))
+                    .map_err(|e| format!("file `{path}` was not found in the editor's workspace: {e}"))?;
+                let text = String::from_utf8(bytes).map_err(|_| format!("`{path}` is not UTF-8 text"))?;
+                (text, false, false, None)
+            };
+
+        let rope = rustaco_core::Rope::from_str(&full_text);
+        let total_lines = logical_line_count(&rope);
+        let (slice_start_1, slice_end_1, sliced_text) = if total_lines == 0 {
+            (1usize, 0usize, String::new())
+        } else {
+            let s1 = start_line.map_or(1, |n| n as usize);
+            if s1 == 0 || s1 > total_lines {
+                return Err(format!("`start_line` ({s1}) is out of bounds for `{path}` ({total_lines} lines)"));
+            }
+            let e1 = end_line.map_or(total_lines, |n| (n as usize).min(total_lines));
+            if e1 < s1 {
+                return Err(format!("`end_line` ({e1}) must be >= `start_line` ({s1})"));
+            }
+            let char_start = rope.line_to_char(s1 - 1);
+            let char_end = if e1 >= total_lines { rope.len_chars() } else { rope.line_to_char(e1) };
+            (s1, e1, rope.slice(char_start..char_end).to_string())
+        };
+
+        let (text, truncated) = if sliced_text.len() > MAX_READ_BUFFER_BYTES {
+            let mut cut = MAX_READ_BUFFER_BYTES;
+            while cut > 0 && !sliced_text.is_char_boundary(cut) {
+                cut -= 1;
+            }
+            (sliced_text[..cut].to_owned(), true)
+        } else {
+            (sliced_text, false)
+        };
+
+        let summary = format!(
+            "Read {abs_path} lines {slice_start_1}..={slice_end_1} of {total_lines} from the editor's open workspace ({}{})",
+            if open_in_editor { "open buffer" } else { "disk" },
+            if dirty { ", unsaved" } else { "" }
+        );
+        let data = json!({
+            "path": path,
+            "absolute_path": abs_path,
+            "target": "editor_workspace",
+            "scope_note": "Read from the editor's open workspace (not the agent's git worktree).",
+            "open_in_editor": open_in_editor,
+            "dirty": dirty,
+            "changed_by_agent": changed_by_agent,
+            "total_lines": total_lines,
+            "start_line": slice_start_1,
+            "end_line": slice_end_1,
+            "truncated": truncated,
+            "text": text,
+        });
+        Ok((summary, data))
+    }
+
     fn agent_edit_file(
         &mut self,
         cx: &mut Cx,
+        agent: &str,
         raw_path: &str,
         edits: &[FileEditSpec],
-    ) -> Result<(usize, usize, bool), String> {
+    ) -> Result<(usize, usize, bool, String), String> {
         let path = clean_workspace_rel(raw_path)?;
         let slot = self.active_slot().ok_or_else(|| "no workspace is open".to_owned())?;
         // Verify file exists in the workspace (or is already open as a buffer).
         let already_open = self.live().is_some_and(|l| l.buffer(&path).is_some());
         if !already_open && slot.ws.read(Path::new(&path)).is_err() {
-            return Err(format!("file `{path}` was not found in the workspace"));
+            return Err(format!("file `{path}` was not found in the editor's workspace"));
         }
+        let abs_path = self.editor_workspace_abs(&path);
         self.close_present_diff(cx);
         self.show_panel(cx, Panel::Editor);
         self.open_file(cx, &path);
@@ -863,18 +1052,34 @@ impl App {
         let core_edits: Result<Vec<Edit>, String> = cx.read(&editor, |e| {
             let rope = e.doc.rope();
             let text = e.doc.text();
+            let is_crlf = e.doc.model().line_ending() == LineEnding::CrLf;
+            let nl = if is_crlf { "\r\n" } else { "\n" };
+            let normalize_new = |s: &str| -> String {
+                if is_crlf && !s.contains("\r\n") && s.contains('\n') {
+                    s.replace('\n', "\r\n")
+                } else {
+                    s.to_owned()
+                }
+            };
             let mut resolved: Vec<Edit> = Vec::with_capacity(edits.len());
             for spec in edits {
                 if let Some(range) = &spec.range {
-                    let char_range = text_range_to_char_range(rope, range);
-                    resolved.push(Edit::new(char_range.start, char_range.end, spec.new_text.clone()));
+                    let (char_range, needs_leading_nl) = edit_range_to_char_range(rope, range)?;
+                    let mut repl = normalize_new(&spec.new_text);
+                    if needs_leading_nl && !repl.starts_with('\n') && !repl.starts_with("\r\n") {
+                        repl.insert_str(0, nl);
+                    }
+                    resolved.push(Edit::new(char_range.start, char_range.end, repl));
                 } else if let Some(old_text) = &spec.old_text {
-                    let crlf = text.contains("\r\n") && !old_text.contains("\r\n");
-                    let (needle, repl) = if crlf && !text.contains(old_text.as_str()) {
-                        (old_text.replace('\n', "\r\n"), spec.new_text.replace('\n', "\r\n"))
+                    if old_text.is_empty() {
+                        return Err("`old_text` must not be empty; use `range` to insert text".into());
+                    }
+                    let needle = if is_crlf && !old_text.contains("\r\n") && !text.contains(old_text.as_str()) {
+                        old_text.replace('\n', "\r\n")
                     } else {
-                        (old_text.clone(), spec.new_text.clone())
+                        old_text.clone()
                     };
+                    let repl = normalize_new(&spec.new_text);
                     let matches: Vec<usize> = text.match_indices(&needle).map(|(b, _)| b).collect();
                     if matches.is_empty() {
                         return Err(format!("`old_text` was not found in `{path}`"));
@@ -890,6 +1095,8 @@ impl App {
                     let char_start = rope.byte_to_char(byte_start);
                     let char_end = rope.byte_to_char(byte_end);
                     resolved.push(Edit::new(char_start, char_end, repl));
+                } else {
+                    return Err("each edit must specify either `range` or `old_text`".into());
                 }
             }
             // Sort by start offset and reject overlapping ranges so the batch is atomic.
@@ -907,17 +1114,26 @@ impl App {
             e.doc.checkpoint();
             e.doc.apply_edits(core_edits);
             e.doc.checkpoint();
-            e.doc.rope().len_lines()
+            logical_line_count(e.doc.rope())
         });
         let dirty = self
             .live()
             .and_then(|l| l.buffer(&path))
             .is_some_and(|b| cx.read(&b.editor, |e| e.doc.model().version()) != b.saved);
-        self.say(format!("Agent edited {path} ({count} {})", if count == 1 { "edit" } else { "edits" }));
-        Ok((count, line_count, dirty))
+        if dirty {
+            if let Some(b) = self.buffer_mut(&path) {
+                b.changed_by_agent = Some(agent.to_owned());
+            }
+            self.autosave.forget(&path);
+        }
+        self.say(format!(
+            "Agent {agent} edited {path} ({count} {}, unsaved)",
+            if count == 1 { "edit" } else { "edits" }
+        ));
+        Ok((count, line_count, dirty, abs_path))
     }
 
-    fn agent_save_file(&mut self, cx: &mut Cx, raw_path: Option<&str>) -> Result<String, String> {
+    fn agent_save_file(&mut self, cx: &mut Cx, raw_path: Option<&str>) -> Result<(String, String), String> {
         let target = match raw_path {
             Some(p) => clean_workspace_rel(p)?,
             None => self.active_buffer_id(cx).ok_or_else(|| "no active text buffer to save".to_owned())?,
@@ -925,16 +1141,18 @@ impl App {
         if self.live().and_then(|l| l.buffer(&target)).is_none() {
             return Err(format!("buffer `{target}` is not open"));
         }
+        let abs_path = self.editor_workspace_abs(&target);
         self.write_buffer(cx, &target, false);
-        Ok(target)
+        Ok((target, abs_path))
     }
 
-    fn agent_create_file(&mut self, cx: &mut Cx, raw_path: &str, content: &str) -> Result<usize, String> {
+    fn agent_create_file(&mut self, cx: &mut Cx, raw_path: &str, content: &str) -> Result<(usize, String), String> {
         let path = clean_workspace_rel(raw_path)?;
         let slot = self.active_slot().ok_or_else(|| "no workspace is open".to_owned())?;
         if slot.local_path(&path).is_some_and(|p| p.exists()) || slot.ws.read(Path::new(&path)).is_ok() {
             return Err(format!("`{path}` already exists; use taco_edit_file to modify it"));
         }
+        let abs_path = self.editor_workspace_abs(&path);
         if let Some(full) = slot.local_path(&path)
             && let Some(parent) = full.parent()
         {
@@ -946,10 +1164,10 @@ impl App {
         self.show_panel(cx, Panel::Editor);
         self.open_file(cx, &path);
         self.say(format!("Created {path}"));
-        Ok(content.len())
+        Ok((content.len(), abs_path))
     }
 
-    fn agent_rename_path(&mut self, cx: &mut Cx, raw_from: &str, raw_to: &str) -> Result<(), String> {
+    fn agent_rename_path(&mut self, cx: &mut Cx, raw_from: &str, raw_to: &str) -> Result<(String, String), String> {
         let from = clean_workspace_rel(raw_from)?;
         let to = clean_workspace_rel(raw_to)?;
         let slot = self.active_slot().ok_or_else(|| "no workspace is open".to_owned())?;
@@ -965,6 +1183,8 @@ impl App {
         if new_disk.exists() {
             return Err(format!("`{to}` already exists"));
         }
+        let abs_from = old_disk.display().to_string();
+        let abs_to = new_disk.display().to_string();
         let is_dir = old_disk.is_dir();
         if let Some(parent) = new_disk.parent() {
             std::fs::create_dir_all(parent).map_err(|e| format!("cannot create destination folder: {e}"))?;
@@ -974,7 +1194,7 @@ impl App {
         self.rescan(cx);
         self.reveal_in_tree(cx, &to);
         self.say(format!("Renamed {from} to {to}"));
-        Ok(())
+        Ok((abs_from, abs_to))
     }
 
     // ---- command catalog & structured UI state snapshot ----
@@ -1084,13 +1304,16 @@ impl App {
                     .files
                     .iter()
                     .map(|fid| {
-                        let (title, kind, dirty) = if let Some(b) = live.buffer(fid) {
-                            let dirty = cx.read(&b.editor, |e| e.doc.model().version()) != b.saved;
-                            (b.label.clone(), "file".to_owned(), dirty)
+                        let (title, kind, dirty, changed_by_agent, line_count) = if let Some(b) = live.buffer(fid) {
+                            let (version, lines) =
+                                cx.read(&b.editor, |e| (e.doc.model().version(), logical_line_count(e.doc.rope())));
+                            let dirty = version != b.saved;
+                            let changed_by = if dirty { b.changed_by_agent.clone() } else { None };
+                            (b.label.clone(), "file".to_owned(), dirty, changed_by, Some(lines as u32))
                         } else if let Some(m) = live.media(fid) {
-                            (m.label.clone(), "media".to_owned(), false)
+                            (m.label.clone(), "media".to_owned(), false, None, None)
                         } else {
-                            (fid.clone(), "diff".to_owned(), false)
+                            (fid.clone(), "diff".to_owned(), false, None, None)
                         };
                         TabState {
                             path: fid.clone(),
@@ -1099,6 +1322,8 @@ impl App {
                             dirty,
                             pinned: pane.is_pinned(fid),
                             active: active_tab.as_deref() == Some(fid.as_str()),
+                            changed_by_agent,
+                            line_count,
                         }
                     })
                     .collect();
@@ -1138,6 +1363,7 @@ impl App {
         snap.commands = self.command_catalog(cx);
         snap.ui_control = self.settings.agents_ui_control.to_wire();
         snap.recent_events = self.ui_control.events.iter().cloned().collect();
+        snap.workspace_root = self.active_slot().and_then(|s| s.root.as_ref()).map(|p| p.display().to_string());
     }
 
     fn focused_info(&self, cx: &Cx) -> Option<FocusedInfo> {

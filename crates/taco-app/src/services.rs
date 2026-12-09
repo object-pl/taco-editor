@@ -459,6 +459,7 @@ impl App {
                     b.saved = version;
                     b.conflict = false;
                     b.deleted = false;
+                    b.changed_by_agent = None;
                     b.disk = crate::autosave::text_hash(&t);
                 }
             }
@@ -507,6 +508,7 @@ impl App {
         if let Some(b) = self.buffer_mut(id) {
             b.saved = version;
             b.conflict = false;
+            b.changed_by_agent = None;
             b.disk = crate::autosave::text_hash(text);
         }
     }

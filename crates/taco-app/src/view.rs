@@ -131,6 +131,9 @@ impl App {
         for overlay in self.present_overlay(cx) {
             root = root.child(overlay);
         }
+        if let Some(tip) = self.tab_tooltip_overlay(cx) {
+            root = root.child(tip);
+        }
         if let Some((kind, anchor)) = self.menu {
             root = root.child(self.menu_popup(cx, kind, anchor));
         }
