@@ -234,9 +234,10 @@ impl App {
             return;
         }
         let Some(slot) = self.slots.get(self.active) else { return };
-        let text = slot.ws.read(Path::new(".taco/tasks.toml")).ok().map(|b| String::from_utf8_lossy(&b).into_owned());
+        let ws = slot.primary_ws();
+        let text = ws.read(Path::new(".taco/tasks.toml")).ok().map(|b| String::from_utf8_lossy(&b).into_owned());
         let (file, problems) = text.as_deref().map(config::parse).unwrap_or_default();
-        self.tasks.has_cargo = slot.ws.read(Path::new("Cargo.toml")).is_ok();
+        self.tasks.has_cargo = ws.read(Path::new("Cargo.toml")).is_ok();
         self.tasks.file = file;
         self.tasks.file_problems = problems;
         self.tasks.loaded_for = Some(self.active);
@@ -388,7 +389,8 @@ impl App {
             self.tasks.notice = Some("A task is running. Stop it first, or wait for it to end.".into());
             return false;
         }
-        let Some(root) = self.slots.get(self.active).and_then(|s| s.root.clone()) else {
+        let active_file = self.active_buffer_id(cx);
+        let Some(root) = self.slots.get(self.active).and_then(|s| s.root_for_path(active_file.as_deref())) else {
             self.tasks.notice =
                 Some("This workspace is not a folder on this device, so no task can start from it.".into());
             return false;

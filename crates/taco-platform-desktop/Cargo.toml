@@ -21,6 +21,10 @@ taco-exec = { path = "../taco-exec" }
 arboard = { version = "3", default-features = false }
 log = "0.4"
 
+[target.'cfg(any(windows, target_os = "linux", target_os = "macos"))'.dependencies]
+# Moves deleted workspace files to the OS trash / recycle bin (MIT).
+trash = "5"
+
 [target.'cfg(windows)'.dependencies]
 # The system folder dialog (File: Open folder...). On Windows it is the common item dialog, with
 # nothing to pull in beyond windows-sys. MIT.

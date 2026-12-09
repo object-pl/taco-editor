@@ -29,6 +29,8 @@ regex = "1"
 unicode-width = "0.2"
 serde_json = "1"
 log = "0.4"
+# Image decoding for the editor's image view (PNG, JPEG, GIF, WebP; pure Rust, MIT OR Apache-2.0).
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 # Instant and SystemTime that also work in the browser (std panics there); std on every other target.
 web-time = "1"
 

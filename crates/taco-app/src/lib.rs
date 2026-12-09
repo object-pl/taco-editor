@@ -30,6 +30,7 @@ pub mod icons;
 pub mod identity;
 mod logo;
 mod lsp;
+pub mod media;
 pub mod pair;
 mod panels;
 mod phone;
@@ -50,6 +51,7 @@ mod updates;
 pub mod user_themes;
 mod view;
 pub mod web_panel;
+pub mod workspace_files;
 
 pub use agents_panel::{AgentPicker, AgentsMsg};
 pub use app::{
@@ -59,6 +61,7 @@ pub use app::{
 pub use features::{ExtMsg, HunkOp, completion_option_id};
 pub use logo::{LOGO_PNG, icon_rgba, logo};
 pub use lsp::{FAKE_SERVER, LspHandle};
+pub use media::{FileContent, ImageFormat, MediaKind, MediaTab};
 pub use panels::{Panel, default_layout, layout_from_json, layout_to_json};
 pub use phone::{PHONE_SHORT_SIDE, SWIPE_DISTANCE, SWIPE_EDGE, SWIPE_SLOPE, SwipeTracker, is_phone};
 pub use present::PresentMsg;
@@ -67,6 +70,7 @@ pub use settings::AgentOpenPages;
 pub use tasks::TaskMsg;
 pub use updates::{UpdateLauncher, UpdateMsg};
 pub use web_panel::{UrlProposal, WebMsg};
+pub use workspace_files::{ExplorerMenuTarget, FileDialog, FileMsg, FileTemplate};
 
 use std::cell::RefCell;
 use std::rc::Rc;

@@ -7,6 +7,7 @@
 
 use std::io;
 use std::path::{Component, Path, PathBuf};
+use std::rc::Rc;
 
 use taco_node::Workspace;
 use taco_ui::widgets::TreeNode;
@@ -109,9 +110,14 @@ pub struct Scan {
 /// Walks the workspace from its root, skipping excluded names, folders first and each group
 /// sorted by name without regard to case. Stops after `limit` entries.
 pub fn scan(ws: &dyn Workspace, exclude: &[String], limit: usize) -> Scan {
+    scan_prefixed(ws, exclude, limit, None)
+}
+
+fn scan_prefixed(ws: &dyn Workspace, exclude: &[String], limit: usize, prefix: Option<&str>) -> Scan {
     struct Walk<'a> {
         ws: &'a dyn Workspace,
         exclude: &'a [String],
+        prefix: Option<&'a str>,
         limit: usize,
         count: usize,
         files: Vec<String>,
@@ -119,6 +125,15 @@ pub fn scan(ws: &dyn Workspace, exclude: &[String], limit: usize) -> Scan {
     }
 
     impl Walk<'_> {
+        fn full_id(&self, path: &Path) -> String {
+            let rel = node_id(path);
+            match self.prefix {
+                Some(p) if !rel.is_empty() => format!("{p}/{rel}"),
+                Some(p) => p.to_owned(),
+                None => rel,
+            }
+        }
+
         fn dir(&mut self, dir: &Path) -> Vec<TreeNode> {
             let Ok(entries) = self.ws.list(dir) else { return Vec::new() };
             let mut named: Vec<(String, PathBuf, bool)> = entries
@@ -139,7 +154,7 @@ pub fn scan(ws: &dyn Workspace, exclude: &[String], limit: usize) -> Scan {
                     break;
                 }
                 self.count += 1;
-                let id = node_id(&path);
+                let id = self.full_id(&path);
                 if is_dir {
                     let children = self.dir(&path);
                     nodes.push(TreeNode::folder(&id, &name, children));
@@ -152,9 +167,206 @@ pub fn scan(ws: &dyn Workspace, exclude: &[String], limit: usize) -> Scan {
         }
     }
 
-    let mut walk = Walk { ws, exclude, limit, count: 0, files: Vec::new(), truncated: false };
+    let mut walk = Walk { ws, exclude, prefix, limit, count: 0, files: Vec::new(), truncated: false };
     let nodes = walk.dir(Path::new(""));
     Scan { nodes, files: walk.files, truncated: walk.truncated }
+}
+
+/// One root folder of a workspace (local or remote).
+#[derive(Clone)]
+pub struct WorkspaceFolder {
+    /// Unique key within the workspace (no `/`; disambiguated when two roots share a basename,
+    /// e.g. `"app"` and `"app (2)"`). Used as the path prefix when the workspace has 2+ folders.
+    pub key: String,
+    /// Display name shown on the root node in the Explorer tree.
+    pub label: String,
+    /// Original base name of the folder, kept so keys can be recomputed cleanly after removals.
+    pub base_name: String,
+    pub ws: Rc<dyn Workspace>,
+    /// Local path on disk, when this root is local.
+    pub root: Option<PathBuf>,
+}
+
+impl WorkspaceFolder {
+    pub fn local(root: impl Into<PathBuf>) -> io::Result<WorkspaceFolder> {
+        let ws = LocalWorkspace::open(root.into())?;
+        let name = ws.name();
+        let path = ws.root().to_owned();
+        Ok(WorkspaceFolder {
+            key: name.clone(),
+            label: name.clone(),
+            base_name: name,
+            ws: Rc::new(ws),
+            root: Some(path),
+        })
+    }
+
+    pub fn from_parts(name: String, ws: Rc<dyn Workspace>, root: Option<PathBuf>) -> WorkspaceFolder {
+        WorkspaceFolder { key: name.clone(), label: name.clone(), base_name: name, ws, root }
+    }
+}
+
+/// Ensures every folder in `folders` has a unique, slash-free `key` and matching `label`.
+pub fn assign_unique_keys(folders: &mut [WorkspaceFolder]) {
+    let mut used: Vec<String> = Vec::with_capacity(folders.len());
+    for folder in folders.iter_mut() {
+        let base = folder.base_name.replace(['/', '\\'], "_");
+        let base = if base.is_empty() { "folder".to_owned() } else { base };
+        let mut candidate = base.clone();
+        let mut n = 2usize;
+        while used.contains(&candidate) {
+            candidate = format!("{base} ({n})");
+            n += 1;
+        }
+        used.push(candidate.clone());
+        folder.key = candidate.clone();
+        folder.label = candidate;
+    }
+}
+
+/// Multiple [`Workspace`] roots presented as one [`Workspace`], with paths prefixed by each
+/// folder's unique key (`"<key>/<relative>"`).
+#[derive(Clone)]
+pub struct MultiWorkspace {
+    folders: Vec<WorkspaceFolder>,
+}
+
+impl MultiWorkspace {
+    pub fn new(folders: Vec<WorkspaceFolder>) -> MultiWorkspace {
+        MultiWorkspace { folders }
+    }
+
+    fn split<'a>(&'a self, path: &'a Path) -> io::Result<Option<(&'a WorkspaceFolder, PathBuf)>> {
+        let mut comps = path.components();
+        let first = loop {
+            match comps.next() {
+                Some(Component::CurDir) => continue,
+                Some(Component::Normal(name)) => break name.to_string_lossy(),
+                Some(_) => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::PermissionDenied,
+                        format!("{} is outside the workspace", path.display()),
+                    ));
+                }
+                None => return Ok(None),
+            }
+        };
+        let folder =
+            self.folders.iter().find(|f| f.key == first.as_ref()).ok_or_else(|| {
+                io::Error::new(io::ErrorKind::NotFound, format!("unknown workspace folder {}", first))
+            })?;
+        let rest: PathBuf = comps.collect();
+        Ok(Some((folder, rest)))
+    }
+}
+
+impl Workspace for MultiWorkspace {
+    fn list(&self, dir: &Path) -> io::Result<Vec<PathBuf>> {
+        match self.split(dir)? {
+            None => Ok(self.folders.iter().map(|f| PathBuf::from(&f.key)).collect()),
+            Some((folder, rest)) => {
+                let entries = folder.ws.list(&rest)?;
+                Ok(entries.into_iter().map(|p| Path::new(&folder.key).join(p)).collect())
+            }
+        }
+    }
+
+    fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
+        let Some((folder, rest)) = self.split(path)? else {
+            return Err(io::Error::new(io::ErrorKind::IsADirectory, "workspace root is a directory"));
+        };
+        folder.ws.read(&rest)
+    }
+
+    fn write(&self, path: &Path, contents: &[u8]) -> io::Result<()> {
+        let Some((folder, rest)) = self.split(path)? else {
+            return Err(io::Error::new(io::ErrorKind::IsADirectory, "workspace root is a directory"));
+        };
+        folder.ws.write(&rest, contents)
+    }
+
+    fn is_dir(&self, path: &Path) -> bool {
+        match self.split(path) {
+            Ok(None) => true,
+            Ok(Some((folder, rest))) => rest.as_os_str().is_empty() || folder.ws.is_dir(&rest),
+            Err(_) => false,
+        }
+    }
+}
+
+/// Returns a [`Workspace`] covering `folders`: the single folder directly when there is one, or a
+/// [`MultiWorkspace`] when there are two or more.
+pub fn workspace_for_folders(folders: &[WorkspaceFolder]) -> Rc<dyn Workspace> {
+    if folders.len() == 1 { folders[0].ws.clone() } else { Rc::new(MultiWorkspace::new(folders.to_vec())) }
+}
+
+/// Walks all folders of a workspace. For a single-folder workspace the tree and file ids are
+/// identical to [`scan`]; for two or more folders each folder becomes a root `TreeNode::folder`
+/// in the order it was added, and its entries carry the `<key>/` prefix.
+pub fn scan_folders(folders: &[WorkspaceFolder], exclude: &[String], limit: usize) -> Scan {
+    match folders {
+        [] => Scan::default(),
+        [single] => scan(&*single.ws, exclude, limit),
+        many => {
+            let mut nodes = Vec::with_capacity(many.len());
+            let mut files = Vec::new();
+            let mut used = 0usize;
+            let mut truncated = false;
+            for folder in many {
+                let remaining = limit.saturating_sub(used);
+                let part = scan_prefixed(&*folder.ws, exclude, remaining, Some(&folder.key));
+                used += part.files.len() + count_folders(&part.nodes);
+                truncated |= part.truncated;
+                files.extend(part.files);
+                nodes.push(TreeNode::folder(&folder.key, &folder.label, part.nodes));
+            }
+            Scan { nodes, files, truncated }
+        }
+    }
+}
+
+fn count_folders(nodes: &[TreeNode]) -> usize {
+    nodes.iter().map(|n| usize::from(n.folder) + count_folders(&n.children)).sum()
+}
+
+/// Resolves a workspace node/buffer id into `(folder_index, relative_path_inside_that_folder)`.
+/// For a single-folder workspace, returns `Some((0, id))` directly.
+pub fn resolve_in_folders(folders: &[WorkspaceFolder], id: &str) -> Option<(usize, String)> {
+    if folders.is_empty() {
+        return None;
+    }
+    if folders.len() == 1 {
+        return Some((0, id.to_owned()));
+    }
+    let (head, rest) = id.split_once('/').map_or((id, ""), |(h, r)| (h, r));
+    let idx = folders.iter().position(|f| f.key == head)?;
+    Some((idx, rest.to_owned()))
+}
+
+/// Resolves a workspace node/buffer id to its path on the local disk, rejecting `..` or absolute
+/// path components.
+pub fn local_path_in_folders(folders: &[WorkspaceFolder], id: &str) -> Option<PathBuf> {
+    let (idx, rel) = resolve_in_folders(folders, id)?;
+    let root = folders.get(idx)?.root.as_deref()?;
+    let rel_path = Path::new(&rel);
+    for c in rel_path.components() {
+        match c {
+            Component::Normal(_) | Component::CurDir => {}
+            _ => return None,
+        }
+    }
+    Some(if rel.is_empty() { root.to_owned() } else { root.join(rel_path) })
+}
+
+/// Display name of a workspace from its folders: the folder's own name when single-folder,
+/// `"a, b"` for two, or `"a (+N)"` for more.
+pub fn workspace_title(folders: &[WorkspaceFolder]) -> String {
+    match folders {
+        [] => String::new(),
+        [a] => a.label.clone(),
+        [a, b] => format!("{}, {}", a.label, b.label),
+        [a, rest @ ..] => format!("{} (+{})", a.label, rest.len()),
+    }
 }
 
 #[cfg(test)]
@@ -237,5 +449,30 @@ pub(crate) mod tests {
         assert!(excluded("Cargo.lock", &p));
         assert!(excluded("tmp-1", &p));
         assert!(!excluded("src", &p));
+    }
+
+    #[test]
+    fn multi_folder_scan_puts_each_folder_as_a_root_and_disambiguates_same_names() {
+        let base = TempDir::new("multi");
+        let a = base.0.join("one/app");
+        let b = base.0.join("two/app");
+        std::fs::create_dir_all(&a).unwrap();
+        std::fs::create_dir_all(&b).unwrap();
+        std::fs::write(a.join("a.txt"), "from a").unwrap();
+        std::fs::write(b.join("b.txt"), "from b").unwrap();
+        let mut folders = vec![WorkspaceFolder::local(&a).unwrap(), WorkspaceFolder::local(&b).unwrap()];
+        assign_unique_keys(&mut folders);
+        assert_eq!(folders[0].key, "app");
+        assert_eq!(folders[1].key, "app (2)");
+        let scan = scan_folders(&folders, &[], 1000);
+        assert_eq!(scan.nodes.len(), 2);
+        assert_eq!(scan.nodes[0].id, "app");
+        assert_eq!(scan.nodes[1].id, "app (2)");
+        assert_eq!(scan.files, ["app/a.txt", "app (2)/b.txt"]);
+        let ws = workspace_for_folders(&folders);
+        assert_eq!(ws.read(Path::new("app/a.txt")).unwrap(), b"from a");
+        assert_eq!(ws.read(Path::new("app (2)/b.txt")).unwrap(), b"from b");
+        assert_eq!(local_path_in_folders(&folders, "app (2)/b.txt"), Some(b.join("b.txt")));
+        assert_eq!(local_path_in_folders(&folders, "app/../escape"), None);
     }
 }

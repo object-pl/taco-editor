@@ -12,7 +12,10 @@
 //! window without a system title bar, as on Windows), `maximized` (with `frameless`),
 //! `corner=8` (with `frameless`: the radius of the rounded window corners, logical px),
 //! `hover=View` (the pointer over a menu title after `menu=` opened another menu), `focus=File` (the focus on a menu title,
-//! so its outline shows), `update` or `update=<version>` (shows the update notice under the top bar).
+//! so its outline shows), `update` or `update=<version>` (shows the update notice under the top bar),
+//! `add-folder=<path>` (repeatable: adds another root folder to the workspace),
+//! `explorer-menu=<header|node_id>` (opens the Explorer header "..." menu or a row's context menu),
+//! `file-dialog=new-file|delete|delete-permanent` (opens the New file or Delete confirmation dialog).
 
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -24,7 +27,8 @@ use taco_agents::{
     NodeInfo, PRESENT_PROTOCOL_VERSION, PendingView, PresentCommand, PresentEnvelope, TextRange, Tokens, Tone,
 };
 use taco_app::{
-    AgentPicker, AgentsMsg, HostPaths, MenuKind, Msg, PaletteMode, Panel, TaskMsg, WebMsg, WorkspaceSpec, ids, new_app,
+    AgentPicker, AgentsMsg, FileMsg, HostPaths, MenuKind, Msg, PaletteMode, Panel, TaskMsg, WebMsg, WorkspaceSpec, ids,
+    new_app,
 };
 use taco_node::group::{AcceptView, DeviceView, GroupConnector, GroupView, RunningView};
 use taco_platform::{
@@ -38,6 +42,7 @@ use taco_ui::{Button, Id, Keystroke, Modifiers, Role, TextInput, WindowChrome};
 struct ShotPlatform {
     inner: taco_platform_desktop::DesktopPlatform,
     webview: bool,
+    trash: bool,
 }
 
 impl Platform for ShotPlatform {
@@ -49,6 +54,12 @@ impl Platform for ShotPlatform {
     }
     fn file_watcher(&mut self) -> Result<Box<dyn FileWatcher>, PlatformError> {
         self.inner.file_watcher()
+    }
+    fn can_pick_folder(&self) -> bool {
+        true
+    }
+    fn has_trash(&self) -> bool {
+        self.trash
     }
     fn has_pty(&self) -> bool {
         self.inner.has_pty()
@@ -427,9 +438,11 @@ fn main() {
         app.set_group_connector(Arc::new(DemoGroup));
         app.set_agents_connector(Arc::new(DemoAgents { present: present.clone() }));
     }
+    let file_dialog = values("file-dialog").first().cloned();
     let mut platform = ShotPlatform {
         inner: taco_platform_desktop::DesktopPlatform::new(),
         webview: matches!(present.as_deref(), Some("web-ask" | "web-panel")),
+        trash: file_dialog.as_deref() != Some("delete-permanent"),
     };
     ui.set_viewport(w, h, scale);
     let mut now = 0.0;
@@ -461,6 +474,10 @@ fn main() {
     }
     if flag("nosidebar") {
         app.run_command(&mut ui.cx, "view.sidebar");
+    }
+    for extra in values("add-folder") {
+        app.handle(&mut ui.cx, Msg::AddFolder(std::path::PathBuf::from(extra)));
+        frames!(4);
     }
     for path in values("open") {
         app.handle(&mut ui.cx, Msg::Open(path));
@@ -583,6 +600,38 @@ fn main() {
         };
         app.run_command(&mut ui.cx, cmd);
         frames!(4);
+    }
+    if let Some(em) = values("explorer-menu").first() {
+        if em == "header" {
+            let anchor = ui.rect_of(ids::explorer_actions()).unwrap_or_default();
+            app.handle(&mut ui.cx, Msg::Files(FileMsg::ShowHeaderMenu(anchor)));
+        } else {
+            let anchor = ui.rect_of(ids::tree().with(em)).unwrap_or_default();
+            app.handle(
+                &mut ui.cx,
+                Msg::Files(FileMsg::ShowNodeMenu(
+                    em.clone(),
+                    taco_render::Rect::new(anchor.x + 24.0, anchor.bottom(), 1.0, 1.0),
+                )),
+            );
+        }
+        frames!(4);
+    }
+    if let Some(fd) = &file_dialog {
+        match fd.as_str() {
+            "new-file" => {
+                app.run_command(&mut ui.cx, "file.new");
+                frames!(4);
+                ui.text_input(&TextInput::Insert("notes.md".into()));
+                frames!(3);
+            }
+            "delete" | "delete-permanent" => {
+                let target = values("delete-target").first().cloned().unwrap_or_else(|| "README.md".into());
+                app.handle(&mut ui.cx, Msg::Files(FileMsg::OpenDelete(target)));
+                frames!(4);
+            }
+            _ => {}
+        }
     }
     if let Some(m) = values("menu").first() {
         let kind = match m.as_str() {

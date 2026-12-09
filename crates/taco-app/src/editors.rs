@@ -86,14 +86,40 @@ impl Live {
         self.pane(&self.active_pane).unwrap_or(&self.panes[0])
     }
 
-    /// The buffer a pane shows: its open tab when that is a file, else its first file.
+    /// The buffer a pane shows: its open tab when that is a text buffer, else its first text buffer
+    /// (unless the open tab is a media tab).
     pub fn pane_buffer(&self, cx: &Cx, pane: &str) -> Option<String> {
         let pane = self.pane(pane)?;
         let open = cx.read(&pane.tabs, |t| t.active.clone());
-        if pane.has(&open) && self.buffer(&open).is_some() {
-            return Some(open);
+        if pane.has(&open) {
+            if self.buffer(&open).is_some() {
+                return Some(open);
+            }
+            if self.media(&open).is_some() {
+                return None;
+            }
         }
         pane.files.iter().find(|f| self.buffer(f).is_some()).cloned()
+    }
+
+    /// The media tab a pane shows, when its active tab (or first non-diff tab) is an image or binary.
+    pub fn pane_media(&self, cx: &Cx, pane: &str) -> Option<String> {
+        let pane = self.pane(pane)?;
+        let open = cx.read(&pane.tabs, |t| t.active.clone());
+        if pane.has(&open) {
+            if self.media(&open).is_some() {
+                return Some(open);
+            }
+            if self.buffer(&open).is_some() {
+                return None;
+            }
+        }
+        pane.files.iter().find(|f| self.media(f).is_some()).cloned()
+    }
+
+    /// The active text or media tab in `pane`.
+    pub fn pane_active_tab(&self, cx: &Cx, pane: &str) -> Option<String> {
+        self.pane_buffer(cx, pane).or_else(|| self.pane_media(cx, pane))
     }
 
     /// Gives a pane's entities back to the context. The views of a buffer that others still show
@@ -153,13 +179,23 @@ impl App {
             .iter()
             .filter_map(|id| {
                 if let Some(b) = live.buffer(id) {
-                    let label = if b.conflict { format!("{} (changed on disk)", b.label) } else { b.label.clone() };
+                    let label = if b.deleted {
+                        format!("{} (deleted)", b.label)
+                    } else if b.conflict {
+                        format!("{} (changed on disk)", b.label)
+                    } else {
+                        b.label.clone()
+                    };
                     let t = Tab::new(&b.id, &label);
                     return Some(if cx.read(&b.editor, |e| e.doc.model().version()) != b.saved {
                         t.modified()
                     } else {
                         t
                     });
+                }
+                if let Some(m) = live.media(id) {
+                    let label = if m.deleted { format!("{} (deleted)", m.label) } else { m.label.clone() };
+                    return Some(Tab::new(&m.id, &label));
                 }
                 diffs.iter().find(|d| d.id == *id).cloned()
             })
@@ -244,11 +280,17 @@ impl App {
         let live = self.live_mut().expect("live");
         let active = live.active_pane.clone();
         let buffers: Vec<String> = live.buffers.iter().map(|b| b.id.clone()).collect();
+        let media: Vec<String> = live.media.iter().map(|m| m.id.clone()).collect();
         for pane in &mut live.panes {
-            pane.files.retain(|f| buffers.contains(f) || diffs.contains(f));
+            pane.files.retain(|f| buffers.contains(f) || media.contains(f) || diffs.contains(f));
             pane.files.dedup();
         }
         for id in &buffers {
+            if !live.panes.iter().any(|p| p.has(id)) {
+                live.panes[0].files.push(id.clone());
+            }
+        }
+        for id in &media {
             if !live.panes.iter().any(|p| p.has(id)) {
                 live.panes[0].files.push(id.clone());
             }
@@ -368,11 +410,14 @@ impl App {
         self.close_armed = None;
     }
 
-    /// The focus goes to the text area of the pane's file, or into the panel when it is empty.
+    /// The focus goes to the text area (or media view) of the pane's file, or into the panel when it is empty.
     pub(crate) fn focus_pane(&mut self, cx: &mut Cx, pane: &str) {
-        match self.buffer_in(cx, pane) {
-            Some(b) => cx.request_focus(ids::editor_in(pane, &b)),
-            None => cx.request_focus_in(dock_panel_id(App::dock_id(), pane)),
+        if let Some(b) = self.buffer_in(cx, pane) {
+            cx.request_focus(ids::editor_in(pane, &b));
+        } else if let Some(m) = self.live().and_then(|l| l.pane_media(cx, pane)) {
+            cx.request_focus(ids::media_in(pane, &m));
+        } else {
+            cx.request_focus_in(dock_panel_id(App::dock_id(), pane));
         }
     }
 
@@ -398,8 +443,13 @@ impl App {
         live.pending_focus = Some((pane_id.clone(), 3));
         cx.update(&tabs, |t, _| t.active = id.to_owned());
         self.sync_panes(cx);
-        self.claim_view(cx, &pane_id, id);
-        cx.request_focus(ids::editor_in(&pane_id, id));
+        let is_media = self.live().is_some_and(|l| l.media(id).is_some());
+        if is_media {
+            cx.request_focus(ids::media_in(&pane_id, id));
+        } else {
+            self.claim_view(cx, &pane_id, id);
+            cx.request_focus(ids::editor_in(&pane_id, id));
+        }
         self.close_armed = None;
     }
 

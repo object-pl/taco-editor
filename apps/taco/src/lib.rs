@@ -28,6 +28,9 @@ use taco_platform_winit::{Options, WindowIcon};
 /// What to open: the folders and where the settings files of this device are.
 pub struct Launch {
     pub folders: Vec<PathBuf>,
+    /// When `true`, `folders` belong to one multi-folder workspace (restored from `state.toml`)
+    /// rather than separate workspace slots.
+    pub multi_root: bool,
     pub host: HostPaths,
     /// The automation endpoint: address and token, set by the environment (`TACO_AUTOMATION`,
     /// `TACO_AUTOMATION_TOKEN`) or on Android by the intent extras `automation` and
@@ -38,13 +41,16 @@ pub struct Launch {
 impl Launch {
     pub fn from_args(args: impl Iterator<Item = String>, config_dir: Option<PathBuf>) -> Launch {
         let mut folders: Vec<PathBuf> = args.map(|a| path_from_argument(&a)).collect();
+        let mut multi_root = false;
         let machine = config_dir.as_ref().map(|d| d.join("machine.toml"));
         if folders.is_empty() {
-            // No argument: the folder opened last, if it is still there. Not the current folder: a
-            // program started from the Start menu runs in its install folder. With nothing to
-            // open the window shows the empty state (Open folder..., the recent list).
+            // No argument: the workspace folders opened last, if they are still there. Not the
+            // current folder: a program started from the Start menu runs in its install folder.
+            // With nothing to open the window shows the empty state (Open folder..., recent list).
             let recent = machine.as_deref().map(taco_app::recent::Recents::load).unwrap_or_default();
-            folders.extend(recent.last_existing().map(PathBuf::from));
+            let saved = recent.last_workspace_existing();
+            multi_root = saved.len() > 1;
+            folders.extend(saved);
         }
         let host = HostPaths {
             group: config_dir.as_ref().map(|d| d.join("group.toml")),
@@ -55,11 +61,37 @@ impl Launch {
             .ok()
             .filter(|a| !a.trim().is_empty())
             .map(|a| (a, std::env::var("TACO_AUTOMATION_TOKEN").ok().filter(|t| !t.is_empty())));
-        Launch { folders, host, automation }
+        Launch { folders, multi_root, host, automation }
     }
 
     /// The workspaces that could be opened; a folder that cannot be is reported and skipped.
     pub fn specs(&self) -> Vec<WorkspaceSpec> {
+        if self.multi_root && self.folders.len() > 1 {
+            let valid: Vec<PathBuf> = self
+                .folders
+                .iter()
+                .filter(|f| {
+                    if f.is_dir() {
+                        true
+                    } else {
+                        log::error!("{}: not a folder", f.display());
+                        false
+                    }
+                })
+                .cloned()
+                .collect();
+            if valid.is_empty() {
+                return Vec::new();
+            }
+            return match WorkspaceSpec::local_folders(valid) {
+                Ok(spec) => vec![spec],
+                Err(e) => {
+                    log::error!("{e}");
+                    eprintln!("{e}");
+                    Vec::new()
+                }
+            };
+        }
         self.folders
             .iter()
             .filter_map(|f| match WorkspaceSpec::local(f) {
@@ -264,12 +296,18 @@ pub fn android_launch(app: &taco_platform_android::AndroidApp) -> Launch {
         Some(f) => log::error!("the intent asks for {f}, which is not a folder this app can read"),
         None => {}
     }
-    // Like the desktop: without a request the folder opened last, and the app's own workspace folder
-    // when there is none (or next to the requested one, which is what the device checks rely on).
+    // Like the desktop: without a request the workspace folders opened last, and the app's own
+    // workspace folder when there is none (or next to the requested one, which is what the device checks rely on).
+    let mut multi_root = false;
     if folders.is_empty() {
         let machine = config.join("machine.toml");
-        let last = taco_app::recent::Recents::load(&machine).last_existing().map(PathBuf::from);
-        folders.push(last.unwrap_or(workspace));
+        let saved = taco_app::recent::Recents::load(&machine).last_workspace_existing();
+        if saved.is_empty() {
+            folders.push(workspace);
+        } else {
+            multi_root = saved.len() > 1;
+            folders.extend(saved);
+        }
     } else if std::fs::canonicalize(&folders[0]).ok() != std::fs::canonicalize(&workspace).ok() {
         folders.push(workspace);
     }
@@ -277,6 +315,7 @@ pub fn android_launch(app: &taco_platform_android::AndroidApp) -> Launch {
         .map(|a| (a, taco_platform_android::intent_extra(app, "automation_token")));
     Launch {
         folders,
+        multi_root,
         host: HostPaths {
             group: Some(config.join("group.toml")),
             machine: Some(config.join("machine.toml")),

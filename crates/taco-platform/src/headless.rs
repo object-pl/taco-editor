@@ -118,6 +118,12 @@ pub struct HeadlessPlatform {
     pub webview: bool,
     /// Recorded webview syncs, commands, external URL opens, and injected events for tests.
     pub webviews: Rc<FakeWebView>,
+    /// Whether this platform moves deleted paths to a fake trash; tests switch it on with [`Self::with_trash`].
+    pub trash_enabled: bool,
+    /// Paths moved to the fake trash, in order.
+    pub trashed: Rc<RefCell<Vec<PathBuf>>>,
+    /// Paths handed to `open_with_system_app`, in order.
+    pub opened_files: Rc<RefCell<Vec<PathBuf>>>,
 }
 
 /// Recorded embedded webview activity and external browser opens on a [`HeadlessPlatform`].
@@ -246,6 +252,12 @@ impl HeadlessPlatform {
     /// A platform that hosts an embedded webview; inspect recorded calls through [`HeadlessPlatform::webviews`].
     pub fn with_webview(mut self) -> HeadlessPlatform {
         self.webview = true;
+        self
+    }
+
+    /// A platform with a fake system trash; inspect moved paths through [`HeadlessPlatform::trashed`].
+    pub fn with_trash(mut self) -> HeadlessPlatform {
+        self.trash_enabled = true;
         self
     }
 
@@ -380,6 +392,31 @@ impl Platform for HeadlessPlatform {
     fn open_external_url(&mut self, url: &str) -> Result<(), PlatformError> {
         let valid = validate_http_url(url).map_err(PlatformError)?;
         self.webviews.external_urls.borrow_mut().push(valid);
+        Ok(())
+    }
+
+    fn has_trash(&self) -> bool {
+        self.trash_enabled
+    }
+
+    fn trash(&mut self, path: &Path) -> Result<(), PlatformError> {
+        if !self.trash_enabled {
+            return Err(PlatformError::unsupported("the system trash", "headless"));
+        }
+        if !path.exists() {
+            return Err(PlatformError(format!("{} does not exist", path.display())));
+        }
+        if path.is_dir() {
+            std::fs::remove_dir_all(path)?;
+        } else {
+            std::fs::remove_file(path)?;
+        }
+        self.trashed.borrow_mut().push(path.to_owned());
+        Ok(())
+    }
+
+    fn open_with_system_app(&mut self, path: &Path) -> Result<(), PlatformError> {
+        self.opened_files.borrow_mut().push(path.to_owned());
         Ok(())
     }
 }

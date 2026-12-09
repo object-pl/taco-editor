@@ -151,7 +151,7 @@ impl Loopback {
                 let mut app = Hosted::new(shell, Some(config));
                 let server = app.server().expect("the endpoint is bound");
                 tx.send((server.addr().to_string(), server.token().to_owned())).expect("the test is waiting");
-                let (mut platform, mut window) = (DesktopPlatform::new(), HeadlessWindow::default());
+                let (mut platform, mut window) = (DesktopPlatform::new().without_trash(), HeadlessWindow::default());
                 let start = Instant::now();
                 while !flag.load(Ordering::Relaxed) {
                     let now = start.elapsed().as_secs_f64();

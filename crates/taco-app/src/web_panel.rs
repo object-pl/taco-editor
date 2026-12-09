@@ -272,7 +272,7 @@ impl App {
     /// Detects any Taco overlay that can cover the Web panel so the native child webview hides
     /// immediately and never clips menus, palettes, dialogs, or dock drag targets.
     pub(crate) fn web_overlay_reason(&self, cx: &Cx, shell_overlay: bool) -> Option<&'static str> {
-        if shell_overlay || self.menu.is_some() || self.agents_picker_open() {
+        if shell_overlay || self.menu.is_some() || self.files.menu.is_some() || self.agents_picker_open() {
             return Some("menu");
         }
         if cx.rect_of(App::dock_id().with("menu")).is_some_and(|r| !r.is_empty()) {
@@ -281,7 +281,7 @@ impl App {
         if self.palette.is_some() {
             return Some("command palette");
         }
-        if self.dialog.is_some() || self.updates.dialog.is_some() {
+        if self.dialog.is_some() || self.updates.dialog.is_some() || self.files.dialog.is_some() {
             return Some("dialog");
         }
         if cx.read(&self.dock, |d| d.busy()) {

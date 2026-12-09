@@ -90,6 +90,7 @@ pub struct DesktopPlatform {
     clipboard: SystemClipboard,
     window: webview::WindowSlot,
     webview: webview::DesktopWebView,
+    trash: bool,
 }
 
 impl Default for DesktopPlatform {
@@ -102,7 +103,14 @@ impl DesktopPlatform {
     pub fn new() -> DesktopPlatform {
         let window: webview::WindowSlot = Rc::new(RefCell::new(None));
         let webview = webview::DesktopWebView::new(window.clone());
-        DesktopPlatform { clipboard: SystemClipboard::default(), window, webview }
+        DesktopPlatform { clipboard: SystemClipboard::default(), window, webview, trash: true }
+    }
+
+    /// A platform that deletes permanently instead of using the system trash, for test drivers
+    /// that must not fill the trash of the machine they run on.
+    pub fn without_trash(mut self) -> DesktopPlatform {
+        self.trash = false;
+        self
     }
 
     fn window_attacher(&self) -> impl FnMut(Arc<taco_platform_winit::winit::window::Window>) + 'static {
@@ -175,6 +183,84 @@ impl Platform for DesktopPlatform {
 
     fn open_external_url(&mut self, url: &str) -> Result<(), PlatformError> {
         webview::open_external(url)
+    }
+
+    fn has_trash(&self) -> bool {
+        self.trash && cfg!(any(windows, target_os = "linux", target_os = "macos"))
+    }
+
+    fn trash(&mut self, path: &std::path::Path) -> Result<(), PlatformError> {
+        if !self.trash {
+            return Err(PlatformError::unsupported("the system trash", self.name()));
+        }
+        #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+        {
+            trash::delete(path).map_err(|e| PlatformError(e.to_string()))
+        }
+        #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+        {
+            let _ = path;
+            Err(PlatformError::unsupported("the system trash", self.name()))
+        }
+    }
+
+    fn open_with_system_app(&mut self, path: &std::path::Path) -> Result<(), PlatformError> {
+        open_file_in_system_app(path)
+    }
+}
+
+/// Opens a local file with the operating system's default application without going through a shell.
+fn open_file_in_system_app(path: &std::path::Path) -> Result<(), PlatformError> {
+    let abs = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::UI::Shell::ShellExecuteW;
+        use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+        let verb: Vec<u16> = std::ffi::OsStr::new("open").encode_wide().chain(std::iter::once(0)).collect();
+        let target: Vec<u16> = abs.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+        let rc = unsafe {
+            ShellExecuteW(
+                std::ptr::null_mut(),
+                verb.as_ptr(),
+                target.as_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                SW_SHOWNORMAL,
+            )
+        };
+        if (rc as isize) <= 32 {
+            return Err(PlatformError(format!("ShellExecuteW failed with code {}", rc as isize)));
+        }
+        Ok(())
+    }
+    #[cfg(target_os = "linux")]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(&abs)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .map_err(|e| PlatformError(format!("xdg-open: {e}")))?;
+        Ok(())
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg(&abs)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .map_err(|e| PlatformError(format!("open: {e}")))?;
+        Ok(())
+    }
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+    {
+        let _ = abs;
+        Err(PlatformError::unsupported("opening files with a system app", "desktop"))
     }
 }
 

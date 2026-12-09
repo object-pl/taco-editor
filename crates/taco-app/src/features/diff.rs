@@ -153,18 +153,26 @@ impl App {
                 Ok((old, new, Some(version)))
             }
             Source::WorkingTree => {
-                let root = self.workspace_root().ok_or("Git needs a folder on this device")?;
+                let (root, rel) = self
+                    .slots
+                    .get(self.active)
+                    .and_then(|s| s.resolve_local_root_and_rel(path))
+                    .ok_or("Git needs a folder on this device")?;
                 let old =
-                    gitcli::show(root, path, false).or_else(|| gitcli::show(root, path, true)).unwrap_or_default();
+                    gitcli::show(root, &rel, false).or_else(|| gitcli::show(root, &rel, true)).unwrap_or_default();
                 match self.buffer_text(cx, path) {
                     Some((new, version)) => Ok((old, new, Some(version))),
                     None => Ok((old, self.disk_text(path).unwrap_or_default(), None)),
                 }
             }
             Source::Staged => {
-                let root = self.workspace_root().ok_or("Git needs a folder on this device")?;
-                let old = gitcli::show(root, path, true).unwrap_or_default();
-                let new = gitcli::show(root, path, false).unwrap_or_default();
+                let (root, rel) = self
+                    .slots
+                    .get(self.active)
+                    .and_then(|s| s.resolve_local_root_and_rel(path))
+                    .ok_or("Git needs a folder on this device")?;
+                let old = gitcli::show(root, &rel, true).unwrap_or_default();
+                let new = gitcli::show(root, &rel, false).unwrap_or_default();
                 Ok((old, new, None))
             }
         }
@@ -249,8 +257,29 @@ impl App {
     /// Lists the files git reports and shows them in the bottom panel.
     pub(crate) fn show_changes(&mut self, cx: &mut Cx) {
         let Some(ext) = self.live().map(|l| l.ext) else { return };
-        let result = match self.workspace_root() {
-            Some(root) => gitcli::status(root),
+        let active_file = self.active_buffer_id(cx);
+        let root_and_prefix = self.slots.get(self.active).and_then(|slot| {
+            let multi = slot.is_multi_root();
+            if let Some(id) = active_file.as_deref()
+                && let Some((idx, _)) = crate::fs::resolve_in_folders(&slot.folders, id)
+                && let Some(folder) = slot.folders.get(idx)
+                && let Some(root) = folder.root.as_deref()
+            {
+                return Some((root.to_owned(), multi.then(|| format!("{}/", folder.key))));
+            }
+            let root = slot.root.as_deref()?.to_owned();
+            let prefix = multi.then(|| format!("{}/", slot.folders[0].key));
+            Some((root, prefix))
+        });
+        let result = match root_and_prefix {
+            Some((root, prefix)) => gitcli::status(&root).map(|mut entries| {
+                if let Some(prefix) = prefix {
+                    for e in &mut entries {
+                        e.path = format!("{prefix}{}", e.path);
+                    }
+                }
+                entries
+            }),
             None => Err("Git needs a folder on this device".to_owned()),
         };
         let (entries, error) = match result {
@@ -291,13 +320,15 @@ impl App {
         }
         let result = match op {
             HunkOp::Revert => self.revert_hunk(cx, &model, &path, hunk),
-            HunkOp::Stage => match (self.workspace_root(), source) {
-                (Some(root), Source::WorkingTree) => {
-                    // The patch names the file; the model's old side is the index's.
-                    gitcli::stage_patch(root, &model.hunk_patch(hunk, &path))
+            HunkOp::Stage => {
+                match (self.slots.get(self.active).and_then(|s| s.resolve_local_root_and_rel(&path)), source) {
+                    (Some((root, rel)), Source::WorkingTree) => {
+                        // The patch names the file; the model's old side is the index's.
+                        gitcli::stage_patch(root, &model.hunk_patch(hunk, &rel))
+                    }
+                    _ => Err("Only changes of the working tree can be staged".to_owned()),
                 }
-                _ => Err("Only changes of the working tree can be staged".to_owned()),
-            },
+            }
         };
         match result {
             Ok(()) => {

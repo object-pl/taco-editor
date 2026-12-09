@@ -187,7 +187,7 @@ pub async fn start(canvas_id: String) -> Result<(), JsValue> {
     for font in fonts {
         cx.text.register_font(font);
     }
-    let spec = WorkspaceSpec { name: project.clone(), ws: Rc::new(mirror.clone()), root: None };
+    let spec = WorkspaceSpec::remote(project.clone(), Rc::new(mirror.clone()));
     let app = Rc::new(RefCell::new(App::new(&mut cx, vec![spec], HostPaths::default())));
     let ui = Ui::new(cx, taco_app::commands::keymap(), "Taco");
 
