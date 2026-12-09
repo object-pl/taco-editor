@@ -31,7 +31,9 @@ use crate::present::{PRESENT_PROTOCOL_VERSION, PresentHub};
 use crate::present_mcp::PresentMcpServer;
 use crate::review;
 use crate::status::{AgentEvent, AgentStatus, derive_session_title};
-use crate::wire::{AgentRequest, AgentResponse, NodeInfo, PendingView, StartSpec, decode_request, encode_response};
+use crate::wire::{
+    ActivityEntry, AgentRequest, AgentResponse, NodeInfo, PendingView, StartSpec, decode_request, encode_response,
+};
 use crate::worktree::{WorktreeManager, validate_name};
 
 const HANDSHAKE: Duration = Duration::from_secs(60);
@@ -85,42 +87,47 @@ impl HostConfig {
 #[derive(Default)]
 struct Activity {
     first: u64,
-    lines: VecDeque<String>,
+    entries: VecDeque<ActivityEntry>,
     open_message: bool,
     /// Tool call id -> human title, so `ToolUpdate` completion lines use the title instead of raw ids.
     tool_titles: HashMap<String, String>,
 }
 
 impl Activity {
-    fn push(&mut self, line: String) {
+    fn push(&mut self, at: u64, line: String) {
         self.open_message = false;
-        self.lines.push_back(line.chars().take(LINE_CHARS).collect());
-        while self.lines.len() > ACTIVITY_LINES {
-            self.lines.pop_front();
+        self.entries.push_back(ActivityEntry { at, text: line.chars().take(LINE_CHARS).collect() });
+        while self.entries.len() > ACTIVITY_LINES {
+            self.entries.pop_front();
             self.first += 1;
         }
     }
 
-    fn message(&mut self, text: &str) {
+    fn message(&mut self, at: u64, text: &str) {
         if self.open_message
-            && let Some(last) = self.lines.back_mut()
+            && let Some(last) = self.entries.back_mut()
         {
-            if last.chars().count() < LINE_CHARS {
-                last.push_str(text);
+            if last.text.chars().count() < LINE_CHARS {
+                last.text.push_str(text);
             }
             return;
         }
-        self.push(format!("agent: {text}"));
+        self.push(at, format!("agent: {text}"));
         self.open_message = true;
     }
 
     fn next(&self) -> u64 {
-        self.first + self.lines.len() as u64
+        self.first + self.entries.len() as u64
     }
 
     fn since(&self, since: u64) -> (Vec<String>, u64) {
         let skip = since.saturating_sub(self.first) as usize;
-        (self.lines.iter().skip(skip).cloned().collect(), self.next())
+        (self.entries.iter().skip(skip).map(|e| e.text.clone()).collect(), self.next())
+    }
+
+    fn since_entries(&self, since: u64) -> (Vec<ActivityEntry>, u64) {
+        let skip = since.saturating_sub(self.first) as usize;
+        (self.entries.iter().skip(skip).cloned().collect(), self.next())
     }
 }
 
@@ -157,14 +164,14 @@ fn lock(state: &Mutex<State>) -> MutexGuard<'_, State> {
     state.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-fn describe(event: &AgentEvent, activity: &mut Activity) {
+fn describe(event: &AgentEvent, activity: &mut Activity, now: u64) {
     match event {
-        AgentEvent::Message(t) => activity.message(t),
+        AgentEvent::Message(t) => activity.message(now, t),
         AgentEvent::ToolCall(c) => {
             if !c.title.trim().is_empty() {
                 activity.tool_titles.insert(c.id.clone(), c.title.clone());
             }
-            activity.push(format!("tool {}: {}", c.kind.as_str(), c.title));
+            activity.push(now, format!("tool {}: {}", c.kind.as_str(), c.title));
         }
         AgentEvent::ToolUpdate(u) => {
             if let Some(title) = u.title.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
@@ -179,35 +186,38 @@ fn describe(event: &AgentEvent, activity: &mut Activity) {
             match u.status {
                 Some(ToolStatus::Completed) => {
                     if let Some(title) = title {
-                        activity.push(format!("tool done: {title}"));
+                        activity.push(now, format!("tool done: {title}"));
                     } else {
-                        activity.push("tool done".to_owned());
+                        activity.push(now, "tool done".to_owned());
                     }
                 }
                 Some(ToolStatus::Failed) => {
                     if let Some(title) = title {
-                        activity.push(format!("tool failed: {title}"));
+                        activity.push(now, format!("tool failed: {title}"));
                     } else {
-                        activity.push("tool failed".to_owned());
+                        activity.push(now, "tool failed".to_owned());
                     }
                 }
                 _ => {}
             }
         }
-        AgentEvent::PermissionRequested(id) => activity.push(format!("waiting for approval {id}")),
-        AgentEvent::PermissionAnswered { by, .. } => activity.push(match by {
-            ResolvedBy::Policy(_) => "approval answered by the project's policy".to_owned(),
-            ResolvedBy::Device(id) => format!("approval answered by device {}", id.short()),
-            ResolvedBy::Cancelled => "approval cancelled".to_owned(),
-        }),
+        AgentEvent::PermissionRequested(id) => activity.push(now, format!("waiting for approval {id}")),
+        AgentEvent::PermissionAnswered { by, .. } => activity.push(
+            now,
+            match by {
+                ResolvedBy::Policy(_) => "approval answered by the project's policy".to_owned(),
+                ResolvedBy::Device(id) => format!("approval answered by device {}", id.short()),
+                ResolvedBy::Cancelled => "approval cancelled".to_owned(),
+            },
+        ),
         AgentEvent::Plan(entries) => {
             for e in entries {
-                activity.push(format!("plan [{}]: {}", e.status, e.content));
+                activity.push(now, format!("plan [{}]: {}", e.status, e.content));
             }
         }
-        AgentEvent::TurnEnded(stop) => activity.push(format!("turn ended: {stop:?}")),
-        AgentEvent::Status(AgentStatus::Error(e)) => activity.push(format!("error: {e}")),
-        AgentEvent::Status(AgentStatus::Stopped) => activity.push("stopped".to_owned()),
+        AgentEvent::TurnEnded(stop) => activity.push(now, format!("turn ended: {stop:?}")),
+        AgentEvent::Status(AgentStatus::Error(e)) => activity.push(now, format!("error: {e}")),
+        AgentEvent::Status(AgentStatus::Stopped) => activity.push(now, "stopped".to_owned()),
         _ => {}
     }
 }
@@ -308,6 +318,12 @@ impl AgentHost {
                 let (lines, next) = slot.activity.since(since);
                 Ok(AgentResponse::Activity { lines, next })
             }
+            AgentRequest::ActivityLog { agent, since } => {
+                let state = lock(&self.shared.state);
+                let slot = state.slots.get(&agent).ok_or_else(|| unknown(&agent))?;
+                let (entries, next) = slot.activity.since_entries(since);
+                Ok(AgentResponse::ActivityLog { entries, next })
+            }
             AgentRequest::Approvals => {
                 let state = lock(&self.shared.state);
                 Ok(AgentResponse::Approvals(state.inbox.pending().into_iter().map(PendingView::of).collect()))
@@ -326,7 +342,7 @@ impl AgentHost {
                 let mut state = lock(&self.shared.state);
                 let slot = state.slots.get_mut(&agent).ok_or_else(|| unknown(&agent))?;
                 slot.agent.prompt(&text)?;
-                slot.activity.push(format!("you: {}", text.lines().next().unwrap_or("")));
+                slot.activity.push(now, format!("you: {}", text.lines().next().unwrap_or("")));
                 Ok(AgentResponse::Done)
             }
             AgentRequest::Cancel { agent } => {
@@ -371,7 +387,7 @@ impl AgentHost {
                 let mut state = lock(&self.shared.state);
                 if let Some(slot) = state.slots.get_mut(&agent) {
                     let _ = slot.agent.refresh_changed_files();
-                    slot.activity.push(format!("accepted into {} as {}", done.into, done.commit));
+                    slot.activity.push(now, format!("accepted into {} as {}", done.into, done.commit));
                 }
                 Ok(AgentResponse::Accepted(done))
             }
@@ -445,11 +461,12 @@ impl AgentHost {
                 return Err(e);
             }
         };
+        let now = (config.clock)();
         let mut activity = Activity::default();
-        activity.push(format!("started on {} in {}", agent.worktree().branch, spec.repo));
+        activity.push(now, format!("started on {} in {}", agent.worktree().branch, spec.repo));
         if !spec.task.trim().is_empty() {
             agent.prompt(&spec.task)?;
-            activity.push(format!("you: {}", spec.task.lines().next().unwrap_or("")));
+            activity.push(now, format!("you: {}", spec.task.lines().next().unwrap_or("")));
         }
         let mut state = lock(&self.shared.state);
         if state.slots.contains_key(&spec.name) {
@@ -505,7 +522,7 @@ fn drive(shared: &Shared, stop: &AtomicBool) {
                     Ok(events) => {
                         for event in &events {
                             busy = true;
-                            describe(event, &mut slot.activity);
+                            describe(event, &mut slot.activity, now);
                             if matches!(event, AgentEvent::TurnEnded(_)) {
                                 let _ = slot.agent.refresh_changed_files();
                                 slot.refreshed = Instant::now();
@@ -514,8 +531,8 @@ fn drive(shared: &Shared, stop: &AtomicBool) {
                     }
                     Err(e) => {
                         let line = format!("error: {e}");
-                        if slot.activity.lines.back() != Some(&line) {
-                            slot.activity.push(line);
+                        if slot.activity.entries.back().map(|e| e.text.as_str()) != Some(line.as_str()) {
+                            slot.activity.push(now, line);
                         }
                     }
                 }

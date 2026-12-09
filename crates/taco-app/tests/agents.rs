@@ -883,10 +883,19 @@ fn blocked_taco_present_mcp_shows_a_notice_with_docs_link_instead_of_an_error() 
     h.app.set_agents_connector(Arc::new(BlockedMcpCluster));
     h.key("ctrl-shift-a");
 
-    h.until("blocked taco-present notice shown", |h| h.tree().find(Role::TextInput, "Editor tools notice").is_some());
+    h.until("blocked taco-present notice shown", |h| {
+        h.tree()
+            .by_role(Role::TextInput)
+            .iter()
+            .any(|n| n.label().is_some_and(|l| l.starts_with("Editor tools notice")))
+    });
     // Shown as an informational notice, NOT as an Agent error.
     let tree = h.tree();
-    assert!(tree.find(Role::TextInput, "Agent error").is_none(), "{}", tree.dump());
+    assert!(
+        !tree.by_role(Role::TextInput).iter().any(|n| n.label().is_some_and(|l| l.starts_with("Agent error"))),
+        "{}",
+        tree.dump()
+    );
     let link = tree
         .find(Role::Link, "Editor tools when the organization blocks client MCP servers (docs/agents.md)")
         .expect("docs link");
@@ -953,10 +962,23 @@ fn blocked_taco_present_mcp_notice_is_hidden_when_user_scope_server_is_connected
     h.app.set_agents_connector(Arc::new(UserScopeMcpCluster));
     h.key("ctrl-shift-a");
 
-    h.until("chat message loaded", |h| h.tree().find(Role::TextInput, "Message from managed-claude").is_some());
+    h.until("chat message loaded", |h| {
+        h.tree()
+            .by_role(Role::TextInput)
+            .iter()
+            .any(|n| n.label().is_some_and(|l| l.starts_with("Message from managed-claude")))
+    });
     let tree = h.tree();
-    assert!(tree.find(Role::TextInput, "Editor tools notice").is_none(), "{}", tree.dump());
-    assert!(tree.find(Role::TextInput, "Agent error").is_none(), "{}", tree.dump());
+    assert!(
+        !tree.by_role(Role::TextInput).iter().any(|n| n.label().is_some_and(|l| l.starts_with("Editor tools notice"))),
+        "{}",
+        tree.dump()
+    );
+    assert!(
+        !tree.by_role(Role::TextInput).iter().any(|n| n.label().is_some_and(|l| l.starts_with("Agent error"))),
+        "{}",
+        tree.dump()
+    );
     h.assert_a11y_clean();
 }
 
@@ -1054,14 +1076,21 @@ fn polish_prompt_transliterates_slug_keeps_polish_title_strips_agent_prefix_and_
 
     // Session row and chat header show the Polish title and keep the ASCII branch visible.
     h.until("agent reply rendered", |h| {
-        h.tree().find(Role::TextInput, "Message from cześć, krótko w Rust").is_some()
+        h.tree()
+            .by_role(Role::TextInput)
+            .iter()
+            .any(|n| n.label().is_some_and(|l| l.starts_with("Message from cześć, krótko w Rust")))
     });
     let tree = h.tree();
     let row = tree.by_role(Role::ListBoxOption)[0].label().unwrap_or_default();
     assert!(row.contains("cześć, krótko w Rust") && row.contains("agent/czesc-krotko-w-rust"), "{row}");
 
     // Visual chat message drops the literal "agent: " prefix while keeping role in the a11y label.
-    let reply = tree.find(Role::TextInput, "Message from cześć, krótko w Rust").expect("agent message");
+    let reply = tree
+        .by_role(Role::TextInput)
+        .into_iter()
+        .find(|n| n.label().is_some_and(|l| l.starts_with("Message from cześć, krótko w Rust")))
+        .expect("agent message");
     let reply_text = reply.text().unwrap_or_default();
     assert_eq!(reply_text, "Cześć! Zażółć gęślą jaźń.");
 
@@ -1079,6 +1108,110 @@ fn polish_prompt_transliterates_slug_keeps_polish_title_strips_agent_prefix_and_
         h.tree().find(Role::MenuItemCheckBox, "cześć, krótko w Rust (mz1)").is_some(),
         "{}",
         h.tree().dump()
+    );
+    h.assert_a11y_clean();
+}
+
+#[test]
+fn chat_messages_show_local_times_today_and_earlier_days_with_hover_focus_full_timestamp() {
+    use taco_agents::ActivityEntry;
+
+    // Fixed clock: 2026-12-09 15:30:45 +01:00 (1796826645 UTC).
+    let now_utc = 1_796_826_645_u64;
+    let yesterday_utc = now_utc - (16 * 3600 + 15 * 60); // 2026-12-08 23:15:45 +01:00
+    let earlier_today_utc = now_utc - (3 * 3600 + 10 * 60 + 20); // 2026-12-09 12:20:25 +01:00
+
+    struct TimedCluster {
+        yesterday_utc: u64,
+        earlier_today_utc: u64,
+    }
+    impl AgentsConnector for TimedCluster {
+        fn nodes(&self) -> Vec<String> {
+            vec!["beta".into()]
+        }
+        fn call(&self, node: &str, request: &AgentRequest) -> Result<AgentResponse, String> {
+            Ok(match request {
+                AgentRequest::Info => AgentResponse::Info(NodeInfo {
+                    node: node.to_owned(),
+                    repos: vec!["demo".into()],
+                    kinds: vec!["claude".into()],
+                }),
+                AgentRequest::List => AgentResponse::Agents(vec![AgentSnapshot {
+                    name: "clock-test".into(),
+                    node: node.to_owned(),
+                    repo: "demo".into(),
+                    branch: "agent/clock-test".into(),
+                    status: AgentStatus::Idle,
+                    task: Some("Check timestamps".into()),
+                    changed_files: Vec::new(),
+                    tokens: None,
+                    cost: None,
+                    pending_approvals: 0,
+                    version: 1,
+                    present_connected: false,
+                    title: None,
+                }]),
+                AgentRequest::Approvals => AgentResponse::Approvals(Vec::new()),
+                AgentRequest::ActivityLog { since, .. } => AgentResponse::ActivityLog {
+                    entries: if *since >= 4 {
+                        Vec::new()
+                    } else {
+                        vec![
+                            ActivityEntry { at: self.yesterday_utc, text: "you: Check timestamps".into() },
+                            ActivityEntry { at: self.earlier_today_utc, text: "Read src/main.rs".into() },
+                            ActivityEntry { at: self.earlier_today_utc + 30, text: "agent: All set.".into() },
+                            // Entry with at=0 falls back to device arrival time (now_utc = 15:30:45).
+                            ActivityEntry { at: 0, text: "started on agent/clock-test in demo".into() },
+                        ]
+                    },
+                    next: 4,
+                },
+                _ => AgentResponse::Done,
+            })
+        }
+        fn place(&self, _repo: &str) -> Result<String, String> {
+            Ok("beta".into())
+        }
+    }
+
+    let dir = project("chat-timestamps");
+    let mut h = Harness::desktop(&dir);
+    h.app.set_chat_clock(Arc::new(move || now_utc), Some(3600));
+    h.app.set_agents_connector(Arc::new(TimedCluster { yesterday_utc, earlier_today_utc }));
+    h.key("ctrl-shift-a");
+
+    h.until("timed chat loaded", |h| h.tree().find(Role::Label, "Sent at 2026-12-08 23:15:45").is_some());
+    let tree = h.tree();
+
+    // Earlier day shows date + HH:MM; today's messages show HH:MM; arrival-fallback uses clock now (15:30).
+    assert_eq!(
+        tree.find(Role::Label, "Sent at 2026-12-08 23:15:45").and_then(|n| n.value()).as_deref(),
+        Some("2026-12-08 23:15")
+    );
+    assert_eq!(
+        tree.find(Role::Label, "Sent at 2026-12-09 12:20:25").and_then(|n| n.value()).as_deref(),
+        Some("12:20")
+    );
+    assert_eq!(
+        tree.find(Role::Label, "Sent at 2026-12-09 12:20:55").and_then(|n| n.value()).as_deref(),
+        Some("12:20")
+    );
+    assert_eq!(
+        tree.find(Role::Label, "Sent at 2026-12-09 15:30:45").and_then(|n| n.value()).as_deref(),
+        Some("15:30")
+    );
+    // Message accessibility labels include the full date and time.
+    assert!(tree.find(Role::TextInput, "User message, 2026-12-08 23:15:45").is_some());
+    assert!(tree.find(Role::TextInput, "Tool output, 2026-12-09 12:20:25").is_some());
+    assert!(tree.find(Role::TextInput, "Message from clock-test, 2026-12-09 12:20:55").is_some());
+    assert!(tree.find(Role::TextInput, "Session notice, 2026-12-09 15:30:45").is_some());
+
+    // Focusing a timestamp badge expands it to the full date and time.
+    h.ui.set_focus(Some(Id::new("chat-time").with(2usize)));
+    h.frames(2);
+    assert_eq!(
+        h.tree().find(Role::Label, "Sent at 2026-12-09 12:20:55").and_then(|n| n.value()).as_deref(),
+        Some("2026-12-09 12:20:55")
     );
     h.assert_a11y_clean();
 }

@@ -20,7 +20,7 @@
 //!   the node's repository; closing the review keeps the branch.
 //! - A proposed edit of a waiting request opens in the same view, without the accept button.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -28,8 +28,8 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use taco_agents::model::OptionKind;
 use taco_agents::review::ReviewSummary;
 use taco_agents::{
-    AgentRequest, AgentResponse, AgentSnapshot, AgentStatus, AgentsConnector, NodeInfo, Outcome, PendingView,
-    StartSpec, derive_session_title, worktree,
+    ActivityEntry, AgentRequest, AgentResponse, AgentSnapshot, AgentStatus, AgentsConnector, NodeInfo, Outcome,
+    PendingView, StartSpec, derive_session_title, worktree,
 };
 use taco_identity::DeviceKey;
 use taco_render::{Color, Rect};
@@ -41,6 +41,7 @@ use taco_ui::{Access, Cx, Element, Entity, Id, Live, Role, Side, div, text};
 
 use crate::app::{App, Msg, send};
 use crate::chat_text::{ChatSelection, MessageSegment, SelectableHooks, parse_message_segments, selectable_text};
+use crate::chat_time::ChatClock;
 use crate::features::spans_of;
 use crate::icons::{ExtraIcon, Icon, SIZE_SMALL, extra_icon_sized, icon_sized};
 use crate::panels::Panel;
@@ -119,7 +120,7 @@ struct NodeView {
 enum Event {
     Polled {
         nodes: Vec<NodeView>,
-        activity: Option<(String, String, Vec<String>, u64)>,
+        activity: Option<(String, String, Vec<ActivityEntry>, u64)>,
         present: crate::present::PresentPollResult,
     },
     /// The outcome of an action, in words; the next frame polls again.
@@ -181,6 +182,8 @@ struct Widgets {
     chat_selection: Entity<ChatSelection>,
     chat_menu: Entity<MenuState>,
     picker_menu: Entity<MenuState>,
+    /// Index of the chat message timestamp currently under the pointer (shows full date & time).
+    hovered_time: Entity<Option<usize>>,
     /// The element that had focus when the chat last looked, so only a moved focus scrolls a
     /// clipped inline approval button into view.
     focus_seen: Entity<Option<Id>>,
@@ -250,8 +253,13 @@ pub(crate) struct AgentsPanel {
     /// Open right-click / long-press context menu on a chat transcript item.
     chat_menu: Option<ChatContextMenu>,
     message: Option<(String, bool)>,
-    /// The agent whose activity is fetched: node, name, next line number, the lines.
-    activity: Option<(String, String, u64, Vec<String>)>,
+    /// Wall clock for arrival timestamps and local date/time formatting (injectable in tests).
+    clock: ChatClock,
+    /// Per-session cached activity entries with Unix timestamps: `(node, agent) -> (next_seq, entries)`.
+    /// Kept across session switches and panel reloads.
+    activity_cache: BTreeMap<(String, String), (u64, Vec<ActivityEntry>)>,
+    /// Currently watched session key `(node, agent)` for activity polling.
+    watched: Option<(String, String)>,
     review: Option<Review>,
     /// The panel was open when a review took its room; it comes back when the review closes.
     reopen: bool,
@@ -281,7 +289,9 @@ impl Default for AgentsPanel {
             picker_restore_focus: None,
             chat_menu: None,
             message: None,
-            activity: None,
+            clock: ChatClock::default(),
+            activity_cache: BTreeMap::new(),
+            watched: None,
             review: None,
             reopen: false,
             creating: false,
@@ -506,13 +516,20 @@ fn is_tool_line(line: &str) -> Option<(String, bool, bool)> {
     None
 }
 
-fn chat_a11y_summary(items: &[ChatItem]) -> String {
+/// A structured chat item paired with its Unix timestamp in seconds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct TimedChatItem {
+    at: u64,
+    item: ChatItem,
+}
+
+fn chat_a11y_summary(items: &[TimedChatItem]) -> String {
     items
         .iter()
         .rev()
         .take(12)
         .rev()
-        .map(|item| match item {
+        .map(|entry| match &entry.item {
             ChatItem::User(body) => format!("you: {body}"),
             ChatItem::Assistant(body) => body.clone(),
             ChatItem::Tool { summary, done, failed } => {
@@ -534,21 +551,29 @@ fn chat_a11y_summary(items: &[ChatItem]) -> String {
         .join(" | ")
 }
 
-fn build_chat_items(task: Option<&str>, log: &[String], has_pending: bool) -> Vec<ChatItem> {
-    let mut items: Vec<ChatItem> = Vec::new();
-    let has_user_line = log.iter().any(|l| l.starts_with("you: "));
+fn build_chat_items(
+    task: Option<&str>,
+    log: &[ActivityEntry],
+    has_pending: bool,
+    fallback_at: u64,
+) -> Vec<TimedChatItem> {
+    let mut items: Vec<TimedChatItem> = Vec::new();
+    let has_user_line = log.iter().any(|e| e.text.starts_with("you: "));
     if !has_user_line && let Some(first) = task.map(str::trim).filter(|s| !s.is_empty()) {
-        items.push(ChatItem::User(first.to_owned()));
+        let at = log.first().map(|e| e.at).filter(|&t| t > 0).unwrap_or(fallback_at);
+        items.push(TimedChatItem { at, item: ChatItem::User(first.to_owned()) });
     }
     let mut in_code_fence = false;
-    for raw in log {
+    for entry in log {
+        let raw = entry.text.as_str();
+        let at = if entry.at > 0 { entry.at } else { fallback_at };
         if in_code_fence {
             let kept = raw.trim_end_matches(['\r', '\n']);
-            if let Some(ChatItem::Assistant(prev)) = items.last_mut() {
+            if let Some(TimedChatItem { item: ChatItem::Assistant(prev), .. }) = items.last_mut() {
                 prev.push('\n');
                 prev.push_str(kept);
             } else {
-                items.push(ChatItem::Assistant(kept.to_owned()));
+                items.push(TimedChatItem { at, item: ChatItem::Assistant(kept.to_owned()) });
             }
             if kept.trim_start().starts_with("```") {
                 in_code_fence = false;
@@ -561,43 +586,43 @@ fn build_chat_items(task: Option<&str>, log: &[String], has_pending: bool) -> Ve
         }
         if line.starts_with("```") {
             in_code_fence = true;
-            if let Some(ChatItem::Assistant(prev)) = items.last_mut() {
+            if let Some(TimedChatItem { item: ChatItem::Assistant(prev), .. }) = items.last_mut() {
                 prev.push('\n');
                 prev.push_str(line);
             } else {
-                items.push(ChatItem::Assistant(line.to_owned()));
+                items.push(TimedChatItem { at, item: ChatItem::Assistant(line.to_owned()) });
             }
             continue;
         }
         if let Some(prompt) = line.strip_prefix("you: ") {
-            items.push(ChatItem::User(prompt.to_owned()));
+            items.push(TimedChatItem { at, item: ChatItem::User(prompt.to_owned()) });
             continue;
         }
-        if let Some(entry) = is_plan_line(line) {
-            if let Some(ChatItem::Plan(entries)) = items.last_mut() {
-                entries.push(entry);
+        if let Some(plan_line) = is_plan_line(line) {
+            if let Some(TimedChatItem { item: ChatItem::Plan(entries), .. }) = items.last_mut() {
+                entries.push(plan_line);
             } else {
-                items.push(ChatItem::Plan(vec![entry]));
+                items.push(TimedChatItem { at, item: ChatItem::Plan(vec![plan_line]) });
             }
             continue;
         }
         if let Some((summary, done, failed)) = is_tool_line(line) {
-            items.push(ChatItem::Tool { summary, done, failed });
+            items.push(TimedChatItem { at, item: ChatItem::Tool { summary, done, failed } });
             continue;
         }
         if line.starts_with("waiting for approval") || line.starts_with("Waiting for approval") {
             if !has_pending {
-                items.push(ChatItem::System { text: line.to_owned(), error: false });
+                items.push(TimedChatItem { at, item: ChatItem::System { text: line.to_owned(), error: false } });
             }
             continue;
         }
         if is_blocked_present_mcp_line(line) {
             let detail = line.strip_prefix("error: ").unwrap_or(line).to_owned();
-            items.push(ChatItem::PresentMcpBlocked(detail));
+            items.push(TimedChatItem { at, item: ChatItem::PresentMcpBlocked(detail) });
             continue;
         }
         if let Some(err) = line.strip_prefix("error: ") {
-            items.push(ChatItem::System { text: format!("Error: {err}"), error: true });
+            items.push(TimedChatItem { at, item: ChatItem::System { text: format!("Error: {err}"), error: true } });
             continue;
         }
         if line.starts_with("started on ")
@@ -607,15 +632,15 @@ fn build_chat_items(task: Option<&str>, log: &[String], has_pending: bool) -> Ve
             || line.starts_with("accepted into ")
             || line == "stopped"
         {
-            items.push(ChatItem::System { text: line.to_owned(), error: false });
+            items.push(TimedChatItem { at, item: ChatItem::System { text: line.to_owned(), error: false } });
             continue;
         }
         let assistant_line = line.strip_prefix("agent: ").unwrap_or(line);
-        if let Some(ChatItem::Assistant(prev)) = items.last_mut() {
+        if let Some(TimedChatItem { item: ChatItem::Assistant(prev), .. }) = items.last_mut() {
             prev.push('\n');
             prev.push_str(assistant_line);
         } else {
-            items.push(ChatItem::Assistant(assistant_line.to_owned()));
+            items.push(TimedChatItem { at, item: ChatItem::Assistant(assistant_line.to_owned()) });
         }
     }
     items
@@ -706,6 +731,7 @@ fn poll(
     conn: &dyn AgentsConnector,
     watch: Option<(String, String, u64)>,
     present_req: crate::present::PresentPollRequest,
+    clock: &ChatClock,
 ) -> Event {
     let mut nodes = Vec::new();
     for name in conn.nodes() {
@@ -726,8 +752,23 @@ fn poll(
         nodes.push(view);
     }
     let activity = watch.and_then(|(node, agent, since)| {
+        if let Ok(AgentResponse::ActivityLog { mut entries, next }) =
+            conn.call(&node, &AgentRequest::ActivityLog { agent: agent.clone(), since })
+        {
+            let fallback = clock.now_unix();
+            for e in &mut entries {
+                if e.at == 0 {
+                    e.at = fallback;
+                }
+            }
+            return Some((node, agent, entries, next));
+        }
         match conn.call(&node, &AgentRequest::Activity { agent: agent.clone(), since }) {
-            Ok(AgentResponse::Activity { lines, next }) => Some((node, agent, lines, next)),
+            Ok(AgentResponse::Activity { lines, next }) => {
+                let arrived = clock.now_unix();
+                let entries = lines.into_iter().map(|text| ActivityEntry { at: arrived, text }).collect();
+                Some((node, agent, entries, next))
+            }
             _ => None,
         }
     });
@@ -749,6 +790,11 @@ impl App {
     /// Gives the panel the way to the agents of the group. Without one, the panel says so.
     pub fn set_agents_connector(&mut self, connector: Arc<dyn AgentsConnector>) {
         self.agents.connector = Some(connector);
+    }
+
+    /// Overrides the wall clock (and optional UTC offset in seconds) used for agent chat timestamps.
+    pub fn set_chat_clock(&mut self, now_fn: Arc<dyn Fn() -> u64 + Send + Sync>, tz_offset_secs: Option<i32>) {
+        self.agents.clock = ChatClock::fixed(now_fn, tz_offset_secs);
     }
 
     pub(crate) fn selected_agent_key(&self, cx: &Cx) -> Option<(String, String)> {
@@ -788,6 +834,7 @@ impl App {
                 chat_selection: cx.new_entity(ChatSelection::default()),
                 chat_menu: cx.new_entity(MenuState::default()),
                 picker_menu: cx.new_entity(MenuState::default()),
+                hovered_time: cx.new_entity(None),
                 focus_seen: cx.new_entity(None),
             });
         }
@@ -809,10 +856,18 @@ impl App {
         if !self.agents.polling && now >= self.agents.next_poll {
             self.agents.polling = true;
             self.agents.next_poll = now + POLL;
-            let watch = self.agents.activity.as_ref().map(|(n, a, next, _)| (n.clone(), a.clone(), *next));
-            let watch = watch.or_else(|| self.agents.selected(cx).map(|(n, a)| (n, a.name, 0)));
+            let watch_key = self
+                .agents
+                .watched
+                .clone()
+                .or_else(|| self.agents.selected(cx).map(|(n, a)| (n, a.name)));
+            let watch = watch_key.map(|(n, a)| {
+                let since = self.agents.activity_cache.get(&(n.clone(), a.clone())).map_or(0, |(next, _)| *next);
+                (n, a, since)
+            });
             let present_req = self.present_poll_request(cx);
-            self.agents.spawn(move |conn| poll(conn, watch, present_req));
+            let clock = self.agents.clock.clone();
+            self.agents.spawn(move |conn| poll(conn, watch, present_req, &clock));
         }
         cx.request_frame_at(now + 0.25);
     }
@@ -858,23 +913,18 @@ impl App {
                         l.selected = if count == 0 { None } else { Some(l.selected.unwrap_or(0).min(count - 1)) };
                     });
                 }
-                if let Some((node, agent, lines, next)) = activity {
-                    let same = self.agents.activity.as_ref().is_some_and(|(n, a, _, _)| n == &node && a == &agent);
-                    if !same {
-                        self.agents.activity = Some((node, agent, 0, Vec::new()));
-                    }
-                    if let Some(a) = self.agents.activity.as_mut() {
-                        a.2 = next;
-                        a.3.extend(lines);
-                        let excess = a.3.len().saturating_sub(200);
-                        a.3.drain(..excess);
-                    }
+                if let Some((node, agent, entries, next)) = activity {
+                    let slot = self.agents.activity_cache.entry((node, agent)).or_insert_with(|| (0, Vec::new()));
+                    slot.0 = next;
+                    slot.1.extend(entries);
+                    let excess = slot.1.len().saturating_sub(200);
+                    slot.1.drain(..excess);
                 }
-                // A selection that moved to another agent starts its activity over.
-                if let Some((node, snap)) = self.agents.selected(cx)
-                    && self.agents.activity.as_ref().is_none_or(|(n, a, _, _)| n != &node || a != &snap.name)
-                {
-                    self.agents.activity = Some((node, snap.name, 0, Vec::new()));
+                // Keep the watched session aligned with the selected session while preserving cached entries.
+                if let Some((node, snap)) = self.agents.selected(cx) {
+                    self.agents.watched = Some((node, snap.name));
+                } else {
+                    self.agents.watched = None;
                 }
                 self.on_present_polled(cx, present);
                 if self.needs_initial_present_poll(cx) {
@@ -1104,11 +1154,12 @@ impl App {
             cx.update(&w.chat_scroll, |s, _| *s = ChatScroll::default());
             cx.update(&w.chat_selection, |s, _| s.clear());
         }
-        if let Some((node, snap)) = self.agents.selected(cx)
-            && self.agents.activity.as_ref().is_none_or(|(n, a, _, _)| n != &node || a != &snap.name)
-        {
-            self.agents.activity = Some((node, snap.name, 0, Vec::new()));
-            self.agents.next_poll = 0.0;
+        if let Some((node, snap)) = self.agents.selected(cx) {
+            let key = (node, snap.name);
+            if self.agents.watched.as_ref() != Some(&key) {
+                self.agents.watched = Some(key);
+                self.agents.next_poll = 0.0;
+            }
         }
     }
 
@@ -2048,18 +2099,49 @@ impl App {
 
         // Conversation feed + inline approval requests.
         let pending = self.agents.pending_for(node, &snap.name);
-        let log: &[String] = match &self.agents.activity {
-            Some((n, a, _, lines)) if n == node && a == &snap.name => lines.as_slice(),
-            _ => &[],
-        };
+        let key = (node.to_owned(), snap.name.clone());
+        let log: &[ActivityEntry] = self.agents.activity_cache.get(&key).map_or(&[], |(_, entries)| entries.as_slice());
         let present_available = snap.present_connected
-            || self.present.cursors.get(&(node.to_owned(), snap.name.clone())).copied().unwrap_or(0) > 0
-            || log.iter().any(|l| line_uses_present_tool(l));
-        let mut items = build_chat_items(snap.task.as_deref(), log, !pending.is_empty());
+            || self.present.cursors.get(&key).copied().unwrap_or(0) > 0
+            || log.iter().any(|e| line_uses_present_tool(&e.text));
+        let now_unix = self.agents.clock.now_unix();
+        let mut items = build_chat_items(snap.task.as_deref(), log, !pending.is_empty(), now_unix);
         if present_available {
-            items.retain(|item| !matches!(item, ChatItem::PresentMcpBlocked(_)));
+            items.retain(|entry| !matches!(entry.item, ChatItem::PresentMcpBlocked(_)));
         }
         let web_cards = self.web_proposal_cards(cx, node, &snap.name);
+        let hovered_time = cx.read(&w.hovered_time, |h| *h);
+        let hover_entity = w.hovered_time;
+        let time_badge = |cx: &Cx, item_idx: usize, short_t: &str, full_t: &str| {
+            let tid = Id::new("chat-time").with(item_idx);
+            let expanded = hovered_time == Some(item_idx) || cx.is_focused(tid);
+            let shown = if expanded { full_t } else { short_t };
+            let enter = hover_entity;
+            let leave = hover_entity;
+            let mut el = div()
+                .id(tid)
+                .focusable()
+                .row()
+                .items_center()
+                .px(4.0)
+                .h(18.0)
+                .no_shrink()
+                .focus_ring(t.focus)
+                .child(text(shown, t.small_mono(), if expanded { t.text } else { t.text_muted }))
+                .on_hover_enter(move |cx| cx.update(&enter, |h, _| *h = Some(item_idx)))
+                .on_hover_leave(move |cx| {
+                    cx.update(&leave, |h, _| {
+                        if *h == Some(item_idx) {
+                            *h = None;
+                        }
+                    });
+                })
+                .access(Access::new(Role::Label).label(format!("Sent at {full_t}")).value(shown.to_owned()));
+            if expanded {
+                el = el.bg(t.paper).border(t.line);
+            }
+            el
+        };
 
         let fallback_w = cx.rect_of(Id::new("agent-chat-viewport")).map_or(420.0, |r| (r.w - 44.0).max(120.0));
         let scroll_for_touch = w.chat_scroll;
@@ -2107,13 +2189,15 @@ impl App {
         if items.is_empty() && pending.is_empty() && web_cards.is_empty() {
             stream_children.push(text("No messages yet. Send a prompt below.", t.ui_text(), t.text_muted).wrapped());
         } else {
-            for (item_idx, item) in items.iter().enumerate() {
-                let el = match item {
+            for (item_idx, timed) in items.iter().enumerate() {
+                let (short_t, full_t) = self.agents.clock.format_pair(timed.at);
+                let stamp = time_badge(cx, item_idx, &short_t, &full_t);
+                let el = match &timed.item {
                     ChatItem::User(body) => {
                         let body_el = selectable_text(
                             cx,
                             Id::new("chat-msg").with(item_idx),
-                            "User message",
+                            format!("User message, {full_t}"),
                             body.clone(),
                             body.clone(),
                             t.ui_text(),
@@ -2137,7 +2221,14 @@ impl App {
                                     .items_center()
                                     .justify_between()
                                     .gap(6.0)
-                                    .child(text("YOU", t.small_mono().weight(600), t.text_muted))
+                                    .child(
+                                        div()
+                                            .row()
+                                            .items_center()
+                                            .gap(6.0)
+                                            .child(text("YOU", t.small_mono().weight(600), t.text_muted))
+                                            .child(stamp),
+                                    )
                                     .child(copy_btn(
                                         Id::new("chat-copy-msg").with(item_idx),
                                         "Copy",
@@ -2157,7 +2248,7 @@ impl App {
                                     seg_els.push(selectable_text(
                                         cx,
                                         Id::new("chat-msg").with(item_idx).with(seg_idx),
-                                        format!("Message from {display}"),
+                                        format!("Message from {display}, {full_t}"),
                                         prose,
                                         body.clone(),
                                         t.ui_text(),
@@ -2170,8 +2261,8 @@ impl App {
                                 MessageSegment::Code { lang, code } => {
                                     let lang_label = lang.as_deref().unwrap_or("code");
                                     let code_a11y = match &lang {
-                                        Some(l) => format!("Code block ({l})"),
-                                        None => "Code block".to_owned(),
+                                        Some(l) => format!("Code block ({l}), {full_t}"),
+                                        None => format!("Code block, {full_t}"),
                                     };
                                     let code_el = selectable_text(
                                         cx,
@@ -2233,9 +2324,10 @@ impl App {
                                         div()
                                             .row()
                                             .items_center()
-                                            .gap(4.0)
+                                            .gap(6.0)
                                             .child(icon_sized(Icon::Agents, t.text_muted, SIZE_SMALL))
-                                            .child(text(display, t.small_mono().weight(600), t.text_muted)),
+                                            .child(text(display, t.small_mono().weight(600), t.text_muted))
+                                            .child(stamp),
                                     )
                                     .child(copy_btn(
                                         Id::new("chat-copy-msg").with(item_idx),
@@ -2258,12 +2350,12 @@ impl App {
                         let tool_el = selectable_text(
                             cx,
                             Id::new("chat-tool").with(item_idx),
-                            "Tool output",
+                            format!("Tool output, {full_t}"),
                             summary.clone(),
                             summary.clone(),
                             t.small_mono(),
                             color,
-                            (fallback_w - 28.0).max(100.0),
+                            (fallback_w - 86.0).max(100.0),
                             w.chat_selection,
                             sel_hooks.clone(),
                         );
@@ -2279,13 +2371,14 @@ impl App {
                             .no_shrink()
                             .child(glyph)
                             .child(div().col().grow(1.0).child(tool_el))
+                            .child(stamp)
                     }
                     ChatItem::Plan(entries) => {
                         let joined = entries.join("\n");
                         let plan_el = selectable_text(
                             cx,
                             Id::new("chat-plan").with(item_idx),
-                            "Agent plan",
+                            format!("Agent plan, {full_t}"),
                             joined.clone(),
                             joined.clone(),
                             t.small_mono(),
@@ -2309,7 +2402,14 @@ impl App {
                                     .items_center()
                                     .justify_between()
                                     .gap(6.0)
-                                    .child(text("PLAN", t.small_mono().weight(600), t.cue))
+                                    .child(
+                                        div()
+                                            .row()
+                                            .items_center()
+                                            .gap(6.0)
+                                            .child(text("PLAN", t.small_mono().weight(600), t.cue))
+                                            .child(stamp),
+                                    )
                                     .child(copy_btn(
                                         Id::new("chat-copy-msg").with(item_idx),
                                         "Copy",
@@ -2326,12 +2426,12 @@ impl App {
                         let notice_el = selectable_text(
                             cx,
                             Id::new("chat-present-notice").with(item_idx),
-                            "Editor tools notice",
+                            format!("Editor tools notice, {full_t}"),
                             summary.to_owned(),
                             detail.clone(),
                             t.small_mono(),
                             t.text_muted,
-                            (fallback_w - 132.0).max(120.0),
+                            (fallback_w - 180.0).max(120.0),
                             w.chat_selection,
                             sel_hooks.clone(),
                         );
@@ -2368,22 +2468,32 @@ impl App {
                             .no_shrink()
                             .child(extra_icon_sized(ExtraIcon::Info, t.cue, SIZE_SMALL))
                             .child(div().col().grow(1.0).child(notice_el))
+                            .child(stamp)
                             .child(link_btn)
                     }
                     ChatItem::System { text: note, error } => {
                         let sys_el = selectable_text(
                             cx,
                             Id::new("chat-sys").with(item_idx),
-                            if *error { "Agent error" } else { "Session notice" },
+                            format!("{}, {full_t}", if *error { "Agent error" } else { "Session notice" }),
                             note.clone(),
                             note.clone(),
                             t.small_mono(),
                             if *error { t.note } else { t.text_muted },
-                            fallback_w,
+                            (fallback_w - 64.0).max(100.0),
                             w.chat_selection,
                             sel_hooks.clone(),
                         );
-                        div().col().w_full().px(4.0).py(2.0).no_shrink().child(sys_el)
+                        div()
+                            .row()
+                            .items_center()
+                            .gap(6.0)
+                            .w_full()
+                            .px(4.0)
+                            .py(2.0)
+                            .no_shrink()
+                            .child(div().col().grow(1.0).child(sys_el))
+                            .child(stamp)
                     }
                 };
                 stream_children.push(el);
@@ -2803,18 +2913,23 @@ mod tests {
         assert_eq!(derive_session_name("Say hello to the team", &["say-hello-to-the".into()]), "say-hello-to-the-2");
     }
 
+    fn entry(text: &str) -> ActivityEntry {
+        ActivityEntry { at: 1_700_000_000, text: text.to_owned() }
+    }
+
     #[test]
     fn chat_items_fold_tools_and_group_assistant_text() {
         let log = vec![
-            "started on agent/x in demo".to_owned(),
-            "you: Check totals".to_owned(),
-            "tool read: src/main.rs".to_owned(),
-            "tool done: src/main.rs".to_owned(),
-            "Found the issue.".to_owned(),
-            "Added a test.".to_owned(),
-            "waiting for approval 1".to_owned(),
+            entry("started on agent/x in demo"),
+            entry("you: Check totals"),
+            entry("tool read: src/main.rs"),
+            entry("tool done: src/main.rs"),
+            entry("Found the issue."),
+            entry("Added a test."),
+            entry("waiting for approval 1"),
         ];
-        let items = build_chat_items(Some("Check totals"), &log, true);
+        let items: Vec<ChatItem> =
+            build_chat_items(Some("Check totals"), &log, true, 1_700_000_000).into_iter().map(|t| t.item).collect();
         assert_eq!(
             items,
             vec![
@@ -2830,10 +2945,14 @@ mod tests {
     #[test]
     fn blocked_taco_present_mcp_message_becomes_a_notice_not_an_error() {
         let msg = "Session abc starts without MCP server taco-present: Your organization's managed settings (disableSideloadFlags) let Claude Code use MCP servers only from sources that your administrator approved.";
-        let from_plain = build_chat_items(None, &[msg.to_owned()], false);
+        let from_plain: Vec<ChatItem> =
+            build_chat_items(None, &[entry(msg)], false, 1_700_000_000).into_iter().map(|t| t.item).collect();
         assert_eq!(from_plain, vec![ChatItem::PresentMcpBlocked(msg.to_owned())]);
 
-        let from_err = build_chat_items(None, &[format!("error: {msg}")], false);
+        let from_err: Vec<ChatItem> = build_chat_items(None, &[entry(&format!("error: {msg}"))], false, 1_700_000_000)
+            .into_iter()
+            .map(|t| t.item)
+            .collect();
         assert_eq!(from_err, vec![ChatItem::PresentMcpBlocked(msg.to_owned())]);
     }
 
@@ -2867,12 +2986,13 @@ mod tests {
     #[test]
     fn agent_prefix_is_stripped_and_raw_tool_ids_stay_out_of_a11y_summary() {
         let log = vec![
-            "you: cześć".to_owned(),
-            "tool read: Read src/lib.rs".to_owned(),
-            "tool done: toolu_01LdAbCdEfGhIjKl".to_owned(),
-            "agent: Cześć! Znalazłem błąd.".to_owned(),
+            entry("you: cześć"),
+            entry("tool read: Read src/lib.rs"),
+            entry("tool done: toolu_01LdAbCdEfGhIjKl"),
+            entry("agent: Cześć! Znalazłem błąd."),
         ];
-        let items = build_chat_items(None, &log, false);
+        let timed = build_chat_items(None, &log, false, 1_700_000_000);
+        let items: Vec<ChatItem> = timed.iter().map(|t| t.item.clone()).collect();
         assert_eq!(
             items,
             vec![
@@ -2882,7 +3002,7 @@ mod tests {
                 ChatItem::Assistant("Cześć! Znalazłem błąd.".into()),
             ]
         );
-        let summary = chat_a11y_summary(&items);
+        let summary = chat_a11y_summary(&timed);
         assert!(!summary.contains("toolu_01Ld"), "{summary}");
         assert!(!summary.contains("agent: "), "{summary}");
         assert!(summary.contains("Read src/lib.rs"), "{summary}");

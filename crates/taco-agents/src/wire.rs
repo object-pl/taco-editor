@@ -48,6 +48,13 @@ pub struct StartSpec {
     pub title: Option<String>,
 }
 
+/// One line of an agent's activity log with its Unix timestamp in seconds.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActivityEntry {
+    pub at: u64,
+    pub text: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AgentRequest {
     Info,
@@ -90,6 +97,11 @@ pub enum AgentRequest {
         agent: String,
         since: u64,
         ui: Option<UiSnapshot>,
+    },
+    /// Timestamped activity log entries from sequence number `since` on (appended for wire compatibility).
+    ActivityLog {
+        agent: String,
+        since: u64,
     },
 }
 
@@ -164,6 +176,11 @@ pub enum AgentResponse {
         commands: Vec<PresentEnvelope>,
         next: u64,
     },
+    /// Timestamped activity log entries from sequence number `since` on (appended for wire compatibility).
+    ActivityLog {
+        entries: Vec<ActivityEntry>,
+        next: u64,
+    },
 }
 
 pub fn encode_request(request: &AgentRequest) -> Result<Vec<u8>, AgentError> {
@@ -202,6 +219,7 @@ mod tests {
             start,
             AgentRequest::Decide { signed: vec![1, 2, 3] },
             AgentRequest::Activity { agent: "a1".into(), since: 7 },
+            AgentRequest::ActivityLog { agent: "a1".into(), since: 7 },
             AgentRequest::PresentSync {
                 version: crate::present::PRESENT_PROTOCOL_VERSION,
                 agent: "a1".into(),

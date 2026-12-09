@@ -20,6 +20,7 @@ mod app;
 mod autosave;
 mod caption;
 mod chat_text;
+mod chat_time;
 pub mod commands;
 mod editors;
 mod features;
