@@ -19,6 +19,7 @@ mod agents_panel;
 mod app;
 mod autosave;
 mod caption;
+mod chat_text;
 pub mod commands;
 mod editors;
 mod features;

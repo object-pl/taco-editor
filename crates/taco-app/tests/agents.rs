@@ -676,3 +676,132 @@ fn focused_session_row_outline_is_inset_and_unclipped_on_all_four_sides() {
     assert!(row_rect.bottom() <= panel_rect.bottom() - 2.0);
     h.assert_a11y_clean();
 }
+
+#[test]
+fn chat_transcript_text_can_be_selected_and_copied_including_code_blocks_plans_tools_and_errors() {
+    struct TranscriptCluster;
+    impl AgentsConnector for TranscriptCluster {
+        fn nodes(&self) -> Vec<String> {
+            vec!["beta".into()]
+        }
+        fn call(&self, node: &str, request: &AgentRequest) -> Result<AgentResponse, String> {
+            Ok(match request {
+                AgentRequest::Info => AgentResponse::Info(NodeInfo {
+                    node: node.to_owned(),
+                    repos: vec!["demo".into()],
+                    kinds: vec!["claude".into()],
+                }),
+                AgentRequest::List => AgentResponse::Agents(vec![AgentSnapshot {
+                    name: "coder".into(),
+                    node: node.to_owned(),
+                    repo: "demo".into(),
+                    branch: "agent/coder".into(),
+                    status: AgentStatus::Idle,
+                    task: Some("Explain the loop fix".into()),
+                    changed_files: Vec::new(),
+                    tokens: None,
+                    cost: None,
+                    pending_approvals: 0,
+                    version: 1,
+                }]),
+                AgentRequest::Approvals => AgentResponse::Approvals(Vec::new()),
+                AgentRequest::Activity { since, .. } => AgentResponse::Activity {
+                    lines: if *since >= 10 {
+                        Vec::new()
+                    } else {
+                        vec![
+                            "you: Explain the loop fix".into(),
+                            "plan [completed]: Inspect line_total".into(),
+                            "plan [in_progress]: Add regression test".into(),
+                            "tool done: cargo test -p demo".into(),
+                            "Updated the bound in line_total:".into(),
+                            "```rust".into(),
+                            "pub fn line_total(limit: u64) -> u64 {".into(),
+                            "    (1..=limit).sum()".into(),
+                            "}".into(),
+                            "```".into(),
+                            "error: temporary check warning".into(),
+                        ]
+                    },
+                    next: 10,
+                },
+                _ => AgentResponse::Done,
+            })
+        }
+        fn place(&self, _repo: &str) -> Result<String, String> {
+            Ok("beta".into())
+        }
+    }
+
+    let dir = project("chat-copy");
+    let mut h = Harness::desktop(&dir);
+    h.app.set_agents_connector(Arc::new(TranscriptCluster));
+    h.key("ctrl-shift-a");
+    h.until("transcript loaded", |h| {
+        h.tree().by_role(Role::TextInput).iter().any(|n| n.value().is_some_and(|v| v.contains("Updated the bound")))
+    });
+
+    // 1. Scroll to the top of the chat and copy the entire user message via its Copy message button.
+    let vp = h.ui.rect_of(Id::new("agent-chat-viewport")).expect("chat viewport");
+    h.ui.scroll(vp.x + vp.w / 2.0, vp.y + vp.h / 2.0, 0.0, -1000.0);
+    h.frames(4);
+    h.click(Id::new("chat-copy-msg").with(0usize));
+    assert_eq!(h.ui.cx.clipboard(), "Explain the loop fix");
+
+    // 2. Plan and tool output at the top of the chat are selectable and copyable via Ctrl+A + Ctrl+C.
+    for (id, expected) in [
+        (Id::new("chat-plan").with(1usize), "[completed]: Inspect line_total\n[in_progress]: Add regression test"),
+        (Id::new("chat-tool").with(2usize), "cargo test -p demo"),
+    ] {
+        h.click(id);
+        h.key("ctrl-a");
+        h.key("ctrl-c");
+        assert_eq!(h.ui.cx.clipboard(), expected, "failed for {id:?}");
+    }
+
+    // 3. Scroll back to the bottom for the agent message, code block, and error.
+    h.ui.scroll(vp.x + vp.w / 2.0, vp.y + vp.h / 2.0, 0.0, 1000.0);
+    h.frames(4);
+
+    // Copy code block via its dedicated "Copy" button (preserves indentation).
+    h.click(Id::new("chat-copy-code").with(3usize).with(1usize));
+    assert_eq!(h.ui.cx.clipboard(), "pub fn line_total(limit: u64) -> u64 {\n    (1..=limit).sum()\n}");
+
+    // 4. Select all in the agent prose via Ctrl+A and copy via Ctrl+C; typing does not modify read-only text.
+    let prose_id = Id::new("chat-msg").with(3usize).with(0usize);
+    h.click(prose_id);
+    h.type_text("MUTATION");
+    h.key("ctrl-a");
+    h.key("ctrl-c");
+    assert_eq!(h.ui.cx.clipboard(), "Updated the bound in line_total:");
+
+    // 5. Drag-select a substring with the mouse and copy via right-click context menu "Copy".
+    let r = h.ui.rect_of(prose_id).expect("prose rect");
+    h.ui.pointer_down(r.x + 2.0, r.y + 6.0, Button::Primary, Modifiers::NONE, false);
+    h.ui.pointer_move(r.x + 52.0, r.y + 6.0, Modifiers::NONE, false);
+    h.ui.pointer_up(r.x + 52.0, r.y + 6.0, Button::Primary, Modifiers::NONE, false);
+    h.frames(3);
+    h.ui.pointer_down(r.x + 20.0, r.y + 6.0, Button::Secondary, Modifiers::NONE, false);
+    h.ui.pointer_up(r.x + 20.0, r.y + 6.0, Button::Secondary, Modifiers::NONE, false);
+    h.frames(3);
+    assert!(h.tree().find(Role::Menu, "Message actions").is_some(), "{}", h.tree().dump());
+    h.click(Id::new("agent-chat-menu").with(0usize)); // "Copy"
+    let copied_slice = h.ui.cx.clipboard().to_owned();
+    assert!(!copied_slice.is_empty() && copied_slice.starts_with("Upd"), "copied slice: {copied_slice:?}");
+
+    // 6. Right-click context menu "Copy message" copies the full message (prose + fenced code).
+    h.ui.pointer_down(r.x + 20.0, r.y + 6.0, Button::Secondary, Modifiers::NONE, false);
+    h.ui.pointer_up(r.x + 20.0, r.y + 6.0, Button::Secondary, Modifiers::NONE, false);
+    h.frames(3);
+    h.click(Id::new("agent-chat-menu").with(1usize)); // "Copy message"
+    assert!(h.ui.cx.clipboard().contains("Updated the bound in line_total:"));
+    assert!(h.ui.cx.clipboard().contains("(1..=limit).sum()"));
+
+    // 7. Error line is selectable and copyable via Ctrl+A + Ctrl+C.
+    h.click(Id::new("chat-sys").with(4usize));
+    h.key("ctrl-a");
+    h.key("ctrl-c");
+    assert_eq!(h.ui.cx.clipboard(), "Error: temporary check warning");
+
+    h.assert_a11y_clean();
+}

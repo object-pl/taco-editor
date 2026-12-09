@@ -33,6 +33,7 @@ pub enum ExtraIcon {
     ArrowLeft,
     Globe,
     ListBullets,
+    Copy,
 }
 
 impl ExtraIcon {
@@ -80,11 +81,13 @@ impl ExtraIcon {
             Self::Globe => '\u{e288}',
             // ph-list-bullets-thin
             Self::ListBullets => '\u{e2f0}',
+            // ph-copy-simple-thin
+            Self::Copy => '\u{e1cc}',
         }
     }
 
     #[cfg(test)]
-    const ALL: [Self; 21] = [
+    const ALL: [Self; 22] = [
         Self::Play,
         Self::Stop,
         Self::Plus,
@@ -106,6 +109,7 @@ impl ExtraIcon {
         Self::ArrowLeft,
         Self::Globe,
         Self::ListBullets,
+        Self::Copy,
     ];
 }
 

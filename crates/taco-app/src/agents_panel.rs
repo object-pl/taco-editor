@@ -39,6 +39,7 @@ use taco_ui::widgets::{
 use taco_ui::{Access, Cx, Element, Entity, Id, Live, Role, Side, div, text};
 
 use crate::app::{App, Msg, send};
+use crate::chat_text::{ChatSelection, MessageSegment, SelectableHooks, parse_message_segments, selectable_text};
 use crate::features::spans_of;
 use crate::icons::{ExtraIcon, Icon, SIZE_SMALL, extra_icon_sized, icon_sized};
 use crate::panels::Panel;
@@ -93,6 +94,10 @@ pub enum AgentsMsg {
     Review,
     CloseReview,
     Accept,
+    CopyText { text: String, notice: &'static str },
+    OpenChatMenu { anchor: Rect, selected_text: Option<String>, full_message: String, target_id: Id, text_len: usize },
+    CloseChatMenu,
+    SelectAllChat { target_id: Id, text_len: usize },
 }
 
 /// What one node told at the last poll.
@@ -168,10 +173,20 @@ struct Widgets {
     prompt: Entity<InputState>,
     list: Entity<ListState>,
     chat_scroll: Entity<ChatScroll>,
+    chat_selection: Entity<ChatSelection>,
+    chat_menu: Entity<MenuState>,
     picker_menu: Entity<MenuState>,
     /// The element that had focus when the chat last looked, so only a moved focus scrolls a
     /// clipped inline approval button into view.
     focus_seen: Entity<Option<Id>>,
+}
+
+struct ChatContextMenu {
+    anchor: Rect,
+    selected_text: Option<String>,
+    full_message: String,
+    target_id: Id,
+    text_len: usize,
 }
 
 struct ReviewItem {
@@ -227,6 +242,8 @@ pub(crate) struct AgentsPanel {
     /// Open dropdown picker in the new-session form, anchored to its trigger button.
     open_picker: Option<(AgentPicker, Rect)>,
     picker_restore_focus: Option<Id>,
+    /// Open right-click / long-press context menu on a chat transcript item.
+    chat_menu: Option<ChatContextMenu>,
     message: Option<(String, bool)>,
     /// The agent whose activity is fetched: node, name, next line number, the lines.
     activity: Option<(String, String, u64, Vec<String>)>,
@@ -257,6 +274,7 @@ impl Default for AgentsPanel {
             form: StartForm::default(),
             open_picker: None,
             picker_restore_focus: None,
+            chat_menu: None,
             message: None,
             activity: None,
             review: None,
@@ -339,7 +357,18 @@ enum ChatItem {
     User(String),
     Assistant(String),
     Tool { summary: String, done: bool, failed: bool },
+    Plan(Vec<String>),
     System { text: String, error: bool },
+}
+
+fn is_plan_line(line: &str) -> Option<String> {
+    if let Some(rest) = line.strip_prefix("plan ") {
+        return Some(rest.trim().to_owned());
+    }
+    if let Some(rest) = line.strip_prefix("plan:") {
+        return Some(rest.trim().to_owned());
+    }
+    None
 }
 
 fn is_tool_line(line: &str) -> Option<(String, bool, bool)> {
@@ -366,13 +395,45 @@ fn build_chat_items(task: Option<&str>, log: &[String], has_pending: bool) -> Ve
     if !has_user_line && let Some(first) = task.map(str::trim).filter(|s| !s.is_empty()) {
         items.push(ChatItem::User(first.to_owned()));
     }
+    let mut in_code_fence = false;
     for raw in log {
+        if in_code_fence {
+            let kept = raw.trim_end_matches(['\r', '\n']);
+            if let Some(ChatItem::Assistant(prev)) = items.last_mut() {
+                prev.push('\n');
+                prev.push_str(kept);
+            } else {
+                items.push(ChatItem::Assistant(kept.to_owned()));
+            }
+            if kept.trim_start().starts_with("```") {
+                in_code_fence = false;
+            }
+            continue;
+        }
         let line = raw.trim();
         if line.is_empty() {
             continue;
         }
+        if line.starts_with("```") {
+            in_code_fence = true;
+            if let Some(ChatItem::Assistant(prev)) = items.last_mut() {
+                prev.push('\n');
+                prev.push_str(line);
+            } else {
+                items.push(ChatItem::Assistant(line.to_owned()));
+            }
+            continue;
+        }
         if let Some(prompt) = line.strip_prefix("you: ") {
             items.push(ChatItem::User(prompt.to_owned()));
+            continue;
+        }
+        if let Some(entry) = is_plan_line(line) {
+            if let Some(ChatItem::Plan(entries)) = items.last_mut() {
+                entries.push(entry);
+            } else {
+                items.push(ChatItem::Plan(vec![entry]));
+            }
             continue;
         }
         if let Some((summary, done, failed)) = is_tool_line(line) {
@@ -413,6 +474,7 @@ impl AgentsPanel {
     pub(crate) fn close_picker(&mut self) {
         self.open_picker = None;
         self.picker_restore_focus = None;
+        self.chat_menu = None;
     }
 
     /// The agents of all nodes, one row each, in the order the list shows them.
@@ -551,7 +613,7 @@ impl App {
     }
 
     pub(crate) fn agents_picker_open(&self) -> bool {
-        self.agents.open_picker.is_some()
+        self.agents.open_picker.is_some() || self.agents.chat_menu.is_some()
     }
 
     pub(crate) fn request_agents_poll_now(&mut self) {
@@ -572,6 +634,8 @@ impl App {
                 prompt: cx.new_entity(InputState::new("")),
                 list: cx.new_entity(ListState { selected: Some(0), ..ListState::default() }),
                 chat_scroll: cx.new_entity(ChatScroll::default()),
+                chat_selection: cx.new_entity(ChatSelection::default()),
+                chat_menu: cx.new_entity(MenuState::default()),
                 picker_menu: cx.new_entity(MenuState::default()),
                 focus_seen: cx.new_entity(None),
             });
@@ -846,15 +910,45 @@ impl App {
             AgentsMsg::Review => self.open_review(cx),
             AgentsMsg::CloseReview => self.close_review(cx),
             AgentsMsg::Accept => self.accept_review(),
+            AgentsMsg::CopyText { text, notice } => {
+                cx.set_clipboard(text);
+                self.say(notice);
+            }
+            AgentsMsg::OpenChatMenu { anchor, selected_text, full_message, target_id, text_len } => {
+                self.menu = None;
+                self.agents.open_picker = None;
+                self.agents.picker_restore_focus = None;
+                self.agents.chat_menu =
+                    Some(ChatContextMenu { anchor, selected_text, full_message, target_id, text_len });
+                let now = cx.now();
+                if let Some(w) = &self.agents.widgets {
+                    cx.update(&w.chat_menu, |m, _| *m = MenuState::opened(now));
+                }
+                cx.request_focus(Id::new("agent-chat-menu"));
+            }
+            AgentsMsg::CloseChatMenu => {
+                if let Some(cm) = self.agents.chat_menu.take() {
+                    cx.request_focus(cm.target_id);
+                }
+            }
+            AgentsMsg::SelectAllChat { target_id, text_len } => {
+                self.agents.chat_menu = None;
+                if let Some(w) = &self.agents.widgets {
+                    cx.update(&w.chat_selection, |s, _| s.select_all(target_id, text_len));
+                }
+                cx.request_focus(target_id);
+            }
         }
         cx.notify();
     }
 
     fn select_agent_index(&mut self, cx: &mut Cx, i: usize) {
         self.agents.creating = false;
+        self.agents.chat_menu = None;
         if let Some(w) = &self.agents.widgets {
             cx.update(&w.list, |l, _| l.selected = Some(i));
             cx.update(&w.chat_scroll, |s, _| *s = ChatScroll::default());
+            cx.update(&w.chat_selection, |s, _| s.clear());
         }
         if let Some((node, snap)) = self.agents.selected(cx)
             && self.agents.activity.as_ref().is_none_or(|(n, a, _, _)| n != &node || a != &snap.name)
@@ -1233,86 +1327,131 @@ impl App {
         (header, self.agents_body(cx))
     }
 
-    /// Top-level dropdown menu overlay for the session switcher and the new-session Model / Machine / Repository pickers.
+    /// Top-level dropdown menu overlay for the session switcher, new-session pickers, and chat
+    /// message context menu.
     pub(crate) fn agents_picker_popup(&self, cx: &mut Cx) -> Option<Element> {
-        let (kind, anchor) = self.agents.open_picker?;
         let w = self.agents.widgets.as_ref()?;
         let q = self.queue;
-        let dismiss: Rc<dyn Fn(&mut Cx)> = Rc::new(move |cx| send(cx, q, Msg::Agents(AgentsMsg::ClosePicker)));
-        let items: Vec<MenuItem> = match kind {
-            AgentPicker::Session => {
-                let rows = self.agents.rows();
-                let selected = cx.read(&w.list, |l| l.selected);
-                let mut list: Vec<MenuItem> = rows
-                    .iter()
-                    .enumerate()
-                    .map(|(i, (node, a))| {
-                        let status = status_word(&a.status);
-                        let pending_n = self.agents.pending_for(node, &a.name).len().max(a.pending_approvals);
-                        let hint = if pending_n > 0 { format!("{pending_n}! · {status}") } else { status.to_owned() };
-                        let label = format!("{} ({node})", a.name);
-                        let chosen = selected == Some(i) && !self.agents.creating;
-                        MenuItem::new(&label, Some(&hint), move |cx| send(cx, q, Msg::Agents(AgentsMsg::Select(i))))
-                            .checked(chosen)
-                    })
-                    .collect();
-                if !list.is_empty() {
-                    list.push(MenuItem::separator());
-                }
-                list.push(MenuItem::new("New session...", None, move |cx| {
-                    send(cx, q, Msg::Agents(AgentsMsg::StartNew))
-                }));
-                list
-            }
-            AgentPicker::Node => {
-                let current = self.agents.form.node.as_deref();
-                let mut list = vec![
-                    MenuItem::new("Auto", None, move |cx| send(cx, q, Msg::Agents(AgentsMsg::PickNode(None))))
-                        .checked(current.is_none()),
-                ];
-                for name in self.agents.node_names() {
-                    let chosen = current == Some(name.as_str());
-                    let pick = name.clone();
-                    list.push(
-                        MenuItem::new(&name, None, move |cx| {
-                            send(cx, q, Msg::Agents(AgentsMsg::PickNode(Some(pick.clone()))))
+        if let Some((kind, anchor)) = self.agents.open_picker {
+            let dismiss: Rc<dyn Fn(&mut Cx)> = Rc::new(move |cx| send(cx, q, Msg::Agents(AgentsMsg::ClosePicker)));
+            let items: Vec<MenuItem> = match kind {
+                AgentPicker::Session => {
+                    let rows = self.agents.rows();
+                    let selected = cx.read(&w.list, |l| l.selected);
+                    let mut list: Vec<MenuItem> = rows
+                        .iter()
+                        .enumerate()
+                        .map(|(i, (node, a))| {
+                            let status = status_word(&a.status);
+                            let pending_n = self.agents.pending_for(node, &a.name).len().max(a.pending_approvals);
+                            let hint =
+                                if pending_n > 0 { format!("{pending_n}! · {status}") } else { status.to_owned() };
+                            let label = format!("{} ({node})", a.name);
+                            let chosen = selected == Some(i) && !self.agents.creating;
+                            MenuItem::new(&label, Some(&hint), move |cx| send(cx, q, Msg::Agents(AgentsMsg::Select(i))))
+                                .checked(chosen)
                         })
-                        .checked(chosen),
-                    );
+                        .collect();
+                    if !list.is_empty() {
+                        list.push(MenuItem::separator());
+                    }
+                    list.push(MenuItem::new("New session...", None, move |cx| {
+                        send(cx, q, Msg::Agents(AgentsMsg::StartNew))
+                    }));
+                    list
                 }
-                list
-            }
-            AgentPicker::Kind => {
-                let (kinds, _) = self.agents.choices();
-                let current = self.agents.chosen_kind();
-                kinds
-                    .into_iter()
-                    .map(|k| {
-                        let chosen = current.as_deref() == Some(k.as_str());
-                        let pick = k.clone();
-                        MenuItem::new(&k, None, move |cx| send(cx, q, Msg::Agents(AgentsMsg::PickKind(pick.clone()))))
+                AgentPicker::Node => {
+                    let current = self.agents.form.node.as_deref();
+                    let mut list = vec![
+                        MenuItem::new("Auto", None, move |cx| send(cx, q, Msg::Agents(AgentsMsg::PickNode(None))))
+                            .checked(current.is_none()),
+                    ];
+                    for name in self.agents.node_names() {
+                        let chosen = current == Some(name.as_str());
+                        let pick = name.clone();
+                        list.push(
+                            MenuItem::new(&name, None, move |cx| {
+                                send(cx, q, Msg::Agents(AgentsMsg::PickNode(Some(pick.clone()))))
+                            })
+                            .checked(chosen),
+                        );
+                    }
+                    list
+                }
+                AgentPicker::Kind => {
+                    let (kinds, _) = self.agents.choices();
+                    let current = self.agents.chosen_kind();
+                    kinds
+                        .into_iter()
+                        .map(|k| {
+                            let chosen = current.as_deref() == Some(k.as_str());
+                            let pick = k.clone();
+                            MenuItem::new(&k, None, move |cx| {
+                                send(cx, q, Msg::Agents(AgentsMsg::PickKind(pick.clone())))
+                            })
                             .checked(chosen)
-                    })
-                    .collect()
-            }
-            AgentPicker::Repo => {
-                let (_, repos) = self.agents.choices();
-                let current = self.agents.chosen_repo();
-                repos
-                    .into_iter()
-                    .map(|r| {
-                        let chosen = current.as_deref() == Some(r.as_str());
-                        let pick = r.clone();
-                        MenuItem::new(&r, None, move |cx| send(cx, q, Msg::Agents(AgentsMsg::PickRepo(pick.clone()))))
+                        })
+                        .collect()
+                }
+                AgentPicker::Repo => {
+                    let (_, repos) = self.agents.choices();
+                    let current = self.agents.chosen_repo();
+                    repos
+                        .into_iter()
+                        .map(|r| {
+                            let chosen = current.as_deref() == Some(r.as_str());
+                            let pick = r.clone();
+                            MenuItem::new(&r, None, move |cx| {
+                                send(cx, q, Msg::Agents(AgentsMsg::PickRepo(pick.clone())))
+                            })
                             .checked(chosen)
-                    })
-                    .collect()
+                        })
+                        .collect()
+                }
+            };
+            if items.is_empty() {
+                return None;
             }
-        };
-        if items.is_empty() {
-            return None;
+            return Some(menu(
+                cx,
+                Id::new("agents-picker-menu"),
+                kind.label(),
+                &w.picker_menu,
+                anchor,
+                Side::Below,
+                items,
+                dismiss,
+            ));
         }
-        Some(menu(cx, Id::new("agents-picker-menu"), kind.label(), &w.picker_menu, anchor, Side::Below, items, dismiss))
+
+        let cm = self.agents.chat_menu.as_ref()?;
+        let dismiss: Rc<dyn Fn(&mut Cx)> = Rc::new(move |cx| send(cx, q, Msg::Agents(AgentsMsg::CloseChatMenu)));
+        let sel_copy = cm.selected_text.clone();
+        let mut copy_item = MenuItem::new("Copy", Some("Ctrl+C"), move |cx| {
+            if let Some(s) = &sel_copy {
+                send(cx, q, Msg::Agents(AgentsMsg::CopyText { text: s.clone(), notice: "Copied selection" }));
+            }
+        });
+        copy_item.enabled = cm.selected_text.is_some();
+        let full = cm.full_message.clone();
+        let copy_msg = MenuItem::new("Copy message", None, move |cx| {
+            send(cx, q, Msg::Agents(AgentsMsg::CopyText { text: full.clone(), notice: "Copied message" }))
+        });
+        let (target_id, text_len) = (cm.target_id, cm.text_len);
+        let select_all = MenuItem::new("Select all", Some("Ctrl+A"), move |cx| {
+            send(cx, q, Msg::Agents(AgentsMsg::SelectAllChat { target_id, text_len }))
+        });
+        let items = vec![copy_item, copy_msg, MenuItem::separator(), select_all];
+        Some(menu(
+            cx,
+            Id::new("agent-chat-menu"),
+            "Message actions",
+            &w.chat_menu,
+            cm.anchor,
+            Side::Below,
+            items,
+            dismiss,
+        ))
     }
 
     fn no_connector_view(&self, cx: &Cx) -> Element {
@@ -1713,39 +1852,192 @@ impl App {
         let items = build_chat_items(snap.task.as_deref(), log, !pending.is_empty());
         let web_cards = self.web_proposal_cards(cx, node, &snap.name);
 
+        let fallback_w = cx.rect_of(Id::new("agent-chat-viewport")).map_or(420.0, |r| (r.w - 44.0).max(120.0));
+        let scroll_for_touch = w.chat_scroll;
+        let sel_hooks = SelectableHooks {
+            on_copy: Rc::new(move |cx, text| {
+                send(cx, q, Msg::Agents(AgentsMsg::CopyText { text, notice: "Copied selection" }));
+            }),
+            on_context_menu: Rc::new(move |cx, anchor, selected_text, full_message, target_id, text_len| {
+                send(
+                    cx,
+                    q,
+                    Msg::Agents(AgentsMsg::OpenChatMenu { anchor, selected_text, full_message, target_id, text_len }),
+                );
+            }),
+            on_scroll: Rc::new(move |cx, dy| {
+                cx.update(&scroll_for_touch, |s, _| s.scroll_by(dy));
+            }),
+        };
+        let copy_btn = |id: Id, visible: &'static str, a11y: &'static str, payload: String, notice: &'static str| {
+            let p1 = payload.clone();
+            div()
+                .id(id)
+                .focusable()
+                .key_context("Button")
+                .row()
+                .items_center()
+                .gap(4.0)
+                .h(20.0)
+                .px(5.0)
+                .no_shrink()
+                .hover_bg(t.hover)
+                .focus_ring(t.focus)
+                .child(extra_icon_sized(ExtraIcon::Copy, t.text_muted, SIZE_SMALL))
+                .child(text(visible, t.small_mono(), t.text_muted))
+                .on_click(move |cx, _| {
+                    send(cx, q, Msg::Agents(AgentsMsg::CopyText { text: p1.clone(), notice }));
+                })
+                .on_action("button::press", move |cx| {
+                    send(cx, q, Msg::Agents(AgentsMsg::CopyText { text: payload.clone(), notice }));
+                })
+                .access(Access::new(Role::Button).label(a11y))
+        };
+
         let mut stream_children: Vec<Element> = Vec::new();
         if items.is_empty() && pending.is_empty() && web_cards.is_empty() {
             stream_children.push(text("No messages yet. Send a prompt below.", t.ui_text(), t.text_muted).wrapped());
         } else {
-            for item in &items {
-                stream_children.push(match item {
-                    ChatItem::User(body) => div()
-                        .col()
-                        .w_full()
-                        .gap(2.0)
-                        .px(10.0)
-                        .py(6.0)
-                        .bg(t.raised)
-                        .border(t.line)
-                        .no_shrink()
-                        .child(text("YOU", t.small_mono().weight(600), t.text_muted))
-                        .child(text(body, t.ui_text(), t.text).wrapped()),
-                    ChatItem::Assistant(body) => div()
-                        .col()
-                        .w_full()
-                        .gap(2.0)
-                        .px(4.0)
-                        .py(4.0)
-                        .no_shrink()
-                        .child(
-                            div()
-                                .row()
-                                .items_center()
-                                .gap(4.0)
-                                .child(icon_sized(Icon::Agents, t.text_muted, SIZE_SMALL))
-                                .child(text(&snap.name, t.small_mono().weight(600), t.text_muted)),
-                        )
-                        .child(text(body, t.ui_text(), t.text).wrapped()),
+            for (item_idx, item) in items.iter().enumerate() {
+                let el = match item {
+                    ChatItem::User(body) => {
+                        let body_el = selectable_text(
+                            cx,
+                            Id::new("chat-msg").with(item_idx),
+                            "User message",
+                            body.clone(),
+                            body.clone(),
+                            t.ui_text(),
+                            t.text,
+                            fallback_w,
+                            w.chat_selection,
+                            sel_hooks.clone(),
+                        );
+                        div()
+                            .col()
+                            .w_full()
+                            .gap(4.0)
+                            .px(10.0)
+                            .py(6.0)
+                            .bg(t.raised)
+                            .border(t.line)
+                            .no_shrink()
+                            .child(
+                                div()
+                                    .row()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(6.0)
+                                    .child(text("YOU", t.small_mono().weight(600), t.text_muted))
+                                    .child(copy_btn(
+                                        Id::new("chat-copy-msg").with(item_idx),
+                                        "Copy",
+                                        "Copy message",
+                                        body.clone(),
+                                        "Copied message",
+                                    )),
+                            )
+                            .child(body_el)
+                    }
+                    ChatItem::Assistant(body) => {
+                        let segments = parse_message_segments(body);
+                        let mut seg_els: Vec<Element> = Vec::new();
+                        for (seg_idx, seg) in segments.into_iter().enumerate() {
+                            match seg {
+                                MessageSegment::Prose(prose) => {
+                                    seg_els.push(selectable_text(
+                                        cx,
+                                        Id::new("chat-msg").with(item_idx).with(seg_idx),
+                                        format!("Message from {}", snap.name),
+                                        prose,
+                                        body.clone(),
+                                        t.ui_text(),
+                                        t.text,
+                                        fallback_w,
+                                        w.chat_selection,
+                                        sel_hooks.clone(),
+                                    ));
+                                }
+                                MessageSegment::Code { lang, code } => {
+                                    let lang_label = lang.as_deref().unwrap_or("code");
+                                    let code_a11y = match &lang {
+                                        Some(l) => format!("Code block ({l})"),
+                                        None => "Code block".to_owned(),
+                                    };
+                                    let code_el = selectable_text(
+                                        cx,
+                                        Id::new("chat-code").with(item_idx).with(seg_idx),
+                                        code_a11y,
+                                        code.clone(),
+                                        body.clone(),
+                                        t.code_text(),
+                                        t.text,
+                                        (fallback_w - 16.0).max(100.0),
+                                        w.chat_selection,
+                                        sel_hooks.clone(),
+                                    );
+                                    let code_card = div()
+                                        .col()
+                                        .w_full()
+                                        .bg(t.paper)
+                                        .border(t.line)
+                                        .no_shrink()
+                                        .child(
+                                            div()
+                                                .row()
+                                                .items_center()
+                                                .justify_between()
+                                                .gap(6.0)
+                                                .h(24.0)
+                                                .px(8.0)
+                                                .bg(t.raised)
+                                                .no_shrink()
+                                                .child(text(lang_label, t.small_mono(), t.text_muted))
+                                                .child(copy_btn(
+                                                    Id::new("chat-copy-code").with(item_idx).with(seg_idx),
+                                                    "Copy",
+                                                    "Copy",
+                                                    code,
+                                                    "Copied code",
+                                                )),
+                                        )
+                                        .child(div().h(1.0).bg(t.line).no_shrink())
+                                        .child(div().col().w_full().px(8.0).py(6.0).child(code_el));
+                                    seg_els.push(code_card);
+                                }
+                            }
+                        }
+                        div()
+                            .col()
+                            .w_full()
+                            .gap(4.0)
+                            .px(4.0)
+                            .py(4.0)
+                            .no_shrink()
+                            .child(
+                                div()
+                                    .row()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(6.0)
+                                    .child(
+                                        div()
+                                            .row()
+                                            .items_center()
+                                            .gap(4.0)
+                                            .child(icon_sized(Icon::Agents, t.text_muted, SIZE_SMALL))
+                                            .child(text(&snap.name, t.small_mono().weight(600), t.text_muted)),
+                                    )
+                                    .child(copy_btn(
+                                        Id::new("chat-copy-msg").with(item_idx),
+                                        "Copy",
+                                        "Copy message",
+                                        body.clone(),
+                                        "Copied message",
+                                    )),
+                            )
+                            .children(seg_els)
+                    }
                     ChatItem::Tool { summary, done, failed } => {
                         let (glyph, color) = if *failed {
                             (extra_icon_sized(ExtraIcon::XCircle, t.note, SIZE_SMALL), t.note)
@@ -1754,28 +2046,88 @@ impl App {
                         } else {
                             (icon_sized(Icon::Terminal, t.cue, SIZE_SMALL), t.text_muted)
                         };
+                        let tool_el = selectable_text(
+                            cx,
+                            Id::new("chat-tool").with(item_idx),
+                            "Tool output",
+                            summary.clone(),
+                            summary.clone(),
+                            t.small_mono(),
+                            color,
+                            (fallback_w - 28.0).max(100.0),
+                            w.chat_selection,
+                            sel_hooks.clone(),
+                        );
                         div()
                             .row()
                             .items_center()
                             .gap(6.0)
                             .w_full()
-                            .h(22.0)
                             .px(8.0)
+                            .py(3.0)
                             .bg(t.raised)
                             .border(t.line)
                             .no_shrink()
-                            .clip()
                             .child(glyph)
-                            .child(text(short(summary, 140), t.small_mono(), color).grow(1.0))
+                            .child(div().col().grow(1.0).child(tool_el))
                     }
-                    ChatItem::System { text: note, error } => div()
-                        .row()
-                        .items_center()
-                        .px(4.0)
-                        .py(2.0)
-                        .no_shrink()
-                        .child(text(note, t.small_mono(), if *error { t.note } else { t.text_muted }).wrapped()),
-                });
+                    ChatItem::Plan(entries) => {
+                        let joined = entries.join("\n");
+                        let plan_el = selectable_text(
+                            cx,
+                            Id::new("chat-plan").with(item_idx),
+                            "Agent plan",
+                            joined.clone(),
+                            joined.clone(),
+                            t.small_mono(),
+                            t.text,
+                            (fallback_w - 20.0).max(100.0),
+                            w.chat_selection,
+                            sel_hooks.clone(),
+                        );
+                        div()
+                            .col()
+                            .w_full()
+                            .gap(4.0)
+                            .px(10.0)
+                            .py(6.0)
+                            .bg(t.raised)
+                            .border(t.line)
+                            .no_shrink()
+                            .child(
+                                div()
+                                    .row()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(6.0)
+                                    .child(text("PLAN", t.small_mono().weight(600), t.cue))
+                                    .child(copy_btn(
+                                        Id::new("chat-copy-msg").with(item_idx),
+                                        "Copy",
+                                        "Copy message",
+                                        joined,
+                                        "Copied message",
+                                    )),
+                            )
+                            .child(plan_el)
+                    }
+                    ChatItem::System { text: note, error } => {
+                        let sys_el = selectable_text(
+                            cx,
+                            Id::new("chat-sys").with(item_idx),
+                            if *error { "Agent error" } else { "Session notice" },
+                            note.clone(),
+                            note.clone(),
+                            t.small_mono(),
+                            if *error { t.note } else { t.text_muted },
+                            fallback_w,
+                            w.chat_selection,
+                            sel_hooks.clone(),
+                        );
+                        div().col().w_full().px(4.0).py(2.0).no_shrink().child(sys_el)
+                    }
+                };
+                stream_children.push(el);
             }
         }
 
@@ -1849,21 +2201,30 @@ impl App {
         stream_children.extend(web_cards);
 
         if let Some((err_msg, true)) = &self.agents.message {
-            stream_children
-                .push(div().px(4.0).py(2.0).no_shrink().child(text(err_msg, t.small_mono(), t.note).wrapped()));
+            let err_el = selectable_text(
+                cx,
+                Id::new("chat-err-msg"),
+                "Agent error",
+                err_msg.clone(),
+                err_msg.clone(),
+                t.small_mono(),
+                t.note,
+                fallback_w,
+                w.chat_selection,
+                sel_hooks,
+            );
+            stream_children.push(div().col().w_full().px(4.0).py(2.0).no_shrink().child(err_el));
         }
 
         // Scrollable chat viewport: stays pinned to the bottom for new messages, and scrolls
-        // focused inline approval buttons into view when navigated via Tab.
+        // focused items inside the chat viewport into view when navigated via Tab.
         let vp_id = Id::new("agent-chat-viewport");
         let focused = cx.focused_id();
         if cx.read(&w.focus_seen, |s| *s) != focused {
             cx.update(&w.focus_seen, |s, _| *s = focused);
             if let (Some(fid), Some(vp)) = (focused, cx.rect_of(vp_id))
+                && cx.focus_within(vp_id)
                 && let Some(r) = cx.rect_of(fid)
-                && pending
-                    .iter()
-                    .any(|p| ["req-diff", "req-allow", "req-reject"].iter().any(|b| Id::new(b).with(p.id) == fid))
             {
                 if r.y < vp.y {
                     cx.update(&w.chat_scroll, |s, _| s.scroll_by(r.y - vp.y - 8.0));

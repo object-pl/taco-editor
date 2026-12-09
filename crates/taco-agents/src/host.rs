@@ -170,6 +170,11 @@ fn describe(event: &AgentEvent, activity: &mut Activity) {
             ResolvedBy::Device(id) => format!("approval answered by device {}", id.short()),
             ResolvedBy::Cancelled => "approval cancelled".to_owned(),
         }),
+        AgentEvent::Plan(entries) => {
+            for e in entries {
+                activity.push(format!("plan [{}]: {}", e.status, e.content));
+            }
+        }
         AgentEvent::TurnEnded(stop) => activity.push(format!("turn ended: {stop:?}")),
         AgentEvent::Status(AgentStatus::Error(e)) => activity.push(format!("error: {e}")),
         AgentEvent::Status(AgentStatus::Stopped) => activity.push("stopped".to_owned()),
