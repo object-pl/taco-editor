@@ -254,7 +254,11 @@ mod tests {
         std::fs::create_dir_all(&b).unwrap();
         let mut r = Recents::new();
         r.add(a.clone());
-        assert_eq!(r.last_workspace_existing(), [a.clone()], "older state without workspace falls back to recent");
+        assert_eq!(
+            r.last_workspace_existing(),
+            std::slice::from_ref(&a),
+            "older state without workspace falls back to recent"
+        );
         assert!(r.set_workspace(vec![a.clone(), b.clone(), a.clone()]));
         assert_eq!(r.workspace(), [a.clone(), b.clone()]);
         let text = r.to_text();

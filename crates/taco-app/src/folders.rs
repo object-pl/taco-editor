@@ -351,7 +351,8 @@ impl App {
             .folders
             .iter()
             .enumerate()
-            .filter_map(|(i, f)| (i != index).then(|| f.key.clone()))
+            .filter(|&(i, _)| i != index)
+            .map(|(_, f)| f.key.clone())
             .collect();
         self.slots[self.active].folders.remove(index);
         self.slots[self.active].rebuild_workspace();
