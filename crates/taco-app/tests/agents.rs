@@ -647,3 +647,32 @@ fn start_session_before_first_poll_starts_when_nodes_arrive_and_keeps_agent_stat
     );
     h.assert_a11y_clean();
 }
+
+#[test]
+fn focused_session_row_outline_is_inset_and_unclipped_on_all_four_sides() {
+    let dir = project("row-outline");
+    let mut h = Harness::desktop(&dir);
+    let (cluster, _) = FakeCluster::new();
+    h.app.set_agents_connector(cluster);
+    h.click(Id::new("rail").with("agent-sessions"));
+    h.until("sessions loaded", |h| h.tree().by_role(Role::ListBoxOption).len() == 3);
+
+    h.ui.set_focus(Some(Id::new("agents-list")));
+    h.frames(3);
+
+    let panel_rect = h.ui.rect_of(Panel::AgentSessions.element()).expect("Agent sessions panel rect");
+    let vp_rect = h.ui.rect_of(Id::new("agents-list").with("rows")).expect("rows viewport rect");
+    let row_rect = h.ui.rect_of(Id::new("agents-list").with(0usize)).expect("first session row rect");
+
+    // Row is inset horizontally (clearing the panel's 1 px border and clipping viewport) and vertically.
+    assert!(row_rect.x >= vp_rect.x + 2.0, "left edge clipped: row={row_rect:?} vp={vp_rect:?}");
+    assert!(row_rect.right() <= vp_rect.right() - 2.0, "right edge clipped: row={row_rect:?} vp={vp_rect:?}");
+    assert!(row_rect.y >= vp_rect.y + 2.0, "top edge clipped: row={row_rect:?} vp={vp_rect:?}");
+    assert!(row_rect.x >= panel_rect.x + 2.0, "left edge overlaps panel border: row={row_rect:?} panel={panel_rect:?}");
+    assert!(
+        row_rect.right() <= panel_rect.right() - 2.0,
+        "right edge overlaps panel border: row={row_rect:?} panel={panel_rect:?}"
+    );
+    assert!(row_rect.bottom() <= panel_rect.bottom() - 2.0);
+    h.assert_a11y_clean();
+}

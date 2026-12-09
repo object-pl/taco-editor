@@ -1410,9 +1410,11 @@ impl App {
         let id = Id::new("agents-list");
         let focused = cx.is_focused(id);
         let row_h = t.row_height() * 2.0;
+        let pad_y = 4.0;
+        let inset_x = t.row_inset();
         let count = rows.len();
         let (selected, scroll) = cx.read(&w.list, |l| (l.selected, l.scroll));
-        let content = count as f32 * row_h;
+        let content = count as f32 * row_h + 2.0 * pad_y;
         let offset = scroll.offset.clamp(0.0, scroll.max(content));
         let page = ((scroll.viewport / row_h).floor() as isize - 1).max(1);
 
@@ -1500,7 +1502,7 @@ impl App {
                     .justify_center()
                     .w_full()
                     .h(row_h)
-                    .px(10.0)
+                    .px(8.0)
                     .gap(2.0)
                     .no_shrink()
                     .bg(if is_selected { t.selection } else { Color::TRANSPARENT })
@@ -1524,9 +1526,9 @@ impl App {
             .clip()
             .grow(1.0)
             .h_full()
-            .child(div().col().w_full().no_shrink().mt(-offset).children(row_els))
+            .child(div().col().w_full().px(inset_x).py(pad_y).no_shrink().mt(-offset).children(row_els))
             .on_scroll(move |cx, _dx, dy| {
-                cx.update(&st_scroll, |l, _| l.scroll.scroll_by(dy, count as f32 * row_h));
+                cx.update(&st_scroll, |l, _| l.scroll.scroll_by(dy, content));
             })
             .on_layout(move |cx, rect| {
                 let known = cx.read(&st_layout, |l| l.scroll.viewport);
