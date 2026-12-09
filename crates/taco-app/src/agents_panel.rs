@@ -2234,11 +2234,16 @@ impl App {
         let rows = self.agents.rows();
         let body = if rows.is_empty() {
             let why = match self.agents.nodes.iter().find_map(|n| n.error.clone()) {
+                Some(e) if e.starts_with("The Taco node on this machine") || e.starts_with("device ") => e,
                 Some(e) => format!("A node did not answer: {e}"),
                 None if self.agents.nodes.is_empty() => "No node of the group hosts agents yet.".to_owned(),
                 None => "No sessions yet.".to_owned(),
             };
-            div().col().p(12.0).grow(1.0).child(text(why, t.ui_text(), t.text_muted).wrapped())
+            div()
+                .col()
+                .p(12.0)
+                .grow(1.0)
+                .child(text(&why, t.ui_text(), t.text_muted).wrapped().access(Access::new(Role::Label).label(why)))
         } else {
             self.agents_list_view(cx, w, &rows).grow(1.0)
         };
@@ -3487,10 +3492,17 @@ impl App {
         }
 
         if let Some((err_msg, true)) = &self.agents.message {
-            form_body = form_body.child(text(err_msg, t.small_mono(), t.note).wrapped());
+            form_body = form_body.child(
+                text(err_msg, t.small_mono(), t.note).wrapped().access(Access::new(Role::Label).label(err_msg.clone())),
+            );
         } else if let Some(err) = self.agents.nodes.iter().find_map(|n| n.error.as_deref()) {
-            form_body =
-                form_body.child(text(format!("A node did not answer: {err}"), t.small_mono(), t.note).wrapped());
+            let note = if err.starts_with("The Taco node on this machine") || err.starts_with("device ") {
+                err.to_owned()
+            } else {
+                format!("A node did not answer: {err}")
+            };
+            form_body = form_body
+                .child(text(&note, t.small_mono(), t.note).wrapped().access(Access::new(Role::Label).label(note)));
         }
 
         let on_start = InputHooks {

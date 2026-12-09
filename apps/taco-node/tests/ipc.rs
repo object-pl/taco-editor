@@ -16,7 +16,10 @@ use taco_node::launch::{LaunchEvent, LaunchHandle, LaunchSpec, Snapshot, TaskLau
 use taco_node::lsp::{LspConnector, LspStream, LspTarget, NodeChoice};
 use taco_node::shell::{RemoteTerminal, ShellConnector, TerminalEvent};
 use taco_node_runner::attention::Timing;
-use taco_node_runner::ipc::{ENDPOINT_FILE, Endpoint, Hub, IpcClient, IpcServer, Services, probe};
+use taco_node_runner::ipc::{
+    ENDPOINT_FILE, Endpoint, Hub, IPC_PROTOCOL_VERSION, IpcClient, IpcServer, ProbeStatus, Services, probe,
+    probe_status_for, request_shutdown,
+};
 
 fn temp(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("taco-ipc-{name}-{}", std::process::id()));
@@ -478,7 +481,14 @@ fn the_endpoint_is_loopback_only_new_on_every_start_and_gone_with_the_server() {
     let second = IpcServer::start(&dir, Hub::new("x")).unwrap();
     assert_ne!(second.endpoint().secret, a.secret, "a secret lives for one start");
     // A file left by a process that died points at a closed port: nobody answers.
-    let stale = Endpoint { port: 1, secret: "00".repeat(32), pid: 1 };
+    let stale = Endpoint {
+        port: 1,
+        secret: "00".repeat(32),
+        pid: 1,
+        protocol: IPC_PROTOCOL_VERSION,
+        version: String::new(),
+        editor_owned: false,
+    };
     std::fs::write(dir.join(ENDPOINT_FILE), serde_json::to_vec(&stale).unwrap()).unwrap();
     assert!(!probe(&dir));
 }
@@ -668,4 +678,69 @@ fn a_report_to_a_node_that_does_not_know_it_changes_nothing_for_the_editor() {
     link.group.set_foreground(false);
     std::thread::sleep(Duration::from_millis(300));
     wait_for("the link to keep working", || link.group.view().devices.len() == 1);
+}
+
+#[test]
+fn version_mismatch_against_unowned_node_reports_clear_message_instead_of_decode_error() {
+    let dir = temp("ver-mismatch-unowned");
+    let hub = Hub::new("no group");
+    let _server = IpcServer::start_with_version(&dir, hub.clone(), 1, "0.1.0".into(), false).unwrap();
+    let lsp = Arc::new(FakeLsp { targets: Mutex::new(Vec::new()) });
+    let tasks = Arc::new(FakeTasks { specs: Mutex::new(Vec::new()), cancelled: Arc::new(AtomicBool::new(false)) });
+    hub.serve(Services {
+        node: "desk".into(),
+        lsp,
+        agents: Arc::new(FakeAgents),
+        tasks,
+        group: Arc::new(FakeGroup),
+        shell: Arc::new(FakeShell),
+    });
+
+    assert!(matches!(
+        probe_status_for(&dir, 2, "0.2.0"),
+        ProbeStatus::Mismatch { node_protocol: 1, editor_owned: false, ref node_version, .. }
+            if node_version.as_deref() == Some("0.1.0")
+    ));
+
+    let c = IpcClient::with_version(&dir, Arc::new(|| {}), 2, "0.2.0".into(), None);
+    let err = c.ping().unwrap_err().to_string();
+    assert_eq!(
+        err,
+        "The Taco node on this machine is version 0.1.0 (protocol 1), the editor is 0.2.0 (protocol 2); restart Taco"
+    );
+
+    let link = c.connectors();
+    assert_eq!(link.agents.nodes(), ["this machine"]);
+    let agent_err = link.agents.call("this machine", &AgentRequest::Info).unwrap_err();
+    assert_eq!(
+        agent_err,
+        "The Taco node on this machine is version 0.1.0 (protocol 1), the editor is 0.2.0 (protocol 2); restart Taco"
+    );
+    wait_for("group view carries mismatch note", || {
+        link.group.view().notes.iter().any(|n| n.contains("The Taco node on this machine is version 0.1.0"))
+    });
+}
+
+#[test]
+fn editor_owned_stale_node_accepts_shutdown_and_is_replaced() {
+    let dir = temp("ver-mismatch-owned");
+    let old_hub = Hub::new("no group");
+    let old_server = Arc::new(Mutex::new(Some(
+        IpcServer::start_with_version(&dir, old_hub.clone(), 1, "0.1.0".into(), true).unwrap(),
+    )));
+
+    assert!(matches!(
+        probe_status_for(&dir, 2, "0.2.0"),
+        ProbeStatus::Mismatch { node_protocol: 1, editor_owned: true, .. }
+    ));
+
+    // Simulate the editor stopping the owned stale node via IPC Shutdown, then launching the new build.
+    assert!(request_shutdown(&dir));
+    assert!(old_hub.shutdown_requested(), "owned node received shutdown request");
+    *old_server.lock().unwrap() = None;
+    assert_eq!(probe_status_for(&dir, 2, "0.2.0"), ProbeStatus::Unreachable);
+
+    let new_hub = Hub::new("no group");
+    let _new_server = IpcServer::start_with_version(&dir, new_hub, 2, "0.2.0".into(), true).unwrap();
+    assert_eq!(probe_status_for(&dir, 2, "0.2.0"), ProbeStatus::Compatible);
 }

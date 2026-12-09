@@ -171,7 +171,7 @@ pub fn run(os: Arc<dyn Os>, make_backend: impl FnOnce(&Logger) -> Result<Box<dyn
     'outer: loop {
         let pump = backend.pump(wait);
         wait = Duration::from_millis(250);
-        if pump.quit {
+        if pump.quit || hub.shutdown_requested() {
             break;
         }
         // Someone wants this device out of its group: the person in the menu (`Some(None)`) or the

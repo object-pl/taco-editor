@@ -115,6 +115,23 @@ pub const PAUSED_LABEL: &str = "paused";
 /// other devices show the node as idle at once and not when its silence has lasted long enough.
 pub const BACKGROUND_LABEL: &str = "background";
 
+/// Current group protocol version announced in `Capabilities::labels` so gossip keeps wire
+/// compatibility with older nodes (nodes without a `proto:` label are treated as version 1).
+pub const GROUP_PROTOCOL_VERSION: u32 = 2;
+
+const PROTOCOL_PREFIX: &str = "proto:";
+const BUILD_VERSION_PREFIX: &str = "ver:";
+
+/// Label carrying this node's protocol version in gossip.
+pub fn protocol_label(version: u32) -> String {
+    format!("{PROTOCOL_PREFIX}{version}")
+}
+
+/// Label carrying this node's build version in gossip.
+pub fn build_version_label(version: &str) -> String {
+    format!("{BUILD_VERSION_PREFIX}{version}")
+}
+
 /// The label a node announces for a work kind it excludes for every project. The exclusions travel
 /// in the labels, which gossip already carries, so the gossip format stays as it was and an older
 /// node in the group is still understood.
@@ -146,6 +163,20 @@ impl Capabilities {
     /// Whether the node announced that it is in the background.
     pub fn background(&self) -> bool {
         self.labels.contains(BACKGROUND_LABEL)
+    }
+
+    /// Protocol version announced by this node, defaulting to `1` for older nodes that do not send
+    /// a `proto:<n>` label.
+    pub fn protocol_version(&self) -> u32 {
+        self.labels
+            .iter()
+            .find_map(|l| l.strip_prefix(PROTOCOL_PREFIX).and_then(|v| v.parse::<u32>().ok()))
+            .unwrap_or(1)
+    }
+
+    /// Build version announced by this node, if present.
+    pub fn build_version(&self) -> Option<&str> {
+        self.labels.iter().find_map(|l| l.strip_prefix(BUILD_VERSION_PREFIX)).filter(|s| !s.is_empty())
     }
 }
 
@@ -266,5 +297,17 @@ project = \"demo\"
         assert_eq!(s.load(), 0.25);
         s.running = 9;
         assert_eq!(s.load(), 1.0);
+    }
+
+    #[test]
+    fn protocol_and_build_version_travel_in_labels_with_v1_default() {
+        let mut c =
+            Capabilities::gather_local(&MachineSettings::default(), FormFactor::Desktop, &Fixed(PowerState::Mains));
+        assert_eq!(c.protocol_version(), 1);
+        assert_eq!(c.build_version(), None);
+        c.labels.insert(protocol_label(GROUP_PROTOCOL_VERSION));
+        c.labels.insert(build_version_label("0.2.0"));
+        assert_eq!(c.protocol_version(), GROUP_PROTOCOL_VERSION);
+        assert_eq!(c.build_version(), Some("0.2.0"));
     }
 }

@@ -437,6 +437,8 @@ pub async fn run_with(
     if hosts_agents(&machine) {
         machine.labels.insert(AGENTS_LABEL.to_owned());
     }
+    machine.labels.insert(taco_node::caps::protocol_label(taco_node::caps::GROUP_PROTOCOL_VERSION));
+    machine.labels.insert(taco_node::caps::build_version_label(crate::ipc::build_version()));
     let caps = Capabilities::gather_local(&machine, config.form_factor, &SystemPower);
     log.say(format!(
         "capabilities: {} {}, {} cores, {} MB, form factor {}",

@@ -22,6 +22,10 @@ use crate::status::AgentSnapshot;
 /// The ALPN of the service.
 pub const AGENTS_ALPN: &[u8] = b"taco/agents/1";
 
+/// Protocol version of the agents wire service (`taco/agents/1`). Older nodes that do not advertise
+/// a version are treated as version 1.
+pub const AGENTS_PROTOCOL_VERSION: u32 = 2;
+
 /// What a node offers: the repositories agents can work in and the agents it can run.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NodeInfo {
@@ -231,8 +235,89 @@ pub fn encode_request(request: &AgentRequest) -> Result<Vec<u8>, AgentError> {
     postcard::to_stdvec(request).map_err(|e| AgentError::Protocol(format!("request does not encode: {e}")))
 }
 
+/// Legacy `StartSpec` without the trailing `title` field (protocol 1).
+#[derive(Deserialize)]
+struct LegacyStartSpec {
+    name: String,
+    kind: String,
+    repo: String,
+    base: String,
+    task: String,
+}
+
+/// Legacy `AgentRequest` variant prefix for decoding `Start` requests from older clients whose
+/// `StartSpec` omitted `title`.
+#[derive(Deserialize)]
+enum LegacyAgentRequest {
+    _Info,
+    _List,
+    _Activity { _agent: String, _since: u64 },
+    _Approvals,
+    Start(LegacyStartSpec),
+}
+
+/// Legacy `AgentSnapshot` without `present_connected` and `title`.
+#[derive(Deserialize)]
+struct LegacyAgentSnapshotV1 {
+    name: String,
+    node: String,
+    repo: String,
+    branch: String,
+    status: crate::status::AgentStatus,
+    task: Option<String>,
+    changed_files: Vec<String>,
+    tokens: Option<crate::status::Tokens>,
+    cost: Option<crate::model::Cost>,
+    pending_approvals: usize,
+    version: u64,
+}
+
+/// Legacy `AgentSnapshot` with `present_connected` but without `title`.
+#[derive(Deserialize)]
+struct LegacyAgentSnapshotV2 {
+    name: String,
+    node: String,
+    repo: String,
+    branch: String,
+    status: crate::status::AgentStatus,
+    task: Option<String>,
+    changed_files: Vec<String>,
+    tokens: Option<crate::status::Tokens>,
+    cost: Option<crate::model::Cost>,
+    pending_approvals: usize,
+    version: u64,
+    present_connected: bool,
+}
+
+#[derive(Deserialize)]
+enum LegacyAgentResponseV1 {
+    _Info(()),
+    Agents(Vec<LegacyAgentSnapshotV1>),
+}
+
+#[derive(Deserialize)]
+enum LegacyAgentResponseV2 {
+    _Info(()),
+    Agents(Vec<LegacyAgentSnapshotV2>),
+}
+
 pub fn decode_request(bytes: &[u8]) -> Result<AgentRequest, AgentError> {
-    postcard::from_bytes(bytes).map_err(|e| AgentError::Protocol(format!("request: {e}")))
+    match postcard::from_bytes(bytes) {
+        Ok(req) => Ok(req),
+        Err(err) => {
+            if let Ok(LegacyAgentRequest::Start(old)) = postcard::from_bytes(bytes) {
+                return Ok(AgentRequest::Start(StartSpec {
+                    name: old.name,
+                    kind: old.kind,
+                    repo: old.repo,
+                    base: old.base,
+                    task: old.task,
+                    title: None,
+                }));
+            }
+            Err(AgentError::Protocol(format!("request: {err}")))
+        }
+    }
 }
 
 pub fn encode_response(response: &AgentResponse) -> Result<Vec<u8>, AgentError> {
@@ -240,7 +325,67 @@ pub fn encode_response(response: &AgentResponse) -> Result<Vec<u8>, AgentError> 
 }
 
 pub fn decode_response(bytes: &[u8]) -> Result<AgentResponse, AgentError> {
-    postcard::from_bytes(bytes).map_err(|e| AgentError::Protocol(format!("response: {e}")))
+    match postcard::from_bytes(bytes) {
+        Ok(resp) => Ok(resp),
+        Err(err) => {
+            if let Ok(LegacyAgentResponseV2::Agents(list)) = postcard::from_bytes(bytes) {
+                return Ok(AgentResponse::Agents(
+                    list.into_iter()
+                        .map(|s| AgentSnapshot {
+                            name: s.name,
+                            node: s.node,
+                            repo: s.repo,
+                            branch: s.branch,
+                            status: s.status,
+                            task: s.task,
+                            changed_files: s.changed_files,
+                            tokens: s.tokens,
+                            cost: s.cost,
+                            pending_approvals: s.pending_approvals,
+                            version: s.version,
+                            present_connected: s.present_connected,
+                            title: None,
+                        })
+                        .collect(),
+                ));
+            }
+            if let Ok(LegacyAgentResponseV1::Agents(list)) = postcard::from_bytes(bytes) {
+                return Ok(AgentResponse::Agents(
+                    list.into_iter()
+                        .map(|s| AgentSnapshot {
+                            name: s.name,
+                            node: s.node,
+                            repo: s.repo,
+                            branch: s.branch,
+                            status: s.status,
+                            task: s.task,
+                            changed_files: s.changed_files,
+                            tokens: s.tokens,
+                            cost: s.cost,
+                            pending_approvals: s.pending_approvals,
+                            version: s.version,
+                            present_connected: false,
+                            title: None,
+                        })
+                        .collect(),
+                ));
+            }
+            Err(AgentError::Protocol(format!("response: {err}")))
+        }
+    }
+}
+
+/// Returns `true` when an error message from a node looks like a wire-level decode error caused by
+/// talking to a device running an incompatible Taco version.
+pub fn is_decode_error(message: &str) -> bool {
+    let lower = message.to_ascii_lowercase();
+    message.starts_with("request: ")
+        || message.starts_with("response: ")
+        || lower.contains("hit the end of buffer")
+        || lower.contains("expected more data")
+        || lower.contains("serde_enum variant")
+        || lower.contains("invalid enum")
+        || lower.contains("unknown variant")
 }
 
 #[cfg(test)]
@@ -304,5 +449,102 @@ mod tests {
         let resumed = AgentResponse::Resumed { loaded_conversation: true };
         assert_eq!(decode_response(&encode_response(&resumed).unwrap()).unwrap(), resumed);
         assert!(decode_request(&[0xff, 0xff, 0xff, 0xff]).is_err());
+    }
+
+    #[test]
+    fn legacy_start_and_agent_snapshots_decode_with_default_optional_fields() {
+        #[derive(Serialize)]
+        struct OldStartSpec {
+            name: String,
+            kind: String,
+            repo: String,
+            base: String,
+            task: String,
+        }
+        #[derive(Serialize)]
+        enum OldReq {
+            _Info,
+            _List,
+            _Activity,
+            _Approvals,
+            Start(OldStartSpec),
+        }
+        let old_bytes = postcard::to_stdvec(&OldReq::Start(OldStartSpec {
+            name: "a1".into(),
+            kind: "claude".into(),
+            repo: "demo".into(),
+            base: "main".into(),
+            task: "hello".into(),
+        }))
+        .unwrap();
+        let decoded = decode_request(&old_bytes).expect("legacy Start decodes");
+        assert_eq!(
+            decoded,
+            AgentRequest::Start(StartSpec {
+                name: "a1".into(),
+                kind: "claude".into(),
+                repo: "demo".into(),
+                base: "main".into(),
+                task: "hello".into(),
+                title: None,
+            })
+        );
+
+        // Forward compatibility: a new StartSpec with trailing `title` still decodes on a legacy reader.
+        let new_bytes = encode_request(&AgentRequest::Start(StartSpec {
+            name: "a1".into(),
+            kind: "claude".into(),
+            repo: "demo".into(),
+            base: "main".into(),
+            task: "hello".into(),
+            title: Some("Hello".into()),
+        }))
+        .unwrap();
+        let legacy: LegacyAgentRequest = postcard::from_bytes(&new_bytes).expect("old decoder ignores trailing title");
+        assert!(matches!(legacy, LegacyAgentRequest::Start(s) if s.name == "a1" && s.task == "hello"));
+
+        // Legacy AgentSnapshot without present_connected/title decodes cleanly into current AgentSnapshot.
+        #[derive(Serialize)]
+        struct OldSnap {
+            name: String,
+            node: String,
+            repo: String,
+            branch: String,
+            status: crate::status::AgentStatus,
+            task: Option<String>,
+            changed_files: Vec<String>,
+            tokens: Option<crate::status::Tokens>,
+            cost: Option<crate::model::Cost>,
+            pending_approvals: usize,
+            version: u64,
+        }
+        #[derive(Serialize)]
+        enum OldResp {
+            _Info,
+            Agents(Vec<OldSnap>),
+        }
+        let old_resp = postcard::to_stdvec(&OldResp::Agents(vec![OldSnap {
+            name: "a1".into(),
+            node: "beta".into(),
+            repo: "demo".into(),
+            branch: "agent/a1".into(),
+            status: crate::status::AgentStatus::Idle,
+            task: Some("hi".into()),
+            changed_files: vec!["src/lib.rs".into()],
+            tokens: None,
+            cost: None,
+            pending_approvals: 0,
+            version: 1,
+        }]))
+        .unwrap();
+        let AgentResponse::Agents(snaps) = decode_response(&old_resp).expect("legacy Agents decodes") else {
+            panic!("expected Agents")
+        };
+        assert_eq!(snaps.len(), 1);
+        assert_eq!(snaps[0].name, "a1");
+        assert!(!snaps[0].present_connected);
+        assert_eq!(snaps[0].title, None);
+        assert!(is_decode_error("request: Hit the end of buffer, expected more data"));
+        assert!(!is_decode_error("no agent named `a1` on this node"));
     }
 }

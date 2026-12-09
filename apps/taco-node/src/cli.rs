@@ -308,6 +308,9 @@ fn serve_headless(config: crate::runner::RunConfig, wait: bool) -> Result<(), St
     let mut node: Option<Node> = None;
     let mut result = Ok(());
     while !stop.load(Ordering::SeqCst) {
+        if hub.shutdown_requested() {
+            break;
+        }
         if node.is_none()
             && in_a_group()
             && let Some(config) = config.take()

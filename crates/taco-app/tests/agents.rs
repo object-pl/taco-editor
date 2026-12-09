@@ -1449,3 +1449,42 @@ fn stopped_restored_session_offers_review_delete_and_resume() {
     assert_eq!(*cluster.resumed.lock().unwrap(), vec![("beta".into(), "fix-totals".into())]);
     h.assert_a11y_clean();
 }
+
+#[test]
+fn version_mismatch_and_older_device_errors_render_clearly() {
+    struct FailingCluster {
+        node: String,
+        err: String,
+    }
+    impl AgentsConnector for FailingCluster {
+        fn nodes(&self) -> Vec<String> {
+            vec![self.node.clone()]
+        }
+        fn call(&self, _node: &str, _request: &AgentRequest) -> Result<AgentResponse, String> {
+            Err(self.err.clone())
+        }
+        fn place(&self, _repo: &str) -> Result<String, String> {
+            Err(self.err.clone())
+        }
+    }
+
+    let local_msg =
+        "The Taco node on this machine is version 0.1.0 (protocol 1), the editor is 0.2.0 (protocol 2); restart Taco";
+    let dir = project("version-mismatch-ui");
+    let mut h = Harness::desktop(&dir);
+    h.app.set_agents_connector(Arc::new(FailingCluster { node: "this machine".into(), err: local_msg.into() }));
+    h.click(Id::new("rail").with("agent-sessions"));
+    h.key("ctrl-shift-a");
+    h.until("local version mismatch shown", |h| h.tree().find(Role::Label, local_msg).is_some());
+    assert!(
+        !h.tree().by_role(Role::Label).iter().any(|n| n.label().is_some_and(|l| l.contains("A node did not answer"))),
+        "mismatch message should not be wrapped in generic prefix: {}",
+        h.tree().dump()
+    );
+    h.assert_a11y_clean();
+
+    let remote_msg = "device beta runs an older Taco (update Taco on beta)";
+    h.app.set_agents_connector(Arc::new(FailingCluster { node: "beta".into(), err: remote_msg.into() }));
+    h.until("remote older-device error shown", |h| h.tree().find(Role::Label, remote_msg).is_some());
+    h.assert_a11y_clean();
+}
