@@ -59,6 +59,44 @@ fn label(text: &str) -> String {
     text.replace('_', "__")
 }
 
+/// The ksni items of `entries`, submenus included.
+fn menu_items(entries: &[Entry]) -> Vec<ksni::MenuItem<SniTray>> {
+    use ksni::menu::{CheckmarkItem, StandardItem, SubMenu};
+    entries
+        .iter()
+        .map(|entry| match entry {
+            Entry::Info(line) => StandardItem { label: label(line), enabled: false, ..Default::default() }.into(),
+            Entry::Separator => ksni::MenuItem::Separator,
+            Entry::Submenu { label: text, entries } => {
+                SubMenu { label: label(text), submenu: menu_items(entries), ..Default::default() }.into()
+            }
+            Entry::Item { command, label: text, enabled, checked } => {
+                let command = *command;
+                let send = move |tray: &mut SniTray| {
+                    let _ = tray.clicks.send(command);
+                };
+                match checked {
+                    None => StandardItem {
+                        label: label(text),
+                        enabled: *enabled,
+                        activate: Box::new(send),
+                        ..Default::default()
+                    }
+                    .into(),
+                    Some(on) => CheckmarkItem {
+                        label: label(text),
+                        enabled: *enabled,
+                        checked: *on,
+                        activate: Box::new(send),
+                        ..Default::default()
+                    }
+                    .into(),
+                }
+            }
+        })
+        .collect()
+}
+
 impl ksni::Tray for SniTray {
     // A left click opens the menu, like the Windows icon does.
     const MENU_ON_ACTIVATE: bool = true;
@@ -80,37 +118,7 @@ impl ksni::Tray for SniTray {
     }
 
     fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
-        use ksni::menu::{CheckmarkItem, StandardItem};
-        self.entries
-            .iter()
-            .map(|entry| match entry {
-                Entry::Info(line) => StandardItem { label: label(line), enabled: false, ..Default::default() }.into(),
-                Entry::Separator => ksni::MenuItem::Separator,
-                Entry::Item { command, label: text, enabled, checked } => {
-                    let command = *command;
-                    let send = move |tray: &mut SniTray| {
-                        let _ = tray.clicks.send(command);
-                    };
-                    match checked {
-                        None => StandardItem {
-                            label: label(text),
-                            enabled: *enabled,
-                            activate: Box::new(send),
-                            ..Default::default()
-                        }
-                        .into(),
-                        Some(on) => CheckmarkItem {
-                            label: label(text),
-                            enabled: *enabled,
-                            checked: *on,
-                            activate: Box::new(send),
-                            ..Default::default()
-                        }
-                        .into(),
-                    }
-                }
-            })
-            .collect()
+        menu_items(&self.entries)
     }
 
     fn watcher_offline(&self, reason: ksni::OfflineReason) -> bool {

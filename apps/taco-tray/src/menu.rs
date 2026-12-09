@@ -87,6 +87,11 @@ pub enum Entry {
         /// `Some` for an entry with a check mark.
         checked: Option<bool>,
     },
+    /// A submenu with its own entries.
+    Submenu {
+        label: String,
+        entries: Vec<Entry>,
+    },
 }
 
 /// What the entries depend on besides the information lines.
@@ -113,14 +118,27 @@ pub fn entries(info: &[String], flags: &Flags) -> Vec<Entry> {
     }
     out.push(item(Command::NewWindow, true, None));
     out.push(Entry::Separator);
-    out.push(item(Command::Pair, true, None));
-    out.push(item(Command::Join, true, None));
-    out.push(item(Command::Leave, true, None));
-    out.push(item(Command::Pause, flags.running, Some(flags.paused)));
-    out.push(item(Command::Login, true, Some(flags.login)));
-    out.push(item(Command::Exclusions, true, None));
-    out.push(item(Command::Dir, true, None));
-    out.push(item(Command::Log, true, None));
+    out.push(Entry::Submenu {
+        label: "Group".to_owned(),
+        entries: vec![
+            item(Command::Pair, true, None),
+            item(Command::Join, true, None),
+            Entry::Separator,
+            item(Command::Dir, true, None),
+            Entry::Separator,
+            item(Command::Leave, true, None),
+        ],
+    });
+    out.push(Entry::Submenu {
+        label: "This machine".to_owned(),
+        entries: vec![
+            item(Command::Pause, flags.running, Some(flags.paused)),
+            item(Command::Login, true, Some(flags.login)),
+            Entry::Separator,
+            item(Command::Exclusions, true, None),
+            item(Command::Log, true, None),
+        ],
+    });
     out.push(Entry::Separator);
     out.push(item(Command::Quit, true, None));
     out
@@ -133,23 +151,33 @@ mod tests {
     fn labels(entries: &[Entry]) -> Vec<String> {
         entries
             .iter()
-            .map(|e| match e {
-                Entry::Info(t) => format!("info: {t}"),
-                Entry::Separator => "-".to_owned(),
-                Entry::Item { label, enabled, checked, .. } => {
-                    let mark = match checked {
-                        Some(true) => "[x] ",
-                        Some(false) => "[ ] ",
-                        None => "",
-                    };
-                    format!("{mark}{label}{}", if *enabled { "" } else { " (disabled)" })
-                }
+            .flat_map(|e| match e {
+                Entry::Submenu { label, entries } => std::iter::once(format!("{label} >"))
+                    .chain(labels(entries).into_iter().map(|l| format!("  {l}")))
+                    .collect::<Vec<_>>(),
+                other => labels_one(other),
             })
             .collect()
     }
 
+    fn labels_one(e: &Entry) -> Vec<String> {
+        vec![match e {
+            Entry::Submenu { .. } => unreachable!(),
+            Entry::Info(t) => format!("info: {t}"),
+            Entry::Separator => "-".to_owned(),
+            Entry::Item { label, enabled, checked, .. } => {
+                let mark = match checked {
+                    Some(true) => "[x] ",
+                    Some(false) => "[ ] ",
+                    None => "",
+                };
+                format!("{mark}{label}{}", if *enabled { "" } else { " (disabled)" })
+            }
+        }]
+    }
+
     #[test]
-    fn a_running_node_has_information_then_the_commands_in_the_order_of_the_windows_menu() {
+    fn a_running_node_has_information_then_the_commands_grouped_in_submenus() {
         let flags = Flags { action: None, running: true, paused: false, login: true };
         let got = labels(&entries(&["Taco node desk".to_owned()], &flags));
         assert_eq!(
@@ -159,14 +187,19 @@ mod tests {
                 "-",
                 "New Taco window",
                 "-",
-                "Pair a device (shows a code)",
-                "Join a group (code from the clipboard)",
-                "Leave this group",
-                "[ ] Pause accepting tasks",
-                "[x] Start at login",
-                "Exclusions (open machine.toml)",
-                "Open the group folder",
-                "Open log",
+                "Group >",
+                "  Pair a device (shows a code)",
+                "  Join a group (code from the clipboard)",
+                "  -",
+                "  Open the group folder",
+                "  -",
+                "  Leave this group",
+                "This machine >",
+                "  [ ] Pause accepting tasks",
+                "  [x] Start at login",
+                "  -",
+                "  Exclusions (open machine.toml)",
+                "  Open log",
                 "-",
                 "Quit",
             ]
@@ -180,7 +213,7 @@ mod tests {
         let got = labels(&entries(&[], &flags));
         assert_eq!(got[1], "Create a group on this device");
         assert_eq!(got[2], "New Taco window");
-        assert!(got.contains(&"[ ] Pause accepting tasks (disabled)".to_owned()), "{got:?}");
+        assert!(got.contains(&"  [ ] Pause accepting tasks (disabled)".to_owned()), "{got:?}");
     }
 
     #[test]

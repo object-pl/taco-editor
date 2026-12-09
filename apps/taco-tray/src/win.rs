@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use taco_node_runner::log::Logger;
 use taco_pair::pair;
-use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem};
+use tray_icon::menu::{CheckMenuItem, IsMenuItem, Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem, Submenu};
 use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
 use windows_sys::Win32::Foundation::{ERROR_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, GetLastError};
 use windows_sys::Win32::System::DataExchange::{
@@ -302,6 +302,30 @@ impl WinTray {
     }
 }
 
+/// The native items of `entries`, submenus included.
+fn menu_items(entries: &[Entry]) -> Vec<Box<dyn IsMenuItem>> {
+    entries
+        .iter()
+        .map(|entry| -> Box<dyn IsMenuItem> {
+            match entry {
+                Entry::Info(line) => Box::new(MenuItem::new(line, false, None)),
+                Entry::Separator => Box::new(PredefinedMenuItem::separator()),
+                Entry::Item { command, label, enabled, checked: None } => {
+                    Box::new(MenuItem::with_id(MenuId::new(command.id()), label, *enabled, None))
+                }
+                Entry::Item { command, label, enabled, checked: Some(on) } => {
+                    Box::new(CheckMenuItem::with_id(MenuId::new(command.id()), label, *enabled, *on, None))
+                }
+                Entry::Submenu { label, entries } => {
+                    let items = menu_items(entries);
+                    let refs: Vec<&dyn IsMenuItem> = items.iter().map(|i| i.as_ref()).collect();
+                    Box::new(Submenu::with_items(label, true, &refs).unwrap_or_else(|_| Submenu::new(label, true)))
+                }
+            }
+        })
+        .collect()
+}
+
 impl Backend for WinTray {
     fn show(&mut self, tooltip: &str, entries: &[Entry]) {
         let _ = self.tray.set_tooltip(Some(tooltip));
@@ -311,17 +335,8 @@ impl Backend for WinTray {
         for _ in 0..self.menu.items().len() {
             self.menu.remove_at(0);
         }
-        for entry in entries {
-            let _ = match entry {
-                Entry::Info(line) => self.menu.append(&MenuItem::new(line, false, None)),
-                Entry::Separator => self.menu.append(&PredefinedMenuItem::separator()),
-                Entry::Item { command, label, enabled, checked: None } => {
-                    self.menu.append(&MenuItem::with_id(MenuId::new(command.id()), label, *enabled, None))
-                }
-                Entry::Item { command, label, enabled, checked: Some(on) } => {
-                    self.menu.append(&CheckMenuItem::with_id(MenuId::new(command.id()), label, *enabled, *on, None))
-                }
-            };
+        for item in menu_items(entries) {
+            let _ = self.menu.append(item.as_ref());
         }
         self.shown = Some(entries.to_vec());
     }
