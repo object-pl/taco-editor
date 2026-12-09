@@ -1180,13 +1180,10 @@ fn chat_messages_show_local_times_today_and_earlier_days_with_hover_focus_full_t
     let tree = h.tree();
 
     // Earlier day shows date + HH:MM; today's messages show HH:MM; arrival-fallback uses clock now (15:30).
-    assert_eq!(
-        tree.find(Role::Label, "Sent at 2026-12-08 23:15:45").and_then(|n| n.value()).as_deref(),
-        Some("2026-12-08 23:15")
-    );
-    assert_eq!(tree.find(Role::Label, "Sent at 2026-12-09 12:20:25").and_then(|n| n.value()).as_deref(), Some("12:20"));
-    assert_eq!(tree.find(Role::Label, "Sent at 2026-12-09 12:20:55").and_then(|n| n.value()).as_deref(), Some("12:20"));
-    assert_eq!(tree.find(Role::Label, "Sent at 2026-12-09 15:30:45").and_then(|n| n.value()).as_deref(), Some("15:30"));
+    assert_eq!(tree.find(Role::Label, "Sent at 2026-12-08 23:15:45").and_then(|n| n.value()), Some("2026-12-08 23:15"));
+    assert_eq!(tree.find(Role::Label, "Sent at 2026-12-09 12:20:25").and_then(|n| n.value()), Some("12:20"));
+    assert_eq!(tree.find(Role::Label, "Sent at 2026-12-09 12:20:55").and_then(|n| n.value()), Some("12:20"));
+    assert_eq!(tree.find(Role::Label, "Sent at 2026-12-09 15:30:45").and_then(|n| n.value()), Some("15:30"));
     // Message accessibility labels include the full date and time.
     assert!(tree.find(Role::TextInput, "User message, 2026-12-08 23:15:45").is_some());
     assert!(tree.find(Role::TextInput, "Tool output, 2026-12-09 12:20:25").is_some());
@@ -1197,7 +1194,7 @@ fn chat_messages_show_local_times_today_and_earlier_days_with_hover_focus_full_t
     h.ui.set_focus(Some(Id::new("chat-time").with(2usize)));
     h.frames(2);
     assert_eq!(
-        h.tree().find(Role::Label, "Sent at 2026-12-09 12:20:55").and_then(|n| n.value()).as_deref(),
+        h.tree().find(Role::Label, "Sent at 2026-12-09 12:20:55").and_then(|n| n.value()),
         Some("2026-12-09 12:20:55")
     );
     h.assert_a11y_clean();

@@ -1915,7 +1915,7 @@ impl App {
             let rows = self.agents.rows();
             let (label, items): (&str, Vec<MenuItem>) = match target {
                 SessionActionMenu::Row(idx) => {
-                    let Some((node, snap)) = rows.get(idx) else { return None };
+                    let (node, snap) = rows.get(idx)?;
                     let running = is_session_running(&snap.status);
                     let del_label = if running { "Stop and delete..." } else { "Delete session..." };
                     let (n_del, a_del) = (node.clone(), snap.name.clone());
@@ -1955,7 +1955,7 @@ impl App {
                     )
                 }
                 SessionActionMenu::ChatHeader => {
-                    let Some((node, snap)) = self.agents.selected(cx) else { return None };
+                    let (node, snap) = self.agents.selected(cx)?;
                     let running = is_session_running(&snap.status);
                     let del_label = if running { "Stop and delete..." } else { "Delete session..." };
                     let (n_del, a_del) = (node, snap.name);
