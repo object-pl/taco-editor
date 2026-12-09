@@ -7,7 +7,11 @@
 //! `dialog=pair|join|rename|leave`, `junit=path`, `git`, `demo` (fake group and agents data),
 //! `present=highlights|marks|diff|web-ask|web-panel` (with `demo`: queues fake agent presentation commands),
 //! `submenu=<label>` (with `menu=`: opens a submenu item by its accessibility label),
-//! `agent=<index|new|new-picker>` (select an agent chat, open the new-session form, or open its picker),
+//! `agent=<index|new|new-picker|session-picker>` (select an agent chat, open the new-session form, or open a picker),
+//! `focus-sessions` (focus the Agent sessions list so the selected row outline shows),
+//! `select-chat` (highlight a text selection in the active agent chat message),
+//! `present-blocked` (with `demo`: include a blocked `taco-present` MCP notice in the chat),
+//! `web-url=<url>` (open Panel::Web, type `<url>` into the address bar and press Enter),
 //! `terminal=command`, `problems`, `hc`, `touch`, `fold`, `type=text`, `nosidebar`, `frameless` (the
 //! window without a system title bar, as on Windows), `maximized` (with `frameless`),
 //! `corner=8` (with `frameless`: the radius of the rounded window corners, logical px),
@@ -177,6 +181,7 @@ impl GroupConnector for DemoGroup {
 
 struct DemoAgents {
     present: Option<String>,
+    present_blocked: bool,
 }
 
 fn demo_present_envelopes(mode: &str) -> Vec<PresentEnvelope> {
@@ -359,20 +364,27 @@ impl AgentsConnector for DemoAgents {
                 since: 12,
             }]),
             AgentRequest::Approvals => AgentResponse::Approvals(Vec::new()),
-            AgentRequest::Activity { agent, since } if agent == "fix-totals" => AgentResponse::Activity {
-                lines: if *since >= 5 {
-                    Vec::new()
-                } else {
-                    vec![
-                        "you: Fix off-by-one in line totals and add regression test".into(),
-                        "Read src/main.rs (lines 1..42)".into(),
-                        "Edit src/main.rs (+4 -2)".into(),
-                        "Edit tests/totals.rs (+12 -0)".into(),
-                        "Fixed the loop bound in line_total() and added a regression test. Ready to run the test suite.".into(),
-                    ]
-                },
-                next: 5,
-            },
+            AgentRequest::Activity { agent, since } if agent == "fix-totals" => {
+                let mut lines = Vec::new();
+                if self.present_blocked {
+                    lines.push(
+                        "error: Session s-demo starts without MCP server taco-present: Your organization's managed settings (disableSideloadFlags) let Claude Code use MCP servers only from sources that your administrator approved.".into(),
+                    );
+                }
+                lines.extend([
+                    "you: Fix off-by-one in line totals and add regression test".into(),
+                    "Read src/main.rs (lines 1..42)".into(),
+                    "Edit src/main.rs (+4 -2)".into(),
+                    "Fixed the loop bound in line_total() and added a regression test:".into(),
+                    "```rust".into(),
+                    "pub fn line_total(limit: u64) -> u64 {".into(),
+                    "    (1..=limit).sum()".into(),
+                    "}".into(),
+                    "```".into(),
+                ]);
+                let total = lines.len() as u64;
+                AgentResponse::Activity { lines: if *since >= total { Vec::new() } else { lines }, next: total }
+            }
             AgentRequest::Activity { since, .. } => AgentResponse::Activity {
                 lines: if *since >= 2 {
                     Vec::new()
@@ -434,14 +446,18 @@ fn main() {
         app.set_update_source(Arc::new(ShotUpdate(version)));
     }
     let present = values("present").first().cloned();
+    let web_url = values("web-url").first().cloned();
     if flag("demo") {
         app.set_group_connector(Arc::new(DemoGroup));
-        app.set_agents_connector(Arc::new(DemoAgents { present: present.clone() }));
+        app.set_agents_connector(Arc::new(DemoAgents {
+            present: present.clone(),
+            present_blocked: flag("present-blocked"),
+        }));
     }
     let file_dialog = values("file-dialog").first().cloned();
     let mut platform = ShotPlatform {
         inner: taco_platform_desktop::DesktopPlatform::new(),
-        webview: matches!(present.as_deref(), Some("web-ask" | "web-panel")),
+        webview: matches!(present.as_deref(), Some("web-ask" | "web-panel")) || web_url.is_some(),
         trash: file_dialog.as_deref() != Some("delete-permanent"),
     };
     ui.set_viewport(w, h, scale);
@@ -528,6 +544,11 @@ fn main() {
     }
     if let Some(a) = values("agent").first() {
         match a.as_str() {
+            "session-picker" => {
+                let anchor = ui.rect_of(Id::new("agent-session-picker")).unwrap_or_default();
+                app.handle(&mut ui.cx, Msg::Agents(AgentsMsg::OpenPicker(AgentPicker::Session, anchor)));
+                frames!(4);
+            }
             "new" | "new-picker" => {
                 app.handle(&mut ui.cx, Msg::Agents(AgentsMsg::ToggleCreate));
                 frames!(4);
@@ -547,6 +568,67 @@ fn main() {
                 }
             }
         }
+    }
+    if flag("focus-sessions") {
+        ui.set_focus(Some(Id::new("agents-list")));
+        frames!(3);
+    }
+    if flag("present-blocked")
+        && let Some(vp) = ui.rect_of(Id::new("agent-chat-viewport"))
+    {
+        ui.scroll(vp.x + vp.w / 2.0, vp.y + vp.h / 2.0, 0.0, -1000.0);
+        frames!(4);
+    }
+    if flag("select-chat") {
+        let target = [
+            Id::new("chat-msg").with(3usize).with(0usize),
+            Id::new("chat-msg").with(4usize).with(0usize),
+            Id::new("chat-msg").with(0usize),
+        ]
+        .into_iter()
+        .find(|id| ui.rect_of(*id).is_some());
+        if let Some(id) = target {
+            if let (Some(vp), Some(r)) = (ui.rect_of(Id::new("agent-chat-viewport")), ui.rect_of(id)) {
+                if r.y < vp.y + 8.0 {
+                    ui.scroll(vp.x + vp.w / 2.0, vp.y + vp.h / 2.0, 0.0, r.y - vp.y - 28.0);
+                    frames!(4);
+                } else if r.bottom() > vp.bottom() - 8.0 {
+                    ui.scroll(vp.x + vp.w / 2.0, vp.y + vp.h / 2.0, 0.0, r.bottom() - vp.bottom() + 28.0);
+                    frames!(4);
+                }
+            }
+            if let Some(r) = ui.rect_of(id) {
+                let y = r.y + (r.h * 0.5).clamp(4.0, 10.0);
+                let x0 = (r.x + 36.0).min(r.right() - 8.0);
+                let x1 = (r.x + (r.w * 0.78).max(120.0)).min(r.right() - 2.0);
+                ui.pointer_down(x0, y, Button::Primary, Modifiers::NONE, false);
+                frames!(1);
+                ui.pointer_move(x1, y, Modifiers::NONE, false);
+                frames!(1);
+                ui.pointer_up(x1, y, Button::Primary, Modifiers::NONE, false);
+                frames!(4);
+            }
+        }
+    }
+    if let Some(url) = &web_url {
+        if app.phone_mode() {
+            app.handle(&mut ui.cx, Msg::PhonePanel(Panel::Web.id().to_owned()));
+        } else if !app.panel_open(&ui.cx, Panel::Web) {
+            app.handle(&mut ui.cx, Msg::TogglePanel(Panel::Web));
+        }
+        frames!(4);
+        if let Some(r) = ui.rect_of(ids::web_address_bar()) {
+            ui.pointer_down(r.x + 12.0, r.y + r.h / 2.0, Button::Primary, Modifiers::NONE, false);
+            ui.pointer_up(r.x + 12.0, r.y + r.h / 2.0, Button::Primary, Modifiers::NONE, false);
+            frames!(2);
+            ui.text_input(&TextInput::Insert(url.clone()));
+            frames!(2);
+            ui.key_down(&Keystroke::new("enter", Modifiers::NONE), None);
+            frames!(4);
+        }
+        let scale = ui.cx.scale;
+        app.sync_webview(&mut ui.cx, &mut platform, scale, false);
+        frames!(2);
     }
     if flag("git") {
         app.run_command(&mut ui.cx, "git.changes");
