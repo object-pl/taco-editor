@@ -289,10 +289,8 @@ impl ReplayScript {
             v.pointer("/params/update/sessionUpdate").and_then(Value::as_str) == Some("agent_message_chunk")
                 && v.pointer("/params/update/_meta/claudeCode/kind").and_then(Value::as_str) != Some("mcpServerStatus")
         };
-        let reply_start = lines[load_end..prompt_end]
-            .iter()
-            .position(is_reply_chunk)
-            .map_or(load_end, |i| load_end + i);
+        let reply_start =
+            lines[load_end..prompt_end].iter().position(is_reply_chunk).map_or(load_end, |i| load_end + i);
         Self {
             init_msgs: lines[..init_end].to_vec(),
             load_msgs: lines[init_end..load_end].to_vec(),
@@ -346,7 +344,8 @@ impl ReplayScript {
             }
             send(m);
             if after_mcp_delay_ms > 0
-                && msg.pointer("/params/update/_meta/claudeCode/kind").and_then(Value::as_str) == Some("mcpServerStatus")
+                && msg.pointer("/params/update/_meta/claudeCode/kind").and_then(Value::as_str)
+                    == Some("mcpServerStatus")
             {
                 std::thread::sleep(std::time::Duration::from_millis(after_mcp_delay_ms));
             }
@@ -365,7 +364,8 @@ fn main() {
         loaded: false,
     };
     let version: u64 = std::env::var("TACO_FAKE_VERSION").ok().and_then(|v| v.parse().ok()).unwrap_or(1);
-    let mut replay = std::env::var("TACO_FAKE_REPLAY_FILE").ok().filter(|p| !p.is_empty()).map(|p| ReplayScript::load(&p));
+    let mut replay =
+        std::env::var("TACO_FAKE_REPLAY_FILE").ok().filter(|p| !p.is_empty()).map(|p| ReplayScript::load(&p));
     let load_session =
         replay.is_some() || std::env::var("TACO_FAKE_LOAD_SESSION").is_ok_and(|v| v == "1" || v == "true");
     let mut session = std::env::var("TACO_FAKE_SESSION_ID").unwrap_or_else(|_| "fake-session-1".to_owned());

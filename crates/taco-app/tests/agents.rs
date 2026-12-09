@@ -1823,7 +1823,7 @@ fn restarting_node_skips_redundant_calls_and_shows_resume_promptly() {
                 }]),
                 AgentRequest::Approvals => AgentResponse::Approvals(Vec::new()),
                 AgentRequest::ActivityLog { since, .. } => {
-                    let entries = vec![
+                    let entries = [
                         ActivityEntry { at: 1_796_826_500, text: "you: Napisz śliwka".into() },
                         ActivityEntry { at: 1_796_826_501, text: "agent: śliwka".into() },
                     ];

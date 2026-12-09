@@ -1517,7 +1517,9 @@ impl GroupConnector for IpcGroup {
                 let read = if let Some(mismatch) = client.mismatch() {
                     Ok(GroupView { notes: vec![mismatch], ..GroupView::default() })
                 } else {
-                    client.open(&Op::GroupView, None, Some(POLL_TIMEOUT)).and_then(|(_, v)| from_json_value::<GroupView>(v))
+                    client
+                        .open(&Op::GroupView, None, Some(POLL_TIMEOUT))
+                        .and_then(|(_, v)| from_json_value::<GroupView>(v))
                 };
                 let mut cache = shared.lock().unwrap_or_else(|e| e.into_inner());
                 cache.view = read.unwrap_or_else(|e| {

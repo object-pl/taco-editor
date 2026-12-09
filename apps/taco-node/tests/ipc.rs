@@ -759,9 +759,11 @@ fn restarted_node_restored_stopped_session_appears_under_five_seconds() {
         }
         fn call(&self, _node: &str, request: &AgentRequest) -> Result<AgentResponse, String> {
             Ok(match request {
-                AgentRequest::Info => {
-                    AgentResponse::Info(NodeInfo { node: "desk".into(), repos: vec!["demo".into()], kinds: vec!["claude".into()] })
-                }
+                AgentRequest::Info => AgentResponse::Info(NodeInfo {
+                    node: "desk".into(),
+                    repos: vec!["demo".into()],
+                    kinds: vec!["claude".into()],
+                }),
                 AgentRequest::List => AgentResponse::Agents(vec![AgentSnapshot {
                     name: "owoce".into(),
                     node: "desk".into(),
