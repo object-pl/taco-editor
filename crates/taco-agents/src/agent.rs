@@ -279,6 +279,7 @@ impl Agent {
             cost: self.cost.clone(),
             pending_approvals: self.awaiting.len(),
             version: self.version,
+            present_connected: false,
         }
     }
 

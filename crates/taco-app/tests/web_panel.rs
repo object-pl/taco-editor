@@ -93,6 +93,7 @@ impl AgentsConnector for FakePresentConnector {
                 cost: None,
                 pending_approvals: 0,
                 version: 1,
+                present_connected: false,
             }]),
             AgentRequest::Approvals => AgentResponse::Approvals(Vec::new()),
             AgentRequest::Activity { since, .. } => AgentResponse::Activity { lines: Vec::new(), next: *since },

@@ -371,6 +371,20 @@ fn is_blocked_present_mcp_line(line: &str) -> bool {
     s.contains("taco-present") && (s.contains("disableSideloadFlags") || s.contains("starts without MCP server"))
 }
 
+fn line_uses_present_tool(line: &str) -> bool {
+    const TOOLS: [&str; 8] = [
+        "mcp__taco-present__",
+        "taco_ui_state",
+        "taco_open_file",
+        "taco_highlight",
+        "taco_mark",
+        "taco_show_diff",
+        "taco_propose_url",
+        "taco_clear",
+    ];
+    TOOLS.iter().any(|tool| line.contains(tool))
+}
+
 fn is_plan_line(line: &str) -> Option<String> {
     if let Some(rest) = line.strip_prefix("plan ") {
         return Some(rest.trim().to_owned());
@@ -1882,7 +1896,13 @@ impl App {
             Some((n, a, _, lines)) if n == node && a == &snap.name => lines.as_slice(),
             _ => &[],
         };
-        let items = build_chat_items(snap.task.as_deref(), log, !pending.is_empty());
+        let present_available = snap.present_connected
+            || self.present.cursors.get(&(node.to_owned(), snap.name.clone())).copied().unwrap_or(0) > 0
+            || log.iter().any(|l| line_uses_present_tool(l));
+        let mut items = build_chat_items(snap.task.as_deref(), log, !pending.is_empty());
+        if present_available {
+            items.retain(|item| !matches!(item, ChatItem::PresentMcpBlocked(_)));
+        }
         let web_cards = self.web_proposal_cards(cx, node, &snap.name);
 
         let fallback_w = cx.rect_of(Id::new("agent-chat-viewport")).map_or(420.0, |r| (r.w - 44.0).max(120.0));

@@ -266,7 +266,9 @@ impl AgentHost {
                         let _ = slot.agent.refresh_changed_files();
                         slot.refreshed = Instant::now();
                     }
-                    out.push(slot.agent.snapshot());
+                    let mut snap = slot.agent.snapshot();
+                    snap.present_connected = self.shared.present.is_mcp_connected(&snap.name);
+                    out.push(snap);
                 }
                 Ok(AgentResponse::Agents(out))
             }

@@ -55,18 +55,25 @@ not packaged or installed by anything: `docs/claude-adapter-spike.md`. As an age
 
 Every session gets a loopback presentation MCP server named `taco-present` (see `docs/agent-present.md`), passed both in the ACP `session/new` `mcpServers` list and in the `TACO_PRESENT_MCP_URL` environment variable.
 
-When Claude Code runs under an organization's managed setting `disableSideloadFlags`, the ACP adapter cannot attach client MCP servers and starts the session without `taco-present`. Chat, file edits, commands, approvals and reviews continue to work; only the editor presentation tools (opening files, highlights, marks, diffs and web page proposals) are unavailable until `taco-present` is configured from an approved source.
+When Claude Code runs under an organization's managed setting `disableSideloadFlags`, the ACP adapter cannot attach client MCP servers and starts the session without its client-passed `taco-present`. Chat, file edits, commands, approvals and reviews continue to work; only the editor presentation tools (opening files, highlights, marks, diffs and web page proposals) are unavailable until `taco-present` is allowed and registered in user scope.
 
-There are two ways to restore `taco-present`:
+To restore `taco-present`:
 
-- **Administrator approval:** ask your organization's administrator to approve `taco-present` in the managed MCP configuration.
-- **User-scope registration (owner's tested workaround, to be confirmed):** because Taco still passes `TACO_PRESENT_MCP_URL` in the agent process environment, you can register `taco-present` once in your Claude Code user scope with environment-variable expansion:
+1. **Allow the loopback MCP URL pattern in the organization's managed MCP policy:**
 
-  ```sh
-  claude mcp add --transport http --scope user taco-present '${TACO_PRESENT_MCP_URL:-http://127.0.0.1:9/none}'
-  ```
+   ```json
+   { "serverUrl": "http://127.0.0.1:*/mcp/*" }
+   ```
 
-  Keep the single quotes so the shell stores `${TACO_PRESENT_MCP_URL:-http://127.0.0.1:9/none}` literally for Claude Code to expand at session start. Outside Taco, where `TACO_PRESENT_MCP_URL` is unset, the fallback points at the closed loopback discard port (`127.0.0.1:9`). Local `claude mcp add --help` confirms the `--transport http` and `--scope user` options; the `${VAR:-default}` URL expansion behaviour is the owner's tested workaround and should be confirmed on your Claude Code version.
+2. **Register `taco-present` once in your Claude Code user scope** using `TACO_PRESENT_MCP_URL` with environment-variable expansion:
+
+   ```sh
+   claude mcp add --transport http --scope user taco-present '${TACO_PRESENT_MCP_URL:-http://127.0.0.1:9/mcp/none}'
+   ```
+
+   Keep the single quotes so the shell stores `${TACO_PRESENT_MCP_URL:-http://127.0.0.1:9/mcp/none}` literally for Claude Code to expand at session start. Keep the `/mcp/` path in the default fallback URL (`http://127.0.0.1:9/mcp/none`) so it matches the policy pattern `http://127.0.0.1:*/mcp/*`; outside Taco, where `TACO_PRESENT_MCP_URL` is unset, it points at the closed loopback discard port (`127.0.0.1:9`).
+
+Even with the user-scope server active, the ACP adapter still reports that its own client-passed `taco-present` copy was refused by `disableSideloadFlags`. Once the session connects to `taco-present` (via the user-scope server), Taco automatically hides that notice.
 
 ## Kilo CLI (manual, optional)
 

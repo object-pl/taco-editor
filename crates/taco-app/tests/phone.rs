@@ -566,6 +566,7 @@ fn approval_request_buttons_fit_inside_a_portrait_phone_window() {
                     cost: None,
                     pending_approvals: 1,
                     version: 1,
+                    present_connected: false,
                 }]),
                 AgentRequest::Approvals => AgentResponse::Approvals(vec![PendingView {
                     id: 1,

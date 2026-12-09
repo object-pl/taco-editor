@@ -42,6 +42,10 @@ pub struct AgentSnapshot {
     pub pending_approvals: usize,
     /// Rises with every event; a panel that holds version `n` asks for `changes_since(n)`.
     pub version: u64,
+    /// True once the agent has connected to the session's loopback `taco-present` MCP server
+    /// (for example through a user-scope MCP registration when client sideload flags are blocked).
+    #[serde(default)]
+    pub present_connected: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
