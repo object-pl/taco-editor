@@ -28,6 +28,10 @@ macro_rules! c {
 
 /// Every command, in the order the palette lists them for an empty query.
 pub const COMMANDS: &[Command] = &[
+    c!("file.new", "File: New file...", Some("ctrl-n")),
+    c!("folder.new", "File: New folder...", None),
+    c!("file.rename", "File: Rename...", Some("f2")),
+    c!("file.delete", "File: Delete...", None),
     c!("file.save", "File: Save", Some("ctrl-s")),
     c!("file.save_all", "File: Save all", Some("ctrl-shift-s")),
     c!("file.close", "File: Close tab", Some("ctrl-w")),

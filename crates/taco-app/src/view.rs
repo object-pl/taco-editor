@@ -134,6 +134,9 @@ impl App {
         if let Some((kind, anchor)) = self.menu {
             root = root.child(self.menu_popup(cx, kind, anchor));
         }
+        if let Some(menu) = self.explorer_menu_popup(cx) {
+            root = root.child(menu);
+        }
         if let Some(picker) = self.agents_picker_popup(cx) {
             root = root.child(picker);
         }
@@ -141,6 +144,8 @@ impl App {
             root = root.child(self.palette_popup(cx));
         }
         if let Some(dialog) = self.dialog_popup(cx) {
+            root = root.child(dialog);
+        } else if let Some(dialog) = self.file_dialog_popup(cx) {
             root = root.child(dialog);
         } else if let Some(dialog) = self.update_dialog_popup(cx) {
             root = root.child(dialog);
@@ -392,11 +397,27 @@ impl App {
             extra_icon_sized(ExtraIcon::Refresh, t.text_muted, SIZE_SMALL),
             move |cx| send(cx, q, Msg::ExplorerRefresh),
         );
+        let actions_id = ids::explorer_actions();
+        let actions_open = matches!(self.files.menu, Some((crate::workspace_files::ExplorerMenuTarget::Header, _)));
+        let actions_btn = icon_button(
+            cx,
+            actions_id,
+            "Explorer actions",
+            24.0,
+            None,
+            icon_sized(Icon::Dots, t.text_muted, SIZE_SMALL),
+            move |cx| {
+                let anchor = cx.rect_of(actions_id).unwrap_or_default();
+                send(cx, q, Msg::Files(crate::workspace_files::FileMsg::ShowHeaderMenu(anchor)));
+            },
+        )
+        .access(Access::new(Role::Button).label("Explorer actions").has_popup().expanded(actions_open));
         let header = PanelHeader::new("Explorer")
             .icon(icon_sized(Icon::Files, t.text, SIZE_SMALL))
             .counter(counter)
             .action(collapse_btn)
-            .action(refresh_btn);
+            .action(refresh_btn)
+            .action(actions_btn);
         let body = if searching {
             self.search_results(cx)
         } else if live.scan.nodes.is_empty() {
@@ -404,10 +425,18 @@ impl App {
         } else {
             let callbacks = TreeCallbacks {
                 on_open: Some(Rc::new(move |cx, path| send(cx, q, Msg::Open(path.to_owned())))),
-                on_menu: None,
+                on_menu: Some(Rc::new(move |cx, path, anchor| {
+                    send(cx, q, Msg::Files(crate::workspace_files::FileMsg::ShowNodeMenu(path.to_owned(), anchor)));
+                })),
             };
             let tree = tree(cx, ids::tree(), "Project files", &live.tree, &live.scan.nodes, callbacks, t.row_height());
-            div().col().pt(4.0).child(tree.grow(1.0))
+            let content_h = self.explorer_content_height(cx, t.row_height());
+            div()
+                .id(ids::explorer_touch())
+                .col()
+                .pt(4.0)
+                .child(tree.grow(1.0))
+                .on_touch(self.explorer_touch_handler(content_h))
         };
         let field = self.search_field(cx, searching);
         (header, div().col().child(field).child(div().h(1.0).bg(t.line).no_shrink()).child(body.grow(1.0)))
@@ -721,13 +750,52 @@ impl App {
                 .child(hint("Ctrl+J", "Toggle terminal"));
             return (header, body);
         };
-        let editor = live.buffer(&active).map(|b| b.editor).expect("the active buffer exists");
+        let buf = live.buffer(&active).expect("the active buffer exists");
+        let (editor, is_deleted) = (buf.editor, buf.deleted);
         let pane_entity = live.pane(pane).expect("the editor panel has a pane");
         let mut hooks = self.editor_hooks(cx, &active);
         // Two panels can show the same file: each keeps its own carets and scroll.
         hooks.mirror = pane_entity.view(&active);
         let tabs = pane_entity.tabs;
-        let slot = editor_slot_with(cx, ids::editor_in(pane, &active), &editor, &hooks);
+        let slot_el = editor_slot_with(cx, ids::editor_in(pane, &active), &editor, &hooks);
+        let slot = if is_deleted {
+            let close_pane = pane.to_owned();
+            let close_id = active.clone();
+            let banner = div()
+                .row()
+                .items_center()
+                .justify_between()
+                .gap(8.0)
+                .px(12.0)
+                .py(6.0)
+                .bg(t.raised)
+                .no_shrink()
+                .child(
+                    div()
+                        .row()
+                        .items_center()
+                        .gap(6.0)
+                        .grow(1.0)
+                        .child(extra_icon_sized(ExtraIcon::Warning, t.note, SIZE_SMALL))
+                        .child(text("This file was deleted on disk.", t.ui_text(), t.note).wrapped()),
+                )
+                .child(
+                    div()
+                        .row()
+                        .items_center()
+                        .gap(6.0)
+                        .no_shrink()
+                        .child(button(cx, Id::new("deleted-recreate").with(pane), "Save to recreate", ButtonKind::Secondary, move |cx| {
+                            send(cx, q, Msg::Command("file.save"))
+                        }))
+                        .child(button(cx, Id::new("deleted-close").with(pane), "Close tab", ButtonKind::Ghost, move |cx| {
+                            send(cx, q, Msg::CloseIn(close_pane.clone(), close_id.clone()))
+                        })),
+                );
+            div().col().grow(1.0).child(banner).child(div().h(1.0).bg(t.line).no_shrink()).child(slot_el.grow(1.0))
+        } else {
+            slot_el
+        };
         let owner = pane.to_owned();
         let close = Rc::new(move |cx: &mut Cx, id: &str| send(cx, q, Msg::CloseIn(owner.clone(), id.to_owned())));
         // The panel the keys act on shows the caret position; the others have the tab strip a
@@ -1018,7 +1086,16 @@ impl App {
         };
         let mut items = Vec::new();
         match kind {
-            MenuKind::File => items.extend(self.folder_menu_items()),
+            MenuKind::File => {
+                let folder_items = self.folder_menu_items();
+                let has_folders = !folder_items.is_empty();
+                items.extend(folder_items);
+                if has_folders {
+                    items.push(MenuItem::separator());
+                }
+                items.extend(grouped_items(q, home, &["file.new", "folder.new", "file.rename", "file.delete"]));
+                items.push(MenuItem::separator());
+            }
             MenuKind::View => {
                 items.push(MenuItem::submenu("Panels", self.panel_menu_items(cx)));
                 // Inside the Editor submenu the word "editor" in the titles says nothing new.

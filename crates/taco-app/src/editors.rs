@@ -153,7 +153,13 @@ impl App {
             .iter()
             .filter_map(|id| {
                 if let Some(b) = live.buffer(id) {
-                    let label = if b.conflict { format!("{} (changed on disk)", b.label) } else { b.label.clone() };
+                    let label = if b.deleted {
+                        format!("{} (deleted)", b.label)
+                    } else if b.conflict {
+                        format!("{} (changed on disk)", b.label)
+                    } else {
+                        b.label.clone()
+                    };
                     let t = Tab::new(&b.id, &label);
                     return Some(if cx.read(&b.editor, |e| e.doc.model().version()) != b.saved {
                         t.modified()

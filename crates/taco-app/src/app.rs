@@ -115,6 +115,31 @@ pub mod ids {
     pub fn web_address_bar() -> Id {
         Id::new("web-address-bar")
     }
+    /// The "..." actions button in the Explorer header (touch/phone & desktop access to file/folder actions).
+    pub fn explorer_actions() -> Id {
+        Id::new("explorer-actions")
+    }
+    /// Context menu popup for Explorer rows and header actions.
+    pub fn explorer_menu() -> Id {
+        Id::new("explorer-menu")
+    }
+    /// Touch wrapper around the Explorer tree for tap, scroll, and long-press.
+    pub fn explorer_touch() -> Id {
+        Id::new("explorer-touch")
+    }
+    /// Modal dialog for New file, New folder, Rename, and Delete confirmation.
+    pub fn file_dialog() -> Id {
+        Id::new("file-dialog")
+    }
+    pub fn file_dialog_input() -> Id {
+        Id::new("file-dialog-input")
+    }
+    pub fn file_dialog_confirm() -> Id {
+        Id::new("file-dialog-confirm")
+    }
+    pub fn file_dialog_cancel() -> Id {
+        Id::new("file-dialog-cancel")
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -229,6 +254,8 @@ pub enum Msg {
     RemoteTerminal(String),
     /// A button of the update notice or of an update dialog.
     Update(crate::updates::UpdateMsg),
+    /// Workspace file operations, Explorer menus and dialogs (see `workspace_files`).
+    Files(crate::workspace_files::FileMsg),
 }
 
 /// The message queue, an entity so closures can carry its handle.
@@ -259,6 +286,8 @@ pub struct Buffer {
     /// The file changed on disk while the buffer had unsaved changes. The buffer keeps its text;
     /// saving asks twice, and "File: Reload from disk" takes the disk's version.
     pub conflict: bool,
+    /// The file was deleted on disk (via Taco or externally); the tab stays open showing it is gone.
+    pub deleted: bool,
     /// A hash of the text the disk held when the app last read or wrote it. The file watcher's
     /// echo of our own write carries this text, and is not an outside change.
     pub(crate) disk: u64,
@@ -581,6 +610,8 @@ pub struct App {
     pub(crate) folders: crate::folders::FolderState,
     /// Updates: the feed, the notice, the steps after "Update now" (see `updates`).
     pub(crate) updates: crate::updates::Updates,
+    /// Explorer context menus, touch long-press, and New/Rename/Delete dialogs (`workspace_files`).
+    pub(crate) files: crate::workspace_files::WorkspaceFilesState,
 }
 
 /// Height of a terminal row and the font size behind it.
@@ -653,6 +684,7 @@ impl App {
             recents: Default::default(),
             folders: crate::folders::FolderState::new(cx),
             updates: Default::default(),
+            files: crate::workspace_files::WorkspaceFilesState::new(cx),
         };
         app.load_host_settings();
         app.read_user_themes();
@@ -945,6 +977,7 @@ impl App {
             editor: cx.new_entity(ed),
             saved,
             conflict: false,
+            deleted: false,
             disk: crate::autosave::text_hash(text),
             syntax: language.and_then(FileSyntax::new),
             language,
@@ -1090,6 +1123,7 @@ impl App {
                 if let Some(b) = self.live_mut().and_then(|l| l.buffers.iter_mut().find(|b| b.id == id)) {
                     b.saved = version;
                     b.conflict = false;
+                    b.deleted = false;
                     b.disk = crate::autosave::text_hash(&text);
                 }
                 if !quiet {
@@ -1597,6 +1631,7 @@ impl App {
             c if self.agents_command(cx, c) => {}
             c if self.update_command(cx, c) => {}
             c if self.web_settings_command(cx, c) => {}
+            c if self.file_command(cx, c) => {}
             "settings.open_project" => {
                 let path = self.slots.get(self.active).map_or_else(
                     || PROJECT_SETTINGS.to_owned(),
@@ -1704,6 +1739,7 @@ impl App {
             }
             Msg::Tasks(m) => self.handle_tasks(cx, m),
             Msg::ShowMenu(kind, anchor) => {
+                self.files.menu = None;
                 self.agents.close_picker();
                 if self.menu.is_none() {
                     self.restore_focus = cx.focused_id();
@@ -1752,6 +1788,7 @@ impl App {
             Msg::Agents(a) => self.agents_action(cx, a),
             Msg::Present(p) => self.handle_present(cx, p),
             Msg::Web(w) => self.handle_web(cx, w),
+            Msg::Files(f) => self.handle_file_msg(cx, f),
         }
     }
 
@@ -1787,6 +1824,7 @@ impl App {
         }
         self.save_layout_if_changed(cx);
         self.update_present_visibility(cx);
+        self.files_upkeep(cx);
         let active = self.active_buffer_id(cx);
         let Some(live) = self.slots.get_mut(self.active).and_then(|s| s.live.as_mut()) else { return };
         let mut more = false;

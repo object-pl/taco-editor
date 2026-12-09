@@ -131,6 +131,7 @@ impl App {
         self.start_terminal(cx, platform);
         self.pump_terminal(cx);
         self.folders_service(cx, platform);
+        self.files_service(cx, platform);
         self.keep_watch(cx, platform);
         if std::mem::take(&mut self.services.resync) {
             self.resync(cx);
@@ -434,6 +435,7 @@ impl App {
                 if let Some(b) = self.buffer_mut(id) {
                     b.saved = version;
                     b.conflict = false;
+                    b.deleted = false;
                     b.disk = crate::autosave::text_hash(&t);
                 }
             }
@@ -442,19 +444,26 @@ impl App {
                 // after the person typed on. Not an outside change, so no reload and no conflict.
                 if let Some(b) = self.buffer_mut(id) {
                     b.conflict = false;
+                    b.deleted = false;
                 }
             }
             Some(t) if !dirty => {
                 self.load_into(cx, id, &t);
+                if let Some(b) = self.buffer_mut(id) {
+                    b.deleted = false;
+                }
                 self.say(format!("{id} changed on disk and was reloaded"));
             }
             other => {
-                if !was_conflict {
+                let was_deleted = self.live().and_then(|l| l.buffer(id)).is_some_and(|b| b.deleted);
+                let gone = other.is_none();
+                if !was_conflict && !(gone && was_deleted) {
                     let what = if other.is_some() { "changed" } else { "was deleted" };
                     self.say(format!("{id} {what} on disk and the buffer is kept: save twice to overwrite"));
                 }
                 if let Some(b) = self.buffer_mut(id) {
                     b.conflict = true;
+                    b.deleted = gone;
                 }
                 cx.notify();
             }

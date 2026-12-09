@@ -50,6 +50,7 @@ mod updates;
 pub mod user_themes;
 mod view;
 pub mod web_panel;
+pub mod workspace_files;
 
 pub use agents_panel::{AgentPicker, AgentsMsg};
 pub use app::{
@@ -67,6 +68,7 @@ pub use settings::AgentOpenPages;
 pub use tasks::TaskMsg;
 pub use updates::{UpdateLauncher, UpdateMsg};
 pub use web_panel::{UrlProposal, WebMsg};
+pub use workspace_files::{ExplorerMenuTarget, FileDialog, FileMsg, FileTemplate};
 
 use std::cell::RefCell;
 use std::rc::Rc;
