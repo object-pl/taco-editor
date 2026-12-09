@@ -32,7 +32,8 @@ use crate::present_mcp::PresentMcpServer;
 use crate::review;
 use crate::status::{AgentEvent, AgentStatus, derive_session_title};
 use crate::wire::{
-    ActivityEntry, AgentRequest, AgentResponse, NodeInfo, PendingView, StartSpec, decode_request, encode_response,
+    ActivityEntry, AgentRequest, AgentResponse, DeleteInfo, Deleted, NodeInfo, PendingView, StartSpec, decode_request,
+    encode_response,
 };
 use crate::worktree::{WorktreeManager, validate_name};
 
@@ -134,6 +135,8 @@ impl Activity {
 struct Slot {
     agent: Agent,
     repo: PathBuf,
+    repo_name: String,
+    base: String,
     activity: Activity,
     refreshed: Instant,
 }
@@ -402,7 +405,67 @@ impl AgentHost {
                 let (commands, next) = self.shared.present.sync(&agent, since, ui).map_err(AgentError::Protocol)?;
                 Ok(AgentResponse::PresentSync { version: PRESENT_PROTOCOL_VERSION, commands, next })
             }
+            AgentRequest::DeleteInfo { agent } => self.delete_info(&agent).map(AgentResponse::DeleteInfo),
+            AgentRequest::Delete { agent, delete_branch } => {
+                self.delete_agent(&agent, delete_branch, now).map(AgentResponse::Deleted)
+            }
         }
+    }
+
+    fn delete_info(&self, agent: &str) -> Result<DeleteInfo> {
+        let (repo, repo_name, branch, base, running) = {
+            let state = lock(&self.shared.state);
+            let slot = state.slots.get(agent).ok_or_else(|| unknown(agent))?;
+            let running = matches!(
+                slot.agent.status(),
+                AgentStatus::Starting | AgentStatus::Working | AgentStatus::WaitingForApproval
+            );
+            (
+                slot.repo.clone(),
+                slot.repo_name.clone(),
+                slot.agent.worktree().branch.clone(),
+                slot.base.clone(),
+                running,
+            )
+        };
+        let _one = self.shared.review.lock().unwrap_or_else(|e| e.into_inner());
+        let base_ref = review::current_branch(&repo).unwrap_or(base);
+        let manager = WorktreeManager::new(&repo, self.shared.config.worktrees.join(&repo_name));
+        let unmerged_commits = manager.unmerged_commits(agent, &base_ref)?;
+        Ok(DeleteInfo { agent: agent.to_owned(), branch, base: base_ref, unmerged_commits, running })
+    }
+
+    fn delete_agent(&self, agent: &str, delete_branch: bool, now: u64) -> Result<Deleted> {
+        validate_name(agent)?;
+        let (repo, repo_name, worktree_path, branch, base) = {
+            let state = lock(&self.shared.state);
+            let slot = state.slots.get(agent).ok_or_else(|| unknown(agent))?;
+            (
+                slot.repo.clone(),
+                slot.repo_name.clone(),
+                slot.agent.worktree().path.clone(),
+                slot.agent.worktree().branch.clone(),
+                slot.base.clone(),
+            )
+        };
+        let manager = WorktreeManager::new(&repo, self.shared.config.worktrees.join(&repo_name));
+        // Validate worktree confinement before stopping the agent or touching disk.
+        manager.verify_inside_root(&worktree_path)?;
+        {
+            let mut state = lock(&self.shared.state);
+            let State { slots, inbox } = &mut *state;
+            if let Some(mut slot) = slots.remove(agent) {
+                let _ = slot.agent.stop(inbox, now, STOP_GRACE);
+            }
+            inbox.cancel_agent(agent, now);
+            self.shared.present.unregister(agent);
+        }
+        let _one = self.shared.review.lock().unwrap_or_else(|e| e.into_inner());
+        let base_ref = review::current_branch(&repo).unwrap_or(base);
+        let unmerged = manager.unmerged_commits(agent, &base_ref)?;
+        let should_delete_branch = delete_branch || unmerged == 0;
+        let branch_deleted = manager.safe_remove(agent, &worktree_path, should_delete_branch)?;
+        Ok(Deleted { agent: agent.to_owned(), branch, branch_deleted })
     }
 
     fn paths_of(&self, agent: &str) -> Result<(PathBuf, PathBuf, String)> {
@@ -472,7 +535,10 @@ impl AgentHost {
         if state.slots.contains_key(&spec.name) {
             return Err(AgentError::Protocol(format!("an agent named `{}` is already running", spec.name)));
         }
-        state.slots.insert(spec.name, Slot { agent, repo, activity, refreshed: Instant::now() });
+        state.slots.insert(
+            spec.name,
+            Slot { agent, repo, repo_name: spec.repo, base, activity, refreshed: Instant::now() },
+        );
         Ok(())
     }
 }

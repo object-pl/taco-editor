@@ -834,12 +834,22 @@ step!(tablet_closes_web_page, |w, _a| {
     w.driver().act(&Target::find("button", "Close web page"), ActionKind::Click).expect("click Close web page");
 });
 
+step!(agent_deleted_from_node, |w, a| {
+    let target = a[0].clone();
+    let r = rig(w);
+    r.wait("the deleted agent to disappear from the node", |r| {
+        let AgentResponse::Agents(all) = r.call(AgentRequest::List) else { return None };
+        (!all.iter().any(|s| s.name == target)).then_some(())
+    });
+    assert!(!r.worktree().exists(), "worktree {} still exists after delete", r.worktree().display());
+});
+
 /// The step definitions of the agent scenarios, added to the library's collection.
 pub fn add(c: cucumber::step::Collection<TacoWorld>) -> cucumber::step::Collection<TacoWorld> {
     use regex::Regex;
     type Run = for<'a> fn(&'a mut TacoWorld, Context) -> LocalBoxFuture<'a, ()>;
     let re = |p: &str| Regex::new(p).unwrap_or_else(|e| panic!("{p}: {e}"));
-    let steps: [(&str, Run); 47] = [
+    let steps: [(&str, Run); 48] = [
         (r"^the nodes of the group are up and the tablet shows the agents panel$", nodes_up),
         (r#"^an agent runs on a node on the branch "([^"]*)"$"#, agent_runs),
         (r"^no editor window is open on the desktop$", no_editor_window),
@@ -887,6 +897,7 @@ pub fn add(c: cucumber::step::Collection<TacoWorld>) -> cucumber::step::Collecti
         (r"^the user opens the proposed web page on the tablet$", tablet_opens_proposed_page),
         (r"^the tablet shows the local static page URL in the Web address bar$", tablet_shows_local_url_in_address_bar),
         (r"^the user closes the web page on the tablet$", tablet_closes_web_page),
+        (r#"^the agent "([^"]*)" is gone from the node and its worktree is removed$"#, agent_deleted_from_node),
     ];
     let mut c = c;
     for (pattern, run) in steps {

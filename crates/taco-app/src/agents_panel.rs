@@ -28,16 +28,16 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use taco_agents::model::OptionKind;
 use taco_agents::review::ReviewSummary;
 use taco_agents::{
-    ActivityEntry, AgentRequest, AgentResponse, AgentSnapshot, AgentStatus, AgentsConnector, NodeInfo, Outcome,
-    PendingView, StartSpec, derive_session_title, worktree,
+    ActivityEntry, AgentRequest, AgentResponse, AgentSnapshot, AgentStatus, AgentsConnector, DeleteInfo, NodeInfo,
+    Outcome, PendingView, StartSpec, derive_session_title, worktree,
 };
 use taco_identity::DeviceKey;
 use taco_render::{Color, Rect};
 use taco_ui::widgets::{
     ButtonKind, DiffHandles, DiffModel, InputHooks, InputState, ListState, MenuItem, MenuState, PanelHeader,
-    RowContent, button, diff_view, icon_button, input, list, menu,
+    RowContent, button, dialog, diff_view, icon_button, input, list, menu,
 };
-use taco_ui::{Access, Cx, Element, Entity, Id, Live, Role, Side, div, text};
+use taco_ui::{Access, Button, Cx, Element, Entity, Id, Live, PointerPhase, Role, Side, TouchPhase, div, text};
 
 use crate::app::{App, Msg, send};
 use crate::chat_text::{ChatSelection, MessageSegment, SelectableHooks, parse_message_segments, selectable_text};
@@ -45,6 +45,11 @@ use crate::chat_time::ChatClock;
 use crate::features::spans_of;
 use crate::icons::{ExtraIcon, Icon, SIZE_SMALL, extra_icon_sized, icon_sized};
 use crate::panels::Panel;
+use crate::view::modal_width;
+
+/// Touch hold duration before a session row opens its context menu.
+const ROW_LONG_PRESS_SECS: f64 = 0.45;
+const ROW_HOLD_SLOP: f32 = 10.0;
 
 /// How often the nodes are asked.
 const POLL: f64 = 1.0;
@@ -104,6 +109,15 @@ pub enum AgentsMsg {
     CloseChatMenu,
     SelectAllChat { target_id: Id, text_len: usize },
     OpenPresentMcpDocs,
+    OpenRowMenu { index: usize, anchor: Rect },
+    OpenSessionsMenu(Rect),
+    OpenChatHeaderMenu(Rect),
+    CloseActionMenu,
+    RequestDelete { node: String, agent: String },
+    RequestDeleteAllFinished,
+    ToggleDeleteBranch,
+    ConfirmDelete,
+    CancelDelete,
 }
 
 /// What one node told at the last poll.
@@ -137,6 +151,11 @@ enum Event {
         index: usize,
         old: Option<String>,
         new: Option<String>,
+    },
+    DeleteInfoLoaded {
+        node: String,
+        agent: String,
+        info: DeleteInfo,
     },
 }
 
@@ -173,6 +192,39 @@ impl ChatScroll {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default)]
+struct RowTouch {
+    finger: Option<u64>,
+    row: usize,
+    start: (f32, f32),
+    at: f64,
+    moved: bool,
+    fired: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SessionActionMenu {
+    Row(usize),
+    SessionsHeader,
+    ChatHeader,
+}
+
+#[derive(Clone, Debug)]
+enum DeleteDialog {
+    Single {
+        node: String,
+        agent: String,
+        display: String,
+        branch: String,
+        running: bool,
+        branch_info: Option<(String, usize)>,
+        delete_branch: bool,
+    },
+    AllFinished {
+        targets: Vec<(String, String, String, String)>,
+    },
+}
+
 struct Widgets {
     name: Entity<InputState>,
     task: Entity<InputState>,
@@ -182,6 +234,8 @@ struct Widgets {
     chat_selection: Entity<ChatSelection>,
     chat_menu: Entity<MenuState>,
     picker_menu: Entity<MenuState>,
+    action_menu: Entity<MenuState>,
+    row_touch: Entity<RowTouch>,
     /// Index of the chat message timestamp currently under the pointer (shows full date & time).
     hovered_time: Entity<Option<usize>>,
     /// The element that had focus when the chat last looked, so only a moved focus scrolls a
@@ -252,6 +306,11 @@ pub(crate) struct AgentsPanel {
     picker_restore_focus: Option<Id>,
     /// Open right-click / long-press context menu on a chat transcript item.
     chat_menu: Option<ChatContextMenu>,
+    /// Open row context menu, sessions header menu, or chat header action menu.
+    action_menu: Option<(SessionActionMenu, Rect)>,
+    /// Open delete confirmation dialog (single session or all finished sessions).
+    delete_dialog: Option<DeleteDialog>,
+    delete_restore_focus: Option<Id>,
     message: Option<(String, bool)>,
     /// Wall clock for arrival timestamps and local date/time formatting (injectable in tests).
     clock: ChatClock,
@@ -288,6 +347,9 @@ impl Default for AgentsPanel {
             open_picker: None,
             picker_restore_focus: None,
             chat_menu: None,
+            action_menu: None,
+            delete_dialog: None,
+            delete_restore_focus: None,
             message: None,
             clock: ChatClock::default(),
             activity_cache: BTreeMap::new(),
@@ -299,6 +361,10 @@ impl Default for AgentsPanel {
             pending_start: None,
         }
     }
+}
+
+fn is_session_running(s: &AgentStatus) -> bool {
+    matches!(s, AgentStatus::Starting | AgentStatus::Working | AgentStatus::WaitingForApproval)
 }
 
 fn status_word(s: &AgentStatus) -> &'static str {
@@ -651,6 +717,7 @@ impl AgentsPanel {
         self.open_picker = None;
         self.picker_restore_focus = None;
         self.chat_menu = None;
+        self.action_menu = None;
     }
 
     /// The agents of all nodes, one row each, in the order the list shows them.
@@ -810,7 +877,10 @@ impl App {
     }
 
     pub(crate) fn agents_picker_open(&self) -> bool {
-        self.agents.open_picker.is_some() || self.agents.chat_menu.is_some()
+        self.agents.open_picker.is_some()
+            || self.agents.chat_menu.is_some()
+            || self.agents.action_menu.is_some()
+            || self.agents.delete_dialog.is_some()
     }
 
     pub(crate) fn request_agents_poll_now(&mut self) {
@@ -834,6 +904,8 @@ impl App {
                 chat_selection: cx.new_entity(ChatSelection::default()),
                 chat_menu: cx.new_entity(MenuState::default()),
                 picker_menu: cx.new_entity(MenuState::default()),
+                action_menu: cx.new_entity(MenuState::default()),
+                row_touch: cx.new_entity(RowTouch::default()),
                 hovered_time: cx.new_entity(None),
                 focus_seen: cx.new_entity(None),
             });
@@ -853,6 +925,20 @@ impl App {
             self.on_agents_event(cx, event);
         }
         let now = cx.now();
+        // Check whether a touch hold on an Agent sessions row crossed the long-press threshold.
+        if let Some(row_touch) = self.agents.widgets.as_ref().map(|w| w.row_touch) {
+            let hold = cx.read(&row_touch, |t| t.finger.filter(|_| !t.moved && !t.fired).map(|_| (t.row, t.at)));
+            if let Some((row, started)) = hold {
+                if now - started >= ROW_LONG_PRESS_SECS {
+                    cx.update(&row_touch, |t, _| t.fired = true);
+                    let anchor = cx.rect_of(Id::new("agents-list").with(row)).unwrap_or_default();
+                    let pos = Rect::new(anchor.x + 24.0, anchor.y + anchor.h * 0.5, 1.0, 1.0);
+                    self.open_session_action_menu(cx, SessionActionMenu::Row(row), pos);
+                } else {
+                    cx.request_frame_at(started + ROW_LONG_PRESS_SECS);
+                }
+            }
+        }
         if !self.agents.polling && now >= self.agents.next_poll {
             self.agents.polling = true;
             self.agents.next_poll = now + POLL;
@@ -934,7 +1020,8 @@ impl App {
             }
             Event::Done { said, close_review } => {
                 match said {
-                    Ok(m) => self.agents_say(m, false),
+                    Ok(m) if !m.is_empty() => self.agents_say(m, false),
+                    Ok(_) => {}
                     Err(e) => self.agents_say(e, true),
                 }
                 if close_review {
@@ -991,6 +1078,24 @@ impl App {
                 let handles = DiffHandles::new(cx);
                 if let Some(item) = self.agents.review.as_mut().and_then(|r| r.files.get_mut(index)) {
                     item.model = Some((model, handles));
+                }
+                cx.notify();
+            }
+            Event::DeleteInfoLoaded { node, agent, info } => {
+                if let Some(DeleteDialog::Single {
+                    node: d_node,
+                    agent: d_agent,
+                    branch,
+                    running,
+                    branch_info,
+                    ..
+                }) = &mut self.agents.delete_dialog
+                    && *d_node == node
+                    && *d_agent == agent
+                {
+                    *branch = info.branch;
+                    *running = info.running;
+                    *branch_info = Some((info.base, info.unmerged_commits));
                 }
                 cx.notify();
             }
@@ -1142,8 +1247,176 @@ impl App {
             AgentsMsg::OpenPresentMcpDocs => {
                 self.open_present_mcp_docs(cx);
             }
+            AgentsMsg::OpenRowMenu { index, anchor } => {
+                self.open_session_action_menu(cx, SessionActionMenu::Row(index), anchor);
+            }
+            AgentsMsg::OpenSessionsMenu(anchor) => {
+                self.open_session_action_menu(cx, SessionActionMenu::SessionsHeader, anchor);
+            }
+            AgentsMsg::OpenChatHeaderMenu(anchor) => {
+                self.open_session_action_menu(cx, SessionActionMenu::ChatHeader, anchor);
+            }
+            AgentsMsg::CloseActionMenu => {
+                self.agents.action_menu = None;
+                if let Some(id) = self.agents.picker_restore_focus.take() {
+                    cx.request_focus(id);
+                }
+            }
+            AgentsMsg::RequestDelete { node, agent } => {
+                self.open_delete_session_dialog(cx, &node, &agent);
+            }
+            AgentsMsg::RequestDeleteAllFinished => {
+                self.open_delete_all_finished_dialog(cx);
+            }
+            AgentsMsg::ToggleDeleteBranch => {
+                if let Some(DeleteDialog::Single { delete_branch, .. }) = &mut self.agents.delete_dialog {
+                    *delete_branch = !*delete_branch;
+                }
+            }
+            AgentsMsg::ConfirmDelete => {
+                self.confirm_delete_sessions(cx);
+            }
+            AgentsMsg::CancelDelete => {
+                self.agents.delete_dialog = None;
+                if let Some(id) = self.agents.delete_restore_focus.take() {
+                    cx.request_focus(id);
+                }
+            }
         }
         cx.notify();
+    }
+
+    fn open_session_action_menu(&mut self, cx: &mut Cx, target: SessionActionMenu, anchor: Rect) {
+        self.menu = None;
+        self.agents.open_picker = None;
+        self.agents.chat_menu = None;
+        if self.agents.action_menu.is_none() {
+            self.agents.picker_restore_focus = cx.focused_id();
+        }
+        self.agents.action_menu = Some((target, anchor));
+        let now = cx.now();
+        if let Some(w) = &self.agents.widgets {
+            cx.update(&w.action_menu, |m, _| *m = MenuState::opened(now));
+        }
+        cx.request_focus(Id::new("agent-action-menu"));
+    }
+
+    fn open_delete_session_dialog(&mut self, cx: &mut Cx, node: &str, agent: &str) {
+        self.agents.close_picker();
+        let Some((_, snap)) = self.agents.rows().into_iter().find(|(n, a)| n == node && a.name == agent) else {
+            return;
+        };
+        let display = session_title(&snap).to_owned();
+        let running = is_session_running(&snap.status);
+        self.agents.delete_restore_focus = cx.focused_id();
+        self.agents.delete_dialog = Some(DeleteDialog::Single {
+            node: node.to_owned(),
+            agent: snap.name.clone(),
+            display,
+            branch: snap.branch.clone(),
+            running,
+            branch_info: None,
+            delete_branch: false,
+        });
+        cx.request_focus(Id::new("agent-delete-cancel"));
+        let (node_q, agent_q) = (node.to_owned(), snap.name);
+        self.agents.spawn(move |conn| match conn.call(&node_q, &AgentRequest::DeleteInfo { agent: agent_q.clone() }) {
+            Ok(AgentResponse::DeleteInfo(info)) => Event::DeleteInfoLoaded { node: node_q, agent: agent_q, info },
+            _ => Event::Done { said: Ok(String::new()), close_review: false },
+        });
+    }
+
+    fn open_delete_all_finished_dialog(&mut self, cx: &mut Cx) {
+        self.agents.close_picker();
+        let targets: Vec<(String, String, String, String)> = self
+            .agents
+            .rows()
+            .into_iter()
+            .filter(|(_, a)| !is_session_running(&a.status))
+            .map(|(node, a)| {
+                let display = session_title(&a).to_owned();
+                (node, a.name, display, a.branch)
+            })
+            .collect();
+        if targets.is_empty() {
+            self.agents_say("no finished sessions to delete", false);
+            return;
+        }
+        self.agents.delete_restore_focus = cx.focused_id();
+        self.agents.delete_dialog = Some(DeleteDialog::AllFinished { targets });
+        cx.request_focus(Id::new("agent-delete-cancel"));
+    }
+
+    fn confirm_delete_sessions(&mut self, cx: &mut Cx) {
+        let Some(dlg) = self.agents.delete_dialog.take() else { return };
+        if let Some(id) = self.agents.delete_restore_focus.take() {
+            cx.request_focus(id);
+        }
+        match dlg {
+            DeleteDialog::Single { node, agent, display, delete_branch, .. } => {
+                self.agents.activity_cache.remove(&(node.clone(), agent.clone()));
+                if self.agents.watched.as_ref() == Some(&(node.clone(), agent.clone())) {
+                    self.agents.watched = None;
+                }
+                if self.agents.review.as_ref().is_some_and(|r| r.node == node && r.agent == agent) {
+                    self.close_review(cx);
+                }
+                self.agents_say(format!("deleting {display}..."), false);
+                self.agents.spawn(move |conn| Event::Done {
+                    said: said(conn.call(&node, &AgentRequest::Delete { agent, delete_branch }), |r| match r {
+                        AgentResponse::Deleted(d) => Some(if d.branch_deleted {
+                            format!("deleted {display} and branch {}", d.branch)
+                        } else {
+                            format!("deleted {display} (kept branch {})", d.branch)
+                        }),
+                        AgentResponse::Done => Some(format!("deleted {display}")),
+                        _ => None,
+                    }),
+                    close_review: false,
+                });
+            }
+            DeleteDialog::AllFinished { targets } => {
+                for (node, agent, _, _) in &targets {
+                    self.agents.activity_cache.remove(&(node.clone(), agent.clone()));
+                    if self.agents.watched.as_ref() == Some(&(node.clone(), agent.clone())) {
+                        self.agents.watched = None;
+                    }
+                    if self.agents.review.as_ref().is_some_and(|r| r.node == *node && r.agent == *agent) {
+                        self.close_review(cx);
+                    }
+                }
+                let total = targets.len();
+                self.agents_say(
+                    format!("deleting {total} finished {}...", if total == 1 { "session" } else { "sessions" }),
+                    false,
+                );
+                self.agents.spawn(move |conn| {
+                    let mut ok = 0usize;
+                    let mut first_err: Option<String> = None;
+                    for (node, agent, display, _) in targets {
+                        match conn.call(&node, &AgentRequest::Delete { agent, delete_branch: false }) {
+                            Ok(AgentResponse::Deleted(_) | AgentResponse::Done) => ok += 1,
+                            Ok(AgentResponse::Error(e)) | Err(e) => {
+                                if first_err.is_none() {
+                                    first_err = Some(format!("{display}: {e}"));
+                                }
+                            }
+                            Ok(_) => {
+                                if first_err.is_none() {
+                                    first_err = Some(format!("{display}: unexpected answer"));
+                                }
+                            }
+                        }
+                    }
+                    let said = match first_err {
+                        Some(err) if ok == 0 => Err(err),
+                        Some(err) => Err(format!("deleted {ok} of {total} finished sessions; {err}")),
+                        None => Ok(format!("deleted {ok} finished {}", if ok == 1 { "session" } else { "sessions" })),
+                    };
+                    Event::Done { said, close_review: false }
+                });
+            }
+        }
     }
 
     fn select_agent_index(&mut self, cx: &mut Cx, i: usize) {
@@ -1511,8 +1784,27 @@ impl App {
 
     pub(crate) fn agent_sessions_parts(&self, cx: &mut Cx) -> (PanelHeader, Element) {
         let t = cx.theme.clone();
-        let header =
+        let q = self.queue;
+        let mut header =
             PanelHeader::new("Agent sessions").icon(extra_icon_sized(ExtraIcon::ListBullets, t.text, SIZE_SMALL));
+        if self.agents.connector.is_some() {
+            let actions_id = Id::new("agent-sessions-actions");
+            let open = matches!(self.agents.action_menu, Some((SessionActionMenu::SessionsHeader, _)));
+            let btn = icon_button(
+                cx,
+                actions_id,
+                "Agent sessions actions",
+                24.0,
+                None,
+                icon_sized(Icon::Dots, t.text_muted, SIZE_SMALL),
+                move |cx| {
+                    let anchor = cx.rect_of(actions_id).unwrap_or_default();
+                    send(cx, q, Msg::Agents(AgentsMsg::OpenSessionsMenu(anchor)));
+                },
+            )
+            .access(Access::new(Role::Button).label("Agent sessions actions").has_popup().expanded(open));
+            header = header.action(btn);
+        }
         (header, self.agent_sessions_body(cx))
     }
 
@@ -1634,6 +1926,78 @@ impl App {
             ));
         }
 
+        if let Some((target, anchor)) = self.agents.action_menu {
+            let dismiss: Rc<dyn Fn(&mut Cx)> = Rc::new(move |cx| send(cx, q, Msg::Agents(AgentsMsg::CloseActionMenu)));
+            let rows = self.agents.rows();
+            let (label, items): (&str, Vec<MenuItem>) = match target {
+                SessionActionMenu::Row(idx) => {
+                    let Some((node, snap)) = rows.get(idx) else { return None };
+                    let running = is_session_running(&snap.status);
+                    let del_label = if running { "Stop and delete..." } else { "Delete session..." };
+                    let (n_del, a_del) = (node.clone(), snap.name.clone());
+                    (
+                        "Session actions",
+                        vec![
+                            MenuItem::new("Open chat", None, move |cx| send(cx, q, Msg::Agents(AgentsMsg::Select(idx)))),
+                            MenuItem::separator(),
+                            MenuItem::new(del_label, None, move |cx| {
+                                send(
+                                    cx,
+                                    q,
+                                    Msg::Agents(AgentsMsg::RequestDelete { node: n_del.clone(), agent: a_del.clone() }),
+                                )
+                            }),
+                        ],
+                    )
+                }
+                SessionActionMenu::SessionsHeader => {
+                    let finished = rows.iter().filter(|(_, a)| !is_session_running(&a.status)).count();
+                    let hint = (finished > 0).then(|| format!("{finished} finished"));
+                    let mut del_all =
+                        MenuItem::new("Delete all finished sessions...", hint.as_deref(), move |cx| {
+                            send(cx, q, Msg::Agents(AgentsMsg::RequestDeleteAllFinished))
+                        });
+                    del_all.enabled = finished > 0;
+                    (
+                        "Agent sessions actions",
+                        vec![
+                            MenuItem::new("New session...", None, move |cx| {
+                                send(cx, q, Msg::Agents(AgentsMsg::StartNew))
+                            }),
+                            MenuItem::separator(),
+                            del_all,
+                        ],
+                    )
+                }
+                SessionActionMenu::ChatHeader => {
+                    let Some((node, snap)) = self.agents.selected(cx) else { return None };
+                    let running = is_session_running(&snap.status);
+                    let del_label = if running { "Stop and delete..." } else { "Delete session..." };
+                    let (n_del, a_del) = (node, snap.name);
+                    (
+                        "Session actions",
+                        vec![MenuItem::new(del_label, None, move |cx| {
+                            send(
+                                cx,
+                                q,
+                                Msg::Agents(AgentsMsg::RequestDelete { node: n_del.clone(), agent: a_del.clone() }),
+                            )
+                        })],
+                    )
+                }
+            };
+            return Some(menu(
+                cx,
+                Id::new("agent-action-menu"),
+                label,
+                &w.action_menu,
+                anchor,
+                Side::Below,
+                items,
+                dismiss,
+            ));
+        }
+
         let cm = self.agents.chat_menu.as_ref()?;
         let dismiss: Rc<dyn Fn(&mut Cx)> = Rc::new(move |cx| send(cx, q, Msg::Agents(AgentsMsg::CloseChatMenu)));
         let sel_copy = cm.selected_text.clone();
@@ -1662,6 +2026,142 @@ impl App {
             items,
             dismiss,
         ))
+    }
+
+    /// Modal confirmation dialog for deleting one session or all finished sessions.
+    pub(crate) fn agents_delete_dialog_popup(&self, cx: &mut Cx) -> Option<Element> {
+        let dlg = self.agents.delete_dialog.as_ref()?;
+        let t = cx.theme.clone();
+        let q = self.queue;
+        let width = modal_width(cx, 420.0);
+        let confirm = move |cx: &mut Cx| send(cx, q, Msg::Agents(AgentsMsg::ConfirmDelete));
+        let cancel = move |cx: &mut Cx| send(cx, q, Msg::Agents(AgentsMsg::CancelDelete));
+        let mut body = div().col().gap(10.0).p(16.0);
+        let (title, confirm_label): (&str, String) = match dlg {
+            DeleteDialog::Single { node, display, branch, running, branch_info, delete_branch, .. } => {
+                let heading = if *running { "Stop and delete session" } else { "Delete session" };
+                let btn_label = if *running { "Stop and delete" } else { "Delete session" };
+                body = body.child(text(format!("{display} ({branch}) on {node}"), t.small_mono(), t.text).wrapped());
+                if *running {
+                    body = body.child(
+                        text(
+                            "This session is still running. It will be stopped first and any pending approvals will be dropped.",
+                            t.ui_text(),
+                            t.note,
+                        )
+                        .wrapped(),
+                    );
+                }
+                body = body.child(
+                    text("The agent's worktree inside the agents worktree folder will be removed.", t.ui_text(), t.text_muted)
+                        .wrapped(),
+                );
+                let show_branch_toggle = match branch_info {
+                    Some((base, commits @ 1..)) => {
+                        let word = if *commits == 1 { "commit" } else { "commits" };
+                        body = body.child(
+                            text(
+                                format!(
+                                    "Branch {branch} has {commits} {word} not merged into {base} and will be kept."
+                                ),
+                                t.ui_text(),
+                                t.text,
+                            )
+                            .wrapped(),
+                        );
+                        true
+                    }
+                    Some((_, 0)) => {
+                        body = body.child(
+                            text(
+                                format!("Branch {branch} has no unmerged commits and will also be deleted."),
+                                t.ui_text(),
+                                t.text_muted,
+                            )
+                            .wrapped(),
+                        );
+                        false
+                    }
+                    None => {
+                        body = body.child(
+                            text(
+                                format!(
+                                    "Branch {branch} will be kept if it has commits not merged into the base branch, or deleted otherwise."
+                                ),
+                                t.ui_text(),
+                                t.text_muted,
+                            )
+                            .wrapped(),
+                        );
+                        true
+                    }
+                };
+                if show_branch_toggle {
+                    let checked = *delete_branch;
+                    let box_el = div()
+                        .row()
+                        .items_center()
+                        .justify_center()
+                        .w(16.0)
+                        .h(16.0)
+                        .no_shrink()
+                        .bg(if checked { t.accent } else { t.paper })
+                        .border(if checked { t.accent } else { t.line_strong })
+                        .children(checked.then(|| icon_sized(Icon::Check, t.on_accent, 11.0)));
+                    let toggle = div()
+                        .id(Id::new("agent-delete-branch-toggle"))
+                        .focusable()
+                        .key_context("Button")
+                        .row()
+                        .items_center()
+                        .gap(8.0)
+                        .px(4.0)
+                        .py(4.0)
+                        .hover_bg(t.hover)
+                        .focus_ring(t.focus)
+                        .child(box_el)
+                        .child(text(format!("Also delete branch {branch}"), t.ui_text(), t.text))
+                        .on_click(move |cx, _| send(cx, q, Msg::Agents(AgentsMsg::ToggleDeleteBranch)))
+                        .on_action("button::press", move |cx| send(cx, q, Msg::Agents(AgentsMsg::ToggleDeleteBranch)))
+                        .access(Access::new(Role::CheckBox).label("Also delete branch").toggled(checked));
+                    body = body.child(toggle);
+                }
+                (heading, btn_label.to_owned())
+            }
+            DeleteDialog::AllFinished { targets } => {
+                let count = targets.len();
+                let word = if count == 1 { "session" } else { "sessions" };
+                body = body.child(text(format!("Delete {count} finished {word}?"), t.ui_text().weight(600), t.text).wrapped());
+                let listing: String = targets
+                    .iter()
+                    .take(8)
+                    .map(|(node, _, display, branch)| format!("• {display} ({branch}) on {node}"))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                let extra = if count > 8 { format!("\n...and {} more", count - 8) } else { String::new() };
+                body = body.child(text(format!("{listing}{extra}"), t.small_mono(), t.text_muted).wrapped());
+                body = body.child(
+                    text(
+                        "Their worktrees inside the agents worktree folder will be removed. Branches with unmerged commits will be kept; merged branches will be deleted.",
+                        t.ui_text(),
+                        t.text_muted,
+                    )
+                    .wrapped(),
+                );
+                ("Delete finished sessions", format!("Delete {count} {word}"))
+            }
+        };
+
+        let buttons = vec![
+            button(cx, Id::new("agent-delete-confirm"), &confirm_label, ButtonKind::Primary, confirm),
+            button(cx, Id::new("agent-delete-cancel"), "Cancel", ButtonKind::Ghost, cancel),
+        ];
+        let content =
+            div().col().w(width).child(body).child(div().h(1.0).bg(t.line).no_shrink()).child(
+                div().row().items_center().justify_end().gap(8.0).px(16.0).py(10.0).bg(t.raised).children(buttons),
+            );
+        let dismiss: Rc<dyn Fn(&mut Cx)> = Rc::new(move |cx| send(cx, q, Msg::Agents(AgentsMsg::CancelDelete)));
+        Some(dialog(cx, Id::new("agent-delete-dialog"), title, dismiss, content))
     }
 
     fn no_connector_view(&self, cx: &Cx) -> Element {
@@ -1880,6 +2380,7 @@ impl App {
                 let wait_note = if waiting { ", waits for you" } else { "" };
                 let branch_note = if display != a.name { format!(" ({})", a.branch) } else { String::new() };
                 let label = format!("{display}{branch_note} on {node}, {status}, {files_n} changed files{wait_note}");
+                let row_touch = w.row_touch;
                 let mut row_el = div()
                     .id(id.with(i))
                     .col()
@@ -1895,6 +2396,52 @@ impl App {
                     .child(top_line)
                     .child(sub_line)
                     .on_click(move |cx, _| send(cx, q, Msg::Agents(AgentsMsg::Select(i))))
+                    .on_pointer(move |cx, p| {
+                        if p.button == Button::Secondary && p.phase == PointerPhase::Down {
+                            send(
+                                cx,
+                                q,
+                                Msg::Agents(AgentsMsg::OpenRowMenu {
+                                    index: i,
+                                    anchor: Rect::new(p.x, p.y, 1.0, 1.0),
+                                }),
+                            );
+                        }
+                    })
+                    .on_touch(move |cx, touch| match touch.phase {
+                        TouchPhase::Start => {
+                            let now = cx.now();
+                            cx.update(&row_touch, |st, _| {
+                                if st.finger.is_none() {
+                                    *st = RowTouch {
+                                        finger: Some(touch.id),
+                                        row: i,
+                                        start: (touch.x, touch.y),
+                                        at: now,
+                                        moved: false,
+                                        fired: false,
+                                    };
+                                }
+                            });
+                            cx.request_frame_at(now + ROW_LONG_PRESS_SECS);
+                        }
+                        TouchPhase::Move => {
+                            cx.update(&row_touch, |st, _| {
+                                if st.finger == Some(touch.id)
+                                    && (touch.x - st.start.0).hypot(touch.y - st.start.1) > ROW_HOLD_SLOP
+                                {
+                                    st.moved = true;
+                                }
+                            });
+                        }
+                        TouchPhase::End | TouchPhase::Cancel => {
+                            cx.update(&row_touch, |st, _| {
+                                if st.finger == Some(touch.id) {
+                                    st.finger = None;
+                                }
+                            });
+                        }
+                    })
                     .access(Access::new(Role::ListBoxOption).label(label).selected(is_selected).position(i + 1, count));
                 if ring {
                     row_el = row_el.border(t.focus);
@@ -1984,6 +2531,36 @@ impl App {
             .on_action("list::activate", move |cx| {
                 if let Some(i) = cx.read(&act_st, |l| l.selected) {
                     send(cx, q, Msg::Agents(AgentsMsg::Select(i)));
+                }
+            })
+            .on_key({
+                let key_st = w.list;
+                let row_keys: Vec<(String, String)> = rows.iter().map(|(n, a)| (n.clone(), a.name.clone())).collect();
+                move |cx, key| {
+                    let Some(i) = cx.read(&key_st, |l| l.selected) else { return false };
+                    if key.key == "f10" && key.mods.shift && !key.mods.ctrl && !key.mods.alt {
+                        let anchor = cx.rect_of(id.with(i)).unwrap_or_default();
+                        send(
+                            cx,
+                            q,
+                            Msg::Agents(AgentsMsg::OpenRowMenu {
+                                index: i,
+                                anchor: Rect::new(anchor.x + 24.0, anchor.bottom(), 1.0, 1.0),
+                            }),
+                        );
+                        return true;
+                    }
+                    if key.key == "delete" && !key.mods.ctrl && !key.mods.alt && !key.mods.shift && !key.mods.meta
+                        && let Some((node, agent)) = row_keys.get(i)
+                    {
+                        send(
+                            cx,
+                            q,
+                            Msg::Agents(AgentsMsg::RequestDelete { node: node.clone(), agent: agent.clone() }),
+                        );
+                        return true;
+                    }
+                    false
                 }
             })
             .access(access)
@@ -2084,6 +2661,23 @@ impl App {
             extra_icon_sized(ExtraIcon::Stop, t.text_muted, SIZE_SMALL),
             msg(AgentsMsg::Stop),
         ));
+        let chat_actions_id = Id::new("agent-chat-actions");
+        let chat_actions_open = matches!(self.agents.action_menu, Some((SessionActionMenu::ChatHeader, _)));
+        header_actions = header_actions.child(
+            icon_button(
+                cx,
+                chat_actions_id,
+                "Session actions",
+                action_h,
+                None,
+                icon_sized(Icon::Dots, t.text_muted, SIZE_SMALL),
+                move |cx| {
+                    let anchor = cx.rect_of(chat_actions_id).unwrap_or_default();
+                    send(cx, q, Msg::Agents(AgentsMsg::OpenChatHeaderMenu(anchor)));
+                },
+            )
+            .access(Access::new(Role::Button).label("Session actions").has_popup().expanded(chat_actions_open)),
+        );
 
         let chat_header = div()
             .row()

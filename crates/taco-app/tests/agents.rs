@@ -1215,3 +1215,154 @@ fn chat_messages_show_local_times_today_and_earlier_days_with_hover_focus_full_t
     );
     h.assert_a11y_clean();
 }
+
+#[test]
+fn delete_session_dialog_handles_finished_running_unmerged_branch_and_delete_all_finished() {
+    use taco_agents::{DeleteInfo, Deleted};
+
+    struct DeletableCluster {
+        sessions: Mutex<Vec<AgentSnapshot>>,
+        deleted: Mutex<Vec<(String, String, bool)>>,
+    }
+    impl AgentsConnector for DeletableCluster {
+        fn nodes(&self) -> Vec<String> {
+            vec!["beta".into(), "alpha".into()]
+        }
+        fn call(&self, node: &str, request: &AgentRequest) -> Result<AgentResponse, String> {
+            Ok(match request {
+                AgentRequest::Info => AgentResponse::Info(NodeInfo {
+                    node: node.to_owned(),
+                    repos: vec!["demo".into()],
+                    kinds: vec!["claude".into()],
+                }),
+                AgentRequest::List => AgentResponse::Agents(
+                    self.sessions.lock().unwrap().iter().filter(|s| s.node == node).cloned().collect(),
+                ),
+                AgentRequest::Approvals => AgentResponse::Approvals(Vec::new()),
+                AgentRequest::Activity { since, .. } => AgentResponse::Activity { lines: Vec::new(), next: *since },
+                AgentRequest::DeleteInfo { agent } => {
+                    let s = self
+                        .sessions
+                        .lock()
+                        .unwrap()
+                        .iter()
+                        .find(|s| s.node == node && s.name == *agent)
+                        .cloned()
+                        .ok_or_else(|| "missing".to_owned())?;
+                    AgentResponse::DeleteInfo(DeleteInfo {
+                        agent: s.name.clone(),
+                        branch: s.branch.clone(),
+                        base: "main".into(),
+                        unmerged_commits: usize::from(s.name == "write-docs" || s.name == "bench-parser"),
+                        running: matches!(
+                            s.status,
+                            AgentStatus::Starting | AgentStatus::Working | AgentStatus::WaitingForApproval
+                        ),
+                    })
+                }
+                AgentRequest::Delete { agent, delete_branch } => {
+                    let mut sessions = self.sessions.lock().unwrap();
+                    let branch = sessions
+                        .iter()
+                        .find(|s| s.node == node && s.name == *agent)
+                        .map(|s| s.branch.clone())
+                        .unwrap_or_else(|| format!("agent/{agent}"));
+                    sessions.retain(|s| !(s.node == node && s.name == *agent));
+                    self.deleted.lock().unwrap().push((node.to_owned(), agent.clone(), *delete_branch));
+                    let branch_deleted = *delete_branch || agent == "old-stopped";
+                    AgentResponse::Deleted(Deleted { agent: agent.clone(), branch, branch_deleted })
+                }
+                _ => AgentResponse::Done,
+            })
+        }
+        fn place(&self, _repo: &str) -> Result<String, String> {
+            Ok("beta".into())
+        }
+    }
+
+    let snap = |name: &str, node: &str, status: AgentStatus| AgentSnapshot {
+        name: name.into(),
+        node: node.into(),
+        repo: "demo".into(),
+        branch: format!("agent/{name}"),
+        status,
+        task: None,
+        changed_files: Vec::new(),
+        tokens: None,
+        cost: None,
+        pending_approvals: 0,
+        version: 1,
+        present_connected: false,
+        title: None,
+    };
+    let cluster = Arc::new(DeletableCluster {
+        sessions: Mutex::new(vec![
+            snap("bench-parser", "beta", AgentStatus::Working),
+            snap("old-stopped", "beta", AgentStatus::Stopped),
+            snap("write-docs", "alpha", AgentStatus::Idle),
+        ]),
+        deleted: Mutex::new(Vec::new()),
+    });
+
+    let dir = project("delete-sessions");
+    let mut h = Harness::desktop(&dir);
+    h.app.set_agents_connector(cluster.clone());
+    h.click(Id::new("rail").with("agent-sessions"));
+    h.key("ctrl-shift-a");
+    h.until("all three sessions listed", |h| h.tree().by_role(Role::ListBoxOption).len() == 3);
+
+    // 1. Right-click finished session row ("write-docs", index 2) -> "Delete session..."
+    let r = h.ui.rect_of(Id::new("agents-list").with(2usize)).expect("write-docs row");
+    h.ui.pointer_down(r.x + 20.0, r.y + r.h * 0.5, Button::Secondary, Modifiers::NONE, false);
+    h.ui.pointer_up(r.x + 20.0, r.y + r.h * 0.5, Button::Secondary, Modifiers::NONE, false);
+    h.frames(3);
+    let b = h.tree().find(Role::MenuItem, "Delete session...").expect("Delete session menu item").bounds().unwrap();
+    h.ui.pointer_down((b.x0 + b.x1) as f32 * 0.5, (b.y0 + b.y1) as f32 * 0.5, Button::Primary, Modifiers::NONE, false);
+    h.ui.pointer_up((b.x0 + b.x1) as f32 * 0.5, (b.y0 + b.y1) as f32 * 0.5, Button::Primary, Modifiers::NONE, false);
+    h.frames(4);
+
+    h.until("delete dialog shows unmerged branch warning", |h| {
+        h.tree().find(Role::Dialog, "Delete session").is_some()
+            && h.tree().find(Role::CheckBox, "Also delete branch").is_some()
+    });
+    // Checkbox starts unchecked by default; confirming keeps the unmerged branch.
+    assert_eq!(
+        h.tree().find(Role::CheckBox, "Also delete branch").unwrap().toggled(),
+        Some(accesskit::Toggled::False)
+    );
+    h.click(Id::new("agent-delete-confirm"));
+    h.until("write-docs removed from list", |h| h.tree().by_role(Role::ListBoxOption).len() == 2);
+    assert_eq!(*cluster.deleted.lock().unwrap(), vec![("alpha".into(), "write-docs".into(), false)]);
+
+    // 2. Chat header "Session actions" on running session ("bench-parser") offers "Stop and delete...".
+    h.click(Id::new("agents-list").with(0usize));
+    h.click(Id::new("agent-chat-actions"));
+    let b = h.tree().find(Role::MenuItem, "Stop and delete...").expect("Stop and delete menu item").bounds().unwrap();
+    h.ui.pointer_down((b.x0 + b.x1) as f32 * 0.5, (b.y0 + b.y1) as f32 * 0.5, Button::Primary, Modifiers::NONE, false);
+    h.ui.pointer_up((b.x0 + b.x1) as f32 * 0.5, (b.y0 + b.y1) as f32 * 0.5, Button::Primary, Modifiers::NONE, false);
+    h.frames(4);
+    h.until("stop and delete dialog open", |h| h.tree().find(Role::Dialog, "Stop and delete session").is_some());
+    // Opt into "Also delete branch" and confirm.
+    h.click(Id::new("agent-delete-branch-toggle"));
+    assert_eq!(h.tree().find(Role::CheckBox, "Also delete branch").unwrap().toggled(), Some(accesskit::Toggled::True));
+    h.click(Id::new("agent-delete-confirm"));
+    h.until("bench-parser removed from list", |h| h.tree().by_role(Role::ListBoxOption).len() == 1);
+    assert_eq!(cluster.deleted.lock().unwrap().last(), Some(&("beta".into(), "bench-parser".into(), true)));
+
+    // 3. "Agent sessions actions" -> "Delete all finished sessions..." deletes remaining finished session.
+    h.click(Id::new("agent-sessions-actions"));
+    let b = h
+        .tree()
+        .find(Role::MenuItem, "Delete all finished sessions...")
+        .expect("Delete all finished sessions menu item")
+        .bounds()
+        .unwrap();
+    h.ui.pointer_down((b.x0 + b.x1) as f32 * 0.5, (b.y0 + b.y1) as f32 * 0.5, Button::Primary, Modifiers::NONE, false);
+    h.ui.pointer_up((b.x0 + b.x1) as f32 * 0.5, (b.y0 + b.y1) as f32 * 0.5, Button::Primary, Modifiers::NONE, false);
+    h.frames(3);
+    assert!(h.tree().find(Role::Dialog, "Delete finished sessions").is_some());
+    h.click(Id::new("agent-delete-confirm"));
+    h.until("all sessions gone", |h| h.tree().by_role(Role::ListBoxOption).is_empty());
+    assert_eq!(cluster.deleted.lock().unwrap().last(), Some(&("beta".into(), "old-stopped".into(), false)));
+    h.assert_a11y_clean();
+}
