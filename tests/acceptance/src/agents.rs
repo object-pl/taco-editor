@@ -509,9 +509,9 @@ step!(two_files_changed, |w, a| {
 step!(open_review, |w, a| {
     tablet_panel(w);
     w.eventually("the agent in the panel", |t| {
-        t.by_role("list box option")
+        t.by_role("button")
             .iter()
-            .any(|n| n.label.as_deref().is_some_and(|l| l.starts_with("example on desktop")))
+            .any(|n| n.label.as_deref().is_some_and(|l| l.starts_with("Session: example on desktop")))
             .then_some(())
     });
     w.driver().act(&Target::find("button", "Review changes"), ActionKind::Click).expect("click Review changes");
@@ -665,9 +665,9 @@ step!(agent_is_writing, |w, a| {
 step!(tablet_cancels, |w, a| {
     tablet_panel(w);
     w.eventually("the agent in the panel", |t| {
-        t.by_role("list box option")
+        t.by_role("button")
             .iter()
-            .any(|n| n.label.as_deref().is_some_and(|l| l.starts_with("example on desktop")))
+            .any(|n| n.label.as_deref().is_some_and(|l| l.starts_with("Session: example on desktop")))
             .then_some(())
     });
     w.driver().act(&Target::find("button", "Cancel turn"), ActionKind::Click).expect("click Cancel turn");
@@ -704,9 +704,9 @@ step!(tablet_shows_agents, |w, a| {
     tablet_panel(w);
     let agent = rig(w).agent.clone();
     w.eventually("the agent in the panel", |t| {
-        t.by_role("list box option")
+        t.by_role("button")
             .iter()
-            .any(|n| n.label.as_deref().is_some_and(|l| l.starts_with(&format!("{agent} on {NODE}"))))
+            .any(|n| n.label.as_deref().is_some_and(|l| l.starts_with(&format!("Session: {agent} on {NODE}"))))
             .then_some(())
     });
 });

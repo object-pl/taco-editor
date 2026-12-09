@@ -329,6 +329,7 @@ impl App {
             rail = rail.child(make_btn(p));
         }
         rail = rail.child(divider());
+        rail = rail.child(make_btn(Panel::AgentSessions));
         rail = rail.child(make_btn(Panel::Agents));
         rail = rail.child(make_btn(Panel::Web));
         rail = rail.child(div().grow(1.0));
@@ -695,6 +696,7 @@ impl App {
             Panel::Changes => self.changes_parts(cx),
             Panel::Tasks => self.tasks_parts(cx),
             Panel::Tests => self.tests_parts(cx),
+            Panel::AgentSessions => self.agent_sessions_parts(cx),
             Panel::Agents => self.agents_parts(cx),
             Panel::Web => self.web_panel_parts(cx),
             Panel::Group => self.group_parts(cx),
@@ -1209,6 +1211,7 @@ impl App {
                     Panel::Problems => Some("view.problems"),
                     Panel::Tasks => Some("view.tasks"),
                     Panel::Tests => Some("view.tests"),
+                    Panel::AgentSessions => Some("view.agent_sessions"),
                     Panel::Agents => Some("view.agents"),
                     Panel::Web => Some("view.web"),
                     Panel::Group => Some("view.group"),

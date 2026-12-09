@@ -14,8 +14,10 @@ Feature: Taco's own agent on a node
     When I focus the text input "Prompt"
     And I type "Say hello to the team"
     And I click the button "Start session"
-    Then a list box option containing "say-hello-to-the on desktop" is shown
+    Then the button "Session: say-hello-to-the on desktop" is shown
     And the status line contains "started say-hello-to-the on desktop"
+    When I click the button "Agent sessions"
+    Then a list box option containing "say-hello-to-the on desktop" is shown
     And the agent "say-hello-to-the" has said "The scripted model says hello."
     And the model got the task "Say hello to the team"
 

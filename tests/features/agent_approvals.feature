@@ -42,5 +42,7 @@ Feature: Agent permission requests
     When I focus the text input "Prompt"
     And I type "say hello"
     And I click the button "Start session"
-    Then a list box option containing "say-hello on desktop" is shown
+    Then the button "Session: say-hello on desktop" is shown
     And the status line contains "started say-hello on desktop"
+    When I click the button "Agent sessions"
+    Then a list box option containing "say-hello on desktop" is shown

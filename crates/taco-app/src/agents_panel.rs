@@ -1,6 +1,9 @@
-//! The agents panel: a list of agent sessions across every node of the group and a chat view for
-//! the selected session, with inline approval requests, a compact chat header, and a simple
-//! two-picker new-session composer.
+//! The Agent sessions panel and the Agents chat panel:
+//! - `Panel::AgentSessions` ("Agent sessions") lists every session across the group's nodes with
+//!   its machine badge, status line, approvals badge and "New session" action.
+//! - `Panel::Agents` ("Agents") shows the chat of one session, with a session dropdown at the top
+//!   that lists the same sessions (plus "New session..."), inline approval requests, compact chat
+//!   actions, and a new-session composer.
 //!
 //! The editor never runs an agent itself. It talks to the hosts on the nodes through
 //! [`AgentsConnector`], which the host application provides (`taco_node_runner` over iroh, or
@@ -43,12 +46,13 @@ use crate::panels::Panel;
 /// How often the nodes are asked.
 const POLL: f64 = 1.0;
 
-/// Minimum width of the Agents panel to show the session list and chat side by side.
-const WIDE_PANEL: f32 = 540.0;
+/// Compact width threshold below which Agents chat header actions shorten their labels.
+const COMPACT_CHAT: f32 = 480.0;
 
-/// Which dropdown picker is open in the new-session composer.
+/// Which dropdown picker is open in the Agents panel or new-session composer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AgentPicker {
+    Session,
     Kind,
     Node,
     Repo,
@@ -57,6 +61,7 @@ pub enum AgentPicker {
 impl AgentPicker {
     fn label(self) -> &'static str {
         match self {
+            AgentPicker::Session => "Session",
             AgentPicker::Kind => "Model",
             AgentPicker::Node => "Machine",
             AgentPicker::Repo => "Repository",
@@ -68,11 +73,13 @@ impl AgentPicker {
 #[derive(Clone, Debug)]
 pub enum AgentsMsg {
     Select(usize),
-    Back,
+    Highlight(usize),
     OpenPending,
     Decide { node: String, id: u64, allow: bool },
     Proposal { node: String, id: u64 },
     ToggleCreate,
+    StartNew,
+    CancelCreate,
     ToggleMore,
     OpenPicker(AgentPicker, Rect),
     ClosePicker,
@@ -228,8 +235,6 @@ pub(crate) struct AgentsPanel {
     reopen: bool,
     /// Whether the "New session" composer is open.
     creating: bool,
-    /// In narrow / phone layout, whether the chat view is currently shown instead of the list.
-    narrow_chat: bool,
     /// Newly started session name to auto-select once it appears in the polled list.
     pending_select: Option<String>,
     /// Start request queued while waiting for the first node info poll to arrive.
@@ -257,7 +262,6 @@ impl Default for AgentsPanel {
             review: None,
             reopen: false,
             creating: false,
-            narrow_chat: false,
             pending_select: None,
             pending_start: None,
         }
@@ -631,7 +635,6 @@ impl App {
                         cx.update(&w.chat_scroll, |s, _| *s = ChatScroll::default());
                     }
                     self.agents.creating = false;
-                    self.agents.narrow_chat = true;
                 }
                 // Keep selection in bounds when sessions appear or disappear.
                 if let Some(w) = &self.agents.widgets {
@@ -735,24 +738,17 @@ impl App {
         self.ensure_agent_widgets(cx);
         match msg {
             AgentsMsg::Select(i) => {
-                self.agents.close_picker();
-                self.agents.creating = false;
-                self.agents.narrow_chat = true;
-                if let Some(w) = &self.agents.widgets {
-                    cx.update(&w.list, |l, _| l.selected = Some(i));
-                    cx.update(&w.chat_scroll, |s, _| *s = ChatScroll::default());
-                }
-                if let Some((node, snap)) = self.agents.selected(cx)
-                    && self.agents.activity.as_ref().is_none_or(|(n, a, _, _)| n != &node || a != &snap.name)
-                {
-                    self.agents.activity = Some((node, snap.name, 0, Vec::new()));
-                    self.agents.next_poll = 0.0;
+                let restore = self.agents.picker_restore_focus.take();
+                self.agents.open_picker = None;
+                self.select_agent_index(cx, i);
+                self.show_panel(cx, Panel::Agents);
+                if let Some(id) = restore {
+                    cx.request_focus(id);
                 }
             }
-            AgentsMsg::Back => {
+            AgentsMsg::Highlight(i) => {
                 self.agents.close_picker();
-                self.agents.creating = false;
-                self.agents.narrow_chat = false;
+                self.select_agent_index(cx, i);
             }
             AgentsMsg::OpenPending => {
                 self.show_agents(cx);
@@ -767,21 +763,29 @@ impl App {
                     })
                     .or_else(|| (!rows.is_empty()).then_some(0));
                 if let Some(idx) = target {
-                    if let Some(w) = &self.agents.widgets {
-                        cx.update(&w.list, |l, _| l.selected = Some(idx));
-                        cx.update(&w.chat_scroll, |s, _| *s = ChatScroll::default());
-                    }
-                    self.agents.narrow_chat = true;
+                    self.select_agent_index(cx, idx);
                 }
             }
             AgentsMsg::Decide { node, id, allow } => self.decide(&node, id, allow),
             AgentsMsg::Proposal { node, id } => self.open_proposal(cx, &node, id),
             AgentsMsg::ToggleCreate => {
                 self.agents.close_picker();
-                self.agents.creating = !self.agents.creating;
-                if self.agents.creating {
-                    self.agents.narrow_chat = false;
+                if self.agents.creating && self.panel_open(cx, Panel::Agents) {
+                    self.agents.creating = false;
+                } else {
+                    self.agents.creating = true;
+                    self.show_panel(cx, Panel::Agents);
                 }
+            }
+            AgentsMsg::StartNew => {
+                self.agents.close_picker();
+                self.agents.creating = true;
+                self.show_panel(cx, Panel::Agents);
+                cx.request_focus(Id::new("agent-new-prompt"));
+            }
+            AgentsMsg::CancelCreate => {
+                self.agents.close_picker();
+                self.agents.creating = false;
             }
             AgentsMsg::ToggleMore => {
                 self.agents.close_picker();
@@ -846,9 +850,30 @@ impl App {
         cx.notify();
     }
 
+    fn select_agent_index(&mut self, cx: &mut Cx, i: usize) {
+        self.agents.creating = false;
+        if let Some(w) = &self.agents.widgets {
+            cx.update(&w.list, |l, _| l.selected = Some(i));
+            cx.update(&w.chat_scroll, |s, _| *s = ChatScroll::default());
+        }
+        if let Some((node, snap)) = self.agents.selected(cx)
+            && self.agents.activity.as_ref().is_none_or(|(n, a, _, _)| n != &node || a != &snap.name)
+        {
+            self.agents.activity = Some((node, snap.name, 0, Vec::new()));
+            self.agents.next_poll = 0.0;
+        }
+    }
+
     /// The commands of the table that belong here. `true` when `id` was one of them.
     pub(crate) fn agents_command(&mut self, cx: &mut Cx, id: &str) -> bool {
         match id {
+            "view.agent_sessions" => {
+                if self.panel_open(cx, Panel::AgentSessions) {
+                    self.hide_panel(cx, Panel::AgentSessions);
+                } else {
+                    self.show_agent_sessions(cx);
+                }
+            }
             "view.agents" => {
                 if self.panel_open(cx, Panel::Agents) {
                     self.hide_panel(cx, Panel::Agents);
@@ -865,7 +890,15 @@ impl App {
         true
     }
 
-    /// Shows the panel and moves the focus into it.
+    /// Shows the Agent sessions panel and moves the focus into it.
+    pub(crate) fn show_agent_sessions(&mut self, cx: &mut Cx) {
+        self.show_panel(cx, Panel::AgentSessions);
+        self.focus_panel(cx, Panel::AgentSessions);
+        self.ensure_agent_widgets(cx);
+        self.agents.next_poll = 0.0;
+    }
+
+    /// Shows the Agents chat panel and moves the focus into it.
     pub(crate) fn show_agents(&mut self, cx: &mut Cx) {
         self.show_panel(cx, Panel::Agents);
         self.focus_panel(cx, Panel::Agents);
@@ -1150,18 +1183,13 @@ impl App {
 
     // ---- view ----
 
-    pub(crate) fn agents_parts(&self, cx: &mut Cx) -> (PanelHeader, Element) {
+    pub(crate) fn agent_sessions_parts(&self, cx: &mut Cx) -> (PanelHeader, Element) {
         let t = cx.theme.clone();
         let q = self.queue;
-        let mut header = PanelHeader::new("Agents").icon(icon_sized(Icon::Agents, t.text, SIZE_SMALL));
+        let mut header =
+            PanelHeader::new("Agent sessions").icon(extra_icon_sized(ExtraIcon::ListBullets, t.text, SIZE_SMALL));
         if let Some(c) = self.agents_counter() {
             header = header.counter(c);
-        }
-        if let Some((msg, is_err)) = &self.agents.message {
-            header = header.status(
-                text(msg, t.small_mono(), if *is_err { t.note } else { t.text_muted })
-                    .access(Access::new(Role::Status).label("Agent status").value(msg.clone()).live(Live::Polite)),
-            );
         }
         if self.agents.connector.is_some() {
             let active = self.agents.creating;
@@ -1187,16 +1215,55 @@ impl App {
                 .access(Access::new(Role::Button).label("New session").toggled(active));
             header = header.action(new_btn);
         }
+        (header, self.agent_sessions_body(cx))
+    }
+
+    pub(crate) fn agents_parts(&self, cx: &mut Cx) -> (PanelHeader, Element) {
+        let t = cx.theme.clone();
+        let mut header = PanelHeader::new("Agents").icon(icon_sized(Icon::Agents, t.text, SIZE_SMALL));
+        if let Some(c) = self.agents_counter() {
+            header = header.counter(c);
+        }
+        if let Some((msg, is_err)) = &self.agents.message {
+            header = header.status(
+                text(msg, t.small_mono(), if *is_err { t.note } else { t.text_muted })
+                    .access(Access::new(Role::Status).label("Agent status").value(msg.clone()).live(Live::Polite)),
+            );
+        }
         (header, self.agents_body(cx))
     }
 
-    /// Top-level dropdown menu overlay for the new-session Model / Machine / Repository pickers.
+    /// Top-level dropdown menu overlay for the session switcher and the new-session Model / Machine / Repository pickers.
     pub(crate) fn agents_picker_popup(&self, cx: &mut Cx) -> Option<Element> {
         let (kind, anchor) = self.agents.open_picker?;
         let w = self.agents.widgets.as_ref()?;
         let q = self.queue;
         let dismiss: Rc<dyn Fn(&mut Cx)> = Rc::new(move |cx| send(cx, q, Msg::Agents(AgentsMsg::ClosePicker)));
         let items: Vec<MenuItem> = match kind {
+            AgentPicker::Session => {
+                let rows = self.agents.rows();
+                let selected = cx.read(&w.list, |l| l.selected);
+                let mut list: Vec<MenuItem> = rows
+                    .iter()
+                    .enumerate()
+                    .map(|(i, (node, a))| {
+                        let status = status_word(&a.status);
+                        let pending_n = self.agents.pending_for(node, &a.name).len().max(a.pending_approvals);
+                        let hint = if pending_n > 0 { format!("{pending_n}! · {status}") } else { status.to_owned() };
+                        let label = format!("{} ({node})", a.name);
+                        let chosen = selected == Some(i) && !self.agents.creating;
+                        MenuItem::new(&label, Some(&hint), move |cx| send(cx, q, Msg::Agents(AgentsMsg::Select(i))))
+                            .checked(chosen)
+                    })
+                    .collect();
+                if !list.is_empty() {
+                    list.push(MenuItem::separator());
+                }
+                list.push(MenuItem::new("New session...", None, move |cx| {
+                    send(cx, q, Msg::Agents(AgentsMsg::StartNew))
+                }));
+                list
+            }
             AgentPicker::Node => {
                 let current = self.agents.form.node.as_deref();
                 let mut list = vec![
@@ -1248,51 +1315,91 @@ impl App {
         Some(menu(cx, Id::new("agents-picker-menu"), kind.label(), &w.picker_menu, anchor, Side::Below, items, dismiss))
     }
 
-    pub(crate) fn agents_body(&self, cx: &mut Cx) -> Element {
+    fn no_connector_view(&self, cx: &Cx) -> Element {
+        let t = &cx.theme;
+        div().col().p(12.0).child(
+            text(
+                "This device has no connection to the group's nodes, so there are no agents to show. \
+                 Agents run on a node and are reached from a device that is in the group.",
+                t.ui_text(),
+                t.text_muted,
+            )
+            .wrapped(),
+        )
+    }
+
+    fn agent_sessions_body(&self, cx: &mut Cx) -> Element {
         let t = cx.theme.clone();
         if self.agents.connector.is_none() {
-            return div().col().p(12.0).child(
-                text(
-                    "This device has no connection to the group's nodes, so there are no agents to show. \
-                     Agents run on a node and are reached from a device that is in the group.",
-                    t.ui_text(),
-                    t.text_muted,
-                )
-                .wrapped(),
-            );
+            return self.no_connector_view(cx);
         }
         let Some(w) = self.agents.widgets.as_ref() else { return div() };
         let rows = self.agents.rows();
-        let wide = !self.phone.on && cx.rect_of(Panel::Agents.element()).is_none_or(|r| r.w >= WIDE_PANEL);
-
-        if wide {
-            let left = if rows.is_empty() {
-                let why = match self.agents.nodes.iter().find_map(|n| n.error.clone()) {
-                    Some(e) => format!("A node did not answer: {e}"),
-                    None if self.agents.nodes.is_empty() => "No node of the group hosts agents yet.".to_owned(),
-                    None => "No sessions yet.".to_owned(),
-                };
-                div().col().w(264.0).p(12.0).no_shrink().child(text(why, t.ui_text(), t.text_muted).wrapped())
-            } else {
-                div().col().w(264.0).no_shrink().child(self.agents_list_view(cx, w, &rows).grow(1.0))
+        if rows.is_empty() {
+            let why = match self.agents.nodes.iter().find_map(|n| n.error.clone()) {
+                Some(e) => format!("A node did not answer: {e}"),
+                None if self.agents.nodes.is_empty() => "No node of the group hosts agents yet.".to_owned(),
+                None => "No sessions yet.".to_owned(),
             };
-            let right = if rows.is_empty() || self.agents.creating {
-                self.new_session_view(cx, w, false, !rows.is_empty())
-            } else if let Some((node, snap)) = self.agents.selected(cx) {
-                self.chat_view(cx, w, &node, &snap, true)
-            } else {
-                self.new_session_view(cx, w, false, false)
-            };
-            div().row().grow(1.0).child(left).child(div().w(1.0).bg(t.line).no_shrink()).child(right.grow(1.0))
-        } else if rows.is_empty() || self.agents.creating {
-            self.new_session_view(cx, w, !rows.is_empty(), !rows.is_empty()).grow(1.0)
-        } else if self.agents.narrow_chat
-            && let Some((node, snap)) = self.agents.selected(cx)
-        {
-            self.chat_view(cx, w, &node, &snap, false).grow(1.0)
-        } else {
-            self.agents_list_view(cx, w, &rows).grow(1.0)
+            return div().col().p(12.0).child(text(why, t.ui_text(), t.text_muted).wrapped());
         }
+        self.agents_list_view(cx, w, &rows).grow(1.0)
+    }
+
+    pub(crate) fn agents_body(&self, cx: &mut Cx) -> Element {
+        if self.agents.connector.is_none() {
+            return self.no_connector_view(cx);
+        }
+        let Some(w) = self.agents.widgets.as_ref() else { return div() };
+        let rows = self.agents.rows();
+        if rows.is_empty() || self.agents.creating {
+            self.new_session_view(cx, w, !rows.is_empty()).grow(1.0)
+        } else if let Some((node, snap)) = self.agents.selected(cx) {
+            self.chat_view(cx, w, &node, &snap).grow(1.0)
+        } else {
+            self.new_session_view(cx, w, false).grow(1.0)
+        }
+    }
+
+    /// Dropdown trigger at the top of the Agents panel that chooses any session or "New session...".
+    fn session_picker_button(&self, cx: &Cx, title: &str, machine: Option<&str>, a11y_label: String) -> Element {
+        let t = &cx.theme;
+        let q = self.queue;
+        let id = Id::new("agent-session-picker");
+        let is_open = self.agents.open_picker.is_some_and(|(k, _)| k == AgentPicker::Session);
+        let h = (t.bar_height() - 8.0).max(24.0);
+        let press = move |cx: &mut Cx| {
+            let anchor = cx.rect_of(id).unwrap_or_default();
+            send(cx, q, Msg::Agents(AgentsMsg::OpenPicker(AgentPicker::Session, anchor)));
+        };
+        let mut btn = div()
+            .id(id)
+            .focusable()
+            .key_context("Button")
+            .row()
+            .items_center()
+            .gap(6.0)
+            .h(h)
+            .px(8.0)
+            .no_shrink()
+            .bg(if is_open { t.selection } else { t.paper })
+            .hover_bg(if is_open { t.selection } else { t.hover })
+            .border(if is_open { t.line_strong } else { t.line })
+            .focus_ring(t.focus)
+            .child(text(title, t.ui_text().weight(600), t.text).no_shrink());
+        if let Some(node) = machine {
+            btn = btn.child(
+                div().row().items_center().h(16.0).px(4.0).no_shrink().bg(t.raised).border(t.line).child(text(
+                    node,
+                    t.small_mono(),
+                    t.text_muted,
+                )),
+            );
+        }
+        btn.child(icon_sized(Icon::CaretDown, t.text_muted, SIZE_SMALL))
+            .on_click(move |cx, _| press(cx))
+            .on_action("button::press", move |cx| press(cx))
+            .access(Access::new(Role::Button).label(a11y_label).has_popup().expanded(is_open))
     }
 
     /// Selectable list of every session across every node of the group. A single click or tap (or
@@ -1437,21 +1544,23 @@ impl App {
         let nav = |delta: isize| {
             let st = w.list;
             move |cx: &mut Cx| {
-                cx.update(&st, |l, _| {
-                    if count == 0 {
-                        return;
-                    }
+                if count == 0 {
+                    return;
+                }
+                let next = cx.update(&st, |l, _| {
                     let at = l.selected.map_or(if delta >= 0 { -1 } else { count as isize }, |s| s as isize);
                     let next = (at + delta).clamp(0, count as isize - 1) as usize;
                     l.selected = Some(next);
                     l.scroll.reveal(next, row_h);
+                    next
                 });
+                send(cx, q, Msg::Agents(AgentsMsg::Highlight(next)));
             }
         };
         let first_st = w.list;
         let last_st = w.list;
         let act_st = w.list;
-        let mut access = Access::new(Role::ListBox).label("Agents").size_of_set(count);
+        let mut access = Access::new(Role::ListBox).label("Agent sessions").size_of_set(count);
         if let Some(s) = selected.filter(|&s| s < count) {
             access = access.active_descendant(id.with(s));
         }
@@ -1467,18 +1576,23 @@ impl App {
             .on_action("list::page_up", nav(-page))
             .on_action("list::page_down", nav(page))
             .on_action("list::first", move |cx| {
-                cx.update(&first_st, |l, _| {
-                    l.selected = (count > 0).then_some(0);
-                    l.scroll.offset = 0.0;
-                });
+                if count > 0 {
+                    cx.update(&first_st, |l, _| {
+                        l.selected = Some(0);
+                        l.scroll.offset = 0.0;
+                    });
+                    send(cx, q, Msg::Agents(AgentsMsg::Highlight(0)));
+                }
             })
             .on_action("list::last", move |cx| {
-                cx.update(&last_st, |l, _| {
-                    if count > 0 {
-                        l.selected = Some(count - 1);
-                        l.scroll.reveal(count - 1, row_h);
-                    }
-                });
+                if count > 0 {
+                    let last = count - 1;
+                    cx.update(&last_st, |l, _| {
+                        l.selected = Some(last);
+                        l.scroll.reveal(last, row_h);
+                    });
+                    send(cx, q, Msg::Agents(AgentsMsg::Highlight(last)));
+                }
             })
             .on_action("list::activate", move |cx| {
                 if let Some(i) = cx.read(&act_st, |l| l.selected) {
@@ -1488,12 +1602,14 @@ impl App {
             .access(access)
     }
 
-    /// The chat view for the selected agent: compact header with small actions, scrollable
-    /// conversation with folded tool calls and inline approval requests, and a prompt box below.
-    fn chat_view(&self, cx: &mut Cx, w: &Widgets, node: &str, snap: &AgentSnapshot, wide: bool) -> Element {
+    /// The chat view for the selected agent: session switcher dropdown, compact header with small
+    /// actions, scrollable conversation with folded tool calls and inline approval requests, and a
+    /// prompt box below.
+    fn chat_view(&self, cx: &mut Cx, w: &Widgets, node: &str, snap: &AgentSnapshot) -> Element {
         let t = cx.theme.clone();
         let q = self.queue;
         let msg = |m: AgentsMsg| move |cx: &mut Cx| send(cx, q, Msg::Agents(m.clone()));
+        let wide = !self.phone.on && cx.rect_of(Panel::Agents.element()).is_none_or(|r| r.w >= COMPACT_CHAT);
 
         let status = status_word(&snap.status);
         let status_color = match &snap.status {
@@ -1504,37 +1620,15 @@ impl App {
         };
         let action_h = (t.bar_height() - 8.0).max(24.0);
 
-        // Chat header: Back (narrow only), name, machine tag, status, and small Review / Cancel / Stop actions.
-        let mut header_left = div().row().items_center().gap(6.0).grow(1.0).clip();
-        if !wide {
-            let back_btn = div()
-                .id(Id::new("agent-back"))
-                .focusable()
-                .key_context("Button")
-                .row()
-                .items_center()
-                .gap(4.0)
-                .h(action_h)
-                .px(6.0)
-                .no_shrink()
-                .hover_bg(t.hover)
-                .focus_ring(t.focus)
-                .child(extra_icon_sized(ExtraIcon::ArrowLeft, t.text, SIZE_SMALL))
-                .child(text("Back", t.small_mono(), t.text))
-                .on_click(move |cx, _| send(cx, q, Msg::Agents(AgentsMsg::Back)))
-                .on_action("button::press", move |cx| send(cx, q, Msg::Agents(AgentsMsg::Back)))
-                .access(Access::new(Role::Button).label("Back to agents"));
-            header_left = header_left.child(back_btn).child(div().w(1.0).h(16.0).bg(t.line).no_shrink());
-        }
+        // Chat header: session dropdown, status, and compact Follow / Dismiss / Review / Cancel / Stop actions.
         let header_status = if !wide && snap.status == AgentStatus::WaitingForApproval { "waiting" } else { status };
-        header_left = header_left
-            .child(text(&snap.name, t.ui_text().weight(600), t.text).no_shrink())
-            .child(div().row().items_center().h(16.0).px(4.0).no_shrink().bg(t.paper).border(t.line).child(text(
-                node,
-                t.small_mono(),
-                t.text_muted,
-            )))
-            .child(text(header_status, t.small_mono(), status_color));
+        let picker =
+            self.session_picker_button(cx, &snap.name, Some(node), format!("Session: {} on {node}", snap.name));
+        let header_left = div().row().items_center().gap(6.0).grow(1.0).clip().child(picker).child(text(
+            header_status,
+            t.small_mono(),
+            status_color,
+        ));
 
         let files_n = snap.changed_files.len();
         let review_text = match (wide, files_n > 0) {
@@ -1849,9 +1943,10 @@ impl App {
         col.child(viewport).child(div().h(1.0).bg(t.line).no_shrink()).child(prompt_bar)
     }
 
-    /// Simple new-session composer: two dropdown pickers (Model and Machine), a prompt box, and
-    /// optional Repository / Session name tucked behind a small "More" control.
-    fn new_session_view(&self, cx: &mut Cx, w: &Widgets, show_back: bool, can_cancel: bool) -> Element {
+    /// Simple new-session composer: session switcher dropdown at the top, two dropdown pickers
+    /// (Model and Machine), a prompt box, and optional Repository / Session name tucked behind a
+    /// small "More" control.
+    fn new_session_view(&self, cx: &mut Cx, w: &Widgets, can_cancel: bool) -> Element {
         let t = cx.theme.clone();
         let q = self.queue;
         let kind_val = self.agents.chosen_kind().unwrap_or_else(|| "none".into());
@@ -1862,28 +1957,8 @@ impl App {
         let open_repo = self.agents.open_picker.is_some_and(|(k, _)| k == AgentPicker::Repo);
         let action_h = (t.bar_height() - 8.0).max(24.0);
 
-        let mut header_left = div().row().items_center().gap(6.0).grow(1.0).clip();
-        if show_back {
-            let back_btn = div()
-                .id(Id::new("agent-back"))
-                .focusable()
-                .key_context("Button")
-                .row()
-                .items_center()
-                .gap(4.0)
-                .h(action_h)
-                .px(6.0)
-                .no_shrink()
-                .hover_bg(t.hover)
-                .focus_ring(t.focus)
-                .child(extra_icon_sized(ExtraIcon::ArrowLeft, t.text, SIZE_SMALL))
-                .child(text("Back", t.small_mono(), t.text))
-                .on_click(move |cx, _| send(cx, q, Msg::Agents(AgentsMsg::Back)))
-                .on_action("button::press", move |cx| send(cx, q, Msg::Agents(AgentsMsg::Back)))
-                .access(Access::new(Role::Button).label("Back to agents"));
-            header_left = header_left.child(back_btn).child(div().w(1.0).h(16.0).bg(t.line).no_shrink());
-        }
-        header_left = header_left.child(text("New session", t.ui_text().weight(600), t.text));
+        let picker = self.session_picker_button(cx, "New session", None, "Session: New session".into());
+        let header_left = div().row().items_center().gap(6.0).grow(1.0).clip().child(picker);
 
         let mut header = div()
             .row()
@@ -1895,7 +1970,7 @@ impl App {
             .bg(t.raised)
             .no_shrink()
             .child(header_left);
-        if can_cancel && !show_back {
+        if can_cancel {
             header = header.child(icon_button(
                 cx,
                 Id::new("agent-new-close"),
@@ -1903,7 +1978,7 @@ impl App {
                 action_h,
                 None,
                 icon_sized(Icon::Close, t.text_muted, SIZE_SMALL),
-                move |cx| send(cx, q, Msg::Agents(AgentsMsg::Back)),
+                move |cx| send(cx, q, Msg::Agents(AgentsMsg::CancelCreate)),
             ));
         }
 

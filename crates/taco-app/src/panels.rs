@@ -30,7 +30,9 @@ pub enum Panel {
     Tasks,
     /// The test explorer.
     Tests,
-    /// The agents of the group, the approval inbox and starting an agent (phase 8).
+    /// The list of agent sessions across the group's nodes.
+    AgentSessions,
+    /// The active agent session chat, approval requests, and session switcher.
     Agents,
     /// Embedded web page / video proposed by an agent (`docs/agent-present.md` §2).
     Web,
@@ -40,7 +42,7 @@ pub enum Panel {
 
 impl Panel {
     /// In the order of the rail: workspace, development tools, AI/web, and Group apart at the bottom.
-    pub const ALL: [Panel; 11] = [
+    pub const ALL: [Panel; 12] = [
         Panel::Explorer,
         Panel::Editor,
         Panel::Changes,
@@ -49,6 +51,7 @@ impl Panel {
         Panel::Tasks,
         Panel::Tests,
         Panel::References,
+        Panel::AgentSessions,
         Panel::Agents,
         Panel::Web,
         Panel::Group,
@@ -65,6 +68,7 @@ impl Panel {
             Panel::Changes => "changes",
             Panel::Tasks => "tasks",
             Panel::Tests => "tests",
+            Panel::AgentSessions => "agent-sessions",
             Panel::Agents => "agents",
             Panel::Web => "web",
             Panel::Group => "group",
@@ -86,6 +90,7 @@ impl Panel {
             Panel::Changes => "Source control",
             Panel::Tasks => "Tasks",
             Panel::Tests => "Test explorer",
+            Panel::AgentSessions => "Agent sessions",
             Panel::Agents => "Agents",
             Panel::Web => "Web",
             Panel::Group => "Group",
@@ -102,15 +107,17 @@ impl Panel {
             Panel::Changes => Icon::Changes,
             Panel::Tasks => Icon::Tasks,
             Panel::Tests => Icon::Tests,
+            Panel::AgentSessions => Icon::Agents,
             Panel::Agents => Icon::Agents,
             Panel::Web => Icon::References,
             Panel::Group => Icon::Group,
         }
     }
 
-    /// Renders the panel's icon at `size` px, using `ExtraIcon::Globe` for `Panel::Web`.
+    /// Renders the panel's icon at `size` px, using `ExtraIcon` for panels outside the kit's icon set.
     pub fn icon_element(self, color: taco_render::Color, size: f32) -> taco_ui::Element {
         match self {
+            Panel::AgentSessions => extra_icon_sized(ExtraIcon::ListBullets, color, size),
             Panel::Web => extra_icon_sized(ExtraIcon::Globe, color, size),
             _ => icon_sized(self.icon(), color, size),
         }
@@ -164,9 +171,15 @@ pub fn default_layout() -> Layout {
         .map(|p| Node::panel(p.id(), 1.0))
         .collect(),
     );
+    let left = Node::split(
+        "left",
+        Dir::Col,
+        260.0,
+        vec![Node::panel(Panel::Explorer.id(), 1.0), Node::panel(Panel::AgentSessions.id(), 1.0)],
+    );
     let middle = Node::split("middle", Dir::Col, 1000.0, vec![Node::panel(Panel::Editor.id(), 400.0), bottom]);
     Layout {
-        root: Some(Node::split("root", Dir::Row, 1.0, vec![Node::panel(Panel::Explorer.id(), 260.0), middle])),
+        root: Some(Node::split("root", Dir::Row, 1.0, vec![left, middle])),
         open: vec![Panel::Explorer.id().to_owned(), Panel::Editor.id().to_owned()],
     }
 }

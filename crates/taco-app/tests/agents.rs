@@ -301,11 +301,15 @@ fn list_shows_machine_status_and_waiting_badge_for_each_agent() {
     let mut h = Harness::desktop(&dir);
     let (cluster, _) = FakeCluster::new();
     h.app.set_agents_connector(cluster);
-    h.key("ctrl-shift-a");
+    h.click(Id::new("rail").with("agent-sessions"));
 
     h.until("three sessions across beta and alpha", |h| h.tree().by_role(Role::ListBoxOption).len() == 3);
-    let labels: Vec<String> =
-        h.tree().by_role(Role::ListBoxOption).iter().filter_map(|o| o.label().map(str::to_owned)).collect();
+    let tree = h.tree();
+    assert!(tree.find(Role::Region, "Agent sessions").is_some(), "{}", tree.dump());
+    let list_node = tree.find(Role::ListBox, "Agent sessions").expect("Agent sessions list");
+    assert_eq!(list_node.size_of_set(), Some(3));
+    let opts = tree.by_role(Role::ListBoxOption);
+    let labels: Vec<String> = opts.iter().filter_map(|o| o.label().map(str::to_owned)).collect();
     assert!(
         labels[0].contains("fix-totals on beta")
             && labels[0].contains("waiting for approval")
@@ -314,6 +318,19 @@ fn list_shows_machine_status_and_waiting_badge_for_each_agent() {
     );
     assert!(labels[1].contains("bench-parser on beta") && labels[1].contains("running"), "{labels:?}");
     assert!(labels[2].contains("write-docs on alpha") && labels[2].contains("done"), "{labels:?}");
+    assert_eq!(opts[0].position_in_set(), Some(1));
+    assert_eq!(opts[1].position_in_set(), Some(2));
+    assert_eq!(opts[2].position_in_set(), Some(3));
+
+    // Keyboard navigation moves selection across the sessions list.
+    h.ui.set_focus(Some(Id::new("agents-list")));
+    h.frames(2);
+    h.key("down");
+    assert_eq!(h.tree().by_role(Role::ListBoxOption)[1].is_selected(), Some(true));
+    h.key("end");
+    assert_eq!(h.tree().by_role(Role::ListBoxOption)[2].is_selected(), Some(true));
+    h.key("home");
+    assert_eq!(h.tree().by_role(Role::ListBoxOption)[0].is_selected(), Some(true));
     h.assert_a11y_clean();
 }
 
@@ -323,13 +340,15 @@ fn selecting_an_agent_opens_its_chat_and_sends_prompts() {
     let mut h = Harness::desktop(&dir);
     let (cluster, recorded) = FakeCluster::new();
     h.app.set_agents_connector(cluster);
+    h.click(Id::new("rail").with("agent-sessions"));
     h.key("ctrl-shift-a");
 
     h.until("agents list loaded", |h| h.tree().by_role(Role::ListBoxOption).len() == 3);
-    // Initially shows the first agent's chat.
+    // Initially shows the first agent's chat and its session dropdown.
     assert!(h.tree().find(Role::Group, "Chat with fix-totals").is_some(), "{}", h.tree().dump());
+    assert!(h.tree().find(Role::Button, "Session: fix-totals on beta").is_some(), "{}", h.tree().dump());
 
-    // Selecting the third row (write-docs on alpha) opens its chat.
+    // Selecting the third row (write-docs on alpha) in Agent sessions updates Agents chat and dropdown.
     h.click(Id::new("agents-list").with(2usize));
     h.until("write-docs chat opened with activity", |h| {
         h.tree()
@@ -337,11 +356,27 @@ fn selecting_an_agent_opens_its_chat_and_sends_prompts() {
             .and_then(|n| n.value().map(str::to_owned))
             .is_some_and(|v| v.contains("Added documentation"))
     });
-    // Compact header actions stay available.
+    assert!(h.tree().find(Role::Button, "Session: write-docs on alpha").is_some());
+    assert_eq!(h.tree().by_role(Role::ListBoxOption)[2].is_selected(), Some(true));
+
+    // Selecting a session via the Agents panel session dropdown updates both Agents and Agent sessions.
+    h.click(Id::new("agent-session-picker"));
+    assert!(h.tree().find(Role::Menu, "Session").is_some(), "{}", h.tree().dump());
+    let menu_sessions: Vec<String> =
+        h.tree().by_role(Role::MenuItemCheckBox).iter().filter_map(|i| i.label().map(str::to_owned)).collect();
+    assert_eq!(menu_sessions, ["fix-totals (beta)", "bench-parser (beta)", "write-docs (alpha)"]);
+    assert!(h.tree().find(Role::MenuItem, "New session...").is_some());
+    h.key("down");
+    h.key("enter");
+    assert!(h.tree().find(Role::Button, "Session: bench-parser on beta").is_some(), "{}", h.tree().dump());
+    assert_eq!(h.tree().by_role(Role::ListBoxOption)[1].is_selected(), Some(true));
+
+    // Switch back to write-docs via the sessions list and send a prompt.
+    h.click(Id::new("agents-list").with(2usize));
+    h.until("write-docs chat active", |h| h.tree().find(Role::Group, "Chat with write-docs").is_some());
     assert!(h.tree().find(Role::Button, "Review changes").is_some());
     assert!(h.tree().find(Role::Button, "Stop agent").is_some());
 
-    // Prompt box at the bottom sends the next message to write-docs on alpha.
     h.click(Id::new("agent-prompt"));
     h.type_text("Add examples");
     h.click(Id::new("agent-send"));
@@ -386,7 +421,7 @@ fn new_session_offers_model_and_machine_pickers_and_starts_with_defaults() {
     let mut h = Harness::desktop(&dir);
     let (cluster, recorded) = FakeCluster::new();
     h.app.set_agents_connector(cluster);
-    h.key("ctrl-shift-a");
+    h.click(Id::new("rail").with("agent-sessions"));
 
     h.until("agents loaded", |h| h.tree().by_role(Role::ListBoxOption).len() == 3);
     h.click(Id::new("agent-new"));
@@ -451,52 +486,50 @@ fn new_session_offers_model_and_machine_pickers_and_starts_with_defaults() {
 }
 
 #[test]
-fn narrow_layout_goes_list_to_chat_and_back() {
-    // 1. Phone portrait layout (412x915 touch).
+fn phone_and_narrow_layouts_use_sessions_panel_and_dropdown() {
+    // 1. Phone portrait layout (412x915 touch): Agent sessions is its own panel; tapping a session
+    //    switches to Agents chat, where the session dropdown switches sessions or starts a new one.
     let dir = project("narrow-phone");
     let mut h = Harness::phone(&dir);
     let (cluster, _) = FakeCluster::new();
     h.app.set_agents_connector(cluster);
-    h.app.handle(&mut h.ui.cx, Msg::PhonePanel(Panel::Agents.id().to_owned()));
+    h.app.handle(&mut h.ui.cx, Msg::PhonePanel(Panel::AgentSessions.id().to_owned()));
     h.frames(4);
 
-    // Starts on the session list: no chat header or Back button yet.
-    h.until("phone agents list loaded", |h| h.tree().by_role(Role::ListBoxOption).len() == 3);
-    assert!(h.tree().find(Role::Button, "Back to agents").is_none());
+    h.until("phone sessions list loaded", |h| h.tree().by_role(Role::ListBoxOption).len() == 3);
     assert!(h.tree().find(Role::Group, "Chat with fix-totals").is_none());
     h.assert_a11y_clean();
 
-    // Tapping an agent replaces the list with its chat and shows a Back button.
+    // Tapping a session opens the Agents panel with its chat and session dropdown.
     h.tap(Id::new("agents-list").with(0usize));
-    assert!(h.tree().by_role(Role::ListBoxOption).is_empty(), "list is replaced by chat");
+    assert_eq!(h.app.phone_panel(), Panel::Agents.id());
     assert!(h.tree().find(Role::Group, "Chat with fix-totals").is_some(), "{}", h.tree().dump());
-    assert!(h.tree().find(Role::Button, "Back to agents").is_some());
+    assert!(h.tree().find(Role::Button, "Session: fix-totals on beta").is_some());
     assert!(h.tree().find(Role::Button, "Allow once").is_some());
     h.assert_a11y_clean();
 
-    // Tapping Back returns to the list.
-    h.tap(Id::new("agent-back"));
-    assert_eq!(h.tree().by_role(Role::ListBoxOption).len(), 3);
-    assert!(h.tree().find(Role::Button, "Back to agents").is_none());
+    // Switching sessions from the dropdown on phone works directly without leaving Agents.
+    h.tap(Id::new("agent-session-picker"));
+    assert!(h.tree().find(Role::Menu, "Session").is_some(), "{}", h.tree().dump());
+    h.tap(Id::new("agents-picker-menu").with(2usize));
+    assert!(h.tree().find(Role::Group, "Chat with write-docs").is_some(), "{}", h.tree().dump());
+    assert!(h.tree().find(Role::Button, "Session: write-docs on alpha").is_some());
     h.assert_a11y_clean();
 
-    // 2. Narrow non-phone window (desktop panel narrower than 540 px).
+    // Choosing "New session..." from the dropdown opens the new-session composer.
+    h.tap(Id::new("agent-session-picker"));
+    h.tap(Id::new("agents-picker-menu").with(4usize));
+    assert!(h.tree().find(Role::TextInput, "Prompt").is_some(), "{}", h.tree().dump());
+    h.assert_a11y_clean();
+
+    // 2. Narrow non-phone window (700x700): Agents shows chat + session dropdown directly.
     let dir2 = project("narrow-dock");
     let mut d = Harness::new(&dir2.0, (700.0, 700.0), false, true);
     let (cluster2, _) = FakeCluster::new();
     d.app.set_agents_connector(cluster2);
     d.key("ctrl-shift-a");
-    d.until("narrow dock list loaded", |h| h.tree().by_role(Role::ListBoxOption).len() == 3);
-    // Explorer (260) + rail (44) leaves < 400 px for the middle column, so Agents is narrow.
-    let panel_w = d.ui.rect_of(Panel::Agents.element()).expect("agents panel rect").w;
-    assert!(panel_w < 540.0, "expected narrow panel, got {panel_w}");
-    assert!(d.tree().find(Role::Group, "Chat with fix-totals").is_none(), "starts on list when narrow");
-
-    d.click(Id::new("agents-list").with(2usize));
-    assert!(d.tree().find(Role::Group, "Chat with write-docs").is_some(), "{}", d.tree().dump());
-    assert!(d.tree().find(Role::Button, "Back to agents").is_some());
-    d.click(Id::new("agent-back"));
-    assert_eq!(d.tree().by_role(Role::ListBoxOption).len(), 3);
+    d.until("narrow agents chat loaded", |h| h.tree().find(Role::Group, "Chat with fix-totals").is_some());
+    assert!(d.tree().find(Role::Button, "Session: fix-totals on beta").is_some());
     d.assert_a11y_clean();
 }
 
@@ -584,7 +617,9 @@ fn start_session_before_first_poll_starts_when_nodes_arrive_and_keeps_agent_stat
         *lock.lock().unwrap() = true;
         cv.notify_all();
     }
-    h.until("session started and listed", |h| {
+    h.until("session started and selected", |h| h.tree().find(Role::Button, "Session: say-hello on desktop").is_some());
+    h.click(Id::new("rail").with("agent-sessions"));
+    h.until("session listed in Agent sessions", |h| {
         h.tree()
             .by_role(Role::ListBoxOption)
             .iter()

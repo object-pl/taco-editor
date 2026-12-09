@@ -1553,6 +1553,10 @@ impl App {
                     self.tests_discover(cx);
                 }
             }
+            Panel::AgentSessions => {
+                self.show_agent_sessions(cx);
+                return true;
+            }
             Panel::Agents => {
                 self.show_agents(cx);
                 return true;
