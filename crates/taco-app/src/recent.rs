@@ -23,6 +23,8 @@ pub fn state_file(machine: &Path) -> Option<PathBuf> {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Recents {
     folders: Vec<PathBuf>,
+    /// The folders of the active workspace, in order (1 for single-folder, 2+ for multi-folder).
+    workspace: Vec<PathBuf>,
 }
 
 /// Two spellings of one folder: equal paths, or paths the file system resolves to the same place.
@@ -47,6 +49,10 @@ impl Recents {
                 recents.add(PathBuf::from(path));
             }
         }
+        let ws = table.get("workspace").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
+        let ws_paths: Vec<PathBuf> =
+            ws.iter().filter_map(|v| v.as_str().filter(|p| !p.is_empty()).map(PathBuf::from)).collect();
+        recents.set_workspace(ws_paths);
         recents
     }
 
@@ -55,6 +61,10 @@ impl Recents {
         let mut table = Table::new();
         let list = self.folders.iter().map(|p| Value::String(p.to_string_lossy().into_owned())).collect();
         table.insert("recent".to_owned(), Value::Array(list));
+        if !self.workspace.is_empty() {
+            let ws = self.workspace.iter().map(|p| Value::String(p.to_string_lossy().into_owned())).collect();
+            table.insert("workspace".to_owned(), Value::Array(ws));
+        }
         toml::to_string(&table).unwrap_or_default()
     }
 
@@ -78,13 +88,35 @@ impl Recents {
 
     /// Drops the folders that are gone. Returns whether the list changed.
     pub fn prune(&mut self) -> bool {
-        let before = self.folders.len();
+        let before = self.folders.len() + self.workspace.len();
         self.folders.retain(|f| f.is_dir());
-        self.folders.len() != before
+        self.workspace.retain(|f| f.is_dir());
+        self.folders.len() + self.workspace.len() != before
     }
 
     pub fn folders(&self) -> &[PathBuf] {
         &self.folders
+    }
+
+    /// The folders of the workspace last left open, in order.
+    pub fn workspace(&self) -> &[PathBuf] {
+        &self.workspace
+    }
+
+    /// Replaces the remembered workspace folders (deduplicated, preserving order). Returns whether
+    /// the list changed.
+    pub fn set_workspace(&mut self, folders: Vec<PathBuf>) -> bool {
+        let mut unique: Vec<PathBuf> = Vec::with_capacity(folders.len());
+        for f in folders {
+            if !unique.iter().any(|u| same_folder(u, &f)) {
+                unique.push(f);
+            }
+        }
+        if self.workspace == unique {
+            return false;
+        }
+        self.workspace = unique;
+        true
     }
 
     /// The folder opened last, when it still exists. Only that one: when it is gone the editor
@@ -92,6 +124,15 @@ impl Recents {
     /// open.
     pub fn last_existing(&self) -> Option<&Path> {
         self.folders.first().map(PathBuf::as_path).filter(|f| f.is_dir())
+    }
+
+    /// The folders of the last workspace that still exist on disk. Falls back to [`Self::last_existing`]
+    /// for older state files that recorded only `recent`.
+    pub fn last_workspace_existing(&self) -> Vec<PathBuf> {
+        if !self.workspace.is_empty() {
+            return self.workspace.iter().filter(|f| f.is_dir()).cloned().collect();
+        }
+        self.last_existing().map(Path::to_owned).into_iter().collect()
     }
 
     /// The list stored next to a machine settings file; empty when there is none.
@@ -201,6 +242,27 @@ mod tests {
         r.add(dir.clone());
         r.add(dir.join("sub").join(".."));
         assert_eq!(r.folders().len(), 1);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn workspace_folders_round_trip_and_fall_back_to_last_recent() {
+        let dir = std::env::temp_dir().join(format!("taco-recent-ws-{}", std::process::id()));
+        let a = dir.join("alpha");
+        let b = dir.join("beta");
+        std::fs::create_dir_all(&a).unwrap();
+        std::fs::create_dir_all(&b).unwrap();
+        let mut r = Recents::new();
+        r.add(a.clone());
+        assert_eq!(r.last_workspace_existing(), [a.clone()], "older state without workspace falls back to recent");
+        assert!(r.set_workspace(vec![a.clone(), b.clone(), a.clone()]));
+        assert_eq!(r.workspace(), [a.clone(), b.clone()]);
+        let text = r.to_text();
+        let parsed = Recents::from_text(&text);
+        assert_eq!(parsed.workspace(), [a.clone(), b.clone()]);
+        assert_eq!(parsed.last_workspace_existing(), [a.clone(), b.clone()]);
+        std::fs::remove_dir_all(&b).unwrap();
+        assert_eq!(parsed.last_workspace_existing(), [a]);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

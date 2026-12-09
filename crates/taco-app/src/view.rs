@@ -1115,7 +1115,11 @@ impl App {
             PaletteMode::Themes => ("Choose theme", "Type a theme name"),
             PaletteMode::Recent => ("Open recent folder", "Type a folder name"),
             PaletteMode::Machines => ("New terminal on", "Type a device name"),
-            PaletteMode::Browse => ("Open folder", "Type to narrow the folders"),
+            PaletteMode::Browse => match self.folders.browse_purpose {
+                crate::folders::PickPurpose::Open => ("Open folder", "Type to narrow the folders"),
+                crate::folders::PickPurpose::Add => ("Add folder to workspace", "Type to narrow the folders"),
+            },
+            PaletteMode::RemoveFolder => ("Remove folder from workspace", "Type a folder name"),
         };
         let hooks = InputHooks {
             on_submit: Some(Rc::new(move |cx, _| send(cx, q, Msg::PaletteRun(None)))),

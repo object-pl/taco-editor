@@ -19,7 +19,7 @@ use taco_platform::{FileWatcher, FsEvent, FsEventKind, Lifecycle, Platform};
 use taco_ui::Cx;
 
 use crate::app::{App, BufferKind, SCAN_LIMIT};
-use crate::fs::{excluded, scan};
+use crate::fs::{excluded, scan_folders};
 use crate::terminal::{TerminalSession, shell_spec};
 
 /// How soon to look again while something may arrive from another thread or process.
@@ -28,18 +28,25 @@ const POLL: f64 = 0.25;
 /// An app that was in the background for less than this does not look at the disk again when it returns.
 const RESYNC_AFTER: std::time::Duration = std::time::Duration::from_secs(2);
 
-/// A watcher on the folders of one workspace.
-pub(crate) struct Watch {
-    watcher: Box<dyn FileWatcher>,
+/// One watched root folder inside a workspace.
+struct WatchedRoot {
+    /// Prefix key when the workspace has 2+ roots; `None` for a single-folder workspace.
+    key: Option<String>,
     root: PathBuf,
     /// The root as the file system names it, for events that arrive with another spelling
     /// (`\\?\C:\...` on Windows).
     canonical: Option<PathBuf>,
-    /// Folders under watch, as paths relative to the root (`""` is the root).
-    folders: HashSet<String>,
+}
+
+/// A watcher on all local root folders of one workspace.
+pub(crate) struct Watch {
+    watcher: Box<dyn FileWatcher>,
+    roots: Vec<WatchedRoot>,
+    /// Folders under watch, as full paths on disk.
+    folders: HashSet<PathBuf>,
     /// Folders the system refused to watch (no permission, no room for another watch). They are
     /// tried again when the app comes back from the background.
-    refused: HashSet<String>,
+    refused: HashSet<PathBuf>,
 }
 
 #[derive(Default)]
@@ -63,12 +70,45 @@ pub(crate) struct Services {
 }
 
 impl Watch {
+    fn matches_roots(&self, current: &[(Option<String>, PathBuf)]) -> bool {
+        self.roots.len() == current.len()
+            && self.roots.iter().zip(current.iter()).all(|(a, (k, r))| a.key == *k && a.root == *r)
+    }
+
     fn relative(&self, path: &Path) -> Option<String> {
-        let rel = path
-            .strip_prefix(&self.root)
-            .ok()
-            .or_else(|| self.canonical.as_deref().and_then(|c| path.strip_prefix(c).ok()))?;
-        Some(crate::fs::node_id(rel))
+        for r in &self.roots {
+            let rel = path
+                .strip_prefix(&r.root)
+                .ok()
+                .or_else(|| r.canonical.as_deref().and_then(|c| path.strip_prefix(c).ok()));
+            if let Some(rel) = rel {
+                let id = crate::fs::node_id(rel);
+                return Some(match &r.key {
+                    Some(k) if !id.is_empty() => format!("{k}/{id}"),
+                    Some(k) => k.clone(),
+                    None => id,
+                });
+            }
+        }
+        None
+    }
+
+    fn disk_path(&self, node_id: &str) -> Option<PathBuf> {
+        if node_id.is_empty() {
+            return self.roots.first().map(|r| r.root.clone());
+        }
+        for r in &self.roots {
+            match &r.key {
+                None => return Some(r.root.join(node_id)),
+                Some(k) if node_id == k => return Some(r.root.clone()),
+                Some(k) => {
+                    if let Some(rest) = node_id.strip_prefix(k).and_then(|s| s.strip_prefix('/')) {
+                        return Some(r.root.join(rest));
+                    }
+                }
+            }
+        }
+        None
     }
 }
 
@@ -173,7 +213,10 @@ impl App {
         if !std::mem::take(&mut self.services.want_terminal) {
             return;
         }
-        let Some(root) = self.slots.get(self.active).and_then(|s| s.root.clone()) else { return };
+        let active_file = self.active_buffer_id(cx);
+        let Some(root) = self.slots.get(self.active).and_then(|s| s.root_for_path(active_file.as_deref())) else {
+            return;
+        };
         let mut spec = shell_spec(self.settings.shell.as_deref());
         spec.cwd = root;
         let program = spec.program.clone();
@@ -210,16 +253,23 @@ impl App {
 
     // ---- watching ----
 
-    /// Makes the watcher follow the active workspace and its folders.
+    /// Makes the watcher follow the active workspace and all of its local root folders.
     fn keep_watch(&mut self, cx: &mut Cx, platform: &mut dyn Platform) {
         let active = self.active;
-        let root = self.slots.get(active).filter(|s| s.live.is_some()).and_then(|s| s.root.clone());
-        let Some(root) = root else {
+        let roots = self
+            .slots
+            .get(active)
+            .filter(|s| s.live.is_some())
+            .map(|s| s.local_roots())
+            .unwrap_or_default();
+        if roots.is_empty() {
             self.services.watch = None;
             self.services.watched_slot = None;
             return;
-        };
-        if self.services.watched_slot != Some(active) {
+        }
+        let changed = self.services.watched_slot != Some(active)
+            || self.services.watch.as_ref().is_none_or(|w| !w.matches_roots(&roots));
+        if changed {
             self.services.watch = None;
             self.services.watched_slot = Some(active);
             if self.services.watch_failed == Some(active) {
@@ -227,9 +277,19 @@ impl App {
             }
             match platform.file_watcher() {
                 Ok(watcher) => {
-                    let canonical = root.canonicalize().ok().filter(|c| *c != root);
-                    self.services.watch =
-                        Some(Watch { watcher, root, canonical, folders: HashSet::new(), refused: HashSet::new() });
+                    let watched_roots = roots
+                        .into_iter()
+                        .map(|(key, root)| {
+                            let canonical = root.canonicalize().ok().filter(|c| *c != root);
+                            WatchedRoot { key, root, canonical }
+                        })
+                        .collect();
+                    self.services.watch = Some(Watch {
+                        watcher,
+                        roots: watched_roots,
+                        folders: HashSet::new(),
+                        refused: HashSet::new(),
+                    });
                 }
                 Err(e) => {
                     self.services.watch_failed = Some(active);
@@ -245,25 +305,30 @@ impl App {
         }
     }
 
-    /// Watches the folders of the current tree and drops watches of folders that are gone.
+    /// Watches the folders of the current tree across all local roots and drops watches of folders that are gone.
     fn sync_watches(&mut self) {
         let Some(live) = self.slots.get(self.active).and_then(|s| s.live.as_ref()) else { return };
-        let mut wanted = HashSet::new();
-        wanted.insert(String::new());
-        folders_of(&live.scan.nodes, &mut wanted);
+        let mut node_ids = HashSet::new();
+        folders_of(&live.scan.nodes, &mut node_ids);
         let Some(watch) = &mut self.services.watch else { return };
-        let known: HashSet<String> = watch.folders.union(&watch.refused).cloned().collect();
+        let mut wanted: HashSet<PathBuf> = watch.roots.iter().map(|r| r.root.clone()).collect();
+        for id in &node_ids {
+            if let Some(p) = watch.disk_path(id) {
+                wanted.insert(p);
+            }
+        }
+        let known: HashSet<PathBuf> = watch.folders.union(&watch.refused).cloned().collect();
         if known == wanted {
             return;
         }
         watch.refused.retain(|f| wanted.contains(f));
         let mut failure = None;
         for gone in watch.folders.difference(&wanted).cloned().collect::<Vec<_>>() {
-            let _ = watch.watcher.unwatch(&watch.root.join(&gone));
+            let _ = watch.watcher.unwatch(&gone);
             watch.folders.remove(&gone);
         }
         for new in wanted.difference(&known) {
-            match watch.watcher.watch(&watch.root.join(new), false) {
+            match watch.watcher.watch(new, false) {
                 Ok(()) => {
                     watch.folders.insert(new.clone());
                 }
@@ -318,7 +383,7 @@ impl App {
     /// Reads the tree again after a change on disk.
     pub(crate) fn rescan(&mut self, cx: &mut Cx) {
         let Some(slot) = self.slots.get(self.active) else { return };
-        let fresh = scan(&*slot.ws, &self.settings.exclude, SCAN_LIMIT);
+        let fresh = scan_folders(&slot.folders, &self.settings.exclude, SCAN_LIMIT);
         if let Some(live) = self.live_mut() {
             live.scan = fresh;
         }

@@ -135,6 +135,23 @@ impl LspHandle {
     pub fn is_ready(&self) -> bool {
         matches!(self.state, State::Ready { .. })
     }
+
+    pub(crate) fn remap_paths(&mut self, map: &impl Fn(&str) -> Option<String>) {
+        self.docs = self.docs.drain().map(|(k, v)| (map(&k).unwrap_or(k), v)).collect();
+        self.diagnostics = self
+            .diagnostics
+            .drain()
+            .map(|(k, mut list)| {
+                let new_k = map(&k).unwrap_or(k);
+                for p in &mut list {
+                    if let Some(np) = map(&p.path) {
+                        p.path = np;
+                    }
+                }
+                (new_k, list)
+            })
+            .collect();
+    }
 }
 
 impl Drop for LspHandle {
@@ -230,7 +247,7 @@ impl App {
     fn start_language_server_with(&mut self, quiet: bool) {
         let Some(slot) = self.slots.get(self.active) else { return };
         let Some(root) = slot.root.clone() else { return };
-        let has_cargo = slot.live.as_ref().is_some_and(|l| l.scan.files.iter().any(|f| f == "Cargo.toml"));
+        let has_cargo = slot.primary_ws().read(Path::new("Cargo.toml")).is_ok();
         let setting = self.settings.lsp_rust.clone();
         if setting.as_deref() == Some("off") {
             return;
@@ -297,6 +314,12 @@ impl App {
     }
 
     fn open_documents_on_server(&mut self, cx: &mut Cx) {
+        let primary_prefix = self
+            .slots
+            .get(self.active)
+            .filter(|s| s.is_multi_root())
+            .and_then(|s| s.folders.first())
+            .map(|f| format!("{}/", f.key));
         let Some(live) = self.slots.get_mut(self.active).and_then(|s| s.live.as_mut()) else { return };
         let Some(lsp) = live.lsp.as_mut() else { return };
         let State::Ready { client, .. } = &lsp.state else { return };
@@ -304,7 +327,14 @@ impl App {
             if b.language != Some(lsp.language) || lsp.docs.contains_key(&b.id) {
                 continue;
             }
-            let uri = file_uri(&lsp.root.join(&b.id));
+            let rel = match &primary_prefix {
+                Some(prefix) => match b.id.strip_prefix(prefix) {
+                    Some(rest) => rest,
+                    None => continue,
+                },
+                None => b.id.as_str(),
+            };
+            let uri = file_uri(&lsp.root.join(rel));
             let opened = cx.read(&b.editor, |e| client.open(&uri, lsp.language, e.doc.model()));
             if let Ok(doc) = opened {
                 lsp.docs.insert(b.id.clone(), doc);
@@ -356,6 +386,12 @@ impl App {
         // The server is being asked for and a device is being dialed (it slept): said once, below.
         let mut waiting = false;
         let mut settled = false;
+        let primary_prefix = self
+            .slots
+            .get(self.active)
+            .filter(|s| s.is_multi_root())
+            .and_then(|s| s.folders.first())
+            .map(|f| format!("{}/", f.key));
         {
             let Some(live) = self.slots.get_mut(self.active).and_then(|s| s.live.as_mut()) else { return };
             let Some(lsp) = live.lsp.as_mut() else { return };
@@ -406,8 +442,12 @@ impl App {
                             if let Some(rel) =
                                 params["uri"].as_str().and_then(|u| requests::relative_path(&lsp.root, u))
                             {
-                                lsp.diagnostics.insert(rel.clone(), problems_of(&rel, &params));
-                                lsp.fresh.push((rel, params));
+                                let id = match &primary_prefix {
+                                    Some(prefix) => format!("{prefix}{rel}"),
+                                    None => rel,
+                                };
+                                lsp.diagnostics.insert(id.clone(), problems_of(&id, &params));
+                                lsp.fresh.push((id, params));
                                 changed = true;
                             }
                         }

@@ -26,7 +26,10 @@ use toml::Value;
 use crate::commands::{self, Command};
 use crate::editors::Pane;
 use crate::features::{EditorExt, ExtMsg};
-use crate::fs::{LocalWorkspace, Scan, scan};
+use crate::fs::{
+    LocalWorkspace, Scan, WorkspaceFolder, assign_unique_keys, local_path_in_folders, resolve_in_folders, scan_folders,
+    workspace_for_folders, workspace_title,
+};
 use crate::identity::Identity;
 use crate::lsp::LspHandle;
 use crate::panels::Panel;
@@ -125,8 +128,10 @@ pub enum PaletteMode {
     Recent,
     /// The devices of the group that take a shell (Terminal: New terminal on...).
     Machines,
-    /// The folders of the device, for File: Open folder where the platform has no dialog.
+    /// The folders of the device, for File: Open folder / Add folder where the platform has no dialog.
     Browse,
+    /// Choosing which root folder of a multi-folder workspace to remove.
+    RemoveFolder,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -188,6 +193,10 @@ pub enum Msg {
     SwitchWorkspace(usize),
     /// Open this folder as a workspace, or switch to it when it is open already.
     OpenFolder(PathBuf),
+    /// Add this folder as another root of the active workspace (or open it if no workspace is open).
+    AddFolder(PathBuf),
+    /// Remove root folder `index` from the active workspace (never deletes on disk).
+    RemoveWorkspaceFolder(usize),
     /// Show this folder in the folder browser.
     BrowseTo(PathBuf),
     ShowMenu(MenuKind, Rect),
@@ -341,13 +350,77 @@ impl Live {
 pub struct Slot {
     pub name: String,
     pub ws: Rc<dyn Workspace>,
-    /// The folder on this device, when the workspace is local (the terminal and the language
-    /// server start there).
+    /// The primary folder on this device, when the workspace is local (kept in sync with `folders[0]`).
     pub root: Option<PathBuf>,
+    /// The root folders of this workspace (1 for single-folder, 2+ for multi-folder).
+    pub folders: Vec<WorkspaceFolder>,
     pub status: StatusStream,
     pub live: Option<Live>,
     /// The session of this workspace, once the settings name a remote and the device is in a group.
     pub session: Option<SessionSlot>,
+}
+
+impl Slot {
+    /// Whether this workspace has more than one root folder.
+    pub fn is_multi_root(&self) -> bool {
+        self.folders.len() > 1
+    }
+
+    /// The primary (first) folder's [`Workspace`] adapter.
+    pub fn primary_ws(&self) -> &dyn Workspace {
+        self.folders.first().map_or(&*self.ws, |f| &*f.ws)
+    }
+
+    /// Resolves a workspace node/buffer id to a local disk path.
+    pub fn local_path(&self, id: &str) -> Option<PathBuf> {
+        local_path_in_folders(&self.folders, id)
+    }
+
+    /// Resolves a workspace node/buffer id to `(folder_root, relative_path_inside_that_folder)`.
+    pub fn resolve_local_root_and_rel(&self, id: &str) -> Option<(&Path, String)> {
+        let (idx, rel) = resolve_in_folders(&self.folders, id)?;
+        let root = self.folders.get(idx)?.root.as_deref()?;
+        Some((root, rel))
+    }
+
+    /// Returns the local root folder containing `id`, or falls back to the primary root.
+    pub fn root_for_path(&self, id: Option<&str>) -> Option<PathBuf> {
+        if let Some(id) = id
+            && let Some((idx, _)) = resolve_in_folders(&self.folders, id)
+            && let Some(root) = self.folders.get(idx).and_then(|f| f.root.as_ref())
+        {
+            return Some(root.clone());
+        }
+        self.root.clone()
+    }
+
+    /// Returns the [`Workspace`] adapter for the folder containing `id`, or the primary folder's.
+    pub fn ws_for_path(&self, id: Option<&str>) -> &dyn Workspace {
+        if let Some(id) = id
+            && let Some((idx, _)) = resolve_in_folders(&self.folders, id)
+            && let Some(folder) = self.folders.get(idx)
+        {
+            return &*folder.ws;
+        }
+        self.primary_ws()
+    }
+
+    /// Every local root in this workspace as `(prefix_key_if_multi, root_path)`.
+    pub fn local_roots(&self) -> Vec<(Option<String>, PathBuf)> {
+        let multi = self.is_multi_root();
+        self.folders
+            .iter()
+            .filter_map(|f| f.root.as_ref().map(|r| (multi.then(|| f.key.clone()), r.clone())))
+            .collect()
+    }
+
+    /// Recomputes unique root keys, the composite [`Workspace`], primary `root` and display `name`.
+    pub(crate) fn rebuild_workspace(&mut self) {
+        assign_unique_keys(&mut self.folders);
+        self.ws = workspace_for_folders(&self.folders);
+        self.root = self.folders.first().and_then(|f| f.root.clone());
+        self.name = workspace_title(&self.folders);
+    }
 }
 
 /// A workspace to open.
@@ -355,12 +428,58 @@ pub struct WorkspaceSpec {
     pub name: String,
     pub ws: Rc<dyn Workspace>,
     pub root: Option<PathBuf>,
+    pub folders: Vec<WorkspaceFolder>,
 }
 
 impl WorkspaceSpec {
     pub fn local(folder: impl Into<PathBuf>) -> io::Result<WorkspaceSpec> {
         let ws = LocalWorkspace::open(folder.into())?;
-        Ok(WorkspaceSpec { name: ws.name(), root: Some(ws.root().to_owned()), ws: Rc::new(ws) })
+        let name = ws.name();
+        let root = ws.root().to_owned();
+        let ws_rc: Rc<dyn Workspace> = Rc::new(ws);
+        let entry = WorkspaceFolder::from_parts(name.clone(), ws_rc.clone(), Some(root.clone()));
+        Ok(WorkspaceSpec { name, root: Some(root), ws: ws_rc, folders: vec![entry] })
+    }
+
+    /// Opens one or more local folders as a single workspace (multi-root when `folders.len() > 1`).
+    pub fn local_folders(paths: Vec<PathBuf>) -> io::Result<WorkspaceSpec> {
+        if paths.is_empty() {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "no workspace folders provided"));
+        }
+        let mut folders = Vec::with_capacity(paths.len());
+        for path in paths {
+            let folder = WorkspaceFolder::local(path)?;
+            if !folders.iter().any(|existing: &WorkspaceFolder| {
+                existing
+                    .root
+                    .as_deref()
+                    .zip(folder.root.as_deref())
+                    .is_some_and(|(a, b)| crate::recent::same_folder(a, b))
+            }) {
+                folders.push(folder);
+            }
+        }
+        assign_unique_keys(&mut folders);
+        let ws = workspace_for_folders(&folders);
+        let root = folders.first().and_then(|f| f.root.clone());
+        let name = workspace_title(&folders);
+        Ok(WorkspaceSpec { name, ws, root, folders })
+    }
+
+    /// A remote workspace backed by a [`Workspace`] proxy without a local root.
+    pub fn remote(name: String, ws: Rc<dyn Workspace>) -> WorkspaceSpec {
+        let entry = WorkspaceFolder::from_parts(name.clone(), ws.clone(), None);
+        WorkspaceSpec { name, ws, root: None, folders: vec![entry] }
+    }
+
+    /// Restores the last workspace remembered next to `machine` (`state.toml`), if its folders
+    /// still exist on disk.
+    pub fn from_state(machine: &Path) -> Option<WorkspaceSpec> {
+        let paths = crate::recent::Recents::load(machine).last_workspace_existing();
+        if paths.is_empty() {
+            return None;
+        }
+        WorkspaceSpec::local_folders(paths).ok()
     }
 }
 
@@ -486,13 +605,21 @@ impl App {
             search_hover: cx.new_entity(false),
             slots: specs
                 .into_iter()
-                .map(|s| Slot {
-                    name: s.name,
-                    ws: s.ws,
-                    root: s.root,
-                    status: StatusStream::default(),
-                    live: None,
-                    session: None,
+                .map(|s| {
+                    let folders = if s.folders.is_empty() {
+                        vec![WorkspaceFolder::from_parts(s.name.clone(), s.ws.clone(), s.root.clone())]
+                    } else {
+                        s.folders
+                    };
+                    Slot {
+                        name: s.name,
+                        ws: s.ws,
+                        root: s.root,
+                        folders,
+                        status: StatusStream::default(),
+                        live: None,
+                        session: None,
+                    }
                 })
                 .collect(),
             active: 0,
@@ -541,6 +668,7 @@ impl App {
             for root in roots.into_iter().rev() {
                 app.note_recent(root);
             }
+            app.persist_workspace_folders();
         }
         app
     }
@@ -571,10 +699,22 @@ impl App {
         self.read_project_settings();
         self.apply_settings(cx);
         let slot = &self.slots[index];
-        let scan = scan(&*slot.ws, &self.settings.exclude, SCAN_LIMIT);
+        let scan = scan_folders(&slot.folders, &self.settings.exclude, SCAN_LIMIT);
         let (files, truncated) = (scan.files.len(), scan.truncated);
-        let unreadable = self.slots[index].ws.list(Path::new("")).err();
-        self.slots[index].live = Some(Live::open(cx, scan));
+        let multi = slot.is_multi_root();
+        let root_keys: Vec<String> = slot.folders.iter().map(|f| f.key.clone()).collect();
+        let unreadable = self.slots[index].primary_ws().list(Path::new("")).err();
+        let live = Live::open(cx, scan);
+        if multi {
+            let tree = live.tree;
+            cx.update(&tree, |t, _| {
+                for key in &root_keys {
+                    t.expanded.insert(key.clone());
+                }
+            });
+        }
+        self.slots[index].live = Some(live);
+        self.persist_workspace_folders();
         self.say(if truncated {
             format!("Opened workspace, {files} files (the tree is cut at {SCAN_LIMIT} entries)")
         } else {
@@ -649,11 +789,11 @@ impl App {
         }
     }
 
-    fn read_project_settings(&mut self) {
+    pub(crate) fn read_project_settings(&mut self) {
         let text = self
             .slots
             .get(self.active)
-            .and_then(|s| s.ws.read(Path::new(PROJECT_SETTINGS)).ok())
+            .and_then(|s| s.primary_ws().read(Path::new(PROJECT_SETTINGS)).ok())
             .map(|b| String::from_utf8_lossy(&b).into_owned())
             .unwrap_or_default();
         if let Err(e) = self.layers.set_text(Layer::Project, &text) {
@@ -742,7 +882,7 @@ impl App {
         match layer {
             Layer::Project => {
                 let slot = self.slots.get(self.active).ok_or("no workspace")?;
-                slot.ws.write(Path::new(PROJECT_SETTINGS), text.as_bytes()).map_err(|e| e.to_string())
+                slot.primary_ws().write(Path::new(PROJECT_SETTINGS), text.as_bytes()).map_err(|e| e.to_string())
             }
             _ => {
                 let path =
@@ -811,12 +951,22 @@ impl App {
         }
     }
 
+    pub(crate) fn is_project_settings_path(&self, path: &str) -> bool {
+        if path == PROJECT_SETTINGS {
+            return true;
+        }
+        self.active_slot()
+            .filter(|s| s.is_multi_root())
+            .and_then(|s| s.folders.first())
+            .is_some_and(|f| path == format!("{}/{PROJECT_SETTINGS}", f.key))
+    }
+
     pub(crate) fn open_file(&mut self, cx: &mut Cx, path: &str) {
         let Some(live) = self.live() else { return };
         if live.buffer(path).is_none() {
             let bytes = match self.slots[self.active].ws.read(Path::new(path)) {
                 Ok(b) => b,
-                Err(e) if e.kind() == io::ErrorKind::NotFound && path == PROJECT_SETTINGS => Vec::new(),
+                Err(e) if e.kind() == io::ErrorKind::NotFound && self.is_project_settings_path(path) => Vec::new(),
                 Err(e) => {
                     self.say(format!("Cannot open {path}: {e}"));
                     return;
@@ -950,7 +1100,7 @@ impl App {
                         let _ = self.layers.set_text(layer, &text);
                         self.apply_settings(cx);
                     }
-                    BufferKind::File if id == PROJECT_SETTINGS => {
+                    BufferKind::File if self.is_project_settings_path(id) => {
                         self.read_project_settings();
                         self.apply_settings(cx);
                     }
@@ -1006,6 +1156,7 @@ impl App {
             PaletteMode::Recent => self.recent_items(&query),
             PaletteMode::Machines => self.machine_items(&query),
             PaletteMode::Browse => self.browse_items(&query),
+            PaletteMode::RemoveFolder => self.remove_folder_items(&query),
             PaletteMode::Files => {
                 let Some(live) = self.live() else { return Vec::new() };
                 rank(&query, live.scan.files.iter().map(String::as_str))
@@ -1142,7 +1293,7 @@ impl App {
         if slot.live.is_none() {
             return;
         }
-        let fresh = scan(&*slot.ws, &self.settings.exclude, SCAN_LIMIT);
+        let fresh = scan_folders(&slot.folders, &self.settings.exclude, SCAN_LIMIT);
         let count = fresh.files.len();
         if let Some(live) = self.live_mut() {
             live.scan = fresh;
@@ -1392,6 +1543,8 @@ impl App {
             "workspace.switch" => self.open_palette(cx, PaletteMode::Workspaces),
             "folder.open" => self.pick_folder(cx),
             "folder.recent" => self.open_palette(cx, PaletteMode::Recent),
+            "folder.add" => self.pick_add_folder(cx),
+            "folder.remove" => self.remove_folder_command(cx),
             "search.open" => {
                 self.show_panel(cx, Panel::Explorer);
                 cx.request_focus(ids::search_input());
@@ -1444,7 +1597,19 @@ impl App {
             c if self.agents_command(cx, c) => {}
             c if self.update_command(cx, c) => {}
             c if self.web_settings_command(cx, c) => {}
-            "settings.open_project" => self.open_file(cx, PROJECT_SETTINGS),
+            "settings.open_project" => {
+                let path = self.slots.get(self.active).map_or_else(
+                    || PROJECT_SETTINGS.to_owned(),
+                    |s| {
+                        if s.is_multi_root() {
+                            format!("{}/{PROJECT_SETTINGS}", s.folders[0].key)
+                        } else {
+                            PROJECT_SETTINGS.to_owned()
+                        }
+                    },
+                );
+                self.open_file(cx, &path);
+            }
             "settings.open_machine" => self.open_host_settings(cx, Layer::Machine),
             "settings.open_group" => self.open_host_settings(cx, Layer::Group),
             "settings.reload" => {
@@ -1531,6 +1696,8 @@ impl App {
             }
             Msg::SwitchWorkspace(i) => self.switch_workspace(cx, i),
             Msg::OpenFolder(path) => self.open_folder(cx, path),
+            Msg::AddFolder(path) => self.add_folder_to_workspace(cx, path),
+            Msg::RemoveWorkspaceFolder(idx) => self.remove_folder_from_workspace(cx, idx),
             Msg::BrowseTo(path) => {
                 self.folders.browse = path;
                 self.open_palette(cx, PaletteMode::Browse);
