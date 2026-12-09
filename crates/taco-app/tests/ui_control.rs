@@ -88,7 +88,7 @@ impl AgentsConnector for FakeConnector {
                         next: *since,
                     });
                 }
-                match self.hub.sync(agent, *since, ui.clone()) {
+                match self.hub.sync(agent, *since, ui.as_deref().cloned()) {
                     Ok((commands, next)) => {
                         AgentResponse::PresentSync { version: PRESENT_PROTOCOL_VERSION, commands, next }
                     }
@@ -243,7 +243,10 @@ fn run_command_close_panel_change_theme_split_and_layout_presets() {
     assert!(h.app.panel_open(&h.ui.cx, Panel::Terminal), "must not close before approval");
 
     let dump = h.tree().dump();
-    assert!(dump.contains("Agent wants to: close panel Terminal") || dump.contains("wants to: close panel Terminal"), "{dump}");
+    assert!(
+        dump.contains("Agent wants to: close panel Terminal") || dump.contains("wants to: close panel Terminal"),
+        "{dump}"
+    );
     assert!(h.ui.rect_of(Id::new("ui-act-allow").with(&action_id)).is_some());
     assert!(h.ui.rect_of(Id::new("ui-act-session").with(&action_id)).is_some());
     assert!(h.ui.rect_of(Id::new("ui-act-reject").with(&action_id)).is_some());
@@ -489,11 +492,7 @@ fn ui_events_and_long_line_markdown_table_diff() {
         "| --- | --- | --- | --- | --- |\n",
         "| UI-01 | Agent UI control | Generic MCP tools for UI state, commands, settings, and undoable editor file edits without pixel guessing | reviewed by desktop team | published |\n",
     );
-    h.call_read(
-        "taco_show_diff",
-        json!({"path": "README.md", "old_text": old_md, "new_text": new_md}),
-    )
-    .unwrap();
+    h.call_read("taco_show_diff", json!({"path": "README.md", "old_text": old_md, "new_text": new_md})).unwrap();
     h.pump_polls(4);
 
     let tree = h.tree();
@@ -502,7 +501,7 @@ fn ui_events_and_long_line_markdown_table_diff() {
     let change_opt = tree
         .by_role(Role::ListBoxOption)
         .into_iter()
-        .find(|n| n.label().as_deref().is_some_and(|l| l.contains("Changed line 3:")))
+        .find(|n| n.label().is_some_and(|l| l.contains("Changed line 3:")))
         .unwrap_or_else(|| panic!("missing Changed line 3 option in:\n{dump}"));
     let opt_label = change_opt.label().unwrap();
     assert!(opt_label.contains("published"), "Changes preview must show changed fragment: {opt_label}");
@@ -512,7 +511,7 @@ fn ui_events_and_long_line_markdown_table_diff() {
     let wrap_btn = tree
         .by_role(Role::Button)
         .into_iter()
-        .find(|n| n.label().as_deref() == Some("Wrap"))
+        .find(|n| n.label() == Some("Wrap"))
         .unwrap_or_else(|| panic!("missing Wrap toggle button in:\n{dump}"));
     assert_eq!(wrap_btn.toggled(), Some(Toggled::True));
 

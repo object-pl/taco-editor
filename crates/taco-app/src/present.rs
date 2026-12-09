@@ -222,7 +222,7 @@ pub(crate) fn poll_present(conn: &dyn AgentsConnector, req: PresentPollRequest) 
             version: PRESENT_PROTOCOL_VERSION,
             agent: agent.clone(),
             since,
-            ui: Some(ui),
+            ui: Some(Box::new(ui)),
         };
         match conn.call(&node, &wire_req) {
             Ok(AgentResponse::PresentSync { version, commands, next }) if version == PRESENT_PROTOCOL_VERSION => {

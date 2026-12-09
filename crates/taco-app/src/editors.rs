@@ -638,13 +638,7 @@ impl App {
         let targets: Vec<String> = self
             .live()
             .and_then(|l| l.pane(pane_id))
-            .map(|p| {
-                p.files
-                    .iter()
-                    .filter(|f| keep != Some(f.as_str()) && !p.is_pinned(f))
-                    .cloned()
-                    .collect()
-            })
+            .map(|p| p.files.iter().filter(|f| keep != Some(f.as_str()) && !p.is_pinned(f)).cloned().collect())
             .unwrap_or_default();
         for tab in targets {
             self.close_tab(cx, pane_id, &tab);

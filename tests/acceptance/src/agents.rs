@@ -856,7 +856,10 @@ step!(agent_activity_contains, |w, a| {
         if lines.iter().any(|l| l.contains(&needle)) {
             return;
         }
-        assert!(Instant::now() < deadline, "timed out waiting for agent activity containing {needle:?}; got: {lines:?}");
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for agent activity containing {needle:?}; got: {lines:?}"
+        );
         std::thread::sleep(Duration::from_millis(50));
     }
 });
@@ -895,9 +898,9 @@ step!(tablet_shows_ui_approval_card, |w, a| {
         t.by_role("group")
             .iter()
             .any(|n| {
-                n.label
-                    .as_deref()
-                    .is_some_and(|l| l.starts_with("UI approval request:") && l.contains(&agent) && l.contains(&snippet))
+                n.label.as_deref().is_some_and(|l| {
+                    l.starts_with("UI approval request:") && l.contains(&agent) && l.contains(&snippet)
+                })
             })
             .then_some(())
     });
@@ -1037,10 +1040,7 @@ pub fn add(c: cucumber::step::Collection<TacoWorld>) -> cucumber::step::Collecti
         (r#"^the agent activity contains "([^"]*)"$"#, agent_activity_contains),
         (r#"^the agent calls MCP tool "([^"]*)" with '([^']*)'$"#, agent_calls_mcp_sync),
         (r#"^the agent starts MCP tool "([^"]*)" with '([^']*)'$"#, agent_starts_mcp_async),
-        (
-            r#"^the tablet shows a UI approval card for "([^"]*)" containing "([^"]*)"$"#,
-            tablet_shows_ui_approval_card,
-        ),
+        (r#"^the tablet shows a UI approval card for "([^"]*)" containing "([^"]*)"$"#, tablet_shows_ui_approval_card),
         (r"^the user allows the UI action once on the tablet$", tablet_allows_ui_action_once),
         (r"^the user allows the UI action for this session on the tablet$", tablet_allows_ui_action_session),
         (r#"^the agent finishes its MCP turn with "([^"]*)"$"#, agent_finishes_mcp_turn),

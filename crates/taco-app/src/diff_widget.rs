@@ -345,10 +345,7 @@ impl DiffModel {
             let marks = self.new_marks(ni);
             let old_marks = self.old_marks(oi);
             let (frag_start, frag_end) = if let Some(first) = marks.first() {
-                (
-                    first.start.saturating_sub(lead).min(trimmed_len),
-                    first.end.saturating_sub(lead).min(trimmed_len),
-                )
+                (first.start.saturating_sub(lead).min(trimmed_len), first.end.saturating_sub(lead).min(trimmed_len))
             } else {
                 let at = first_diff_char(raw_old, raw_new).saturating_sub(lead).min(trimmed_len);
                 (at, (at + 1).min(trimmed_len))
@@ -359,11 +356,12 @@ impl DiffModel {
                 return trimmed.into_iter().take(80).collect();
             }
 
-            // Long line with a change further right: window around the changed fragment.
-            let window_chars = 56usize;
-            let mut win_start = frag_start.saturating_sub(14);
+            // Long line with a change further right: window tightly around the changed fragment so
+            // it stays visible inside the 230 px "Changes" sidebar (which fits ~28 mono chars).
+            let window_chars = 48usize;
+            let mut win_start = frag_start.saturating_sub(8);
             // Snap slightly backward to a whitespace or pipe boundary when close, for readability.
-            let snap_floor = win_start.saturating_sub(6);
+            let snap_floor = win_start.saturating_sub(5);
             for pos in (snap_floor..win_start).rev() {
                 if trimmed[pos] == '|' || trimmed[pos] == ' ' {
                     win_start = if trimmed[pos] == ' ' { pos + 1 } else { pos };
@@ -372,10 +370,6 @@ impl DiffModel {
             }
             let min_end = (frag_end + 8).min(trimmed_len);
             let win_end = (win_start + window_chars).max(min_end).min(trimmed_len);
-            // If we hit the right edge of the line, pull `win_start` left to fill the window.
-            if win_end == trimmed_len && trimmed_len > window_chars {
-                win_start = win_start.min(trimmed_len - window_chars);
-            }
 
             let mut out = String::new();
             if win_start > 0 {
@@ -526,7 +520,7 @@ pub fn wrap_line_ranges(line: &str, max_cols: usize) -> Vec<Range<usize>> {
     let max_cols = max_cols.max(8);
     let chars: Vec<char> = line.chars().collect();
     if chars.is_empty() {
-        return vec![0..0];
+        return std::iter::once(0..0).collect();
     }
     let mut chunks = Vec::new();
     let mut start = 0;
@@ -933,9 +927,16 @@ pub fn diff_view(
             .px(12.0)
             .h(t.bar_height())
             .no_shrink()
-            .child(div().row().grow(1.0).clip().gap(8.0).items_center().child(
-                text(title, t.code_text().line_height(16.0), t.text),
-            ).child(text(summary, t.ui_text(), t.text_muted).no_shrink()))
+            .child(
+                div()
+                    .row()
+                    .grow(1.0)
+                    .clip()
+                    .gap(8.0)
+                    .items_center()
+                    .child(text(title, t.code_text().line_height(16.0), t.text))
+                    .child(text(summary, t.ui_text(), t.text_muted).no_shrink()),
+            )
             .child(previous)
             .child(next)
             .child(wrap_btn)
@@ -993,11 +994,8 @@ pub fn diff_view(
             .access(Access::new(Role::List).label("Lines of the diff").size_of_set(count));
         if content > scroll.viewport && scroll.viewport > 0.0 {
             let thumb = (scroll.viewport * scroll.viewport / content).max(24.0);
-            let top = if scroll.max(content) > 0.0 {
-                offset / scroll.max(content) * (scroll.viewport - thumb)
-            } else {
-                0.0
-            };
+            let top =
+                if scroll.max(content) > 0.0 { offset / scroll.max(content) * (scroll.viewport - thumb) } else { 0.0 };
             lines = lines.child(div().absolute_right(1.0, top).w(4.0).h(thumb).bg(t.scroll_thumb).hit_transparent());
         }
 
@@ -1310,7 +1308,7 @@ mod tests {
     fn unwrapped_window_shifts_changed_tail_into_view() {
         let line = "| col1 | col2 | very long unchanged prefix padding to push the changed token far to the right edge | published |";
         let idx = line.find("published").unwrap();
-        let marks = vec![idx..(idx + "published".len())];
+        let marks: Vec<Range<usize>> = std::iter::once(idx..(idx + "published".len())).collect();
         let (range, ellipsis) = unwrapped_window(line, &marks, 50);
         assert!(ellipsis);
         assert!(range.start <= idx && idx < range.end);

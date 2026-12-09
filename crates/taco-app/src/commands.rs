@@ -171,14 +171,10 @@ pub const COMMANDS: &[Command] = &[
 /// Argument specifications for commands that accept parameters through `taco_run_command`.
 pub fn command_args(id: &str) -> Vec<taco_agents::CommandArgSpec> {
     use taco_agents::CommandArgSpec;
-    let panels = || {
-        crate::panels::Panel::ALL.iter().map(|p| p.id().to_owned()).collect::<Vec<_>>()
-    };
+    let panels = || crate::panels::Panel::ALL.iter().map(|p| p.id().to_owned()).collect::<Vec<_>>();
     let sides = || vec!["left".into(), "right".into(), "top".into(), "bottom".into()];
     let presets = || vec!["default".into(), "focus".into(), "coding".into(), "agents".into(), "review".into()];
-    let themes = || {
-        <taco_ui::Theme as taco_ui::ThemeExt>::ids().into_iter().map(str::to_owned).collect::<Vec<_>>()
-    };
+    let themes = || <taco_ui::Theme as taco_ui::ThemeExt>::ids().into_iter().map(str::to_owned).collect::<Vec<_>>();
     match id {
         "panel.show" | "panel.hide" | "panel.toggle" | "panel.maximize" => vec![CommandArgSpec {
             name: "panel".into(),

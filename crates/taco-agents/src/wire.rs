@@ -85,7 +85,7 @@ pub enum AgentRequest {
         version: u16,
         agent: String,
         since: u64,
-        ui: Option<UiSnapshot>,
+        ui: Option<Box<UiSnapshot>>,
     },
 }
 
@@ -201,7 +201,7 @@ mod tests {
                 version: crate::present::PRESENT_PROTOCOL_VERSION,
                 agent: "a1".into(),
                 since: 2,
-                ui: Some(UiSnapshot::default()),
+                ui: Some(Box::new(UiSnapshot::default())),
             },
         ] {
             assert_eq!(decode_request(&encode_request(&r).unwrap()).unwrap(), r);

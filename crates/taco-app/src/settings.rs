@@ -463,11 +463,7 @@ pub fn is_sensitive_setting(key: &str) -> bool {
 }
 
 /// Validates a JSON value against Taco's settings schema and converts it into a [`toml::Value`].
-pub fn validate_setting_json(
-    key: &str,
-    value: &serde_json::Value,
-    user_theme_ids: &[String],
-) -> Result<Value, String> {
+pub fn validate_setting_json(key: &str, value: &serde_json::Value, user_theme_ids: &[String]) -> Result<Value, String> {
     let Some(_spec) = find_setting_spec(key) else {
         let valid: Vec<&str> = SETTING_SPECS.iter().map(|s| s.key).collect();
         return Err(format!("unknown setting `{key}`; valid settings are {}", valid.join(", ")));
@@ -498,12 +494,11 @@ pub fn validate_setting_json(
             Value::Integer(n)
         }
         "files.exclude" => {
-            let arr = value.as_array().ok_or_else(|| "setting `files.exclude` must be an array of strings".to_owned())?;
+            let arr =
+                value.as_array().ok_or_else(|| "setting `files.exclude` must be an array of strings".to_owned())?;
             let mut items = Vec::with_capacity(arr.len());
             for item in arr {
-                let s = item
-                    .as_str()
-                    .ok_or_else(|| "setting `files.exclude` must contain only strings".to_owned())?;
+                let s = item.as_str().ok_or_else(|| "setting `files.exclude` must contain only strings".to_owned())?;
                 items.push(Value::String(s.to_owned()));
             }
             Value::Array(items)

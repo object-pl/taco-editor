@@ -183,16 +183,19 @@ pub fn preset_layout(preset: LayoutPreset) -> Layout {
             layout.open = vec![Panel::Editor.id().to_owned()];
         }
         LayoutPreset::Coding => {
-            layout.open = vec![Panel::Explorer.id().to_owned(), Panel::Editor.id().to_owned(), Panel::Terminal.id().to_owned()];
+            layout.open =
+                vec![Panel::Explorer.id().to_owned(), Panel::Editor.id().to_owned(), Panel::Terminal.id().to_owned()];
         }
         LayoutPreset::Agents => {
             layout.dock_panel(Panel::Agents.id(), taco_ui::dock::DockSide::Right);
-            layout.open = vec![Panel::Explorer.id().to_owned(), Panel::Editor.id().to_owned(), Panel::Agents.id().to_owned()];
+            layout.open =
+                vec![Panel::Explorer.id().to_owned(), Panel::Editor.id().to_owned(), Panel::Agents.id().to_owned()];
         }
         LayoutPreset::Review => {
             layout.dock_panel(Panel::Changes.id(), taco_ui::dock::DockSide::Left);
             layout.dock_panel(Panel::Agents.id(), taco_ui::dock::DockSide::Right);
-            layout.open = vec![Panel::Changes.id().to_owned(), Panel::Editor.id().to_owned(), Panel::Agents.id().to_owned()];
+            layout.open =
+                vec![Panel::Changes.id().to_owned(), Panel::Editor.id().to_owned(), Panel::Agents.id().to_owned()];
         }
     }
     layout

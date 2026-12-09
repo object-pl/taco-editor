@@ -104,7 +104,7 @@ impl AgentsConnector for FakePresentConnector {
                         next: *since,
                     });
                 }
-                match self.hub.sync(agent, *since, ui.clone()) {
+                match self.hub.sync(agent, *since, ui.as_deref().cloned()) {
                     Ok((commands, next)) => {
                         AgentResponse::PresentSync { version: PRESENT_PROTOCOL_VERSION, commands, next }
                     }

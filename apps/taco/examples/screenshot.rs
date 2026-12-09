@@ -5,7 +5,7 @@
 //! Flags: `theme=<id>` (one of the eight themes), `open=src/main.rs` (repeatable), `palette`, `files=query`, `search=text`, `menu=File`,
 //! `panel=<id>` (repeatable on desktop, or the shown panel on a phone window narrower than 600 px such as `412 915 2.625 touch`; `menu=Menu` and `menu=Panels` open its two lists),
 //! `dialog=pair|join|rename|leave`, `junit=path`, `git`, `demo` (fake group and agents data),
-//! `present=highlights|marks|diff|web-ask|web-panel` (with `demo`: queues fake agent presentation commands),
+//! `present=highlights|marks|diff|diff-long|ui-approval|ui-actions|web-ask|web-panel` (with `demo`: queues fake agent presentation commands),
 //! `submenu=<label>` (with `menu=`: opens a submenu item by its accessibility label),
 //! `agent=<index|new|new-picker>` (select an agent chat, open the new-session form, or open its picker),
 //! `terminal=command`, `problems`, `hc`, `touch`, `fold`, `type=text`, `nosidebar`, `frameless` (the
@@ -23,12 +23,13 @@ use std::sync::mpsc::{Receiver, channel};
 use std::time::Duration;
 
 use taco_agents::{
-    AgentRequest, AgentResponse, AgentSnapshot, AgentStatus, AgentsConnector, ElementKind, HighlightStyle, MarkTarget,
-    NodeInfo, PRESENT_PROTOCOL_VERSION, PendingView, PresentCommand, PresentEnvelope, TextRange, Tokens, Tone,
+    AgentRequest, AgentResponse, AgentSnapshot, AgentStatus, AgentsConnector, ElementKind, FileEditSpec,
+    HighlightStyle, MarkTarget, NodeInfo, PRESENT_PROTOCOL_VERSION, PendingView, PresentCommand, PresentEnvelope,
+    TextRange, Tokens, Tone, UiAction,
 };
 use taco_app::{
-    AgentPicker, AgentsMsg, FileMsg, HostPaths, MenuKind, Msg, PaletteMode, Panel, TaskMsg, WebMsg, WorkspaceSpec, ids,
-    new_app,
+    AgentPicker, AgentsMsg, FileMsg, HostPaths, MenuKind, Msg, PaletteMode, Panel, TaskMsg, UiControlMsg, WebMsg,
+    WorkspaceSpec, ids, new_app,
 };
 use taco_node::group::{AcceptView, DeviceView, GroupConnector, GroupView, RunningView};
 use taco_platform::{
@@ -280,6 +281,77 @@ fn demo_present_envelopes(mode: &str) -> Vec<PresentEnvelope> {
                 ),
             },
         )],
+        "diff-long" => vec![env(
+            1,
+            PresentCommand::ShowDiff {
+                id: "df-long".into(),
+                path: "docs/roadmap.md".into(),
+                title: "docs/roadmap.md (long table row)".into(),
+                old_text: Some(
+                    concat!(
+                        "# Release checklist\n\n",
+                        "| ID | Feature | Scope and acceptance notes | Owner | Status |\n",
+                        "| --- | --- | --- | --- | --- |\n",
+                        "| UI-01 | Agent UI control | Generic MCP tools for UI state, palette commands, settings schema validation, and undoable editor file edits without pixel guessing | desktop-team | draft |\n",
+                        "| UI-02 | Diff long lines | Wrap long lines with word-level inline highlights and changed-fragment previews in the Changes sidebar | ui-team | review |\n",
+                    )
+                    .into(),
+                ),
+                new_text: Some(
+                    concat!(
+                        "# Release checklist\n\n",
+                        "| ID | Feature | Scope and acceptance notes | Owner | Status |\n",
+                        "| --- | --- | --- | --- | --- |\n",
+                        "| UI-01 | Agent UI control | Generic MCP tools for UI state, palette commands, settings schema validation, and undoable editor file edits without pixel guessing | desktop-team | published |\n",
+                        "| UI-02 | Diff long lines | Wrap long lines with word-level inline highlights and changed-fragment previews in the Changes sidebar | ui-team | shipped |\n",
+                    )
+                    .into(),
+                ),
+            },
+        )],
+        "ui-approval" => vec![env(
+            1,
+            PresentCommand::UiAction {
+                id: "u-1".into(),
+                action: UiAction::RunCommand {
+                    id: "panel.hide".into(),
+                    args_json: Some(r#"{"panel":"terminal"}"#.into()),
+                },
+            },
+        )],
+        "ui-actions" => vec![
+            env(
+                1,
+                PresentCommand::UiAction {
+                    id: "u-1".into(),
+                    action: UiAction::RunCommand {
+                        id: "panel.hide".into(),
+                        args_json: Some(r#"{"panel":"terminal"}"#.into()),
+                    },
+                },
+            ),
+            env(
+                2,
+                PresentCommand::UiAction {
+                    id: "u-2".into(),
+                    action: UiAction::EditFile {
+                        path: "README.md".into(),
+                        edits: vec![FileEditSpec {
+                            range: None,
+                            old_text: Some("# ".into()),
+                            new_text: "# Taco ".into(),
+                        }],
+                    },
+                },
+            ),
+            env(
+                3,
+                PresentCommand::UiAction {
+                    id: "u-3".into(),
+                    action: UiAction::RunCommand { id: "tab.pin".into(), args_json: None },
+                },
+            ),
+        ],
         "web-ask" | "web-panel" => vec![env(
             1,
             PresentCommand::ProposeUrl {
@@ -346,18 +418,24 @@ impl AgentsConnector for DemoAgents {
                 pending_approvals: 0,
                 version: 2,
             }]),
-            AgentRequest::Approvals if node == "beta" => AgentResponse::Approvals(vec![PendingView {
-                id: 1,
-                nonce: 1,
-                agent: "fix-totals".into(),
-                title: "cargo test -p demo".into(),
-                kind: "execute".into(),
-                paths: vec!["tests/totals.rs".into()],
-                outside_worktree: false,
-                options: Vec::new(),
-                edits: Vec::new(),
-                since: 12,
-            }]),
+            AgentRequest::Approvals if node == "beta" => {
+                if matches!(self.present.as_deref(), Some("ui-approval" | "ui-actions")) {
+                    AgentResponse::Approvals(Vec::new())
+                } else {
+                    AgentResponse::Approvals(vec![PendingView {
+                        id: 1,
+                        nonce: 1,
+                        agent: "fix-totals".into(),
+                        title: "cargo test -p demo".into(),
+                        kind: "execute".into(),
+                        paths: vec!["tests/totals.rs".into()],
+                        outside_worktree: false,
+                        options: Vec::new(),
+                        edits: Vec::new(),
+                        since: 12,
+                    }])
+                }
+            }
             AgentRequest::Approvals => AgentResponse::Approvals(Vec::new()),
             AgentRequest::Activity { agent, since } if agent == "fix-totals" => AgentResponse::Activity {
                 lines: if *since >= 5 {
@@ -418,9 +496,12 @@ fn main() {
 
     let config = std::env::temp_dir().join(format!("taco-shot-config-{}", std::process::id()));
     std::fs::create_dir_all(&config).expect("a config folder");
+    let mut machine_toml = String::from("auto_save = false\n");
     if let Some(theme) = values("theme").first() {
-        std::fs::write(config.join("machine.toml"), format!("theme = \"{theme}\"\n")).expect("machine.toml");
+        machine_toml.push_str(&format!("theme = \"{theme}\"\n"));
     }
+    machine_toml.push_str("[lsp]\nrust = \"off\"\n");
+    std::fs::write(config.join("machine.toml"), machine_toml).expect("machine.toml");
     let host = HostPaths {
         group: Some(config.join("group.toml")),
         machine: Some(config.join("machine.toml")),
@@ -679,6 +760,27 @@ fn main() {
         for _ in 0..10 {
             std::thread::sleep(Duration::from_millis(25));
             frames!(1);
+        }
+        if present.as_deref() == Some("ui-actions") {
+            for uid in ["u-1", "u-2", "u-3"] {
+                app.handle(
+                    &mut ui.cx,
+                    Msg::UiControl(UiControlMsg::AllowOnce {
+                        node: "beta".into(),
+                        agent: "fix-totals".into(),
+                        id: uid.into(),
+                    }),
+                );
+                frames!(3);
+            }
+            if app.phone_mode() {
+                app.handle(&mut ui.cx, Msg::PhonePanel(Panel::Agents.id().to_owned()));
+            }
+            frames!(4);
+        }
+        if present.as_deref() == Some("diff-long") && app.phone_mode() {
+            app.handle(&mut ui.cx, Msg::PhonePanel(Panel::Editor.id().to_owned()));
+            frames!(4);
         }
         if present.as_deref() == Some("web-panel") {
             app.handle(

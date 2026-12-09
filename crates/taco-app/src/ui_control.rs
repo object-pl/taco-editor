@@ -288,11 +288,7 @@ impl App {
             Err(e) => {
                 let summary = format!("Cannot delete {path}: {e}");
                 self.log_ui_action(&node, &agent, summary.clone(), false);
-                self.push_ui_reply(
-                    &node,
-                    &agent,
-                    UiActionReply { id: action_id, ok: false, summary, data_json: None },
-                );
+                self.push_ui_reply(&node, &agent, UiActionReply { id: action_id, ok: false, summary, data_json: None });
             }
         }
         self.request_agents_poll_now();
@@ -357,7 +353,8 @@ impl App {
                         format!("switch theme to {t}")
                     }
                     "view.layout_preset" => {
-                        let p = args.as_ref().and_then(|a| a.get("preset")).and_then(Value::as_str).unwrap_or("default");
+                        let p =
+                            args.as_ref().and_then(|a| a.get("preset")).and_then(Value::as_str).unwrap_or("default");
                         format!("apply layout preset {p}")
                     }
                     _ => {
@@ -414,15 +411,11 @@ impl App {
                 Ok(())
             }
             UiAction::SetSetting { key, value_json, .. } => {
-                let val: Value =
-                    serde_json::from_str(value_json).map_err(|e| format!("invalid JSON value: {e}"))?;
-                let user_ids: Vec<String> =
-                    self.user_themes.loaded.themes.iter().map(|t| t.id.to_owned()).collect();
+                let val: Value = serde_json::from_str(value_json).map_err(|e| format!("invalid JSON value: {e}"))?;
+                let user_ids: Vec<String> = self.user_themes.loaded.themes.iter().map(|t| t.id.to_owned()).collect();
                 validate_setting_json(key, &val, &user_ids).map(|_| ())
             }
-            UiAction::EditFile { path, .. }
-            | UiAction::CreateFile { path, .. }
-            | UiAction::DeletePath { path } => {
+            UiAction::EditFile { path, .. } | UiAction::CreateFile { path, .. } | UiAction::DeletePath { path } => {
                 clean_workspace_rel(path)?;
                 Ok(())
             }
@@ -444,10 +437,8 @@ impl App {
         let (label, _) = self.describe_ui_action(&action);
         match action {
             UiAction::RunCommand { id: cmd_id, args_json } => {
-                let args: Value = args_json
-                    .as_deref()
-                    .and_then(|s| serde_json::from_str(s).ok())
-                    .unwrap_or_else(|| json!({}));
+                let args: Value =
+                    args_json.as_deref().and_then(|s| serde_json::from_str(s).ok()).unwrap_or_else(|| json!({}));
                 match self.run_command_with_args(cx, &cmd_id, &args) {
                     Ok(summary) => {
                         self.log_ui_action(node, agent, summary.clone(), true);
@@ -457,19 +448,11 @@ impl App {
                             "ui": self.ui_snapshot(cx).to_state_json(),
                         })
                         .to_string();
-                        self.push_ui_reply(
-                            node,
-                            agent,
-                            UiActionReply { id, ok: true, summary, data_json: Some(data) },
-                        );
+                        self.push_ui_reply(node, agent, UiActionReply { id, ok: true, summary, data_json: Some(data) });
                     }
                     Err(err) => {
                         self.log_ui_action(node, agent, format!("Failed ({label}): {err}"), false);
-                        self.push_ui_reply(
-                            node,
-                            agent,
-                            UiActionReply { id, ok: false, summary: err, data_json: None },
-                        );
+                        self.push_ui_reply(node, agent, UiActionReply { id, ok: false, summary: err, data_json: None });
                     }
                 }
             }
@@ -486,8 +469,7 @@ impl App {
                         return;
                     }
                 };
-                let user_ids: Vec<String> =
-                    self.user_themes.loaded.themes.iter().map(|t| t.id.to_owned()).collect();
+                let user_ids: Vec<String> = self.user_themes.loaded.themes.iter().map(|t| t.id.to_owned()).collect();
                 match validate_setting_json(&key, &val, &user_ids) {
                     Ok(toml_val) => {
                         let app_layer = wire_layer_to_layer(layer);
@@ -501,25 +483,18 @@ impl App {
                             "layer": app_layer.name(),
                         })
                         .to_string();
-                        self.push_ui_reply(
-                            node,
-                            agent,
-                            UiActionReply { id, ok: true, summary, data_json: Some(data) },
-                        );
+                        self.push_ui_reply(node, agent, UiActionReply { id, ok: true, summary, data_json: Some(data) });
                     }
                     Err(err) => {
                         self.log_ui_action(node, agent, format!("Failed ({label}): {err}"), false);
-                        self.push_ui_reply(
-                            node,
-                            agent,
-                            UiActionReply { id, ok: false, summary: err, data_json: None },
-                        );
+                        self.push_ui_reply(node, agent, UiActionReply { id, ok: false, summary: err, data_json: None });
                     }
                 }
             }
             UiAction::EditFile { path, edits } => match self.agent_edit_file(cx, &path, &edits) {
                 Ok((count, line_count, dirty)) => {
-                    let summary = format!("Edited {path} ({count} {}, undoable)", if count == 1 { "edit" } else { "edits" });
+                    let summary =
+                        format!("Edited {path} ({count} {}, undoable)", if count == 1 { "edit" } else { "edits" });
                     self.log_ui_action(node, agent, summary.clone(), true);
                     let data = json!({
                         "path": path,
@@ -528,11 +503,7 @@ impl App {
                         "line_count": line_count,
                     })
                     .to_string();
-                    self.push_ui_reply(
-                        node,
-                        agent,
-                        UiActionReply { id, ok: true, summary, data_json: Some(data) },
-                    );
+                    self.push_ui_reply(node, agent, UiActionReply { id, ok: true, summary, data_json: Some(data) });
                 }
                 Err(err) => {
                     self.log_ui_action(node, agent, format!("Edit failed ({path}): {err}"), false);
@@ -544,11 +515,7 @@ impl App {
                     let summary = format!("Saved {saved_path}");
                     self.log_ui_action(node, agent, summary.clone(), true);
                     let data = json!({ "path": saved_path, "saved": true }).to_string();
-                    self.push_ui_reply(
-                        node,
-                        agent,
-                        UiActionReply { id, ok: true, summary, data_json: Some(data) },
-                    );
+                    self.push_ui_reply(node, agent, UiActionReply { id, ok: true, summary, data_json: Some(data) });
                 }
                 Err(err) => {
                     self.log_ui_action(node, agent, format!("Save failed: {err}"), false);
@@ -560,11 +527,7 @@ impl App {
                     let summary = format!("Created {path} ({bytes} bytes)");
                     self.log_ui_action(node, agent, summary.clone(), true);
                     let data = json!({ "path": path, "bytes": bytes }).to_string();
-                    self.push_ui_reply(
-                        node,
-                        agent,
-                        UiActionReply { id, ok: true, summary, data_json: Some(data) },
-                    );
+                    self.push_ui_reply(node, agent, UiActionReply { id, ok: true, summary, data_json: Some(data) });
                 }
                 Err(err) => {
                     self.log_ui_action(node, agent, format!("Create failed ({path}): {err}"), false);
@@ -576,11 +539,7 @@ impl App {
                     let summary = format!("Renamed {from} to {to}");
                     self.log_ui_action(node, agent, summary.clone(), true);
                     let data = json!({ "from": from, "to": to }).to_string();
-                    self.push_ui_reply(
-                        node,
-                        agent,
-                        UiActionReply { id, ok: true, summary, data_json: Some(data) },
-                    );
+                    self.push_ui_reply(node, agent, UiActionReply { id, ok: true, summary, data_json: Some(data) });
                 }
                 Err(err) => {
                     self.log_ui_action(node, agent, format!("Rename failed ({from}): {err}"), false);
@@ -597,11 +556,7 @@ impl App {
                     }
                     Err(err) => {
                         self.log_ui_action(node, agent, format!("Delete failed ({path}): {err}"), false);
-                        self.push_ui_reply(
-                            node,
-                            agent,
-                            UiActionReply { id, ok: false, summary: err, data_json: None },
-                        );
+                        self.push_ui_reply(node, agent, UiActionReply { id, ok: false, summary: err, data_json: None });
                     }
                 }
             }
@@ -659,8 +614,7 @@ impl App {
             }
             "panel.move" => {
                 let raw_panel = need_arg_str(args, "panel")?;
-                let pid = resolve_panel_id(raw_panel)
-                    .ok_or_else(|| format!("unknown panel `{raw_panel}`"))?;
+                let pid = resolve_panel_id(raw_panel).ok_or_else(|| format!("unknown panel `{raw_panel}`"))?;
                 let side = parse_side(need_arg_str(args, "side")?)?;
                 let target = match args.get("target").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
                     Some(t) => Some(resolve_panel_id(t).ok_or_else(|| format!("unknown target panel `{t}`"))?),
@@ -680,15 +634,15 @@ impl App {
             }
             "view.layout_preset" => {
                 let raw = need_arg_str(args, "preset")?;
-                let preset = LayoutPreset::parse(raw)
-                    .ok_or_else(|| format!("unknown preset `{raw}`; valid presets: default, focus, coding, agents, review"))?;
+                let preset = LayoutPreset::parse(raw).ok_or_else(|| {
+                    format!("unknown preset `{raw}`; valid presets: default, focus, coding, agents, review")
+                })?;
                 self.apply_layout_preset(cx, preset);
                 Ok(format!("Applied layout preset {}", preset.label()))
             }
             "theme.set" => {
                 let raw = need_arg_str(args, "theme")?;
-                let user_ids: Vec<String> =
-                    self.user_themes.loaded.themes.iter().map(|t| t.id.to_owned()).collect();
+                let user_ids: Vec<String> = self.user_themes.loaded.themes.iter().map(|t| t.id.to_owned()).collect();
                 let toml_val = validate_setting_json("theme", &Value::String(raw.to_owned()), &user_ids)?;
                 let chosen = toml_val.as_str().unwrap_or(raw).to_owned();
                 self.set_setting(cx, Layer::Machine, "theme", toml_val);
@@ -809,16 +763,12 @@ impl App {
             "theme.light" => self.set_setting(cx, Layer::Machine, "theme", toml::Value::String("light".into())),
             "theme.dark" => self.set_setting(cx, Layer::Machine, "theme", toml::Value::String("dark".into())),
             "theme.ember" => self.set_setting(cx, Layer::Machine, "theme", toml::Value::String("ember".into())),
-            "theme.tidewater" => {
-                self.set_setting(cx, Layer::Machine, "theme", toml::Value::String("tidewater".into()))
-            }
+            "theme.tidewater" => self.set_setting(cx, Layer::Machine, "theme", toml::Value::String("tidewater".into())),
             "theme.contrast_night" => {
                 self.set_setting(cx, Layer::Machine, "theme", toml::Value::String("contrast-night".into()))
             }
             "theme.dune" => self.set_setting(cx, Layer::Machine, "theme", toml::Value::String("dune".into())),
-            "theme.parchment" => {
-                self.set_setting(cx, Layer::Machine, "theme", toml::Value::String("parchment".into()))
-            }
+            "theme.parchment" => self.set_setting(cx, Layer::Machine, "theme", toml::Value::String("parchment".into())),
             "theme.contrast_day" => {
                 self.set_setting(cx, Layer::Machine, "theme", toml::Value::String("contrast-day".into()))
             }
@@ -835,7 +785,12 @@ impl App {
 
     // ---- editor-native file operations ----
 
-    fn agent_edit_file(&mut self, cx: &mut Cx, raw_path: &str, edits: &[FileEditSpec]) -> Result<(usize, usize, bool), String> {
+    fn agent_edit_file(
+        &mut self,
+        cx: &mut Cx,
+        raw_path: &str,
+        edits: &[FileEditSpec],
+    ) -> Result<(usize, usize, bool), String> {
         let path = clean_workspace_rel(raw_path)?;
         let slot = self.active_slot().ok_or_else(|| "no workspace is open".to_owned())?;
         // Verify file exists in the workspace (or is already open as a buffer).
@@ -1000,8 +955,14 @@ impl App {
                     | "editor.definition" | "editor.references" => has_active_buf,
                     "editor.undo" => can_undo,
                     "editor.redo" => can_redo,
-                    "file.save_all" | "file.open" | "file.new" | "folder.new" | "search.open"
-                    | "explorer.collapse_all" | "explorer.refresh" | "git.changes" => has_workspace,
+                    "file.save_all"
+                    | "file.open"
+                    | "file.new"
+                    | "folder.new"
+                    | "search.open"
+                    | "explorer.collapse_all"
+                    | "explorer.refresh"
+                    | "git.changes" => has_workspace,
                     "file.close" | "tab.next" | "tab.previous" | "tab.pin" | "tab.close_others" | "tab.close_all" => {
                         self.live().and_then(|l| l.pane(active_pane)).is_some_and(|p| !p.files.is_empty())
                     }
@@ -1132,19 +1093,39 @@ impl App {
             }
         }
         if fid == crate::app::ids::tree() {
-            return Some(FocusedInfo { role: "tree".into(), label: "Project files".into(), id: Some("explorer-tree".into()) });
+            return Some(FocusedInfo {
+                role: "tree".into(),
+                label: "Project files".into(),
+                id: Some("explorer-tree".into()),
+            });
         }
         if fid == crate::app::ids::terminal() {
-            return Some(FocusedInfo { role: "terminal".into(), label: "Terminal".into(), id: Some("terminal".into()) });
+            return Some(FocusedInfo {
+                role: "terminal".into(),
+                label: "Terminal".into(),
+                id: Some("terminal".into()),
+            });
         }
         if fid == crate::app::ids::palette_input() {
-            return Some(FocusedInfo { role: "input".into(), label: "Command palette".into(), id: Some("palette-input".into()) });
+            return Some(FocusedInfo {
+                role: "input".into(),
+                label: "Command palette".into(),
+                id: Some("palette-input".into()),
+            });
         }
         if fid == crate::app::ids::search_input() {
-            return Some(FocusedInfo { role: "input".into(), label: "Find in files".into(), id: Some("search-input".into()) });
+            return Some(FocusedInfo {
+                role: "input".into(),
+                label: "Find in files".into(),
+                id: Some("search-input".into()),
+            });
         }
         if fid == Id::new("agent-prompt") {
-            return Some(FocusedInfo { role: "input".into(), label: "Agent prompt".into(), id: Some("agent-prompt".into()) });
+            return Some(FocusedInfo {
+                role: "input".into(),
+                label: "Agent prompt".into(),
+                id: Some("agent-prompt".into()),
+            });
         }
         Some(FocusedInfo { role: "element".into(), label: "focused".into(), id: None })
     }
@@ -1216,7 +1197,11 @@ impl App {
                     send(
                         cx,
                         q,
-                        Msg::UiControl(UiControlMsg::AllowOnce { node: n1.clone(), agent: a1.clone(), id: id1.clone() }),
+                        Msg::UiControl(UiControlMsg::AllowOnce {
+                            node: n1.clone(),
+                            agent: a1.clone(),
+                            id: id1.clone(),
+                        }),
                     )
                 },
             ));

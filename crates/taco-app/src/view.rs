@@ -1205,10 +1205,8 @@ impl App {
                         send(cx, q, Msg::Command("agents.ui_control_auto"))
                     })
                     .checked(ui_control == AgentUiControl::Auto),
-                    MenuItem::new("Never allow", None, move |cx| {
-                        send(cx, q, Msg::Command("agents.ui_control_never"))
-                    })
-                    .checked(ui_control == AgentUiControl::Never),
+                    MenuItem::new("Never allow", None, move |cx| send(cx, q, Msg::Command("agents.ui_control_never")))
+                        .checked(ui_control == AgentUiControl::Never),
                 ],
             ));
         } else {

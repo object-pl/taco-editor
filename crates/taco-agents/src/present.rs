@@ -1373,8 +1373,7 @@ impl PresentHub {
                     .iter()
                     .filter(|c| {
                         let cat_ok = category.as_deref().is_none_or(|cat| {
-                            cat.is_empty()
-                                || c.category.as_deref().is_some_and(|cc| cc.to_ascii_lowercase() == cat)
+                            cat.is_empty() || c.category.as_deref().is_some_and(|cc| cc.to_ascii_lowercase() == cat)
                         });
                         let q_ok = query.as_deref().is_none_or(|q| {
                             q.is_empty()
@@ -1572,7 +1571,8 @@ impl PresentHub {
             }
             "taco_ui_events" => {
                 let since = args.get("since").and_then(Value::as_u64).unwrap_or(0);
-                let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(50).clamp(1, MAX_UI_EVENTS as u64) as usize;
+                let limit =
+                    args.get("limit").and_then(Value::as_u64).unwrap_or(50).clamp(1, MAX_UI_EVENTS as u64) as usize;
                 let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
                 let s = inner.agents.get(&agent).ok_or_else(|| "session is no longer active".to_owned())?;
                 let events: Vec<&UiEvent> = s.events.iter().filter(|e| e.seq > since).take(limit).collect();
@@ -1935,7 +1935,10 @@ mod tests {
         for (tool, args) in [
             ("taco_run_command", json!({"id": "theme.set", "args": {"theme": "light"}})),
             ("taco_set_setting", json!({"key": "tab_size", "value": 2})),
-            ("taco_edit_file", json!({"path": "src/main.rs", "edits": [{"old_text": "fn main", "new_text": "pub fn main"}]})),
+            (
+                "taco_edit_file",
+                json!({"path": "src/main.rs", "edits": [{"old_text": "fn main", "new_text": "pub fn main"}]}),
+            ),
             ("taco_save_file", json!({"path": "src/main.rs"})),
             ("taco_create_file", json!({"path": "src/new.rs", "content": ""})),
             ("taco_rename_path", json!({"from": "src/main.rs", "to": "src/app.rs"})),
@@ -1955,14 +1958,31 @@ mod tests {
 
         for bad in ["../outside.txt", "/etc/passwd", ".git/config", "sub/../../escape.rs"] {
             assert!(
-                hub.call_tool(&tok, "taco_edit_file", &json!({"path": bad, "edits": [{"old_text": "a", "new_text": "b"}]})).is_err(),
+                hub.call_tool(
+                    &tok,
+                    "taco_edit_file",
+                    &json!({"path": bad, "edits": [{"old_text": "a", "new_text": "b"}]})
+                )
+                .is_err(),
                 "edit should reject {bad}"
             );
             assert!(hub.call_tool(&tok, "taco_save_file", &json!({"path": bad})).is_err(), "save should reject {bad}");
-            assert!(hub.call_tool(&tok, "taco_create_file", &json!({"path": bad})).is_err(), "create should reject {bad}");
-            assert!(hub.call_tool(&tok, "taco_rename_path", &json!({"from": bad, "to": "ok.rs"})).is_err(), "rename from should reject {bad}");
-            assert!(hub.call_tool(&tok, "taco_rename_path", &json!({"from": "ok.rs", "to": bad})).is_err(), "rename to should reject {bad}");
-            assert!(hub.call_tool(&tok, "taco_delete_path", &json!({"path": bad})).is_err(), "delete should reject {bad}");
+            assert!(
+                hub.call_tool(&tok, "taco_create_file", &json!({"path": bad})).is_err(),
+                "create should reject {bad}"
+            );
+            assert!(
+                hub.call_tool(&tok, "taco_rename_path", &json!({"from": bad, "to": "ok.rs"})).is_err(),
+                "rename from should reject {bad}"
+            );
+            assert!(
+                hub.call_tool(&tok, "taco_rename_path", &json!({"from": "ok.rs", "to": bad})).is_err(),
+                "rename to should reject {bad}"
+            );
+            assert!(
+                hub.call_tool(&tok, "taco_delete_path", &json!({"path": bad})).is_err(),
+                "delete should reject {bad}"
+            );
         }
     }
 
@@ -1986,7 +2006,11 @@ mod tests {
                         data_json: Some(json!({"closed": "terminal"}).to_string()),
                     };
                     hub_bg
-                        .sync("act", cmds.len() as u64, Some(UiSnapshot { action_replies: vec![reply], ..UiSnapshot::default() }))
+                        .sync(
+                            "act",
+                            cmds.len() as u64,
+                            Some(UiSnapshot { action_replies: vec![reply], ..UiSnapshot::default() }),
+                        )
                         .unwrap();
                     return;
                 }

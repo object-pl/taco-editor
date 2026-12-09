@@ -347,7 +347,8 @@ impl AgentHost {
                         next: since,
                     });
                 }
-                let (commands, next) = self.shared.present.sync(&agent, since, ui).map_err(AgentError::Protocol)?;
+                let (commands, next) =
+                    self.shared.present.sync(&agent, since, ui.map(|b| *b)).map_err(AgentError::Protocol)?;
                 Ok(AgentResponse::PresentSync { version: PRESENT_PROTOCOL_VERSION, commands, next })
             }
         }

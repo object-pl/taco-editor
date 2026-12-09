@@ -1798,9 +1798,7 @@ impl App {
                     .iter()
                     .any(|p| ["req-diff", "req-allow", "req-reject"].iter().any(|b| Id::new(b).with(p.id) == fid))
                     || pending_ui_ids.iter().any(|uid| {
-                        ["ui-act-allow", "ui-act-session", "ui-act-reject"]
-                            .iter()
-                            .any(|b| Id::new(b).with(uid) == fid)
+                        ["ui-act-allow", "ui-act-session", "ui-act-reject"].iter().any(|b| Id::new(b).with(uid) == fid)
                     }))
             {
                 if r.y < vp.y {

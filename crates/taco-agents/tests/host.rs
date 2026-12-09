@@ -332,12 +332,12 @@ fn an_agent_calls_presentation_mcp_tools_and_a_device_syncs_them() {
         version: taco_agents::PRESENT_PROTOCOL_VERSION,
         agent: "presenter".into(),
         since: 0,
-        ui: Some(taco_agents::UiSnapshot {
+        ui: Some(Box::new(taco_agents::UiSnapshot {
             active_pane: Some("editor".into()),
             active_file: Some("src/lib.rs".into()),
             visible_panels: vec!["Explorer".into(), "Editor".into()],
             ..Default::default()
-        }),
+        })),
     }) else {
         panic!("expected PresentSync response");
     };
