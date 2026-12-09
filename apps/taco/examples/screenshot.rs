@@ -27,8 +27,9 @@ use std::sync::mpsc::{Receiver, channel};
 use std::time::Duration;
 
 use taco_agents::{
-    AgentRequest, AgentResponse, AgentSnapshot, AgentStatus, AgentsConnector, ElementKind, HighlightStyle, MarkTarget,
-    NodeInfo, PRESENT_PROTOCOL_VERSION, PendingView, PresentCommand, PresentEnvelope, TextRange, Tokens, Tone,
+    ActivityEntry, AgentRequest, AgentResponse, AgentSnapshot, AgentStatus, AgentsConnector, DeleteInfo, ElementKind,
+    HighlightStyle, MarkTarget, NodeInfo, PRESENT_PROTOCOL_VERSION, PendingView, PresentCommand, PresentEnvelope,
+    TextRange, Tokens, Tone,
 };
 use taco_app::{
     AgentPicker, AgentsMsg, FileMsg, HostPaths, MenuKind, Msg, PaletteMode, Panel, TaskMsg, WebMsg, WorkspaceSpec, ids,
@@ -343,19 +344,19 @@ impl AgentsConnector for DemoAgents {
                 },
             ]),
             AgentRequest::List => AgentResponse::Agents(vec![AgentSnapshot {
-                name: "write-docs".into(),
+                name: "zazolc-gesla-jazn".into(),
                 node: "alpha".into(),
                 repo: "demo".into(),
-                branch: "agent/write-docs".into(),
+                branch: "agent/zazolc-gesla-jazn".into(),
                 status: AgentStatus::Idle,
-                task: Some("Document public formatting helpers in src/util".into()),
+                task: Some("Zażółć gęślą jaźń — opisy w src/util".into()),
                 changed_files: vec!["src/util/mod.rs".into()],
                 tokens: Some(Tokens { spent: 6_800, context_used: None, context_size: None }),
                 cost: None,
                 pending_approvals: 0,
                 version: 2,
                 present_connected: false,
-                title: None,
+                title: Some("Zażółć gęślą jaźń".into()),
             }]),
             AgentRequest::Approvals if node == "beta" => AgentResponse::Approvals(vec![PendingView {
                 id: 1,
@@ -370,38 +371,61 @@ impl AgentsConnector for DemoAgents {
                 since: 12,
             }]),
             AgentRequest::Approvals => AgentResponse::Approvals(Vec::new()),
-            AgentRequest::Activity { agent, since } if agent == "fix-totals" => {
-                let mut lines = Vec::new();
+            AgentRequest::DeleteInfo { agent } => AgentResponse::DeleteInfo(DeleteInfo {
+                agent: agent.clone(),
+                branch: format!("agent/{agent}"),
+                base: "main".into(),
+                unmerged_commits: 2,
+                running: agent != "zazolc-gesla-jazn",
+            }),
+            AgentRequest::ActivityLog { agent, since } if agent == "fix-totals" => {
+                // Fixed demo clock: 2026-12-09 15:30:45 +01:00 (1796826645 UTC).
+                let yesterday = 1_796_826_645_u64 - (16 * 3600 + 15 * 60); // 2026-12-08 23:15
+                let today = 1_796_826_645_u64 - (88 * 60); // 2026-12-09 14:02
+                let mut entries = Vec::new();
                 if self.present_blocked {
-                    lines.push(
-                        "error: Session s-demo starts without MCP server taco-present: Your organization's managed settings (disableSideloadFlags) let Claude Code use MCP servers only from sources that your administrator approved.".into(),
-                    );
+                    entries.push(ActivityEntry {
+                        at: yesterday,
+                        text: "error: Session s-demo starts without MCP server taco-present: Your organization's managed settings (disableSideloadFlags) let Claude Code use MCP servers only from sources that your administrator approved.".into(),
+                    });
                 }
-                lines.extend([
-                    "you: Fix off-by-one in line totals and add regression test".into(),
-                    "Read src/main.rs (lines 1..42)".into(),
-                    "Edit src/main.rs (+4 -2)".into(),
-                    "Fixed the loop bound in line_total() and added a regression test:".into(),
-                    "```rust".into(),
-                    "pub fn line_total(limit: u64) -> u64 {".into(),
-                    "    (1..=limit).sum()".into(),
-                    "}".into(),
-                    "```".into(),
+                entries.extend([
+                    ActivityEntry {
+                        at: yesterday,
+                        text: "you: Fix off-by-one in line totals and add regression test".into(),
+                    },
+                    ActivityEntry { at: today, text: "Read src/main.rs (lines 1..42)".into() },
+                    ActivityEntry { at: today + 25, text: "Edit src/main.rs (+4 -2)".into() },
+                    ActivityEntry {
+                        at: today + 60,
+                        text: "agent: Fixed the loop bound in line_total() and added a regression test:".into(),
+                    },
+                    ActivityEntry { at: today + 60, text: "```rust".into() },
+                    ActivityEntry { at: today + 60, text: "pub fn line_total(limit: u64) -> u64 {".into() },
+                    ActivityEntry { at: today + 60, text: "    (1..=limit).sum()".into() },
+                    ActivityEntry { at: today + 60, text: "}".into() },
+                    ActivityEntry { at: today + 60, text: "```".into() },
                 ]);
-                let total = lines.len() as u64;
-                AgentResponse::Activity { lines: if *since >= total { Vec::new() } else { lines }, next: total }
+                let total = entries.len() as u64;
+                AgentResponse::ActivityLog { entries: if *since >= total { Vec::new() } else { entries }, next: total }
             }
-            AgentRequest::Activity { since, .. } => AgentResponse::Activity {
-                lines: if *since >= 2 {
-                    Vec::new()
-                } else {
-                    vec![
-                        "Read src/util/mod.rs".into(),
-                        "Added module and function docstrings in src/util/mod.rs".into(),
-                    ]
-                },
-                next: 2,
-            },
+            AgentRequest::ActivityLog { since, .. } => {
+                let today = 1_796_826_645_u64 - (45 * 60);
+                let entries = vec![
+                    ActivityEntry { at: today, text: "started on agent/zazolc-gesla-jazn in demo".into() },
+                    ActivityEntry {
+                        at: today + 10,
+                        text: "you: Zażółć gęślą jaźń — uzupełnij opisy w src/util".into(),
+                    },
+                    ActivityEntry { at: today + 40, text: "Read src/util/mod.rs".into() },
+                    ActivityEntry {
+                        at: today + 95,
+                        text: "agent: Uzupełniłem opisy modułu i funkcji w src/util/mod.rs (ą ć ę ł ń ó ś ź ż).".into(),
+                    },
+                ];
+                let total = entries.len() as u64;
+                AgentResponse::ActivityLog { entries: if *since >= total { Vec::new() } else { entries }, next: total }
+            }
             AgentRequest::PresentSync { agent, since, .. } if node == "beta" && agent == "fix-totals" => {
                 let commands = if *since == 0 {
                     self.present.as_deref().map(demo_present_envelopes).unwrap_or_default()
@@ -454,6 +478,7 @@ fn main() {
     let present = values("present").first().cloned();
     let web_url = values("web-url").first().cloned();
     if flag("demo") {
+        app.set_chat_clock(Arc::new(|| 1_796_826_645_u64), Some(3600));
         app.set_group_connector(Arc::new(DemoGroup));
         app.set_agents_connector(Arc::new(DemoAgents {
             present: present.clone(),
@@ -554,6 +579,16 @@ fn main() {
                 let anchor = ui.rect_of(Id::new("agent-session-picker")).unwrap_or_default();
                 app.handle(&mut ui.cx, Msg::Agents(AgentsMsg::OpenPicker(AgentPicker::Session, anchor)));
                 frames!(4);
+            }
+            "delete-dialog" => {
+                app.handle(
+                    &mut ui.cx,
+                    Msg::Agents(AgentsMsg::RequestDelete { node: "alpha".into(), agent: "zazolc-gesla-jazn".into() }),
+                );
+                for _ in 0..8 {
+                    std::thread::sleep(Duration::from_millis(25));
+                    frames!(1);
+                }
             }
             "new" | "new-picker" => {
                 app.handle(&mut ui.cx, Msg::Agents(AgentsMsg::ToggleCreate));
