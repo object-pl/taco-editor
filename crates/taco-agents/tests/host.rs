@@ -93,6 +93,7 @@ impl Fixture {
             repo: "demo".into(),
             base: String::new(),
             task: task.into(),
+            title: None,
         }));
         assert_eq!(answer, AgentResponse::Done, "start");
     }
@@ -248,6 +249,7 @@ fn a_node_runs_only_what_its_owner_listed_and_only_one_agent_per_name() {
             repo: repo.into(),
             base: base.into(),
             task: String::new(),
+            title: None,
         }))
     };
     for answer in [
@@ -346,4 +348,83 @@ fn an_agent_calls_presentation_mcp_tools_and_a_device_syncs_them() {
     assert_eq!(next, 2);
     assert!(matches!(commands[0].command, taco_agents::PresentCommand::Highlight { .. }));
     assert!(matches!(commands[1].command, taco_agents::PresentCommand::Mark { .. }));
+}
+
+#[test]
+fn delete_removes_worktree_drops_approvals_keeps_unmerged_branch_unless_requested() {
+    if !have_git() {
+        return;
+    }
+    let fx = Fixture::new();
+
+    // 1. Clean session (no unmerged commits): DeleteInfo reports 0 unmerged commits;
+    //    Delete removes the session, worktree, AND branch automatically.
+    fx.start("clean", "");
+    fx.wait("clean idle", |fx| (fx.snapshot("clean").status == AgentStatus::Idle).then_some(()));
+    let clean_wt = fx.root.join("worktrees").join("demo").join("clean");
+    assert!(clean_wt.is_dir(), "clean worktree exists");
+
+    let AgentResponse::DeleteInfo(info) = fx.call(AgentRequest::DeleteInfo { agent: "clean".into() }) else {
+        panic!("expected DeleteInfo");
+    };
+    assert_eq!(info.branch, "agent/clean");
+    assert_eq!(info.unmerged_commits, 0);
+    assert!(!info.running);
+
+    let AgentResponse::Deleted(done) = fx.call(AgentRequest::Delete { agent: "clean".into(), delete_branch: false })
+    else {
+        panic!("expected Deleted");
+    };
+    assert!(done.branch_deleted, "merged/empty branch should be deleted automatically");
+    assert!(!clean_wt.exists(), "clean worktree removed");
+    let AgentResponse::Agents(list) = fx.call(AgentRequest::List) else { panic!("not list") };
+    assert!(!list.iter().any(|a| a.name == "clean"));
+
+    // 2. Session with an unmerged commit: Delete { delete_branch: false } removes worktree
+    //    and session from List, but KEEPS branch agent/unmerged.
+    fx.start("unmerged", "");
+    fx.wait("unmerged idle", |fx| (fx.snapshot("unmerged").status == AgentStatus::Idle).then_some(()));
+    let unmerged_wt = fx.root.join("worktrees").join("demo").join("unmerged");
+    std::fs::write(unmerged_wt.join("note.txt"), "keep me\n").unwrap();
+    git(&unmerged_wt, &["add", "note.txt"]);
+    git(&unmerged_wt, &["commit", "-q", "-m", "unmerged work"]);
+
+    let AgentResponse::DeleteInfo(info) = fx.call(AgentRequest::DeleteInfo { agent: "unmerged".into() }) else {
+        panic!("expected DeleteInfo");
+    };
+    assert_eq!(info.unmerged_commits, 1);
+
+    let AgentResponse::Deleted(done) = fx.call(AgentRequest::Delete { agent: "unmerged".into(), delete_branch: false })
+    else {
+        panic!("expected Deleted");
+    };
+    assert!(!done.branch_deleted, "unmerged branch must be kept when delete_branch is false");
+    assert!(!unmerged_wt.exists(), "unmerged worktree removed");
+    assert!(git(&fx.repo, &["show", "agent/unmerged:note.txt"]).contains("keep me"));
+
+    // 3. Running session with a pending approval + unmerged commit, deleted with delete_branch: true:
+    //    stops agent, drops pending approval, removes worktree AND deletes branch.
+    fx.start("running-del", "edit src/lib.rs pub fn one() -> u32 { 77 }");
+    let _req = fx.wait("pending approval", |fx| fx.pending().into_iter().find(|p| p.agent == "running-del"));
+    let running_wt = fx.root.join("worktrees").join("demo").join("running-del");
+    std::fs::write(running_wt.join("extra.txt"), "drop me\n").unwrap();
+    git(&running_wt, &["add", "extra.txt"]);
+    git(&running_wt, &["commit", "-q", "-m", "extra commit"]);
+
+    let AgentResponse::DeleteInfo(info) = fx.call(AgentRequest::DeleteInfo { agent: "running-del".into() }) else {
+        panic!("expected DeleteInfo");
+    };
+    assert!(info.running);
+    assert_eq!(info.unmerged_commits, 1);
+
+    let AgentResponse::Deleted(done) =
+        fx.call(AgentRequest::Delete { agent: "running-del".into(), delete_branch: true })
+    else {
+        panic!("expected Deleted");
+    };
+    assert!(done.branch_deleted, "branch deleted when delete_branch is true");
+    assert!(!running_wt.exists());
+    assert!(fx.pending().iter().all(|p| p.agent != "running-del"), "pending approvals must be dropped");
+    let AgentResponse::Agents(list) = fx.call(AgentRequest::List) else { panic!("not list") };
+    assert!(list.is_empty(), "all deleted sessions gone from List");
 }

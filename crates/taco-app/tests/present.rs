@@ -102,6 +102,8 @@ impl AgentsConnector for FakePresentConnector {
                 cost: None,
                 pending_approvals: 0,
                 version: 1,
+                present_connected: false,
+                title: None,
             }]),
             AgentRequest::Approvals => AgentResponse::Approvals(Vec::new()),
             AgentRequest::Activity { since, .. } => AgentResponse::Activity { lines: Vec::new(), next: *since },
@@ -443,11 +445,9 @@ fn show_diff_opens_read_only_diff_and_follow_toggle_gates_delivery() {
 #[test]
 fn phone_portrait_chat_shows_marks_off_screen_chips_and_dismisses() {
     let mut h = Harness::phone("phone-marks");
-    // Phone starts on the session list; tap the agent to open its chat.
-    assert!(h.tree().find(Role::Group, "Chat with guide").is_none());
-    h.click(Id::new("agents-list").with(0usize));
+    // Phone Agents panel shows the selected session's chat directly with the session dropdown.
     assert!(h.tree().find(Role::Group, "Chat with guide").is_some(), "{}", h.tree().dump());
-    assert!(h.tree().find(Role::Button, "Back to agents").is_some());
+    assert!(h.tree().find(Role::Button, "Session: guide on desktop").is_some());
     assert_eq!(h.tree().find(Role::Button, "Follow agent").and_then(|n| n.toggled()), Some(Toggled::True));
 
     let m_range = h
@@ -480,10 +480,8 @@ fn phone_portrait_chat_shows_marks_off_screen_chips_and_dismisses() {
     assert!(buttons.iter().any(|l| l.contains("project files") && l.contains("off screen")), "{buttons:?}");
     assert!(tree.audit().is_empty(), "{:?}", tree.audit());
 
-    // Dismissing marks clears the strip and hides Dismiss marks; Back returns to the list.
+    // Dismissing marks clears the strip and hides Dismiss marks.
     h.click(Id::new("agent-present-dismiss"));
     assert!(h.tree().find(Role::Button, "Dismiss marks").is_none());
-    h.click(Id::new("agent-back"));
-    assert!(h.tree().find(Role::Group, "Chat with guide").is_none());
     assert!(h.tree().audit().is_empty(), "{:?}", h.tree().audit());
 }

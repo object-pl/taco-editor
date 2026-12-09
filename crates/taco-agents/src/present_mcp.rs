@@ -301,14 +301,21 @@ pub fn answer(message: &Value, token: &str, hub: &PresentHub) -> Option<Value> {
     let id = message.get("id").filter(|v| !v.is_null())?.clone();
     let params = &message["params"];
     let result = match message.get("method").and_then(Value::as_str) {
-        Some("initialize") => json!({
-            "protocolVersion": params.get("protocolVersion").and_then(Value::as_str).unwrap_or("2025-06-18"),
-            "capabilities": {"tools": {}},
-            "serverInfo": {"name": SERVER_NAME, "version": env!("CARGO_PKG_VERSION")},
-        }),
+        Some("initialize") => {
+            hub.mark_mcp_connected(token);
+            json!({
+                "protocolVersion": params.get("protocolVersion").and_then(Value::as_str).unwrap_or("2025-06-18"),
+                "capabilities": {"tools": {}},
+                "serverInfo": {"name": SERVER_NAME, "version": env!("CARGO_PKG_VERSION")},
+            })
+        }
         Some("ping") => json!({}),
-        Some("tools/list") => json!({"tools": tool_definitions()}),
+        Some("tools/list") => {
+            hub.mark_mcp_connected(token);
+            json!({"tools": tool_definitions()})
+        }
         Some("tools/call") => {
+            hub.mark_mcp_connected(token);
             let Some(name) = params.get("name").and_then(Value::as_str) else {
                 return Some(json!({
                     "jsonrpc": "2.0",
@@ -431,12 +438,14 @@ mod tests {
         assert!(status.contains("404"), "{status}");
 
         // Initialize + initialized notification.
+        assert!(!hub.is_mcp_connected("presenter"));
         let (status, body) = post(
             server.port(),
             &path,
             &json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}}),
         );
         assert!(status.contains("200"), "{status}");
+        assert!(hub.is_mcp_connected("presenter"));
         let v: Value = serde_json::from_str(&body).unwrap();
         assert_eq!(v["result"]["serverInfo"]["name"], SERVER_NAME);
 

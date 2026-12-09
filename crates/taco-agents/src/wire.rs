@@ -42,6 +42,35 @@ pub struct StartSpec {
     pub base: String,
     /// Sent to the agent as its first prompt when not empty.
     pub task: String,
+    /// Optional human-readable title (as typed, preserving non-ASCII characters). When `None`,
+    /// the host derives it from the first non-empty line of `task`.
+    #[serde(default)]
+    pub title: Option<String>,
+}
+
+/// One line of an agent's activity log with its Unix timestamp in seconds.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActivityEntry {
+    pub at: u64,
+    pub text: String,
+}
+
+/// Information shown in the confirmation dialog before deleting an agent session.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeleteInfo {
+    pub agent: String,
+    pub branch: String,
+    pub base: String,
+    pub unmerged_commits: usize,
+    pub running: bool,
+}
+
+/// Outcome of deleting an agent session on the host.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Deleted {
+    pub agent: String,
+    pub branch: String,
+    pub branch_deleted: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -86,6 +115,21 @@ pub enum AgentRequest {
         agent: String,
         since: u64,
         ui: Option<UiSnapshot>,
+    },
+    /// Timestamped activity log entries from sequence number `since` on (appended for wire compatibility).
+    ActivityLog {
+        agent: String,
+        since: u64,
+    },
+    /// Inspects a session's branch merge status before confirming deletion (appended for wire compatibility).
+    DeleteInfo {
+        agent: String,
+    },
+    /// Stops (if running), drops pending approvals, removes the session and worktree, and deletes
+    /// the branch when merged or when `delete_branch` is true (appended for wire compatibility).
+    Delete {
+        agent: String,
+        delete_branch: bool,
     },
 }
 
@@ -160,6 +204,15 @@ pub enum AgentResponse {
         commands: Vec<PresentEnvelope>,
         next: u64,
     },
+    /// Timestamped activity log entries from sequence number `since` on (appended for wire compatibility).
+    ActivityLog {
+        entries: Vec<ActivityEntry>,
+        next: u64,
+    },
+    /// Merge status and details for the session delete confirmation dialog.
+    DeleteInfo(DeleteInfo),
+    /// The session and its worktree were removed.
+    Deleted(Deleted),
 }
 
 pub fn encode_request(request: &AgentRequest) -> Result<Vec<u8>, AgentError> {
@@ -191,12 +244,16 @@ mod tests {
             repo: "demo".into(),
             base: String::new(),
             task: "do it".into(),
+            title: Some("Do it".into()),
         });
         for r in [
             AgentRequest::Info,
             start,
             AgentRequest::Decide { signed: vec![1, 2, 3] },
             AgentRequest::Activity { agent: "a1".into(), since: 7 },
+            AgentRequest::ActivityLog { agent: "a1".into(), since: 7 },
+            AgentRequest::DeleteInfo { agent: "a1".into() },
+            AgentRequest::Delete { agent: "a1".into(), delete_branch: false },
             AgentRequest::PresentSync {
                 version: crate::present::PRESENT_PROTOCOL_VERSION,
                 agent: "a1".into(),

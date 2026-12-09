@@ -13,7 +13,7 @@
 //! function. One mutex guards the state; the driving thread holds it for at most one short
 //! `pump` per agent at a time.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -30,8 +30,11 @@ use crate::model::ToolStatus;
 use crate::present::{PRESENT_PROTOCOL_VERSION, PresentHub};
 use crate::present_mcp::PresentMcpServer;
 use crate::review;
-use crate::status::{AgentEvent, AgentStatus};
-use crate::wire::{AgentRequest, AgentResponse, NodeInfo, PendingView, StartSpec, decode_request, encode_response};
+use crate::status::{AgentEvent, AgentStatus, derive_session_title};
+use crate::wire::{
+    ActivityEntry, AgentRequest, AgentResponse, DeleteInfo, Deleted, NodeInfo, PendingView, StartSpec, decode_request,
+    encode_response,
+};
 use crate::worktree::{WorktreeManager, validate_name};
 
 const HANDSHAKE: Duration = Duration::from_secs(60);
@@ -85,46 +88,55 @@ impl HostConfig {
 #[derive(Default)]
 struct Activity {
     first: u64,
-    lines: VecDeque<String>,
+    entries: VecDeque<ActivityEntry>,
     open_message: bool,
+    /// Tool call id -> human title, so `ToolUpdate` completion lines use the title instead of raw ids.
+    tool_titles: HashMap<String, String>,
 }
 
 impl Activity {
-    fn push(&mut self, line: String) {
+    fn push(&mut self, at: u64, line: String) {
         self.open_message = false;
-        self.lines.push_back(line.chars().take(LINE_CHARS).collect());
-        while self.lines.len() > ACTIVITY_LINES {
-            self.lines.pop_front();
+        self.entries.push_back(ActivityEntry { at, text: line.chars().take(LINE_CHARS).collect() });
+        while self.entries.len() > ACTIVITY_LINES {
+            self.entries.pop_front();
             self.first += 1;
         }
     }
 
-    fn message(&mut self, text: &str) {
+    fn message(&mut self, at: u64, text: &str) {
         if self.open_message
-            && let Some(last) = self.lines.back_mut()
+            && let Some(last) = self.entries.back_mut()
         {
-            if last.chars().count() < LINE_CHARS {
-                last.push_str(text);
+            if last.text.chars().count() < LINE_CHARS {
+                last.text.push_str(text);
             }
             return;
         }
-        self.push(format!("agent: {text}"));
+        self.push(at, format!("agent: {text}"));
         self.open_message = true;
     }
 
     fn next(&self) -> u64 {
-        self.first + self.lines.len() as u64
+        self.first + self.entries.len() as u64
     }
 
     fn since(&self, since: u64) -> (Vec<String>, u64) {
         let skip = since.saturating_sub(self.first) as usize;
-        (self.lines.iter().skip(skip).cloned().collect(), self.next())
+        (self.entries.iter().skip(skip).map(|e| e.text.clone()).collect(), self.next())
+    }
+
+    fn since_entries(&self, since: u64) -> (Vec<ActivityEntry>, u64) {
+        let skip = since.saturating_sub(self.first) as usize;
+        (self.entries.iter().skip(skip).cloned().collect(), self.next())
     }
 }
 
 struct Slot {
     agent: Agent,
     repo: PathBuf,
+    repo_name: String,
+    base: String,
     activity: Activity,
     refreshed: Instant,
 }
@@ -155,24 +167,60 @@ fn lock(state: &Mutex<State>) -> MutexGuard<'_, State> {
     state.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-fn describe(event: &AgentEvent, activity: &mut Activity) {
+fn describe(event: &AgentEvent, activity: &mut Activity, now: u64) {
     match event {
-        AgentEvent::Message(t) => activity.message(t),
-        AgentEvent::ToolCall(c) => activity.push(format!("tool {}: {}", c.kind.as_str(), c.title)),
-        AgentEvent::ToolUpdate(u) => match u.status {
-            Some(ToolStatus::Completed) => activity.push(format!("tool done: {}", u.title.as_deref().unwrap_or(&u.id))),
-            Some(ToolStatus::Failed) => activity.push(format!("tool failed: {}", u.title.as_deref().unwrap_or(&u.id))),
-            _ => {}
-        },
-        AgentEvent::PermissionRequested(id) => activity.push(format!("waiting for approval {id}")),
-        AgentEvent::PermissionAnswered { by, .. } => activity.push(match by {
-            ResolvedBy::Policy(_) => "approval answered by the project's policy".to_owned(),
-            ResolvedBy::Device(id) => format!("approval answered by device {}", id.short()),
-            ResolvedBy::Cancelled => "approval cancelled".to_owned(),
-        }),
-        AgentEvent::TurnEnded(stop) => activity.push(format!("turn ended: {stop:?}")),
-        AgentEvent::Status(AgentStatus::Error(e)) => activity.push(format!("error: {e}")),
-        AgentEvent::Status(AgentStatus::Stopped) => activity.push("stopped".to_owned()),
+        AgentEvent::Message(t) => activity.message(now, t),
+        AgentEvent::ToolCall(c) => {
+            if !c.title.trim().is_empty() {
+                activity.tool_titles.insert(c.id.clone(), c.title.clone());
+            }
+            activity.push(now, format!("tool {}: {}", c.kind.as_str(), c.title));
+        }
+        AgentEvent::ToolUpdate(u) => {
+            if let Some(title) = u.title.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                activity.tool_titles.insert(u.id.clone(), title.to_owned());
+            }
+            let title = u
+                .title
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .or_else(|| activity.tool_titles.get(&u.id).map(String::as_str));
+            match u.status {
+                Some(ToolStatus::Completed) => {
+                    if let Some(title) = title {
+                        activity.push(now, format!("tool done: {title}"));
+                    } else {
+                        activity.push(now, "tool done".to_owned());
+                    }
+                }
+                Some(ToolStatus::Failed) => {
+                    if let Some(title) = title {
+                        activity.push(now, format!("tool failed: {title}"));
+                    } else {
+                        activity.push(now, "tool failed".to_owned());
+                    }
+                }
+                _ => {}
+            }
+        }
+        AgentEvent::PermissionRequested(id) => activity.push(now, format!("waiting for approval {id}")),
+        AgentEvent::PermissionAnswered { by, .. } => activity.push(
+            now,
+            match by {
+                ResolvedBy::Policy(_) => "approval answered by the project's policy".to_owned(),
+                ResolvedBy::Device(id) => format!("approval answered by device {}", id.short()),
+                ResolvedBy::Cancelled => "approval cancelled".to_owned(),
+            },
+        ),
+        AgentEvent::Plan(entries) => {
+            for e in entries {
+                activity.push(now, format!("plan [{}]: {}", e.status, e.content));
+            }
+        }
+        AgentEvent::TurnEnded(stop) => activity.push(now, format!("turn ended: {stop:?}")),
+        AgentEvent::Status(AgentStatus::Error(e)) => activity.push(now, format!("error: {e}")),
+        AgentEvent::Status(AgentStatus::Stopped) => activity.push(now, "stopped".to_owned()),
         _ => {}
     }
 }
@@ -261,7 +309,9 @@ impl AgentHost {
                         let _ = slot.agent.refresh_changed_files();
                         slot.refreshed = Instant::now();
                     }
-                    out.push(slot.agent.snapshot());
+                    let mut snap = slot.agent.snapshot();
+                    snap.present_connected = self.shared.present.is_mcp_connected(&snap.name);
+                    out.push(snap);
                 }
                 Ok(AgentResponse::Agents(out))
             }
@@ -270,6 +320,12 @@ impl AgentHost {
                 let slot = state.slots.get(&agent).ok_or_else(|| unknown(&agent))?;
                 let (lines, next) = slot.activity.since(since);
                 Ok(AgentResponse::Activity { lines, next })
+            }
+            AgentRequest::ActivityLog { agent, since } => {
+                let state = lock(&self.shared.state);
+                let slot = state.slots.get(&agent).ok_or_else(|| unknown(&agent))?;
+                let (entries, next) = slot.activity.since_entries(since);
+                Ok(AgentResponse::ActivityLog { entries, next })
             }
             AgentRequest::Approvals => {
                 let state = lock(&self.shared.state);
@@ -289,7 +345,7 @@ impl AgentHost {
                 let mut state = lock(&self.shared.state);
                 let slot = state.slots.get_mut(&agent).ok_or_else(|| unknown(&agent))?;
                 slot.agent.prompt(&text)?;
-                slot.activity.push(format!("you: {}", text.lines().next().unwrap_or("")));
+                slot.activity.push(now, format!("you: {}", text.lines().next().unwrap_or("")));
                 Ok(AgentResponse::Done)
             }
             AgentRequest::Cancel { agent } => {
@@ -334,7 +390,7 @@ impl AgentHost {
                 let mut state = lock(&self.shared.state);
                 if let Some(slot) = state.slots.get_mut(&agent) {
                     let _ = slot.agent.refresh_changed_files();
-                    slot.activity.push(format!("accepted into {} as {}", done.into, done.commit));
+                    slot.activity.push(now, format!("accepted into {} as {}", done.into, done.commit));
                 }
                 Ok(AgentResponse::Accepted(done))
             }
@@ -349,7 +405,72 @@ impl AgentHost {
                 let (commands, next) = self.shared.present.sync(&agent, since, ui).map_err(AgentError::Protocol)?;
                 Ok(AgentResponse::PresentSync { version: PRESENT_PROTOCOL_VERSION, commands, next })
             }
+            AgentRequest::DeleteInfo { agent } => self.delete_info(&agent).map(AgentResponse::DeleteInfo),
+            AgentRequest::Delete { agent, delete_branch } => {
+                self.delete_agent(&agent, delete_branch, now).map(AgentResponse::Deleted)
+            }
         }
+    }
+
+    fn delete_info(&self, agent: &str) -> Result<DeleteInfo> {
+        let (repo, repo_name, branch, base, running) = {
+            let state = lock(&self.shared.state);
+            let slot = state.slots.get(agent).ok_or_else(|| unknown(agent))?;
+            let running = matches!(
+                slot.agent.status(),
+                AgentStatus::Starting | AgentStatus::Working | AgentStatus::WaitingForApproval
+            );
+            (
+                slot.repo.clone(),
+                slot.repo_name.clone(),
+                slot.agent.worktree().branch.clone(),
+                slot.base.clone(),
+                running,
+            )
+        };
+        let _one = self.shared.review.lock().unwrap_or_else(|e| e.into_inner());
+        let base_ref = review::current_branch(&repo).unwrap_or(base);
+        let manager = WorktreeManager::new(&repo, self.shared.config.worktrees.join(&repo_name));
+        let unmerged_commits = manager.unmerged_commits(agent, &base_ref)?;
+        Ok(DeleteInfo { agent: agent.to_owned(), branch, base: base_ref, unmerged_commits, running })
+    }
+
+    fn delete_agent(&self, agent: &str, delete_branch: bool, now: u64) -> Result<Deleted> {
+        validate_name(agent)?;
+        let (repo, repo_name, worktree_path, branch, base) = {
+            let state = lock(&self.shared.state);
+            let slot = state.slots.get(agent).ok_or_else(|| unknown(agent))?;
+            (
+                slot.repo.clone(),
+                slot.repo_name.clone(),
+                slot.agent.worktree().path.clone(),
+                slot.agent.worktree().branch.clone(),
+                slot.base.clone(),
+            )
+        };
+        let manager = WorktreeManager::new(&repo, self.shared.config.worktrees.join(&repo_name));
+        // Validate worktree confinement before stopping the agent or touching disk.
+        manager.verify_inside_root(&worktree_path)?;
+        {
+            let mut state = lock(&self.shared.state);
+            let State { slots, inbox } = &mut *state;
+            if let Some(slot) = slots.get_mut(agent) {
+                let _ = slot.agent.stop(inbox, now, STOP_GRACE);
+            }
+            inbox.cancel_agent(agent, now);
+            self.shared.present.unregister(agent);
+        }
+        let _one = self.shared.review.lock().unwrap_or_else(|e| e.into_inner());
+        let base_ref = review::current_branch(&repo).unwrap_or(base);
+        let unmerged = manager.unmerged_commits(agent, &base_ref)?;
+        let should_delete_branch = delete_branch || unmerged == 0;
+        let branch_deleted = manager.safe_remove(agent, &worktree_path, should_delete_branch)?;
+        {
+            let mut state = lock(&self.shared.state);
+            state.slots.remove(agent);
+            state.inbox.cancel_agent(agent, now);
+        }
+        Ok(Deleted { agent: agent.to_owned(), branch, branch_deleted })
     }
 
     fn paths_of(&self, agent: &str) -> Result<(PathBuf, PathBuf, String)> {
@@ -388,8 +509,9 @@ impl AgentHost {
         let manager = WorktreeManager::new(&repo, config.worktrees.join(&spec.repo));
         let worktree = manager.create(&spec.name, &base)?;
         let policy = read_policy(&repo);
+        let title = spec.title.as_deref().and_then(derive_session_title).or_else(|| derive_session_title(&spec.task));
         let agent_spec =
-            AgentSpec { name: spec.name.clone(), command, node: config.node.clone(), repo: spec.repo.clone() };
+            AgentSpec { name: spec.name.clone(), command, node: config.node.clone(), repo: spec.repo.clone(), title };
         let token =
             self.shared.present.register(&spec.name, repo.clone(), worktree.path.clone(), worktree.branch.clone());
         let mcp_url = self.shared.present_mcp.as_ref().map(|s| s.url(&token));
@@ -401,17 +523,20 @@ impl AgentHost {
                 return Err(e);
             }
         };
+        let now = (config.clock)();
         let mut activity = Activity::default();
-        activity.push(format!("started on {} in {}", agent.worktree().branch, spec.repo));
+        activity.push(now, format!("started on {} in {}", agent.worktree().branch, spec.repo));
         if !spec.task.trim().is_empty() {
             agent.prompt(&spec.task)?;
-            activity.push(format!("you: {}", spec.task.lines().next().unwrap_or("")));
+            activity.push(now, format!("you: {}", spec.task.lines().next().unwrap_or("")));
         }
         let mut state = lock(&self.shared.state);
         if state.slots.contains_key(&spec.name) {
             return Err(AgentError::Protocol(format!("an agent named `{}` is already running", spec.name)));
         }
-        state.slots.insert(spec.name, Slot { agent, repo, activity, refreshed: Instant::now() });
+        state
+            .slots
+            .insert(spec.name, Slot { agent, repo, repo_name: spec.repo, base, activity, refreshed: Instant::now() });
         Ok(())
     }
 }
@@ -461,7 +586,7 @@ fn drive(shared: &Shared, stop: &AtomicBool) {
                     Ok(events) => {
                         for event in &events {
                             busy = true;
-                            describe(event, &mut slot.activity);
+                            describe(event, &mut slot.activity, now);
                             if matches!(event, AgentEvent::TurnEnded(_)) {
                                 let _ = slot.agent.refresh_changed_files();
                                 slot.refreshed = Instant::now();
@@ -470,8 +595,8 @@ fn drive(shared: &Shared, stop: &AtomicBool) {
                     }
                     Err(e) => {
                         let line = format!("error: {e}");
-                        if slot.activity.lines.back() != Some(&line) {
-                            slot.activity.push(line);
+                        if slot.activity.entries.back().map(|e| e.text.as_str()) != Some(line.as_str()) {
+                            slot.activity.push(now, line);
                         }
                     }
                 }

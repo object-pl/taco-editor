@@ -193,6 +193,8 @@ impl AgentsConnector for FakeCluster {
                         cost: None,
                         pending_approvals: usize::from(!cleared),
                         version: 2,
+                        present_connected: false,
+                        title: None,
                     },
                     AgentSnapshot {
                         name: "bench-parser".into(),
@@ -206,6 +208,8 @@ impl AgentsConnector for FakeCluster {
                         cost: None,
                         pending_approvals: 0,
                         version: 1,
+                        present_connected: false,
+                        title: None,
                     },
                 ])
             }
@@ -221,6 +225,8 @@ impl AgentsConnector for FakeCluster {
                 cost: None,
                 pending_approvals: 0,
                 version: 1,
+                present_connected: false,
+                title: None,
             }]),
             AgentRequest::Approvals if node == "beta" => {
                 if *self.pending_cleared.lock().unwrap() {
@@ -301,11 +307,15 @@ fn list_shows_machine_status_and_waiting_badge_for_each_agent() {
     let mut h = Harness::desktop(&dir);
     let (cluster, _) = FakeCluster::new();
     h.app.set_agents_connector(cluster);
-    h.key("ctrl-shift-a");
+    h.click(Id::new("rail").with("agent-sessions"));
 
     h.until("three sessions across beta and alpha", |h| h.tree().by_role(Role::ListBoxOption).len() == 3);
-    let labels: Vec<String> =
-        h.tree().by_role(Role::ListBoxOption).iter().filter_map(|o| o.label().map(str::to_owned)).collect();
+    let tree = h.tree();
+    assert!(tree.find(Role::Region, "Agent sessions").is_some(), "{}", tree.dump());
+    let list_node = tree.find(Role::ListBox, "Agent sessions").expect("Agent sessions list");
+    assert_eq!(list_node.size_of_set(), Some(3));
+    let opts = tree.by_role(Role::ListBoxOption);
+    let labels: Vec<String> = opts.iter().filter_map(|o| o.label().map(str::to_owned)).collect();
     assert!(
         labels[0].contains("fix-totals on beta")
             && labels[0].contains("waiting for approval")
@@ -314,6 +324,19 @@ fn list_shows_machine_status_and_waiting_badge_for_each_agent() {
     );
     assert!(labels[1].contains("bench-parser on beta") && labels[1].contains("running"), "{labels:?}");
     assert!(labels[2].contains("write-docs on alpha") && labels[2].contains("done"), "{labels:?}");
+    assert_eq!(opts[0].position_in_set(), Some(1));
+    assert_eq!(opts[1].position_in_set(), Some(2));
+    assert_eq!(opts[2].position_in_set(), Some(3));
+
+    // Keyboard navigation moves selection across the sessions list.
+    h.ui.set_focus(Some(Id::new("agents-list")));
+    h.frames(2);
+    h.key("down");
+    assert_eq!(h.tree().by_role(Role::ListBoxOption)[1].is_selected(), Some(true));
+    h.key("end");
+    assert_eq!(h.tree().by_role(Role::ListBoxOption)[2].is_selected(), Some(true));
+    h.key("home");
+    assert_eq!(h.tree().by_role(Role::ListBoxOption)[0].is_selected(), Some(true));
     h.assert_a11y_clean();
 }
 
@@ -323,13 +346,15 @@ fn selecting_an_agent_opens_its_chat_and_sends_prompts() {
     let mut h = Harness::desktop(&dir);
     let (cluster, recorded) = FakeCluster::new();
     h.app.set_agents_connector(cluster);
+    h.click(Id::new("rail").with("agent-sessions"));
     h.key("ctrl-shift-a");
 
     h.until("agents list loaded", |h| h.tree().by_role(Role::ListBoxOption).len() == 3);
-    // Initially shows the first agent's chat.
+    // Initially shows the first agent's chat and its session dropdown.
     assert!(h.tree().find(Role::Group, "Chat with fix-totals").is_some(), "{}", h.tree().dump());
+    assert!(h.tree().find(Role::Button, "Session: fix-totals on beta").is_some(), "{}", h.tree().dump());
 
-    // Selecting the third row (write-docs on alpha) opens its chat.
+    // Selecting the third row (write-docs on alpha) in Agent sessions updates Agents chat and dropdown.
     h.click(Id::new("agents-list").with(2usize));
     h.until("write-docs chat opened with activity", |h| {
         h.tree()
@@ -337,11 +362,27 @@ fn selecting_an_agent_opens_its_chat_and_sends_prompts() {
             .and_then(|n| n.value().map(str::to_owned))
             .is_some_and(|v| v.contains("Added documentation"))
     });
-    // Compact header actions stay available.
+    assert!(h.tree().find(Role::Button, "Session: write-docs on alpha").is_some());
+    assert_eq!(h.tree().by_role(Role::ListBoxOption)[2].is_selected(), Some(true));
+
+    // Selecting a session via the Agents panel session dropdown updates both Agents and Agent sessions.
+    h.click(Id::new("agent-session-picker"));
+    assert!(h.tree().find(Role::Menu, "Session").is_some(), "{}", h.tree().dump());
+    let menu_sessions: Vec<String> =
+        h.tree().by_role(Role::MenuItemCheckBox).iter().filter_map(|i| i.label().map(str::to_owned)).collect();
+    assert_eq!(menu_sessions, ["fix-totals (beta)", "bench-parser (beta)", "write-docs (alpha)"]);
+    assert!(h.tree().find(Role::MenuItem, "New session...").is_some());
+    h.key("down");
+    h.key("enter");
+    assert!(h.tree().find(Role::Button, "Session: bench-parser on beta").is_some(), "{}", h.tree().dump());
+    assert_eq!(h.tree().by_role(Role::ListBoxOption)[1].is_selected(), Some(true));
+
+    // Switch back to write-docs via the sessions list and send a prompt.
+    h.click(Id::new("agents-list").with(2usize));
+    h.until("write-docs chat active", |h| h.tree().find(Role::Group, "Chat with write-docs").is_some());
     assert!(h.tree().find(Role::Button, "Review changes").is_some());
     assert!(h.tree().find(Role::Button, "Stop agent").is_some());
 
-    // Prompt box at the bottom sends the next message to write-docs on alpha.
     h.click(Id::new("agent-prompt"));
     h.type_text("Add examples");
     h.click(Id::new("agent-send"));
@@ -386,7 +427,7 @@ fn new_session_offers_model_and_machine_pickers_and_starts_with_defaults() {
     let mut h = Harness::desktop(&dir);
     let (cluster, recorded) = FakeCluster::new();
     h.app.set_agents_connector(cluster);
-    h.key("ctrl-shift-a");
+    h.click(Id::new("rail").with("agent-sessions"));
 
     h.until("agents loaded", |h| h.tree().by_role(Role::ListBoxOption).len() == 3);
     h.click(Id::new("agent-new"));
@@ -445,58 +486,57 @@ fn new_session_offers_model_and_machine_pickers_and_starts_with_defaults() {
             repo: "demo".into(),
             base: String::new(),
             task: "Fix the parser".into(),
+            title: Some("Fix the parser".into()),
         }
     );
     h.assert_a11y_clean();
 }
 
 #[test]
-fn narrow_layout_goes_list_to_chat_and_back() {
-    // 1. Phone portrait layout (412x915 touch).
+fn phone_and_narrow_layouts_use_sessions_panel_and_dropdown() {
+    // 1. Phone portrait layout (412x915 touch): Agent sessions is its own panel; tapping a session
+    //    switches to Agents chat, where the session dropdown switches sessions or starts a new one.
     let dir = project("narrow-phone");
     let mut h = Harness::phone(&dir);
     let (cluster, _) = FakeCluster::new();
     h.app.set_agents_connector(cluster);
-    h.app.handle(&mut h.ui.cx, Msg::PhonePanel(Panel::Agents.id().to_owned()));
+    h.app.handle(&mut h.ui.cx, Msg::PhonePanel(Panel::AgentSessions.id().to_owned()));
     h.frames(4);
 
-    // Starts on the session list: no chat header or Back button yet.
-    h.until("phone agents list loaded", |h| h.tree().by_role(Role::ListBoxOption).len() == 3);
-    assert!(h.tree().find(Role::Button, "Back to agents").is_none());
+    h.until("phone sessions list loaded", |h| h.tree().by_role(Role::ListBoxOption).len() == 3);
     assert!(h.tree().find(Role::Group, "Chat with fix-totals").is_none());
     h.assert_a11y_clean();
 
-    // Tapping an agent replaces the list with its chat and shows a Back button.
+    // Tapping a session opens the Agents panel with its chat and session dropdown.
     h.tap(Id::new("agents-list").with(0usize));
-    assert!(h.tree().by_role(Role::ListBoxOption).is_empty(), "list is replaced by chat");
+    assert_eq!(h.app.phone_panel(), Panel::Agents.id());
     assert!(h.tree().find(Role::Group, "Chat with fix-totals").is_some(), "{}", h.tree().dump());
-    assert!(h.tree().find(Role::Button, "Back to agents").is_some());
+    assert!(h.tree().find(Role::Button, "Session: fix-totals on beta").is_some());
     assert!(h.tree().find(Role::Button, "Allow once").is_some());
     h.assert_a11y_clean();
 
-    // Tapping Back returns to the list.
-    h.tap(Id::new("agent-back"));
-    assert_eq!(h.tree().by_role(Role::ListBoxOption).len(), 3);
-    assert!(h.tree().find(Role::Button, "Back to agents").is_none());
+    // Switching sessions from the dropdown on phone works directly without leaving Agents.
+    h.tap(Id::new("agent-session-picker"));
+    assert!(h.tree().find(Role::Menu, "Session").is_some(), "{}", h.tree().dump());
+    h.tap(Id::new("agents-picker-menu").with(2usize));
+    assert!(h.tree().find(Role::Group, "Chat with write-docs").is_some(), "{}", h.tree().dump());
+    assert!(h.tree().find(Role::Button, "Session: write-docs on alpha").is_some());
     h.assert_a11y_clean();
 
-    // 2. Narrow non-phone window (desktop panel narrower than 540 px).
+    // Choosing "New session..." from the dropdown opens the new-session composer.
+    h.tap(Id::new("agent-session-picker"));
+    h.tap(Id::new("agents-picker-menu").with(4usize));
+    assert!(h.tree().find(Role::TextInput, "Prompt").is_some(), "{}", h.tree().dump());
+    h.assert_a11y_clean();
+
+    // 2. Narrow non-phone window (700x700): Agents shows chat + session dropdown directly.
     let dir2 = project("narrow-dock");
     let mut d = Harness::new(&dir2.0, (700.0, 700.0), false, true);
     let (cluster2, _) = FakeCluster::new();
     d.app.set_agents_connector(cluster2);
     d.key("ctrl-shift-a");
-    d.until("narrow dock list loaded", |h| h.tree().by_role(Role::ListBoxOption).len() == 3);
-    // Explorer (260) + rail (44) leaves < 400 px for the middle column, so Agents is narrow.
-    let panel_w = d.ui.rect_of(Panel::Agents.element()).expect("agents panel rect").w;
-    assert!(panel_w < 540.0, "expected narrow panel, got {panel_w}");
-    assert!(d.tree().find(Role::Group, "Chat with fix-totals").is_none(), "starts on list when narrow");
-
-    d.click(Id::new("agents-list").with(2usize));
-    assert!(d.tree().find(Role::Group, "Chat with write-docs").is_some(), "{}", d.tree().dump());
-    assert!(d.tree().find(Role::Button, "Back to agents").is_some());
-    d.click(Id::new("agent-back"));
-    assert_eq!(d.tree().by_role(Role::ListBoxOption).len(), 3);
+    d.until("narrow agents chat loaded", |h| h.tree().find(Role::Group, "Chat with fix-totals").is_some());
+    assert!(d.tree().find(Role::Button, "Session: fix-totals on beta").is_some());
     d.assert_a11y_clean();
 }
 
@@ -544,6 +584,8 @@ fn start_session_before_first_poll_starts_when_nodes_arrive_and_keeps_agent_stat
                             cost: None,
                             pending_approvals: 0,
                             version: 1,
+                            present_connected: false,
+                            title: s.title.clone(),
                         })
                         .collect(),
                 ),
@@ -584,11 +626,15 @@ fn start_session_before_first_poll_starts_when_nodes_arrive_and_keeps_agent_stat
         *lock.lock().unwrap() = true;
         cv.notify_all();
     }
-    h.until("session started and listed", |h| {
+    h.until("session started and selected", |h| {
+        h.tree().find(Role::Button, "Session: say hello (agent/say-hello) on desktop").is_some()
+    });
+    h.click(Id::new("rail").with("agent-sessions"));
+    h.until("session listed in Agent sessions", |h| {
         h.tree()
             .by_role(Role::ListBoxOption)
             .iter()
-            .any(|o| o.label().is_some_and(|l| l.contains("say-hello on desktop")))
+            .any(|o| o.label().is_some_and(|l| l.contains("say hello (agent/say-hello) on desktop")))
     });
 
     // Even if an unrelated workspace message replaces the top-bar Status, Agent status keeps the outcome.
@@ -606,9 +652,698 @@ fn start_session_before_first_poll_starts_when_nodes_arrive_and_keeps_agent_stat
         h.tree()
             .by_role(Role::Status)
             .iter()
-            .any(|n| n.value().is_some_and(|v| v.contains("started say-hello on desktop"))),
+            .any(|n| n.value().is_some_and(|v| v.contains("started say hello on desktop"))),
         "{}",
         h.tree().dump()
     );
+    h.assert_a11y_clean();
+}
+
+#[test]
+fn focused_session_row_outline_is_inset_and_unclipped_on_all_four_sides() {
+    let dir = project("row-outline");
+    let mut h = Harness::desktop(&dir);
+    let (cluster, _) = FakeCluster::new();
+    h.app.set_agents_connector(cluster);
+    h.click(Id::new("rail").with("agent-sessions"));
+    h.until("sessions loaded", |h| h.tree().by_role(Role::ListBoxOption).len() == 3);
+
+    h.ui.set_focus(Some(Id::new("agents-list")));
+    h.frames(3);
+
+    let panel_rect = h.ui.rect_of(Panel::AgentSessions.element()).expect("Agent sessions panel rect");
+    let vp_rect = h.ui.rect_of(Id::new("agents-list").with("rows")).expect("rows viewport rect");
+    let row_rect = h.ui.rect_of(Id::new("agents-list").with(0usize)).expect("first session row rect");
+
+    // Row is inset horizontally (clearing the panel's 1 px border and clipping viewport) and vertically.
+    assert!(row_rect.x >= vp_rect.x + 2.0, "left edge clipped: row={row_rect:?} vp={vp_rect:?}");
+    assert!(row_rect.right() <= vp_rect.right() - 2.0, "right edge clipped: row={row_rect:?} vp={vp_rect:?}");
+    assert!(row_rect.y >= vp_rect.y + 2.0, "top edge clipped: row={row_rect:?} vp={vp_rect:?}");
+    assert!(row_rect.x >= panel_rect.x + 2.0, "left edge overlaps panel border: row={row_rect:?} panel={panel_rect:?}");
+    assert!(
+        row_rect.right() <= panel_rect.right() - 2.0,
+        "right edge overlaps panel border: row={row_rect:?} panel={panel_rect:?}"
+    );
+    assert!(row_rect.bottom() <= panel_rect.bottom() - 2.0);
+    h.assert_a11y_clean();
+}
+
+#[test]
+fn chat_transcript_text_can_be_selected_and_copied_including_code_blocks_plans_tools_and_errors() {
+    struct TranscriptCluster;
+    impl AgentsConnector for TranscriptCluster {
+        fn nodes(&self) -> Vec<String> {
+            vec!["beta".into()]
+        }
+        fn call(&self, node: &str, request: &AgentRequest) -> Result<AgentResponse, String> {
+            Ok(match request {
+                AgentRequest::Info => AgentResponse::Info(NodeInfo {
+                    node: node.to_owned(),
+                    repos: vec!["demo".into()],
+                    kinds: vec!["claude".into()],
+                }),
+                AgentRequest::List => AgentResponse::Agents(vec![AgentSnapshot {
+                    name: "coder".into(),
+                    node: node.to_owned(),
+                    repo: "demo".into(),
+                    branch: "agent/coder".into(),
+                    status: AgentStatus::Idle,
+                    task: Some("Explain the loop fix".into()),
+                    changed_files: Vec::new(),
+                    tokens: None,
+                    cost: None,
+                    pending_approvals: 0,
+                    version: 1,
+                    present_connected: false,
+                    title: None,
+                }]),
+                AgentRequest::Approvals => AgentResponse::Approvals(Vec::new()),
+                AgentRequest::Activity { since, .. } => AgentResponse::Activity {
+                    lines: if *since >= 10 {
+                        Vec::new()
+                    } else {
+                        vec![
+                            "you: Explain the loop fix".into(),
+                            "plan [completed]: Inspect line_total".into(),
+                            "plan [in_progress]: Add regression test".into(),
+                            "tool done: cargo test -p demo".into(),
+                            "Updated the bound in line_total:".into(),
+                            "```rust".into(),
+                            "pub fn line_total(limit: u64) -> u64 {".into(),
+                            "    (1..=limit).sum()".into(),
+                            "}".into(),
+                            "```".into(),
+                            "error: temporary check warning".into(),
+                        ]
+                    },
+                    next: 10,
+                },
+                _ => AgentResponse::Done,
+            })
+        }
+        fn place(&self, _repo: &str) -> Result<String, String> {
+            Ok("beta".into())
+        }
+    }
+
+    let dir = project("chat-copy");
+    let mut h = Harness::desktop(&dir);
+    h.app.set_agents_connector(Arc::new(TranscriptCluster));
+    h.key("ctrl-shift-a");
+    h.until("transcript loaded", |h| {
+        h.tree().by_role(Role::TextInput).iter().any(|n| n.value().is_some_and(|v| v.contains("Updated the bound")))
+    });
+
+    // 1. Scroll to the top of the chat and copy the entire user message via its Copy message button.
+    let vp = h.ui.rect_of(Id::new("agent-chat-viewport")).expect("chat viewport");
+    h.ui.scroll(vp.x + vp.w / 2.0, vp.y + vp.h / 2.0, 0.0, -1000.0);
+    h.frames(4);
+    h.click(Id::new("chat-copy-msg").with(0usize));
+    assert_eq!(h.ui.cx.clipboard(), "Explain the loop fix");
+
+    // 2. Plan and tool output at the top of the chat are selectable and copyable via Ctrl+A + Ctrl+C.
+    for (id, expected) in [
+        (Id::new("chat-plan").with(1usize), "[completed]: Inspect line_total\n[in_progress]: Add regression test"),
+        (Id::new("chat-tool").with(2usize), "cargo test -p demo"),
+    ] {
+        h.click(id);
+        h.key("ctrl-a");
+        h.key("ctrl-c");
+        assert_eq!(h.ui.cx.clipboard(), expected, "failed for {id:?}");
+    }
+
+    // 3. Scroll back to the bottom for the agent message, code block, and error.
+    h.ui.scroll(vp.x + vp.w / 2.0, vp.y + vp.h / 2.0, 0.0, 1000.0);
+    h.frames(4);
+
+    // Copy code block via its dedicated "Copy" button (preserves indentation).
+    h.click(Id::new("chat-copy-code").with(3usize).with(1usize));
+    assert_eq!(h.ui.cx.clipboard(), "pub fn line_total(limit: u64) -> u64 {\n    (1..=limit).sum()\n}");
+
+    // 4. Select all in the agent prose via Ctrl+A and copy via Ctrl+C; typing does not modify read-only text.
+    let prose_id = Id::new("chat-msg").with(3usize).with(0usize);
+    h.click(prose_id);
+    h.type_text("MUTATION");
+    h.key("ctrl-a");
+    h.key("ctrl-c");
+    assert_eq!(h.ui.cx.clipboard(), "Updated the bound in line_total:");
+
+    // 5. Drag-select a substring with the mouse and copy via right-click context menu "Copy".
+    let r = h.ui.rect_of(prose_id).expect("prose rect");
+    h.ui.pointer_down(r.x + 2.0, r.y + 6.0, Button::Primary, Modifiers::NONE, false);
+    h.ui.pointer_move(r.x + 52.0, r.y + 6.0, Modifiers::NONE, false);
+    h.ui.pointer_up(r.x + 52.0, r.y + 6.0, Button::Primary, Modifiers::NONE, false);
+    h.frames(3);
+    h.ui.pointer_down(r.x + 20.0, r.y + 6.0, Button::Secondary, Modifiers::NONE, false);
+    h.ui.pointer_up(r.x + 20.0, r.y + 6.0, Button::Secondary, Modifiers::NONE, false);
+    h.frames(3);
+    assert!(h.tree().find(Role::Menu, "Message actions").is_some(), "{}", h.tree().dump());
+    h.click(Id::new("agent-chat-menu").with(0usize)); // "Copy"
+    let copied_slice = h.ui.cx.clipboard().to_owned();
+    assert!(!copied_slice.is_empty() && copied_slice.starts_with("Upd"), "copied slice: {copied_slice:?}");
+
+    // 6. Right-click context menu "Copy message" copies the full message (prose + fenced code).
+    h.ui.pointer_down(r.x + 20.0, r.y + 6.0, Button::Secondary, Modifiers::NONE, false);
+    h.ui.pointer_up(r.x + 20.0, r.y + 6.0, Button::Secondary, Modifiers::NONE, false);
+    h.frames(3);
+    h.click(Id::new("agent-chat-menu").with(1usize)); // "Copy message"
+    assert!(h.ui.cx.clipboard().contains("Updated the bound in line_total:"));
+    assert!(h.ui.cx.clipboard().contains("(1..=limit).sum()"));
+
+    // 7. Error line is selectable and copyable via Ctrl+A + Ctrl+C.
+    h.click(Id::new("chat-sys").with(4usize));
+    h.key("ctrl-a");
+    h.key("ctrl-c");
+    assert_eq!(h.ui.cx.clipboard(), "Error: temporary check warning");
+
+    h.assert_a11y_clean();
+}
+
+#[test]
+fn blocked_taco_present_mcp_shows_a_notice_with_docs_link_instead_of_an_error() {
+    struct BlockedMcpCluster;
+    impl AgentsConnector for BlockedMcpCluster {
+        fn nodes(&self) -> Vec<String> {
+            vec!["beta".into()]
+        }
+        fn call(&self, node: &str, request: &AgentRequest) -> Result<AgentResponse, String> {
+            Ok(match request {
+                AgentRequest::Info => AgentResponse::Info(NodeInfo {
+                    node: node.to_owned(),
+                    repos: vec!["demo".into()],
+                    kinds: vec!["claude".into()],
+                }),
+                AgentRequest::List => AgentResponse::Agents(vec![AgentSnapshot {
+                    name: "managed-claude".into(),
+                    node: node.to_owned(),
+                    repo: "demo".into(),
+                    branch: "agent/managed-claude".into(),
+                    status: AgentStatus::Idle,
+                    task: Some("Check README".into()),
+                    changed_files: Vec::new(),
+                    tokens: None,
+                    cost: None,
+                    pending_approvals: 0,
+                    version: 1,
+                    present_connected: false,
+                    title: None,
+                }]),
+                AgentRequest::Approvals => AgentResponse::Approvals(Vec::new()),
+                AgentRequest::Activity { since, .. } => AgentResponse::Activity {
+                    lines: if *since >= 3 {
+                        Vec::new()
+                    } else {
+                        vec![
+                            "error: Session s-1 starts without MCP server taco-present: Your organization's managed settings (disableSideloadFlags) let Claude Code use MCP servers only from sources that your administrator approved.".into(),
+                            "you: Check README".into(),
+                            "README looks complete.".into(),
+                        ]
+                    },
+                    next: 3,
+                },
+                _ => AgentResponse::Done,
+            })
+        }
+        fn place(&self, _repo: &str) -> Result<String, String> {
+            Ok("beta".into())
+        }
+    }
+
+    let dir = project("present-mcp-notice");
+    let platform = HeadlessPlatform::default().with_webview();
+    let webviews = platform.webviews.clone();
+    let config = TempDir::new("host-mcp");
+    config.write("machine.toml", "auto_save = false\n[lsp]\nrust = \"off\"\n");
+    let host = HostPaths { group: None, machine: Some(config.0.join("machine.toml")), identity: None };
+    let specs = vec![WorkspaceSpec::local(&dir.0).unwrap()];
+    let (mut ui, app) = new_app(false, specs, host);
+    ui.set_viewport(1280.0, 800.0, 1.0);
+    let mut h = Harness { ui, app, now: 0.0, platform: Box::new(platform), _config: config };
+    h.frames(4);
+    h.app.set_agents_connector(Arc::new(BlockedMcpCluster));
+    h.key("ctrl-shift-a");
+
+    h.until("blocked taco-present notice shown", |h| {
+        h.tree()
+            .by_role(Role::TextInput)
+            .iter()
+            .any(|n| n.label().is_some_and(|l| l.starts_with("Editor tools notice")))
+    });
+    // Shown as an informational notice, NOT as an Agent error.
+    let tree = h.tree();
+    assert!(
+        !tree.by_role(Role::TextInput).iter().any(|n| n.label().is_some_and(|l| l.starts_with("Agent error"))),
+        "{}",
+        tree.dump()
+    );
+    let link = tree
+        .find(Role::Link, "Editor tools when the organization blocks client MCP servers (docs/agents.md)")
+        .expect("docs link");
+    assert!(link.bounds().is_some());
+
+    // Clicking the link opens the new docs/agents.md section URL externally.
+    h.click(Id::new("chat-present-mcp-docs").with(0usize));
+    assert_eq!(*webviews.external_urls.borrow(), vec![taco_app::PRESENT_MCP_DOCS_URL.to_owned()]);
+    h.assert_a11y_clean();
+}
+
+#[test]
+fn blocked_taco_present_mcp_notice_is_hidden_when_user_scope_server_is_connected() {
+    struct UserScopeMcpCluster;
+    impl AgentsConnector for UserScopeMcpCluster {
+        fn nodes(&self) -> Vec<String> {
+            vec!["beta".into()]
+        }
+        fn call(&self, node: &str, request: &AgentRequest) -> Result<AgentResponse, String> {
+            Ok(match request {
+                AgentRequest::Info => AgentResponse::Info(NodeInfo {
+                    node: node.to_owned(),
+                    repos: vec!["demo".into()],
+                    kinds: vec!["claude".into()],
+                }),
+                AgentRequest::List => AgentResponse::Agents(vec![AgentSnapshot {
+                    name: "managed-claude".into(),
+                    node: node.to_owned(),
+                    repo: "demo".into(),
+                    branch: "agent/managed-claude".into(),
+                    status: AgentStatus::Idle,
+                    task: Some("Check README".into()),
+                    changed_files: Vec::new(),
+                    tokens: None,
+                    cost: None,
+                    pending_approvals: 0,
+                    version: 1,
+                    present_connected: true,
+                    title: None,
+                }]),
+                AgentRequest::Approvals => AgentResponse::Approvals(Vec::new()),
+                AgentRequest::Activity { since, .. } => AgentResponse::Activity {
+                    lines: if *since >= 3 {
+                        Vec::new()
+                    } else {
+                        vec![
+                            "error: Session s-1 starts without MCP server taco-present: Your organization's managed settings (disableSideloadFlags) let Claude Code use MCP servers only from sources that your administrator approved.".into(),
+                            "you: Check README".into(),
+                            "README looks complete.".into(),
+                        ]
+                    },
+                    next: 3,
+                },
+                _ => AgentResponse::Done,
+            })
+        }
+        fn place(&self, _repo: &str) -> Result<String, String> {
+            Ok("beta".into())
+        }
+    }
+
+    let dir = project("present-mcp-connected");
+    let mut h = Harness::desktop(&dir);
+    h.app.set_agents_connector(Arc::new(UserScopeMcpCluster));
+    h.key("ctrl-shift-a");
+
+    h.until("chat message loaded", |h| {
+        h.tree()
+            .by_role(Role::TextInput)
+            .iter()
+            .any(|n| n.label().is_some_and(|l| l.starts_with("Message from managed-claude")))
+    });
+    let tree = h.tree();
+    assert!(
+        !tree.by_role(Role::TextInput).iter().any(|n| n.label().is_some_and(|l| l.starts_with("Editor tools notice"))),
+        "{}",
+        tree.dump()
+    );
+    assert!(
+        !tree.by_role(Role::TextInput).iter().any(|n| n.label().is_some_and(|l| l.starts_with("Agent error"))),
+        "{}",
+        tree.dump()
+    );
+    h.assert_a11y_clean();
+}
+
+#[test]
+fn polish_prompt_transliterates_slug_keeps_polish_title_strips_agent_prefix_and_hides_tool_ids() {
+    struct PolishCluster {
+        started: Mutex<Vec<StartSpec>>,
+    }
+    impl AgentsConnector for PolishCluster {
+        fn nodes(&self) -> Vec<String> {
+            vec!["mz1".into()]
+        }
+        fn call(&self, node: &str, request: &AgentRequest) -> Result<AgentResponse, String> {
+            Ok(match request {
+                AgentRequest::Info => AgentResponse::Info(NodeInfo {
+                    node: node.to_owned(),
+                    repos: vec!["demo".into()],
+                    kinds: vec!["claude".into()],
+                }),
+                AgentRequest::Start(spec) => {
+                    self.started.lock().unwrap().push(spec.clone());
+                    AgentResponse::Done
+                }
+                AgentRequest::List => AgentResponse::Agents(
+                    self.started
+                        .lock()
+                        .unwrap()
+                        .iter()
+                        .map(|s| AgentSnapshot {
+                            name: s.name.clone(),
+                            node: node.to_owned(),
+                            repo: s.repo.clone(),
+                            branch: format!("agent/{}", s.name),
+                            status: AgentStatus::Idle,
+                            task: Some(s.task.clone()),
+                            changed_files: Vec::new(),
+                            tokens: None,
+                            cost: None,
+                            pending_approvals: 0,
+                            version: 1,
+                            present_connected: false,
+                            title: s.title.clone(),
+                        })
+                        .collect(),
+                ),
+                AgentRequest::Approvals => AgentResponse::Approvals(Vec::new()),
+                AgentRequest::Activity { since, .. } => AgentResponse::Activity {
+                    lines: if *since >= 4 {
+                        Vec::new()
+                    } else {
+                        vec![
+                            "you: cześć, krótko w Rust".into(),
+                            "tool read: Read src/lib.rs".into(),
+                            "tool done: toolu_01LdAbCdEfGhIjKl".into(),
+                            "agent: Cześć! Zażółć gęślą jaźń.".into(),
+                        ]
+                    },
+                    next: 4,
+                },
+                _ => AgentResponse::Done,
+            })
+        }
+        fn place(&self, _repo: &str) -> Result<String, String> {
+            Ok("mz1".into())
+        }
+    }
+
+    let cluster = Arc::new(PolishCluster { started: Mutex::new(Vec::new()) });
+    let dir = project("polish-session");
+    let mut h = Harness::desktop(&dir);
+    h.app.set_agents_connector(cluster.clone());
+    h.click(Id::new("rail").with("agent-sessions"));
+    h.key("ctrl-shift-a");
+    h.until("new session prompt ready", |h| h.ui.rect_of(Id::new("agent-new-prompt")).is_some());
+
+    h.click(Id::new("agent-new-prompt"));
+    h.type_text("cześć, krótko w Rust");
+    h.click(Id::new("agent-start"));
+
+    h.until("polish session listed", |h| h.tree().by_role(Role::ListBoxOption).len() == 1);
+    {
+        let started = cluster.started.lock().unwrap();
+        assert_eq!(started.len(), 1);
+        assert_eq!(started[0].name, "czesc-krotko-w-rust");
+        assert_eq!(started[0].title.as_deref(), Some("cześć, krótko w Rust"));
+    }
+
+    // Status line keeps Polish letters instead of a mangled slug.
+    h.until("started status uses polish title", |h| {
+        h.tree()
+            .by_role(Role::Status)
+            .iter()
+            .any(|n| n.value().is_some_and(|v| v.contains("started cześć, krótko w Rust on mz1")))
+    });
+
+    // Session row and chat header show the Polish title and keep the ASCII branch visible.
+    h.until("agent reply rendered", |h| {
+        h.tree()
+            .by_role(Role::TextInput)
+            .iter()
+            .any(|n| n.label().is_some_and(|l| l.starts_with("Message from cześć, krótko w Rust")))
+    });
+    let tree = h.tree();
+    let row = tree.by_role(Role::ListBoxOption)[0].label().unwrap_or_default();
+    assert!(row.contains("cześć, krótko w Rust") && row.contains("agent/czesc-krotko-w-rust"), "{row}");
+
+    // Visual chat message drops the literal "agent: " prefix while keeping role in the a11y label.
+    let reply = tree
+        .by_role(Role::TextInput)
+        .into_iter()
+        .find(|n| n.label().is_some_and(|l| l.starts_with("Message from cześć, krótko w Rust")))
+        .expect("agent message");
+    let reply_text = reply.text().unwrap_or_default();
+    assert_eq!(reply_text, "Cześć! Zażółć gęślą jaźń.");
+
+    // Chat group a11y value does not speak raw toolu_ ids or "agent: " prefixes.
+    let chat_group = tree.find(Role::Group, "Chat with cześć, krótko w Rust").expect("chat group");
+    let spoken = chat_group.value().unwrap_or_default();
+    assert!(!spoken.contains("toolu_01Ld"), "{spoken}");
+    assert!(!spoken.contains("agent: "), "{spoken}");
+    assert!(spoken.contains("Read src/lib.rs"), "{spoken}");
+    assert!(spoken.contains("Cześć! Zażółć gęślą jaźń."), "{spoken}");
+
+    // Dropdown also shows the Polish title.
+    h.click(Id::new("agent-session-picker"));
+    assert!(h.tree().find(Role::MenuItemCheckBox, "cześć, krótko w Rust (mz1)").is_some(), "{}", h.tree().dump());
+    h.assert_a11y_clean();
+}
+
+#[test]
+fn chat_messages_show_local_times_today_and_earlier_days_with_hover_focus_full_timestamp() {
+    use taco_agents::ActivityEntry;
+
+    // Fixed clock: 2026-12-09 15:30:45 +01:00 (1796826645 UTC).
+    let now_utc = 1_796_826_645_u64;
+    let yesterday_utc = now_utc - (16 * 3600 + 15 * 60); // 2026-12-08 23:15:45 +01:00
+    let earlier_today_utc = now_utc - (3 * 3600 + 10 * 60 + 20); // 2026-12-09 12:20:25 +01:00
+
+    struct TimedCluster {
+        yesterday_utc: u64,
+        earlier_today_utc: u64,
+    }
+    impl AgentsConnector for TimedCluster {
+        fn nodes(&self) -> Vec<String> {
+            vec!["beta".into()]
+        }
+        fn call(&self, node: &str, request: &AgentRequest) -> Result<AgentResponse, String> {
+            Ok(match request {
+                AgentRequest::Info => AgentResponse::Info(NodeInfo {
+                    node: node.to_owned(),
+                    repos: vec!["demo".into()],
+                    kinds: vec!["claude".into()],
+                }),
+                AgentRequest::List => AgentResponse::Agents(vec![AgentSnapshot {
+                    name: "clock-test".into(),
+                    node: node.to_owned(),
+                    repo: "demo".into(),
+                    branch: "agent/clock-test".into(),
+                    status: AgentStatus::Idle,
+                    task: Some("Check timestamps".into()),
+                    changed_files: Vec::new(),
+                    tokens: None,
+                    cost: None,
+                    pending_approvals: 0,
+                    version: 1,
+                    present_connected: false,
+                    title: None,
+                }]),
+                AgentRequest::Approvals => AgentResponse::Approvals(Vec::new()),
+                AgentRequest::ActivityLog { since, .. } => AgentResponse::ActivityLog {
+                    entries: if *since >= 4 {
+                        Vec::new()
+                    } else {
+                        vec![
+                            ActivityEntry { at: self.yesterday_utc, text: "you: Check timestamps".into() },
+                            ActivityEntry { at: self.earlier_today_utc, text: "Read src/main.rs".into() },
+                            ActivityEntry { at: self.earlier_today_utc + 30, text: "agent: All set.".into() },
+                            // Entry with at=0 falls back to device arrival time (now_utc = 15:30:45).
+                            ActivityEntry { at: 0, text: "started on agent/clock-test in demo".into() },
+                        ]
+                    },
+                    next: 4,
+                },
+                _ => AgentResponse::Done,
+            })
+        }
+        fn place(&self, _repo: &str) -> Result<String, String> {
+            Ok("beta".into())
+        }
+    }
+
+    let dir = project("chat-timestamps");
+    let mut h = Harness::desktop(&dir);
+    h.app.set_chat_clock(Arc::new(move || now_utc), Some(3600));
+    h.app.set_agents_connector(Arc::new(TimedCluster { yesterday_utc, earlier_today_utc }));
+    h.key("ctrl-shift-a");
+
+    h.until("timed chat loaded", |h| h.tree().find(Role::Label, "Sent at 2026-12-08 23:15:45").is_some());
+    let tree = h.tree();
+
+    // Earlier day shows date + HH:MM; today's messages show HH:MM; arrival-fallback uses clock now (15:30).
+    assert_eq!(tree.find(Role::Label, "Sent at 2026-12-08 23:15:45").and_then(|n| n.value()), Some("2026-12-08 23:15"));
+    assert_eq!(tree.find(Role::Label, "Sent at 2026-12-09 12:20:25").and_then(|n| n.value()), Some("12:20"));
+    assert_eq!(tree.find(Role::Label, "Sent at 2026-12-09 12:20:55").and_then(|n| n.value()), Some("12:20"));
+    assert_eq!(tree.find(Role::Label, "Sent at 2026-12-09 15:30:45").and_then(|n| n.value()), Some("15:30"));
+    // Message accessibility labels include the full date and time.
+    assert!(tree.find(Role::TextInput, "User message, 2026-12-08 23:15:45").is_some());
+    assert!(tree.find(Role::TextInput, "Tool output, 2026-12-09 12:20:25").is_some());
+    assert!(tree.find(Role::TextInput, "Message from clock-test, 2026-12-09 12:20:55").is_some());
+    assert!(tree.find(Role::TextInput, "Session notice, 2026-12-09 15:30:45").is_some());
+
+    // Focusing a timestamp badge expands it to the full date and time.
+    h.ui.set_focus(Some(Id::new("chat-time").with(2usize)));
+    h.frames(2);
+    assert_eq!(
+        h.tree().find(Role::Label, "Sent at 2026-12-09 12:20:55").and_then(|n| n.value()),
+        Some("2026-12-09 12:20:55")
+    );
+    h.assert_a11y_clean();
+}
+
+#[test]
+fn delete_session_dialog_handles_finished_running_unmerged_branch_and_delete_all_finished() {
+    use taco_agents::{DeleteInfo, Deleted};
+
+    struct DeletableCluster {
+        sessions: Mutex<Vec<AgentSnapshot>>,
+        deleted: Mutex<Vec<(String, String, bool)>>,
+    }
+    impl AgentsConnector for DeletableCluster {
+        fn nodes(&self) -> Vec<String> {
+            vec!["beta".into(), "alpha".into()]
+        }
+        fn call(&self, node: &str, request: &AgentRequest) -> Result<AgentResponse, String> {
+            Ok(match request {
+                AgentRequest::Info => AgentResponse::Info(NodeInfo {
+                    node: node.to_owned(),
+                    repos: vec!["demo".into()],
+                    kinds: vec!["claude".into()],
+                }),
+                AgentRequest::List => AgentResponse::Agents(
+                    self.sessions.lock().unwrap().iter().filter(|s| s.node == node).cloned().collect(),
+                ),
+                AgentRequest::Approvals => AgentResponse::Approvals(Vec::new()),
+                AgentRequest::Activity { since, .. } => AgentResponse::Activity { lines: Vec::new(), next: *since },
+                AgentRequest::DeleteInfo { agent } => {
+                    let s = self
+                        .sessions
+                        .lock()
+                        .unwrap()
+                        .iter()
+                        .find(|s| s.node == node && s.name == *agent)
+                        .cloned()
+                        .ok_or_else(|| "missing".to_owned())?;
+                    AgentResponse::DeleteInfo(DeleteInfo {
+                        agent: s.name.clone(),
+                        branch: s.branch.clone(),
+                        base: "main".into(),
+                        unmerged_commits: usize::from(s.name == "write-docs" || s.name == "bench-parser"),
+                        running: matches!(
+                            s.status,
+                            AgentStatus::Starting | AgentStatus::Working | AgentStatus::WaitingForApproval
+                        ),
+                    })
+                }
+                AgentRequest::Delete { agent, delete_branch } => {
+                    let mut sessions = self.sessions.lock().unwrap();
+                    let branch = sessions
+                        .iter()
+                        .find(|s| s.node == node && s.name == *agent)
+                        .map(|s| s.branch.clone())
+                        .unwrap_or_else(|| format!("agent/{agent}"));
+                    sessions.retain(|s| !(s.node == node && s.name == *agent));
+                    self.deleted.lock().unwrap().push((node.to_owned(), agent.clone(), *delete_branch));
+                    let branch_deleted = *delete_branch || agent == "old-stopped";
+                    AgentResponse::Deleted(Deleted { agent: agent.clone(), branch, branch_deleted })
+                }
+                _ => AgentResponse::Done,
+            })
+        }
+        fn place(&self, _repo: &str) -> Result<String, String> {
+            Ok("beta".into())
+        }
+    }
+
+    let snap = |name: &str, node: &str, status: AgentStatus| AgentSnapshot {
+        name: name.into(),
+        node: node.into(),
+        repo: "demo".into(),
+        branch: format!("agent/{name}"),
+        status,
+        task: None,
+        changed_files: Vec::new(),
+        tokens: None,
+        cost: None,
+        pending_approvals: 0,
+        version: 1,
+        present_connected: false,
+        title: None,
+    };
+    let cluster = Arc::new(DeletableCluster {
+        sessions: Mutex::new(vec![
+            snap("bench-parser", "beta", AgentStatus::Working),
+            snap("old-stopped", "beta", AgentStatus::Stopped),
+            snap("write-docs", "alpha", AgentStatus::Idle),
+        ]),
+        deleted: Mutex::new(Vec::new()),
+    });
+
+    let dir = project("delete-sessions");
+    let mut h = Harness::desktop(&dir);
+    h.app.set_agents_connector(cluster.clone());
+    h.click(Id::new("rail").with("agent-sessions"));
+    h.key("ctrl-shift-a");
+    h.until("all three sessions listed", |h| h.tree().by_role(Role::ListBoxOption).len() == 3);
+
+    // 1. Right-click finished session row ("write-docs", index 2) -> "Delete session..."
+    let r = h.ui.rect_of(Id::new("agents-list").with(2usize)).expect("write-docs row");
+    h.ui.pointer_down(r.x + 20.0, r.y + r.h * 0.5, Button::Secondary, Modifiers::NONE, false);
+    h.ui.pointer_up(r.x + 20.0, r.y + r.h * 0.5, Button::Secondary, Modifiers::NONE, false);
+    h.frames(3);
+    let b = h.tree().find(Role::MenuItem, "Delete session...").expect("Delete session menu item").bounds().unwrap();
+    h.ui.pointer_down((b.x0 + b.x1) as f32 * 0.5, (b.y0 + b.y1) as f32 * 0.5, Button::Primary, Modifiers::NONE, false);
+    h.ui.pointer_up((b.x0 + b.x1) as f32 * 0.5, (b.y0 + b.y1) as f32 * 0.5, Button::Primary, Modifiers::NONE, false);
+    h.frames(4);
+
+    h.until("delete dialog shows unmerged branch warning", |h| {
+        h.tree().find(Role::Dialog, "Delete session").is_some()
+            && h.tree().find(Role::CheckBox, "Also delete branch").is_some()
+    });
+    // Checkbox starts unchecked by default; confirming keeps the unmerged branch.
+    assert_eq!(h.tree().find(Role::CheckBox, "Also delete branch").unwrap().toggled(), Some(accesskit::Toggled::False));
+    h.click(Id::new("agent-delete-confirm"));
+    h.until("write-docs removed from list", |h| h.tree().by_role(Role::ListBoxOption).len() == 2);
+    assert_eq!(*cluster.deleted.lock().unwrap(), vec![("alpha".into(), "write-docs".into(), false)]);
+
+    // 2. Chat header "Session actions" on running session ("bench-parser") offers "Stop and delete...".
+    h.click(Id::new("agents-list").with(0usize));
+    h.click(Id::new("agent-chat-actions"));
+    let b = h.tree().find(Role::MenuItem, "Stop and delete...").expect("Stop and delete menu item").bounds().unwrap();
+    h.ui.pointer_down((b.x0 + b.x1) as f32 * 0.5, (b.y0 + b.y1) as f32 * 0.5, Button::Primary, Modifiers::NONE, false);
+    h.ui.pointer_up((b.x0 + b.x1) as f32 * 0.5, (b.y0 + b.y1) as f32 * 0.5, Button::Primary, Modifiers::NONE, false);
+    h.frames(4);
+    h.until("stop and delete dialog open", |h| h.tree().find(Role::Dialog, "Stop and delete session").is_some());
+    // Opt into "Also delete branch" and confirm.
+    h.click(Id::new("agent-delete-branch-toggle"));
+    assert_eq!(h.tree().find(Role::CheckBox, "Also delete branch").unwrap().toggled(), Some(accesskit::Toggled::True));
+    h.click(Id::new("agent-delete-confirm"));
+    h.until("bench-parser removed from list", |h| h.tree().by_role(Role::ListBoxOption).len() == 1);
+    assert_eq!(cluster.deleted.lock().unwrap().last(), Some(&("beta".into(), "bench-parser".into(), true)));
+
+    // 3. "Agent sessions actions" -> "Delete all finished sessions..." deletes remaining finished session.
+    h.click(Id::new("agent-sessions-actions"));
+    let b = h
+        .tree()
+        .find(Role::MenuItem, "Delete all finished sessions...")
+        .expect("Delete all finished sessions menu item")
+        .bounds()
+        .unwrap();
+    h.ui.pointer_down((b.x0 + b.x1) as f32 * 0.5, (b.y0 + b.y1) as f32 * 0.5, Button::Primary, Modifiers::NONE, false);
+    h.ui.pointer_up((b.x0 + b.x1) as f32 * 0.5, (b.y0 + b.y1) as f32 * 0.5, Button::Primary, Modifiers::NONE, false);
+    h.frames(3);
+    assert!(h.tree().find(Role::Dialog, "Delete finished sessions").is_some());
+    h.click(Id::new("agent-delete-confirm"));
+    h.until("all sessions gone", |h| h.tree().by_role(Role::ListBoxOption).is_empty());
+    assert_eq!(cluster.deleted.lock().unwrap().last(), Some(&("beta".into(), "old-stopped".into(), false)));
     h.assert_a11y_clean();
 }

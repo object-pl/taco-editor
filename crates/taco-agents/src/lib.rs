@@ -45,6 +45,8 @@ pub use present::{
     EditorViewInfo, ElementKind, HighlightStyle, MarkTarget, NamedElement, PRESENT_PROTOCOL_VERSION, PresentCommand,
     PresentEnvelope, PresentHub, TextRange, Tone, UiSnapshot, validate_web_url,
 };
-pub use status::{AgentEvent, AgentSnapshot, AgentStatus, Tokens};
-pub use wire::{AGENTS_ALPN, AgentRequest, AgentResponse, NodeInfo, PendingView, StartSpec};
+pub use status::{AgentEvent, AgentSnapshot, AgentStatus, Tokens, derive_session_title};
+pub use wire::{
+    AGENTS_ALPN, ActivityEntry, AgentRequest, AgentResponse, DeleteInfo, Deleted, NodeInfo, PendingView, StartSpec,
+};
 pub use worktree::{Worktree, WorktreeManager};

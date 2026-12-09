@@ -42,6 +42,35 @@ pub struct AgentSnapshot {
     pub pending_approvals: usize,
     /// Rises with every event; a panel that holds version `n` asks for `changes_since(n)`.
     pub version: u64,
+    /// True once the agent has connected to the session's loopback `taco-present` MCP server
+    /// (for example through a user-scope MCP registration when client sideload flags are blocked).
+    #[serde(default)]
+    pub present_connected: bool,
+    /// Human-readable session title (first line of the first prompt or custom name as typed,
+    /// preserving non-ASCII characters such as Polish letters). Falls back to `name` when absent.
+    #[serde(default)]
+    pub title: Option<String>,
+}
+
+/// Derives a short human-readable session title from the first non-empty line of `raw`, keeping
+/// non-ASCII letters intact and collapsing whitespace.
+pub fn derive_session_title(raw: &str) -> Option<String> {
+    const MAX_CHARS: usize = 60;
+    let line = raw.lines().map(str::trim).find(|l| !l.is_empty())?;
+    let collapsed: String = line.split_whitespace().collect::<Vec<_>>().join(" ");
+    if collapsed.is_empty() {
+        return None;
+    }
+    if collapsed.chars().count() <= MAX_CHARS {
+        Some(collapsed)
+    } else {
+        let mut out: String = collapsed.chars().take(MAX_CHARS).collect();
+        while out.ends_with(' ') {
+            out.pop();
+        }
+        out.push_str("...");
+        Some(out)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]

@@ -95,6 +95,7 @@ fn main() -> Result<(), String> {
                 repo,
                 base: String::new(),
                 task: rest.get(3).cloned().unwrap_or_default(),
+                title: None,
             };
             connector.call(&target, &AgentRequest::Start(spec))?;
             println!("started");

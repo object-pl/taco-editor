@@ -32,6 +32,9 @@ pub enum ExtraIcon {
     XCircle,
     ArrowLeft,
     Globe,
+    ListBullets,
+    Copy,
+    Info,
     PushPin,
 }
 
@@ -78,13 +81,19 @@ impl ExtraIcon {
             Self::ArrowLeft => '\u{e058}',
             // ph-globe-thin
             Self::Globe => '\u{e288}',
+            // ph-list-bullets-thin
+            Self::ListBullets => '\u{e2f0}',
+            // ph-copy-simple-thin
+            Self::Copy => '\u{e1cc}',
+            // ph-info-thin
+            Self::Info => '\u{e2ce}',
             // ph-push-pin-thin
             Self::PushPin => '\u{e3e2}',
         }
     }
 
     #[cfg(test)]
-    const ALL: [Self; 21] = [
+    const ALL: [Self; 24] = [
         Self::Play,
         Self::Stop,
         Self::Plus,
@@ -105,6 +114,9 @@ impl ExtraIcon {
         Self::XCircle,
         Self::ArrowLeft,
         Self::Globe,
+        Self::ListBullets,
+        Self::Copy,
+        Self::Info,
         Self::PushPin,
     ];
 }

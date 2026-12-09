@@ -329,6 +329,9 @@ impl Translator {
                 "toolCallId": id,
                 "status": if failed { "failed" } else { "completed" },
             });
+            if let Some(info) = self.tools.get(id) {
+                update["title"] = json!(info.title);
+            }
             // The output of a read is the file, and the result of an edit repeats the diff: only the
             // output of commands, searches and fetches is passed on.
             let shows_output = self.tools.get(id).is_none_or(|t| !matches!(t.kind, ToolKind::Read | ToolKind::Edit));
