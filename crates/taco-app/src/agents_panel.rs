@@ -1311,36 +1311,8 @@ impl App {
 
     pub(crate) fn agent_sessions_parts(&self, cx: &mut Cx) -> (PanelHeader, Element) {
         let t = cx.theme.clone();
-        let q = self.queue;
-        let mut header =
+        let header =
             PanelHeader::new("Agent sessions").icon(extra_icon_sized(ExtraIcon::ListBullets, t.text, SIZE_SMALL));
-        if let Some(c) = self.agents_counter() {
-            header = header.counter(c);
-        }
-        if self.agents.connector.is_some() {
-            let active = self.agents.creating;
-            let btn_h = (t.bar_height() - 8.0).max(24.0);
-            let new_btn = div()
-                .id(Id::new("agent-new"))
-                .focusable()
-                .key_context("Button")
-                .row()
-                .items_center()
-                .gap(4.0)
-                .h(btn_h)
-                .px(8.0)
-                .no_shrink()
-                .bg(if active { t.selection } else { Color::TRANSPARENT })
-                .hover_bg(if active { t.selection } else { t.hover })
-                .border(if active { t.line_strong } else { t.line })
-                .focus_ring(t.focus)
-                .child(extra_icon_sized(ExtraIcon::Plus, t.text, SIZE_SMALL))
-                .child(text("New session", t.small_mono(), t.text))
-                .on_click(move |cx, _| send(cx, q, Msg::Agents(AgentsMsg::ToggleCreate)))
-                .on_action("button::press", move |cx| send(cx, q, Msg::Agents(AgentsMsg::ToggleCreate)))
-                .access(Access::new(Role::Button).label("New session").toggled(active));
-            header = header.action(new_btn);
-        }
         (header, self.agent_sessions_body(cx))
     }
 
@@ -1501,20 +1473,48 @@ impl App {
 
     fn agent_sessions_body(&self, cx: &mut Cx) -> Element {
         let t = cx.theme.clone();
+        let q = self.queue;
         if self.agents.connector.is_none() {
             return self.no_connector_view(cx);
         }
         let Some(w) = self.agents.widgets.as_ref() else { return div() };
+        let active = self.agents.creating;
+        let btn_h = (t.bar_height() - 6.0).max(26.0);
+        let new_btn = div()
+            .id(Id::new("agent-new"))
+            .focusable()
+            .key_context("Button")
+            .row()
+            .items_center()
+            .justify_center()
+            .gap(6.0)
+            .w_full()
+            .h(btn_h)
+            .px(8.0)
+            .no_shrink()
+            .bg(if active { t.selection } else { t.paper })
+            .hover_bg(if active { t.selection } else { t.hover })
+            .border(if active { t.line_strong } else { t.line })
+            .focus_ring(t.focus)
+            .child(extra_icon_sized(ExtraIcon::Plus, t.text, SIZE_SMALL))
+            .child(text("New session", t.small_mono(), t.text))
+            .on_click(move |cx, _| send(cx, q, Msg::Agents(AgentsMsg::ToggleCreate)))
+            .on_action("button::press", move |cx| send(cx, q, Msg::Agents(AgentsMsg::ToggleCreate)))
+            .access(Access::new(Role::Button).label("New session").toggled(active));
+        let action_bar = div().row().items_center().px(6.0).py(6.0).no_shrink().child(new_btn);
+
         let rows = self.agents.rows();
-        if rows.is_empty() {
+        let body = if rows.is_empty() {
             let why = match self.agents.nodes.iter().find_map(|n| n.error.clone()) {
                 Some(e) => format!("A node did not answer: {e}"),
                 None if self.agents.nodes.is_empty() => "No node of the group hosts agents yet.".to_owned(),
                 None => "No sessions yet.".to_owned(),
             };
-            return div().col().p(12.0).child(text(why, t.ui_text(), t.text_muted).wrapped());
-        }
-        self.agents_list_view(cx, w, &rows).grow(1.0)
+            div().col().p(12.0).grow(1.0).child(text(why, t.ui_text(), t.text_muted).wrapped())
+        } else {
+            self.agents_list_view(cx, w, &rows).grow(1.0)
+        };
+        div().col().grow(1.0).child(action_bar).child(div().h(1.0).bg(t.line).no_shrink()).child(body)
     }
 
     pub(crate) fn agents_body(&self, cx: &mut Cx) -> Element {
@@ -1582,7 +1582,7 @@ impl App {
         let focused = cx.is_focused(id);
         let row_h = t.row_height() * 2.0;
         let pad_y = 4.0;
-        let inset_x = t.row_inset();
+        let inset_x = 6.0;
         let count = rows.len();
         let (selected, scroll) = cx.read(&w.list, |l| (l.selected, l.scroll));
         let content = count as f32 * row_h + 2.0 * pad_y;
@@ -1673,8 +1673,9 @@ impl App {
                     .justify_center()
                     .w_full()
                     .h(row_h)
-                    .px(8.0)
+                    .px(6.0)
                     .gap(2.0)
+                    .clip()
                     .no_shrink()
                     .bg(if is_selected { t.selection } else { Color::TRANSPARENT })
                     .hover_bg(if is_selected { t.selection } else { t.hover })
