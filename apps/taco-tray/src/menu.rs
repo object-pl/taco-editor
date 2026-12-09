@@ -8,6 +8,7 @@
 pub enum Command {
     /// "Create a group on this device" or "Start the node again", shown while the node is not running.
     Action,
+    NewWindow,
     Pair,
     Join,
     Leave,
@@ -21,8 +22,9 @@ pub enum Command {
 
 impl Command {
     #[cfg_attr(not(windows), allow(dead_code))]
-    pub const ALL: [Command; 10] = [
+    pub const ALL: [Command; 11] = [
         Command::Action,
+        Command::NewWindow,
         Command::Pair,
         Command::Join,
         Command::Leave,
@@ -38,6 +40,7 @@ impl Command {
     pub fn id(self) -> &'static str {
         match self {
             Command::Action => "action",
+            Command::NewWindow => "new-window",
             Command::Pair => "pair",
             Command::Join => "join",
             Command::Leave => "leave",
@@ -58,6 +61,7 @@ impl Command {
     fn label(self) -> &'static str {
         match self {
             Command::Action => "",
+            Command::NewWindow => "New Taco window",
             Command::Pair => "Pair a device (shows a code)",
             Command::Join => "Join a group (code from the clipboard)",
             Command::Leave => "Leave this group",
@@ -107,6 +111,8 @@ pub fn entries(info: &[String], flags: &Flags) -> Vec<Entry> {
     if let Some(text) = flags.action {
         out.push(Entry::Item { command: Command::Action, label: text.to_owned(), enabled: true, checked: None });
     }
+    out.push(item(Command::NewWindow, true, None));
+    out.push(Entry::Separator);
     out.push(item(Command::Pair, true, None));
     out.push(item(Command::Join, true, None));
     out.push(item(Command::Leave, true, None));
@@ -151,6 +157,8 @@ mod tests {
             [
                 "info: Taco node desk",
                 "-",
+                "New Taco window",
+                "-",
                 "Pair a device (shows a code)",
                 "Join a group (code from the clipboard)",
                 "Leave this group",
@@ -171,6 +179,7 @@ mod tests {
             Flags { action: Some("Create a group on this device"), running: false, paused: false, login: false };
         let got = labels(&entries(&[], &flags));
         assert_eq!(got[1], "Create a group on this device");
+        assert_eq!(got[2], "New Taco window");
         assert!(got.contains(&"[ ] Pause accepting tasks (disabled)".to_owned()), "{got:?}");
     }
 

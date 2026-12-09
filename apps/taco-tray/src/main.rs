@@ -20,6 +20,7 @@
 
 mod autostart;
 mod controller;
+mod editor;
 mod icon;
 #[cfg(target_os = "linux")]
 mod linux;
