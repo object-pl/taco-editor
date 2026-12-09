@@ -370,6 +370,7 @@ impl Live {
                 cx.remove(*view);
             }
             cx.remove(pane.tabs);
+            cx.remove(pane.hover);
         }
         cx.remove(self.search_input);
         cx.remove(self.search_list);

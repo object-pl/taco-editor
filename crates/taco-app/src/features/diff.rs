@@ -428,6 +428,7 @@ impl App {
             }
             if let Some(p) = self.live_mut().and_then(|l| l.pane_mut(&pane)) {
                 p.files.retain(|f| f != id);
+                p.pinned.remove(id);
             }
         }
         if let Some(focus) = focus {

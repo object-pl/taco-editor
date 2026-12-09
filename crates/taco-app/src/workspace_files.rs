@@ -810,17 +810,24 @@ impl App {
         }
     }
 
-    fn reveal_in_tree(&self, cx: &mut Cx, id: &str) {
+    pub(crate) fn reveal_in_tree(&self, cx: &mut Cx, id: &str) {
         let Some(live) = self.live() else { return };
         let tree = live.tree;
-        cx.update(&tree, |t, _| {
+        let row_h = cx.theme.row_height();
+        let expanded = cx.update(&tree, |t, _| {
             let mut cur = parent_workspace_id(id);
             while !cur.is_empty() {
                 t.expanded.insert(cur.to_owned());
                 cur = parent_workspace_id(cur);
             }
             t.selected = Some(id.to_owned());
+            t.expanded.clone()
         });
+        let mut visible = Vec::new();
+        collect_visible_nodes(&live.scan.nodes, &expanded, &mut visible);
+        if let Some(row) = visible.iter().position(|(nid, _)| nid == id) {
+            cx.update(&tree, |t, _| t.scroll.reveal(row, row_h));
+        }
     }
 
     /// Updates open buffers, media tabs, panes, views, tree state and syntax language after a file
@@ -870,6 +877,7 @@ impl App {
                         *f = updated;
                     }
                 }
+                pane.pinned = pane.pinned.iter().map(|id| map_id(id).unwrap_or_else(|| id.clone())).collect();
                 for (b, _) in &mut pane.views {
                     if let Some(updated) = map_id(b) {
                         *b = updated;
