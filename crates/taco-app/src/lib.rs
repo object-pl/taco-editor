@@ -54,7 +54,7 @@ mod view;
 pub mod web_panel;
 pub mod workspace_files;
 
-pub use agents_panel::{AgentPicker, AgentsMsg};
+pub use agents_panel::{AgentPicker, AgentsMsg, PRESENT_MCP_DOCS_URL};
 pub use app::{
     App, Buffer, BufferKind, HostPaths, Live, MenuKind, Msg, PROJECT_SETTINGS, PaletteItem, PaletteMode, Problem, Slot,
     WorkspaceSpec, display_keys, ids,

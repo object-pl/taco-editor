@@ -805,3 +805,80 @@ fn chat_transcript_text_can_be_selected_and_copied_including_code_blocks_plans_t
 
     h.assert_a11y_clean();
 }
+
+#[test]
+fn blocked_taco_present_mcp_shows_a_notice_with_docs_link_instead_of_an_error() {
+    struct BlockedMcpCluster;
+    impl AgentsConnector for BlockedMcpCluster {
+        fn nodes(&self) -> Vec<String> {
+            vec!["beta".into()]
+        }
+        fn call(&self, node: &str, request: &AgentRequest) -> Result<AgentResponse, String> {
+            Ok(match request {
+                AgentRequest::Info => AgentResponse::Info(NodeInfo {
+                    node: node.to_owned(),
+                    repos: vec!["demo".into()],
+                    kinds: vec!["claude".into()],
+                }),
+                AgentRequest::List => AgentResponse::Agents(vec![AgentSnapshot {
+                    name: "managed-claude".into(),
+                    node: node.to_owned(),
+                    repo: "demo".into(),
+                    branch: "agent/managed-claude".into(),
+                    status: AgentStatus::Idle,
+                    task: Some("Check README".into()),
+                    changed_files: Vec::new(),
+                    tokens: None,
+                    cost: None,
+                    pending_approvals: 0,
+                    version: 1,
+                }]),
+                AgentRequest::Approvals => AgentResponse::Approvals(Vec::new()),
+                AgentRequest::Activity { since, .. } => AgentResponse::Activity {
+                    lines: if *since >= 3 {
+                        Vec::new()
+                    } else {
+                        vec![
+                            "error: Session s-1 starts without MCP server taco-present: Your organization's managed settings (disableSideloadFlags) let Claude Code use MCP servers only from sources that your administrator approved.".into(),
+                            "you: Check README".into(),
+                            "README looks complete.".into(),
+                        ]
+                    },
+                    next: 3,
+                },
+                _ => AgentResponse::Done,
+            })
+        }
+        fn place(&self, _repo: &str) -> Result<String, String> {
+            Ok("beta".into())
+        }
+    }
+
+    let dir = project("present-mcp-notice");
+    let platform = HeadlessPlatform::default().with_webview();
+    let webviews = platform.webviews.clone();
+    let config = TempDir::new("host-mcp");
+    config.write("machine.toml", "auto_save = false\n[lsp]\nrust = \"off\"\n");
+    let host = HostPaths { group: None, machine: Some(config.0.join("machine.toml")), identity: None };
+    let specs = vec![WorkspaceSpec::local(&dir.0).unwrap()];
+    let (mut ui, app) = new_app(false, specs, host);
+    ui.set_viewport(1280.0, 800.0, 1.0);
+    let mut h = Harness { ui, app, now: 0.0, platform: Box::new(platform), _config: config };
+    h.frames(4);
+    h.app.set_agents_connector(Arc::new(BlockedMcpCluster));
+    h.key("ctrl-shift-a");
+
+    h.until("blocked taco-present notice shown", |h| h.tree().find(Role::TextInput, "Editor tools notice").is_some());
+    // Shown as an informational notice, NOT as an Agent error.
+    let tree = h.tree();
+    assert!(tree.find(Role::TextInput, "Agent error").is_none(), "{}", tree.dump());
+    let link = tree
+        .find(Role::Link, "Editor tools when the organization blocks client MCP servers (docs/agents.md)")
+        .expect("docs link");
+    assert!(link.bounds().is_some());
+
+    // Clicking the link opens the new docs/agents.md section URL externally.
+    h.click(Id::new("chat-present-mcp-docs").with(0usize));
+    assert_eq!(*webviews.external_urls.borrow(), vec![taco_app::PRESENT_MCP_DOCS_URL.to_owned()]);
+    h.assert_a11y_clean();
+}

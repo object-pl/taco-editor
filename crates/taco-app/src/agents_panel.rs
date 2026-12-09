@@ -50,6 +50,9 @@ const POLL: f64 = 1.0;
 /// Compact width threshold below which Agents chat header actions shorten their labels.
 const COMPACT_CHAT: f32 = 480.0;
 
+/// Documentation section explaining how to enable `taco-present` under managed `disableSideloadFlags`.
+pub const PRESENT_MCP_DOCS_URL: &str = "https://github.com/object-pl/taco-editor/blob/develop/docs/agents.md#editor-tools-when-the-organization-blocks-client-mcp-servers";
+
 /// Which dropdown picker is open in the Agents panel or new-session composer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AgentPicker {
@@ -98,6 +101,7 @@ pub enum AgentsMsg {
     OpenChatMenu { anchor: Rect, selected_text: Option<String>, full_message: String, target_id: Id, text_len: usize },
     CloseChatMenu,
     SelectAllChat { target_id: Id, text_len: usize },
+    OpenPresentMcpDocs,
 }
 
 /// What one node told at the last poll.
@@ -358,7 +362,13 @@ enum ChatItem {
     Assistant(String),
     Tool { summary: String, done: bool, failed: bool },
     Plan(Vec<String>),
+    PresentMcpBlocked(String),
     System { text: String, error: bool },
+}
+
+fn is_blocked_present_mcp_line(line: &str) -> bool {
+    let s = line.strip_prefix("error: ").unwrap_or(line);
+    s.contains("taco-present") && (s.contains("disableSideloadFlags") || s.contains("starts without MCP server"))
 }
 
 fn is_plan_line(line: &str) -> Option<String> {
@@ -444,6 +454,11 @@ fn build_chat_items(task: Option<&str>, log: &[String], has_pending: bool) -> Ve
             if !has_pending {
                 items.push(ChatItem::System { text: line.to_owned(), error: false });
             }
+            continue;
+        }
+        if is_blocked_present_mcp_line(line) {
+            let detail = line.strip_prefix("error: ").unwrap_or(line).to_owned();
+            items.push(ChatItem::PresentMcpBlocked(detail));
             continue;
         }
         if let Some(err) = line.strip_prefix("error: ") {
@@ -938,6 +953,9 @@ impl App {
                 }
                 cx.request_focus(target_id);
             }
+            AgentsMsg::OpenPresentMcpDocs => {
+                self.open_present_mcp_docs(cx);
+            }
         }
         cx.notify();
     }
@@ -982,6 +1000,20 @@ impl App {
             _ => return false,
         }
         true
+    }
+
+    fn open_present_mcp_docs(&mut self, cx: &mut Cx) {
+        if let Some(slot) = self.slots.get(self.active)
+            && let Ok(bytes) = slot.ws.read(std::path::Path::new("docs/agents.md"))
+            && let Ok(text) = String::from_utf8(bytes)
+            && let Some(line_idx) =
+                text.lines().position(|l| l.trim() == "## Editor tools when the organization blocks client MCP servers")
+        {
+            self.show_panel(cx, Panel::Editor);
+            self.open_at(cx, "docs/agents.md", line_idx, 0);
+            return;
+        }
+        self.handle_web(cx, crate::web_panel::WebMsg::OpenExternal(PRESENT_MCP_DOCS_URL.to_owned()));
     }
 
     /// Shows the Agent sessions panel and moves the focus into it.
@@ -2111,6 +2143,56 @@ impl App {
                             )
                             .child(plan_el)
                     }
+                    ChatItem::PresentMcpBlocked(detail) => {
+                        let summary =
+                            "Editor tools (taco-present) blocked by organization policy (disableSideloadFlags).";
+                        let notice_el = selectable_text(
+                            cx,
+                            Id::new("chat-present-notice").with(item_idx),
+                            "Editor tools notice",
+                            summary.to_owned(),
+                            detail.clone(),
+                            t.small_mono(),
+                            t.text_muted,
+                            (fallback_w - 132.0).max(120.0),
+                            w.chat_selection,
+                            sel_hooks.clone(),
+                        );
+                        let link_btn = div()
+                            .id(Id::new("chat-present-mcp-docs").with(item_idx))
+                            .focusable()
+                            .key_context("Button")
+                            .row()
+                            .items_center()
+                            .gap(4.0)
+                            .h(20.0)
+                            .px(6.0)
+                            .no_shrink()
+                            .hover_bg(t.hover)
+                            .focus_ring(t.focus)
+                            .child(text("How to enable", t.small_mono().weight(600), t.cue))
+                            .child(extra_icon_sized(ExtraIcon::External, t.cue, SIZE_SMALL))
+                            .on_click(move |cx, _| send(cx, q, Msg::Agents(AgentsMsg::OpenPresentMcpDocs)))
+                            .on_action("button::press", move |cx| {
+                                send(cx, q, Msg::Agents(AgentsMsg::OpenPresentMcpDocs))
+                            })
+                            .access(Access::new(Role::Link).label(
+                                "Editor tools when the organization blocks client MCP servers (docs/agents.md)",
+                            ));
+                        div()
+                            .row()
+                            .items_center()
+                            .gap(6.0)
+                            .w_full()
+                            .px(8.0)
+                            .py(4.0)
+                            .bg(t.raised)
+                            .border(t.line)
+                            .no_shrink()
+                            .child(extra_icon_sized(ExtraIcon::Info, t.cue, SIZE_SMALL))
+                            .child(div().col().grow(1.0).child(notice_el))
+                            .child(link_btn)
+                    }
                     ChatItem::System { text: note, error } => {
                         let sys_el = selectable_text(
                             cx,
@@ -2568,5 +2650,15 @@ mod tests {
                 ChatItem::Assistant("Found the issue.\nAdded a test.".into()),
             ]
         );
+    }
+
+    #[test]
+    fn blocked_taco_present_mcp_message_becomes_a_notice_not_an_error() {
+        let msg = "Session abc starts without MCP server taco-present: Your organization's managed settings (disableSideloadFlags) let Claude Code use MCP servers only from sources that your administrator approved.";
+        let from_plain = build_chat_items(None, &[msg.to_owned()], false);
+        assert_eq!(from_plain, vec![ChatItem::PresentMcpBlocked(msg.to_owned())]);
+
+        let from_err = build_chat_items(None, &[format!("error: {msg}")], false);
+        assert_eq!(from_err, vec![ChatItem::PresentMcpBlocked(msg.to_owned())]);
     }
 }

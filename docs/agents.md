@@ -51,6 +51,23 @@ offers it, so the edit reaches the inbox.
 A Rust agent that starts the `claude` already installed on the machine, without Node.js, is an experiment and is
 not packaged or installed by anything: `docs/claude-adapter-spike.md`. As an agent kind it is `program = ".../taco-agent-claude"`.
 
+## Editor tools when the organization blocks client MCP servers
+
+Every session gets a loopback presentation MCP server named `taco-present` (see `docs/agent-present.md`), passed both in the ACP `session/new` `mcpServers` list and in the `TACO_PRESENT_MCP_URL` environment variable.
+
+When Claude Code runs under an organization's managed setting `disableSideloadFlags`, the ACP adapter cannot attach client MCP servers and starts the session without `taco-present`. Chat, file edits, commands, approvals and reviews continue to work; only the editor presentation tools (opening files, highlights, marks, diffs and web page proposals) are unavailable until `taco-present` is configured from an approved source.
+
+There are two ways to restore `taco-present`:
+
+- **Administrator approval:** ask your organization's administrator to approve `taco-present` in the managed MCP configuration.
+- **User-scope registration (owner's tested workaround, to be confirmed):** because Taco still passes `TACO_PRESENT_MCP_URL` in the agent process environment, you can register `taco-present` once in your Claude Code user scope with environment-variable expansion:
+
+  ```sh
+  claude mcp add --transport http --scope user taco-present '${TACO_PRESENT_MCP_URL:-http://127.0.0.1:9/none}'
+  ```
+
+  Keep the single quotes so the shell stores `${TACO_PRESENT_MCP_URL:-http://127.0.0.1:9/none}` literally for Claude Code to expand at session start. Outside Taco, where `TACO_PRESENT_MCP_URL` is unset, the fallback points at the closed loopback discard port (`127.0.0.1:9`). Local `claude mcp add --help` confirms the `--transport http` and `--scope user` options; the `${VAR:-default}` URL expansion behaviour is the owner's tested workaround and should be confirmed on your Claude Code version.
+
 ## Kilo CLI (manual, optional)
 
 Kilo CLI is not installed by the Taco Installer and is not in the feed. The user installs it with npm (the command below), and `scripts/agents-devices.sh` does the same for the device check. The entry is a manual one.
