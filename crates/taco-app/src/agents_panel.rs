@@ -28,7 +28,8 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use taco_agents::model::OptionKind;
 use taco_agents::review::ReviewSummary;
 use taco_agents::{
-    AgentRequest, AgentResponse, AgentSnapshot, AgentStatus, AgentsConnector, NodeInfo, Outcome, PendingView, StartSpec,
+    AgentRequest, AgentResponse, AgentSnapshot, AgentStatus, AgentsConnector, NodeInfo, Outcome, PendingView,
+    StartSpec, derive_session_title, worktree,
 };
 use taco_identity::DeviceKey;
 use taco_render::{Color, Rect};
@@ -317,14 +318,85 @@ fn short(text: &str, chars: usize) -> String {
     }
 }
 
-/// Derives a valid, unique git-branch-safe agent name from the first prompt when the user did not
-/// specify a custom name.
+/// Display title of a session: the human title (preserving Polish and other non-ASCII letters)
+/// when present, falling back to the ASCII slug `snap.name`.
+fn session_title(snap: &AgentSnapshot) -> &str {
+    snap.title.as_deref().map(str::trim).filter(|s| !s.is_empty()).unwrap_or(&snap.name)
+}
+
+/// Transliterates common Latin-1 and Latin Extended-A letters (including Polish, German, Czech,
+/// Slovak, French, Spanish, Nordic, Hungarian, Romanian, Baltic, and Croatian diacritics) into
+/// lowercase ASCII for git-safe session slugs.
+fn transliterate_char(ch: char) -> Option<&'static str> {
+    match ch {
+        // Polish
+        'ą' | 'Ą' => Some("a"),
+        'ć' | 'Ć' => Some("c"),
+        'ę' | 'Ę' => Some("e"),
+        'ł' | 'Ł' => Some("l"),
+        'ń' | 'Ń' => Some("n"),
+        'ó' | 'Ó' => Some("o"),
+        'ś' | 'Ś' => Some("s"),
+        'ź' | 'Ź' | 'ż' | 'Ż' => Some("z"),
+        // German & ligatures
+        'ä' | 'Ä' => Some("a"),
+        'ö' | 'Ö' => Some("o"),
+        'ü' | 'Ü' => Some("u"),
+        'ß' | 'ẞ' => Some("ss"),
+        'æ' | 'Æ' => Some("ae"),
+        'œ' | 'Œ' => Some("oe"),
+        // Latin-1 / French / Spanish / Portuguese / Italian / Nordic
+        'à' | 'À' | 'á' | 'Á' | 'â' | 'Â' | 'ã' | 'Ã' | 'å' | 'Å' => Some("a"),
+        'ç' | 'Ç' => Some("c"),
+        'è' | 'È' | 'é' | 'É' | 'ê' | 'Ê' | 'ë' | 'Ë' => Some("e"),
+        'ì' | 'Ì' | 'í' | 'Í' | 'î' | 'Î' | 'ï' | 'Ï' => Some("i"),
+        'ñ' | 'Ñ' => Some("n"),
+        'ò' | 'Ò' | 'ô' | 'Ô' | 'õ' | 'Õ' | 'ø' | 'Ø' => Some("o"),
+        'ù' | 'Ù' | 'ú' | 'Ú' | 'û' | 'Û' => Some("u"),
+        'ý' | 'Ý' | 'ÿ' | 'Ÿ' => Some("y"),
+        'ð' | 'Ð' => Some("d"),
+        'þ' | 'Þ' => Some("th"),
+        // Czech / Slovak / Croatian / Hungarian / Romanian / Baltic / Turkish (Latin Extended-A)
+        'ă' | 'Ă' | 'ā' | 'Ā' => Some("a"),
+        'č' | 'Č' | 'ĉ' | 'Ĉ' | 'ċ' | 'Ċ' => Some("c"),
+        'ď' | 'Ď' | 'đ' | 'Đ' => Some("d"),
+        'ě' | 'Ě' | 'ē' | 'Ē' | 'ė' | 'Ė' | 'ĕ' | 'Ĕ' => Some("e"),
+        'ğ' | 'Ğ' | 'ģ' | 'Ģ' | 'ĝ' | 'Ĝ' | 'ġ' | 'Ġ' => Some("g"),
+        'ĥ' | 'Ĥ' | 'ħ' | 'Ħ' => Some("h"),
+        'ī' | 'Ī' | 'į' | 'Į' | 'ĭ' | 'Ĭ' | 'ı' | 'İ' => Some("i"),
+        'ĵ' | 'Ĵ' => Some("j"),
+        'ķ' | 'Ķ' => Some("k"),
+        'ĺ' | 'Ĺ' | 'ļ' | 'Ļ' | 'ľ' | 'Ľ' | 'ŀ' | 'Ŀ' => Some("l"),
+        'ň' | 'Ň' | 'ņ' | 'Ņ' => Some("n"),
+        'ő' | 'Ő' | 'ō' | 'Ō' | 'ŏ' | 'Ŏ' => Some("o"),
+        'ŕ' | 'Ŕ' | 'ř' | 'Ř' | 'ŗ' | 'Ŗ' => Some("r"),
+        'š' | 'Š' | 'ş' | 'Ş' | 'ș' | 'Ș' | 'ŝ' | 'Ŝ' => Some("s"),
+        'ť' | 'Ť' | 'ţ' | 'Ţ' | 'ț' | 'Ț' | 'ŧ' | 'Ŧ' => Some("t"),
+        'ů' | 'Ů' | 'ű' | 'Ű' | 'ū' | 'Ū' | 'ų' | 'Ų' | 'ŭ' | 'Ŭ' | 'ũ' | 'Ũ' => Some("u"),
+        'ŵ' | 'Ŵ' => Some("w"),
+        'ŷ' | 'Ŷ' => Some("y"),
+        'ž' | 'Ž' => Some("z"),
+        _ => None,
+    }
+}
+
+fn is_combining_mark(ch: char) -> bool {
+    matches!(ch as u32, 0x0300..=0x036F | 0x1AB0..=0x1AFF | 0x1DC0..=0x1DFF | 0x20D0..=0x20FF | 0xFE20..=0xFE2F)
+}
+
+/// Derives a valid, unique git-branch-safe ASCII agent name from the first prompt (or a custom
+/// name containing non-ASCII letters). Latin diacritics are transliterated; unmapped letters and
+/// combining marks are dropped without splitting the word.
 fn derive_session_name(prompt: &str, existing: &[String]) -> String {
     let mut parts = Vec::new();
     let mut current = String::new();
     for ch in prompt.chars() {
         if ch.is_ascii_alphanumeric() {
             current.push(ch.to_ascii_lowercase());
+        } else if let Some(mapped) = transliterate_char(ch) {
+            current.push_str(mapped);
+        } else if ch.is_alphabetic() || ch.is_numeric() || is_combining_mark(ch) {
+            // Unmapped letter or combining mark: drop without splitting the word.
         } else if !current.is_empty() {
             parts.push(std::mem::take(&mut current));
             if parts.len() >= 4 {
@@ -395,12 +467,33 @@ fn is_plan_line(line: &str) -> Option<String> {
     None
 }
 
+fn looks_like_raw_tool_id(s: &str) -> bool {
+    let t = s.trim();
+    if t.is_empty() || t.contains(' ') {
+        return false;
+    }
+    let has_prefix = t.starts_with("toolu_")
+        || t.starts_with("call_")
+        || t.starts_with("tool_")
+        || t.starts_with("fc_")
+        || t.starts_with("approval-");
+    has_prefix && t.len() >= 10 && t.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
+}
+
 fn is_tool_line(line: &str) -> Option<(String, bool, bool)> {
+    if line == "tool done" {
+        return Some(("Tool completed".to_owned(), true, false));
+    }
+    if line == "tool failed" {
+        return Some(("Tool failed".to_owned(), false, true));
+    }
     if let Some(rest) = line.strip_prefix("tool done: ") {
-        return Some((rest.to_owned(), true, false));
+        let summary = if looks_like_raw_tool_id(rest) { "Tool completed".to_owned() } else { rest.to_owned() };
+        return Some((summary, true, false));
     }
     if let Some(rest) = line.strip_prefix("tool failed: ") {
-        return Some((rest.to_owned(), false, true));
+        let summary = if looks_like_raw_tool_id(rest) { "Tool failed".to_owned() } else { rest.to_owned() };
+        return Some((summary, false, true));
     }
     if let Some(rest) = line.strip_prefix("tool ") {
         return Some((rest.to_owned(), false, false));
@@ -411,6 +504,34 @@ fn is_tool_line(line: &str) -> Option<(String, bool, bool)> {
         }
     }
     None
+}
+
+fn chat_a11y_summary(items: &[ChatItem]) -> String {
+    items
+        .iter()
+        .rev()
+        .take(12)
+        .rev()
+        .map(|item| match item {
+            ChatItem::User(body) => format!("you: {body}"),
+            ChatItem::Assistant(body) => body.clone(),
+            ChatItem::Tool { summary, done, failed } => {
+                if *failed {
+                    format!("tool failed: {summary}")
+                } else if *done {
+                    format!("tool done: {summary}")
+                } else {
+                    format!("tool: {summary}")
+                }
+            }
+            ChatItem::Plan(entries) => format!("plan: {}", entries.join("; ")),
+            ChatItem::PresentMcpBlocked(_) => {
+                "Editor tools (taco-present) blocked by organization policy (disableSideloadFlags).".to_owned()
+            }
+            ChatItem::System { text, .. } => text.clone(),
+        })
+        .collect::<Vec<_>>()
+        .join(" | ")
 }
 
 fn build_chat_items(task: Option<&str>, log: &[String], has_pending: bool) -> Vec<ChatItem> {
@@ -489,11 +610,12 @@ fn build_chat_items(task: Option<&str>, log: &[String], has_pending: bool) -> Ve
             items.push(ChatItem::System { text: line.to_owned(), error: false });
             continue;
         }
+        let assistant_line = line.strip_prefix("agent: ").unwrap_or(line);
         if let Some(ChatItem::Assistant(prev)) = items.last_mut() {
             prev.push('\n');
-            prev.push_str(line);
+            prev.push_str(assistant_line);
         } else {
-            items.push(ChatItem::Assistant(line.to_owned()));
+            items.push(ChatItem::Assistant(assistant_line.to_owned()));
         }
     }
     items
@@ -1182,11 +1304,16 @@ impl App {
 
     fn launch_agent(&mut self, pending: PendingStart) {
         let existing: Vec<String> = self.agents.rows().into_iter().map(|(_, a)| a.name).collect();
-        let name = if pending.custom_name.is_empty() {
-            derive_session_name(&pending.task, &existing)
+        let (name, title) = if pending.custom_name.is_empty() {
+            (derive_session_name(&pending.task, &existing), derive_session_title(&pending.task))
+        } else if worktree::validate_name(&pending.custom_name).is_ok() {
+            let title = derive_session_title(&pending.custom_name).filter(|t| t != &pending.custom_name);
+            (pending.custom_name, title)
         } else {
-            pending.custom_name
+            let title = derive_session_title(&pending.custom_name);
+            (derive_session_name(&pending.custom_name, &existing), title)
         };
+        let display = title.clone().unwrap_or_else(|| name.clone());
         let (kinds, repos) = self.agents.choices();
         let kind = pending.kind.filter(|k| kinds.contains(k)).or_else(|| kinds.into_iter().next());
         let repo = pending.repo.filter(|r| repos.contains(r)).or_else(|| repos.into_iter().next());
@@ -1194,9 +1321,16 @@ impl App {
             return self.agents_say("no node offers an agent and a repository yet", true);
         };
         let pinned = pending.node;
-        let spec = StartSpec { name: name.clone(), kind, repo: repo.clone(), base: String::new(), task: pending.task };
-        self.agents.pending_select = Some(name.clone());
-        self.agents_say(format!("starting {name} in {repo}..."), false);
+        let spec = StartSpec {
+            name: name.clone(),
+            kind,
+            repo: repo.clone(),
+            base: String::new(),
+            task: pending.task,
+            title,
+        };
+        self.agents.pending_select = Some(name);
+        self.agents_say(format!("starting {display} in {repo}..."), false);
         self.agents.spawn(move |conn| {
             let node = match pinned {
                 Some(n) => n,
@@ -1205,10 +1339,9 @@ impl App {
                     Err(e) => return Event::Done { said: Err(e), close_review: false },
                 },
             };
-            let agent = spec.name.clone();
             Event::Done {
                 said: said(conn.call(&node, &AgentRequest::Start(spec)), |_| {
-                    Some(format!("started {agent} on {node}"))
+                    Some(format!("started {display} on {node}"))
                 }),
                 close_review: false,
             }
@@ -1227,9 +1360,10 @@ impl App {
         clear(cx, &state);
         cx.update(&scroll, |s, _| s.pinned_bottom = true);
         let name = snap.name.clone();
+        let display = session_title(&snap).to_owned();
         self.agents.spawn(move |conn| Event::Done {
-            said: said(conn.call(&node, &AgentRequest::Prompt { agent: name.clone(), text: prompt }), |_| {
-                Some(format!("sent a prompt to {name}"))
+            said: said(conn.call(&node, &AgentRequest::Prompt { agent: name, text: prompt }), |_| {
+                Some(format!("sent a prompt to {display}"))
             }),
             close_review: false,
         });
@@ -1239,10 +1373,11 @@ impl App {
         let Some((node, snap)) = self.agents.selected(cx) else {
             return self.agents_say("select an agent first", true);
         };
+        let display = session_title(&snap).to_owned();
         let name = snap.name;
-        let request = request(name.clone());
+        let request = request(name);
         self.agents.spawn(move |conn| Event::Done {
-            said: said(conn.call(&node, &request), |_| Some(format!("{past} {name}"))),
+            said: said(conn.call(&node, &request), |_| Some(format!("{past} {display}"))),
             close_review: false,
         });
     }
@@ -1360,11 +1495,17 @@ impl App {
                         .iter()
                         .enumerate()
                         .map(|(i, (node, a))| {
+                            let display = session_title(a);
                             let status = status_word(&a.status);
                             let pending_n = self.agents.pending_for(node, &a.name).len().max(a.pending_approvals);
-                            let hint =
-                                if pending_n > 0 { format!("{pending_n}! · {status}") } else { status.to_owned() };
-                            let label = format!("{} ({node})", a.name);
+                            let hint = if pending_n > 0 {
+                                format!("{pending_n}! · {status}")
+                            } else if display != a.name {
+                                format!("{} · {status}", a.branch)
+                            } else {
+                                status.to_owned()
+                            };
+                            let label = format!("{display} ({node})");
                             let chosen = selected == Some(i) && !self.agents.creating;
                             MenuItem::new(&label, Some(&hint), move |cx| send(cx, q, Msg::Agents(AgentsMsg::Select(i))))
                                 .checked(chosen)
@@ -1651,12 +1792,13 @@ impl App {
                         .child(text(node, t.small_mono(), t.text_muted)),
                 );
 
+                let display = session_title(a);
                 let top_line = div()
                     .row()
                     .items_center()
                     .gap(6.0)
                     .child(badge_icon)
-                    .child(div().row().grow(1.0).clip().child(text(&a.name, t.ui_text().weight(600), t.text)))
+                    .child(div().row().grow(1.0).clip().child(text(display, t.ui_text().weight(600), t.text)))
                     .child(top_right);
 
                 let mut sub_line = div()
@@ -1665,9 +1807,14 @@ impl App {
                     .gap(6.0)
                     .pl(18.0)
                     .child(text(status, t.small_mono(), status_color).no_shrink());
-                if let Some(prompt) = a.task.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                let secondary = if display != a.name {
+                    Some(a.branch.as_str())
+                } else {
+                    a.task.as_deref().map(str::trim).filter(|s| !s.is_empty())
+                };
+                if let Some(detail) = secondary {
                     sub_line = sub_line.child(div().row().grow(1.0).clip().child(text(
-                        format!("· {}", short(prompt, 48)),
+                        format!("· {}", short(detail, 48)),
                         t.small_mono(),
                         t.text_muted,
                     )));
@@ -1680,7 +1827,8 @@ impl App {
                 }
 
                 let wait_note = if waiting { ", waits for you" } else { "" };
-                let label = format!("{} on {node}, {status}, {files_n} changed files{wait_note}", a.name);
+                let branch_note = if display != a.name { format!(" ({})", a.branch) } else { String::new() };
+                let label = format!("{display}{branch_note} on {node}, {status}, {files_n} changed files{wait_note}");
                 let mut row_el = div()
                     .id(id.with(i))
                     .col()
@@ -1808,15 +1956,23 @@ impl App {
         };
         let action_h = (t.bar_height() - 8.0).max(24.0);
 
-        // Chat header: session dropdown, status, and compact Follow / Dismiss / Review / Cancel / Stop actions.
+        // Chat header: session dropdown, status, branch (when distinct), and compact actions.
+        let display = session_title(snap);
         let header_status = if !wide && snap.status == AgentStatus::WaitingForApproval { "waiting" } else { status };
-        let picker =
-            self.session_picker_button(cx, &snap.name, Some(node), format!("Session: {} on {node}", snap.name));
-        let header_left = div().row().items_center().gap(6.0).grow(1.0).clip().child(picker).child(text(
+        let picker_label = if display != snap.name {
+            format!("Session: {display} ({}) on {node}", snap.branch)
+        } else {
+            format!("Session: {} on {node}", snap.name)
+        };
+        let picker = self.session_picker_button(cx, display, Some(node), picker_label);
+        let mut header_left = div().row().items_center().gap(6.0).grow(1.0).clip().child(picker).child(text(
             header_status,
             t.small_mono(),
             status_color,
         ));
+        if wide && display != snap.name {
+            header_left = header_left.child(text(&snap.branch, t.small_mono(), t.text_muted).no_shrink());
+        }
 
         let files_n = snap.changed_files.len();
         let review_text = match (wide, files_n > 0) {
@@ -2001,7 +2157,7 @@ impl App {
                                     seg_els.push(selectable_text(
                                         cx,
                                         Id::new("chat-msg").with(item_idx).with(seg_idx),
-                                        format!("Message from {}", snap.name),
+                                        format!("Message from {display}"),
                                         prose,
                                         body.clone(),
                                         t.ui_text(),
@@ -2079,7 +2235,7 @@ impl App {
                                             .items_center()
                                             .gap(4.0)
                                             .child(icon_sized(Icon::Agents, t.text_muted, SIZE_SMALL))
-                                            .child(text(&snap.name, t.small_mono().weight(600), t.text_muted)),
+                                            .child(text(display, t.small_mono().weight(600), t.text_muted)),
                                     )
                                     .child(copy_btn(
                                         Id::new("chat-copy-msg").with(item_idx),
@@ -2352,7 +2508,7 @@ impl App {
             },
         );
 
-        let summary_value: Vec<String> = log.iter().rev().take(12).rev().cloned().collect();
+        let summary_value = chat_a11y_summary(&items);
         let mut viewport = div()
             .id(vp_id)
             .col()
@@ -2368,9 +2524,7 @@ impl App {
                     cx.update(&st_vp, |s, _| s.viewport = rect.h);
                 }
             })
-            .access(
-                Access::new(Role::Group).label(format!("Chat with {}", snap.name)).value(summary_value.join(" | ")),
-            );
+            .access(Access::new(Role::Group).label(format!("Chat with {display}")).value(summary_value));
 
         if scroll_state.content > scroll_state.viewport && scroll_state.viewport > 0.0 {
             let max = scroll_state.max();
@@ -2396,7 +2550,7 @@ impl App {
                 cx,
                 Id::new("agent-prompt"),
                 "Prompt for the selected agent",
-                &format!("Message {}...", snap.name),
+                &format!("Message {display}..."),
                 &w.prompt,
                 on_prompt,
             )))
@@ -2681,5 +2835,57 @@ mod tests {
 
         let from_err = build_chat_items(None, &[format!("error: {msg}")], false);
         assert_eq!(from_err, vec![ChatItem::PresentMcpBlocked(msg.to_owned())]);
+    }
+
+    #[test]
+    fn transliterates_polish_and_european_diacritics_without_splitting_words() {
+        assert_eq!(derive_session_name("cześć", &[]), "czesc");
+        assert_eq!(derive_session_name("zażółć gęślą jaźń", &[]), "zazolc-gesla-jazn");
+        assert_eq!(derive_session_name("ZAŻÓŁĆ GĘŚLĄ JAŹŃ", &[]), "zazolc-gesla-jazn");
+        assert_eq!(derive_session_name("cześć, krótko w Rust", &[]), "czesc-krotko-w-rust");
+        assert_eq!(derive_session_name("Überprüfung & Größe", &[]), "uberprufung-grosse");
+        assert_eq!(derive_session_name("café naïve résumé œuvre", &[]), "cafe-naive-resume-oeuvre");
+        assert_eq!(derive_session_name("Příliš žluťoučký kůň", &[]), "prilis-zlutoucky-kun");
+        assert_eq!(derive_session_name("Æble øl årgang þorn", &[]), "aeble-ol-argang-thorn");
+        assert_eq!(derive_session_name("español niño", &[]), "espanol-nino");
+        // Unmapped non-Latin letters are dropped without splitting the word.
+        assert_eq!(derive_session_name("hello世界world", &[]), "helloworld");
+        // NFD combining marks are dropped without splitting the word.
+        assert_eq!(derive_session_name("czes\u{0301}c\u{0301}", &[]), "czesc");
+    }
+
+    #[test]
+    fn session_title_keeps_polish_first_line_and_shortens_long_prompts() {
+        assert_eq!(derive_session_title("cześć, krótko w Rust\ndruga linia").as_deref(), Some("cześć, krótko w Rust"));
+        assert_eq!(derive_session_title("  \n  zażółć   gęślą   jaźń  \n").as_deref(), Some("zażółć gęślą jaźń"));
+        let long = "zażółć ".repeat(15);
+        let titled = derive_session_title(&long).unwrap();
+        assert!(titled.ends_with("..."), "{titled}");
+        assert!(titled.chars().count() <= 63, "{titled}");
+    }
+
+    #[test]
+    fn agent_prefix_is_stripped_and_raw_tool_ids_stay_out_of_a11y_summary() {
+        let log = vec![
+            "you: cześć".to_owned(),
+            "tool read: Read src/lib.rs".to_owned(),
+            "tool done: toolu_01LdAbCdEfGhIjKl".to_owned(),
+            "agent: Cześć! Znalazłem błąd.".to_owned(),
+        ];
+        let items = build_chat_items(None, &log, false);
+        assert_eq!(
+            items,
+            vec![
+                ChatItem::User("cześć".into()),
+                ChatItem::Tool { summary: "read: Read src/lib.rs".into(), done: false, failed: false },
+                ChatItem::Tool { summary: "Tool completed".into(), done: true, failed: false },
+                ChatItem::Assistant("Cześć! Znalazłem błąd.".into()),
+            ]
+        );
+        let summary = chat_a11y_summary(&items);
+        assert!(!summary.contains("toolu_01Ld"), "{summary}");
+        assert!(!summary.contains("agent: "), "{summary}");
+        assert!(summary.contains("Read src/lib.rs"), "{summary}");
+        assert!(summary.contains("Cześć! Znalazłem błąd."), "{summary}");
     }
 }

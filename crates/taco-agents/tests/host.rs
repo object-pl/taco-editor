@@ -93,6 +93,7 @@ impl Fixture {
             repo: "demo".into(),
             base: String::new(),
             task: task.into(),
+            title: None,
         }));
         assert_eq!(answer, AgentResponse::Done, "start");
     }
@@ -248,6 +249,7 @@ fn a_node_runs_only_what_its_owner_listed_and_only_one_agent_per_name() {
             repo: repo.into(),
             base: base.into(),
             task: String::new(),
+            title: None,
         }))
     };
     for answer in [

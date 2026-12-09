@@ -367,6 +367,7 @@ step!(agent_runs, |w, a| {
         repo: "demo".into(),
         base: String::new(),
         task: String::new(),
+        title: None,
     }));
     assert_eq!(started, AgentResponse::Done, "starting the agent");
     rig.agent = name;
@@ -595,6 +596,7 @@ fn start_taco_agent(rig: &mut Rig, branch: &str) {
         repo: "demo".into(),
         base: String::new(),
         task: String::new(),
+        title: None,
     }));
     assert_eq!(started, AgentResponse::Done, "starting the Taco agent");
     rig.agent = name;

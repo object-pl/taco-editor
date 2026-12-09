@@ -390,6 +390,7 @@ fn through_the_taco_agent_host() {
         base: String::new(),
         task: "Read src/lib.rs, then change one() to return 2 using the Edit tool. Do not run any command. Be terse."
             .into(),
+        title: None,
     }));
     assert_eq!(started, AgentResponse::Done, "start");
 

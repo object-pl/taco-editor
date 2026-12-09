@@ -324,6 +324,7 @@ impl AgentsConnector for DemoAgents {
                     pending_approvals: 1,
                     version: 3,
                     present_connected: false,
+                    title: None,
                 },
                 AgentSnapshot {
                     name: "bench-parser".into(),
@@ -338,6 +339,7 @@ impl AgentsConnector for DemoAgents {
                     pending_approvals: 0,
                     version: 1,
                     present_connected: false,
+                    title: None,
                 },
             ]),
             AgentRequest::List => AgentResponse::Agents(vec![AgentSnapshot {
@@ -353,6 +355,7 @@ impl AgentsConnector for DemoAgents {
                 pending_approvals: 0,
                 version: 2,
                 present_connected: false,
+                title: None,
             }]),
             AgentRequest::Approvals if node == "beta" => AgentResponse::Approvals(vec![PendingView {
                 id: 1,

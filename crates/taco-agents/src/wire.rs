@@ -42,6 +42,10 @@ pub struct StartSpec {
     pub base: String,
     /// Sent to the agent as its first prompt when not empty.
     pub task: String,
+    /// Optional human-readable title (as typed, preserving non-ASCII characters). When `None`,
+    /// the host derives it from the first non-empty line of `task`.
+    #[serde(default)]
+    pub title: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -191,6 +195,7 @@ mod tests {
             repo: "demo".into(),
             base: String::new(),
             task: "do it".into(),
+            title: Some("Do it".into()),
         });
         for r in [
             AgentRequest::Info,

@@ -13,7 +13,7 @@
 //! function. One mutex guards the state; the driving thread holds it for at most one short
 //! `pump` per agent at a time.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -30,7 +30,7 @@ use crate::model::ToolStatus;
 use crate::present::{PRESENT_PROTOCOL_VERSION, PresentHub};
 use crate::present_mcp::PresentMcpServer;
 use crate::review;
-use crate::status::{AgentEvent, AgentStatus};
+use crate::status::{AgentEvent, AgentStatus, derive_session_title};
 use crate::wire::{AgentRequest, AgentResponse, NodeInfo, PendingView, StartSpec, decode_request, encode_response};
 use crate::worktree::{WorktreeManager, validate_name};
 
@@ -87,6 +87,8 @@ struct Activity {
     first: u64,
     lines: VecDeque<String>,
     open_message: bool,
+    /// Tool call id -> human title, so `ToolUpdate` completion lines use the title instead of raw ids.
+    tool_titles: HashMap<String, String>,
 }
 
 impl Activity {
@@ -158,12 +160,40 @@ fn lock(state: &Mutex<State>) -> MutexGuard<'_, State> {
 fn describe(event: &AgentEvent, activity: &mut Activity) {
     match event {
         AgentEvent::Message(t) => activity.message(t),
-        AgentEvent::ToolCall(c) => activity.push(format!("tool {}: {}", c.kind.as_str(), c.title)),
-        AgentEvent::ToolUpdate(u) => match u.status {
-            Some(ToolStatus::Completed) => activity.push(format!("tool done: {}", u.title.as_deref().unwrap_or(&u.id))),
-            Some(ToolStatus::Failed) => activity.push(format!("tool failed: {}", u.title.as_deref().unwrap_or(&u.id))),
-            _ => {}
-        },
+        AgentEvent::ToolCall(c) => {
+            if !c.title.trim().is_empty() {
+                activity.tool_titles.insert(c.id.clone(), c.title.clone());
+            }
+            activity.push(format!("tool {}: {}", c.kind.as_str(), c.title));
+        }
+        AgentEvent::ToolUpdate(u) => {
+            if let Some(title) = u.title.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                activity.tool_titles.insert(u.id.clone(), title.to_owned());
+            }
+            let title = u
+                .title
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .or_else(|| activity.tool_titles.get(&u.id).map(String::as_str));
+            match u.status {
+                Some(ToolStatus::Completed) => {
+                    if let Some(title) = title {
+                        activity.push(format!("tool done: {title}"));
+                    } else {
+                        activity.push("tool done".to_owned());
+                    }
+                }
+                Some(ToolStatus::Failed) => {
+                    if let Some(title) = title {
+                        activity.push(format!("tool failed: {title}"));
+                    } else {
+                        activity.push("tool failed".to_owned());
+                    }
+                }
+                _ => {}
+            }
+        }
         AgentEvent::PermissionRequested(id) => activity.push(format!("waiting for approval {id}")),
         AgentEvent::PermissionAnswered { by, .. } => activity.push(match by {
             ResolvedBy::Policy(_) => "approval answered by the project's policy".to_owned(),
@@ -395,8 +425,15 @@ impl AgentHost {
         let manager = WorktreeManager::new(&repo, config.worktrees.join(&spec.repo));
         let worktree = manager.create(&spec.name, &base)?;
         let policy = read_policy(&repo);
-        let agent_spec =
-            AgentSpec { name: spec.name.clone(), command, node: config.node.clone(), repo: spec.repo.clone() };
+        let title =
+            spec.title.as_deref().and_then(derive_session_title).or_else(|| derive_session_title(&spec.task));
+        let agent_spec = AgentSpec {
+            name: spec.name.clone(),
+            command,
+            node: config.node.clone(),
+            repo: spec.repo.clone(),
+            title,
+        };
         let token =
             self.shared.present.register(&spec.name, repo.clone(), worktree.path.clone(), worktree.branch.clone());
         let mcp_url = self.shared.present_mcp.as_ref().map(|s| s.url(&token));

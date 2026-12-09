@@ -194,6 +194,7 @@ impl AgentsConnector for FakeCluster {
                         pending_approvals: usize::from(!cleared),
                         version: 2,
                         present_connected: false,
+                        title: None,
                     },
                     AgentSnapshot {
                         name: "bench-parser".into(),
@@ -208,6 +209,7 @@ impl AgentsConnector for FakeCluster {
                         pending_approvals: 0,
                         version: 1,
                         present_connected: false,
+                        title: None,
                     },
                 ])
             }
@@ -224,6 +226,7 @@ impl AgentsConnector for FakeCluster {
                 pending_approvals: 0,
                 version: 1,
                 present_connected: false,
+                title: None,
             }]),
             AgentRequest::Approvals if node == "beta" => {
                 if *self.pending_cleared.lock().unwrap() {
@@ -483,6 +486,7 @@ fn new_session_offers_model_and_machine_pickers_and_starts_with_defaults() {
             repo: "demo".into(),
             base: String::new(),
             task: "Fix the parser".into(),
+            title: Some("Fix the parser".into()),
         }
     );
     h.assert_a11y_clean();
@@ -581,6 +585,7 @@ fn start_session_before_first_poll_starts_when_nodes_arrive_and_keeps_agent_stat
                             pending_approvals: 0,
                             version: 1,
                             present_connected: false,
+                            title: s.title.clone(),
                         })
                         .collect(),
                 ),
@@ -621,13 +626,15 @@ fn start_session_before_first_poll_starts_when_nodes_arrive_and_keeps_agent_stat
         *lock.lock().unwrap() = true;
         cv.notify_all();
     }
-    h.until("session started and selected", |h| h.tree().find(Role::Button, "Session: say-hello on desktop").is_some());
+    h.until("session started and selected", |h| {
+        h.tree().find(Role::Button, "Session: say hello (agent/say-hello) on desktop").is_some()
+    });
     h.click(Id::new("rail").with("agent-sessions"));
     h.until("session listed in Agent sessions", |h| {
         h.tree()
             .by_role(Role::ListBoxOption)
             .iter()
-            .any(|o| o.label().is_some_and(|l| l.contains("say-hello on desktop")))
+            .any(|o| o.label().is_some_and(|l| l.contains("say hello (agent/say-hello) on desktop")))
     });
 
     // Even if an unrelated workspace message replaces the top-bar Status, Agent status keeps the outcome.
@@ -645,7 +652,7 @@ fn start_session_before_first_poll_starts_when_nodes_arrive_and_keeps_agent_stat
         h.tree()
             .by_role(Role::Status)
             .iter()
-            .any(|n| n.value().is_some_and(|v| v.contains("started say-hello on desktop"))),
+            .any(|n| n.value().is_some_and(|v| v.contains("started say hello on desktop"))),
         "{}",
         h.tree().dump()
     );
@@ -708,6 +715,7 @@ fn chat_transcript_text_can_be_selected_and_copied_including_code_blocks_plans_t
                     pending_approvals: 0,
                     version: 1,
                     present_connected: false,
+                    title: None,
                 }]),
                 AgentRequest::Approvals => AgentResponse::Approvals(Vec::new()),
                 AgentRequest::Activity { since, .. } => AgentResponse::Activity {
@@ -838,6 +846,7 @@ fn blocked_taco_present_mcp_shows_a_notice_with_docs_link_instead_of_an_error() 
                     pending_approvals: 0,
                     version: 1,
                     present_connected: false,
+                    title: None,
                 }]),
                 AgentRequest::Approvals => AgentResponse::Approvals(Vec::new()),
                 AgentRequest::Activity { since, .. } => AgentResponse::Activity {
@@ -916,6 +925,7 @@ fn blocked_taco_present_mcp_notice_is_hidden_when_user_scope_server_is_connected
                     pending_approvals: 0,
                     version: 1,
                     present_connected: true,
+                    title: None,
                 }]),
                 AgentRequest::Approvals => AgentResponse::Approvals(Vec::new()),
                 AgentRequest::Activity { since, .. } => AgentResponse::Activity {
@@ -947,5 +957,128 @@ fn blocked_taco_present_mcp_notice_is_hidden_when_user_scope_server_is_connected
     let tree = h.tree();
     assert!(tree.find(Role::TextInput, "Editor tools notice").is_none(), "{}", tree.dump());
     assert!(tree.find(Role::TextInput, "Agent error").is_none(), "{}", tree.dump());
+    h.assert_a11y_clean();
+}
+
+#[test]
+fn polish_prompt_transliterates_slug_keeps_polish_title_strips_agent_prefix_and_hides_tool_ids() {
+    struct PolishCluster {
+        started: Mutex<Vec<StartSpec>>,
+    }
+    impl AgentsConnector for PolishCluster {
+        fn nodes(&self) -> Vec<String> {
+            vec!["mz1".into()]
+        }
+        fn call(&self, node: &str, request: &AgentRequest) -> Result<AgentResponse, String> {
+            Ok(match request {
+                AgentRequest::Info => AgentResponse::Info(NodeInfo {
+                    node: node.to_owned(),
+                    repos: vec!["demo".into()],
+                    kinds: vec!["claude".into()],
+                }),
+                AgentRequest::Start(spec) => {
+                    self.started.lock().unwrap().push(spec.clone());
+                    AgentResponse::Done
+                }
+                AgentRequest::List => AgentResponse::Agents(
+                    self.started
+                        .lock()
+                        .unwrap()
+                        .iter()
+                        .map(|s| AgentSnapshot {
+                            name: s.name.clone(),
+                            node: node.to_owned(),
+                            repo: s.repo.clone(),
+                            branch: format!("agent/{}", s.name),
+                            status: AgentStatus::Idle,
+                            task: Some(s.task.clone()),
+                            changed_files: Vec::new(),
+                            tokens: None,
+                            cost: None,
+                            pending_approvals: 0,
+                            version: 1,
+                            present_connected: false,
+                            title: s.title.clone(),
+                        })
+                        .collect(),
+                ),
+                AgentRequest::Approvals => AgentResponse::Approvals(Vec::new()),
+                AgentRequest::Activity { since, .. } => AgentResponse::Activity {
+                    lines: if *since >= 4 {
+                        Vec::new()
+                    } else {
+                        vec![
+                            "you: cześć, krótko w Rust".into(),
+                            "tool read: Read src/lib.rs".into(),
+                            "tool done: toolu_01LdAbCdEfGhIjKl".into(),
+                            "agent: Cześć! Zażółć gęślą jaźń.".into(),
+                        ]
+                    },
+                    next: 4,
+                },
+                _ => AgentResponse::Done,
+            })
+        }
+        fn place(&self, _repo: &str) -> Result<String, String> {
+            Ok("mz1".into())
+        }
+    }
+
+    let cluster = Arc::new(PolishCluster { started: Mutex::new(Vec::new()) });
+    let dir = project("polish-session");
+    let mut h = Harness::desktop(&dir);
+    h.app.set_agents_connector(cluster.clone());
+    h.click(Id::new("rail").with("agent-sessions"));
+    h.key("ctrl-shift-a");
+    h.until("new session prompt ready", |h| h.ui.rect_of(Id::new("agent-new-prompt")).is_some());
+
+    h.click(Id::new("agent-new-prompt"));
+    h.type_text("cześć, krótko w Rust");
+    h.click(Id::new("agent-start"));
+
+    h.until("polish session listed", |h| h.tree().by_role(Role::ListBoxOption).len() == 1);
+    {
+        let started = cluster.started.lock().unwrap();
+        assert_eq!(started.len(), 1);
+        assert_eq!(started[0].name, "czesc-krotko-w-rust");
+        assert_eq!(started[0].title.as_deref(), Some("cześć, krótko w Rust"));
+    }
+
+    // Status line keeps Polish letters instead of a mangled slug.
+    h.until("started status uses polish title", |h| {
+        h.tree()
+            .by_role(Role::Status)
+            .iter()
+            .any(|n| n.value().is_some_and(|v| v.contains("started cześć, krótko w Rust on mz1")))
+    });
+
+    // Session row and chat header show the Polish title and keep the ASCII branch visible.
+    h.until("agent reply rendered", |h| {
+        h.tree().find(Role::TextInput, "Message from cześć, krótko w Rust").is_some()
+    });
+    let tree = h.tree();
+    let row = tree.by_role(Role::ListBoxOption)[0].label().unwrap_or_default();
+    assert!(row.contains("cześć, krótko w Rust") && row.contains("agent/czesc-krotko-w-rust"), "{row}");
+
+    // Visual chat message drops the literal "agent: " prefix while keeping role in the a11y label.
+    let reply = tree.find(Role::TextInput, "Message from cześć, krótko w Rust").expect("agent message");
+    let reply_text = reply.text().unwrap_or_default();
+    assert_eq!(reply_text, "Cześć! Zażółć gęślą jaźń.");
+
+    // Chat group a11y value does not speak raw toolu_ ids or "agent: " prefixes.
+    let chat_group = tree.find(Role::Group, "Chat with cześć, krótko w Rust").expect("chat group");
+    let spoken = chat_group.value().unwrap_or_default();
+    assert!(!spoken.contains("toolu_01Ld"), "{spoken}");
+    assert!(!spoken.contains("agent: "), "{spoken}");
+    assert!(spoken.contains("Read src/lib.rs"), "{spoken}");
+    assert!(spoken.contains("Cześć! Zażółć gęślą jaźń."), "{spoken}");
+
+    // Dropdown also shows the Polish title.
+    h.click(Id::new("agent-session-picker"));
+    assert!(
+        h.tree().find(Role::MenuItemCheckBox, "cześć, krótko w Rust (mz1)").is_some(),
+        "{}",
+        h.tree().dump()
+    );
     h.assert_a11y_clean();
 }
