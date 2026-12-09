@@ -942,11 +942,7 @@ impl App {
         if !self.agents.polling && now >= self.agents.next_poll {
             self.agents.polling = true;
             self.agents.next_poll = now + POLL;
-            let watch_key = self
-                .agents
-                .watched
-                .clone()
-                .or_else(|| self.agents.selected(cx).map(|(n, a)| (n, a.name)));
+            let watch_key = self.agents.watched.clone().or_else(|| self.agents.selected(cx).map(|(n, a)| (n, a.name)));
             let watch = watch_key.map(|(n, a)| {
                 let since = self.agents.activity_cache.get(&(n.clone(), a.clone())).map_or(0, |(next, _)| *next);
                 (n, a, since)
@@ -1082,14 +1078,8 @@ impl App {
                 cx.notify();
             }
             Event::DeleteInfoLoaded { node, agent, info } => {
-                if let Some(DeleteDialog::Single {
-                    node: d_node,
-                    agent: d_agent,
-                    branch,
-                    running,
-                    branch_info,
-                    ..
-                }) = &mut self.agents.delete_dialog
+                if let Some(DeleteDialog::Single { node: d_node, agent: d_agent, branch, running, branch_info, .. }) =
+                    &mut self.agents.delete_dialog
                     && *d_node == node
                     && *d_agent == agent
                 {
@@ -1645,14 +1635,8 @@ impl App {
             return self.agents_say("no node offers an agent and a repository yet", true);
         };
         let pinned = pending.node;
-        let spec = StartSpec {
-            name: name.clone(),
-            kind,
-            repo: repo.clone(),
-            base: String::new(),
-            task: pending.task,
-            title,
-        };
+        let spec =
+            StartSpec { name: name.clone(), kind, repo: repo.clone(), base: String::new(), task: pending.task, title };
         self.agents.pending_select = Some(name);
         self.agents_say(format!("starting {display} in {repo}..."), false);
         self.agents.spawn(move |conn| {
@@ -1938,7 +1922,9 @@ impl App {
                     (
                         "Session actions",
                         vec![
-                            MenuItem::new("Open chat", None, move |cx| send(cx, q, Msg::Agents(AgentsMsg::Select(idx)))),
+                            MenuItem::new("Open chat", None, move |cx| {
+                                send(cx, q, Msg::Agents(AgentsMsg::Select(idx)))
+                            }),
                             MenuItem::separator(),
                             MenuItem::new(del_label, None, move |cx| {
                                 send(
@@ -1953,10 +1939,9 @@ impl App {
                 SessionActionMenu::SessionsHeader => {
                     let finished = rows.iter().filter(|(_, a)| !is_session_running(&a.status)).count();
                     let hint = (finished > 0).then(|| format!("{finished} finished"));
-                    let mut del_all =
-                        MenuItem::new("Delete all finished sessions...", hint.as_deref(), move |cx| {
-                            send(cx, q, Msg::Agents(AgentsMsg::RequestDeleteAllFinished))
-                        });
+                    let mut del_all = MenuItem::new("Delete all finished sessions...", hint.as_deref(), move |cx| {
+                        send(cx, q, Msg::Agents(AgentsMsg::RequestDeleteAllFinished))
+                    });
                     del_all.enabled = finished > 0;
                     (
                         "Agent sessions actions",
@@ -2053,8 +2038,12 @@ impl App {
                     );
                 }
                 body = body.child(
-                    text("The agent's worktree inside the agents worktree folder will be removed.", t.ui_text(), t.text_muted)
-                        .wrapped(),
+                    text(
+                        "The agent's worktree inside the agents worktree folder will be removed.",
+                        t.ui_text(),
+                        t.text_muted,
+                    )
+                    .wrapped(),
                 );
                 let show_branch_toggle = match branch_info {
                     Some((base, commits @ 1..)) => {
@@ -2131,7 +2120,8 @@ impl App {
             DeleteDialog::AllFinished { targets } => {
                 let count = targets.len();
                 let word = if count == 1 { "session" } else { "sessions" };
-                body = body.child(text(format!("Delete {count} finished {word}?"), t.ui_text().weight(600), t.text).wrapped());
+                body = body
+                    .child(text(format!("Delete {count} finished {word}?"), t.ui_text().weight(600), t.text).wrapped());
                 let listing: String = targets
                     .iter()
                     .take(8)
@@ -2401,10 +2391,7 @@ impl App {
                             send(
                                 cx,
                                 q,
-                                Msg::Agents(AgentsMsg::OpenRowMenu {
-                                    index: i,
-                                    anchor: Rect::new(p.x, p.y, 1.0, 1.0),
-                                }),
+                                Msg::Agents(AgentsMsg::OpenRowMenu { index: i, anchor: Rect::new(p.x, p.y, 1.0, 1.0) }),
                             );
                         }
                     })
@@ -2550,14 +2537,14 @@ impl App {
                         );
                         return true;
                     }
-                    if key.key == "delete" && !key.mods.ctrl && !key.mods.alt && !key.mods.shift && !key.mods.meta
+                    if key.key == "delete"
+                        && !key.mods.ctrl
+                        && !key.mods.alt
+                        && !key.mods.shift
+                        && !key.mods.meta
                         && let Some((node, agent)) = row_keys.get(i)
                     {
-                        send(
-                            cx,
-                            q,
-                            Msg::Agents(AgentsMsg::RequestDelete { node: node.clone(), agent: agent.clone() }),
-                        );
+                        send(cx, q, Msg::Agents(AgentsMsg::RequestDelete { node: node.clone(), agent: agent.clone() }));
                         return true;
                     }
                     false
@@ -3017,6 +3004,8 @@ impl App {
                     ChatItem::PresentMcpBlocked(detail) => {
                         let summary =
                             "Editor tools (taco-present) blocked by organization policy (disableSideloadFlags).";
+                        let notice_w =
+                            if wide { (fallback_w - 220.0).max(120.0) } else { (fallback_w - 44.0).max(120.0) };
                         let notice_el = selectable_text(
                             cx,
                             Id::new("chat-present-notice").with(item_idx),
@@ -3025,7 +3014,7 @@ impl App {
                             detail.clone(),
                             t.small_mono(),
                             t.text_muted,
-                            (fallback_w - 180.0).max(120.0),
+                            notice_w,
                             w.chat_selection,
                             sel_hooks.clone(),
                         );
@@ -3050,20 +3039,55 @@ impl App {
                             .access(Access::new(Role::Link).label(
                                 "Editor tools when the organization blocks client MCP servers (docs/agents.md)",
                             ));
-                        div()
-                            .row()
-                            .items_center()
-                            .gap(6.0)
-                            .w_full()
-                            .px(8.0)
-                            .py(4.0)
-                            .bg(t.raised)
-                            .border(t.line)
-                            .no_shrink()
-                            .child(extra_icon_sized(ExtraIcon::Info, t.cue, SIZE_SMALL))
-                            .child(div().col().grow(1.0).child(notice_el))
-                            .child(stamp)
-                            .child(link_btn)
+                        if wide {
+                            div()
+                                .row()
+                                .items_center()
+                                .gap(6.0)
+                                .w_full()
+                                .px(8.0)
+                                .py(4.0)
+                                .bg(t.raised)
+                                .border(t.line)
+                                .no_shrink()
+                                .child(extra_icon_sized(ExtraIcon::Info, t.cue, SIZE_SMALL))
+                                .child(div().col().grow(1.0).child(notice_el))
+                                .child(stamp)
+                                .child(link_btn)
+                        } else {
+                            div()
+                                .col()
+                                .gap(4.0)
+                                .w_full()
+                                .px(8.0)
+                                .py(6.0)
+                                .bg(t.raised)
+                                .border(t.line)
+                                .no_shrink()
+                                .child(
+                                    div()
+                                        .row()
+                                        .items_start()
+                                        .gap(6.0)
+                                        .w_full()
+                                        .child(div().pt(2.0).child(extra_icon_sized(
+                                            ExtraIcon::Info,
+                                            t.cue,
+                                            SIZE_SMALL,
+                                        )))
+                                        .child(div().col().grow(1.0).child(notice_el)),
+                                )
+                                .child(
+                                    div()
+                                        .row()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap(6.0)
+                                        .pl(18.0)
+                                        .child(stamp)
+                                        .child(link_btn),
+                                )
+                        }
                     }
                     ChatItem::System { text: note, error } => {
                         let sys_el = selectable_text(

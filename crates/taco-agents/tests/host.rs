@@ -371,8 +371,7 @@ fn delete_removes_worktree_drops_approvals_keeps_unmerged_branch_unless_requeste
     assert_eq!(info.unmerged_commits, 0);
     assert!(!info.running);
 
-    let AgentResponse::Deleted(done) =
-        fx.call(AgentRequest::Delete { agent: "clean".into(), delete_branch: false })
+    let AgentResponse::Deleted(done) = fx.call(AgentRequest::Delete { agent: "clean".into(), delete_branch: false })
     else {
         panic!("expected Deleted");
     };
@@ -395,8 +394,7 @@ fn delete_removes_worktree_drops_approvals_keeps_unmerged_branch_unless_requeste
     };
     assert_eq!(info.unmerged_commits, 1);
 
-    let AgentResponse::Deleted(done) =
-        fx.call(AgentRequest::Delete { agent: "unmerged".into(), delete_branch: false })
+    let AgentResponse::Deleted(done) = fx.call(AgentRequest::Delete { agent: "unmerged".into(), delete_branch: false })
     else {
         panic!("expected Deleted");
     };

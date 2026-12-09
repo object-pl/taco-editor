@@ -135,16 +135,18 @@ fn os_local_datetime(unix_secs: u64) -> Option<LocalDateTime> {
     }
     unsafe extern "system" {
         fn FileTimeToSystemTime(ft: *const FileTime, st: *mut SystemTime) -> i32;
-        fn SystemTimeToTzSpecificLocalTime(tz: *const core::ffi::c_void, utc: *const SystemTime, local: *mut SystemTime)
-            -> i32;
+        fn SystemTimeToTzSpecificLocalTime(
+            tz: *const core::ffi::c_void,
+            utc: *const SystemTime,
+            local: *mut SystemTime,
+        ) -> i32;
     }
     // 100-ns intervals between 1601-01-01 and 1970-01-01.
     const EPOCH_DIFF: u64 = 11_644_473_600;
     let ticks = unix_secs.checked_add(EPOCH_DIFF)?.checked_mul(10_000_000)?;
     let ft = FileTime { low: ticks as u32, high: (ticks >> 32) as u32 };
     let mut utc = SystemTime { year: 0, month: 0, day_of_week: 0, day: 0, hour: 0, minute: 0, second: 0, millis: 0 };
-    let mut local =
-        SystemTime { year: 0, month: 0, day_of_week: 0, day: 0, hour: 0, minute: 0, second: 0, millis: 0 };
+    let mut local = SystemTime { year: 0, month: 0, day_of_week: 0, day: 0, hour: 0, minute: 0, second: 0, millis: 0 };
     // SAFETY: `ft`, `utc`, and `local` are valid stack structs; null `tz` selects the current local timezone.
     unsafe {
         if FileTimeToSystemTime(&ft, &mut utc) == 0 {

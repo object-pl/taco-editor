@@ -125,18 +125,20 @@ impl WorktreeManager {
             .or_else(|_| std::path::absolute(&self.root))
             .map_err(|_| AgentError::Protocol("refusing to delete path outside the agents worktree folder".into()))?;
         let candidate = if path.exists() {
-            std::fs::canonicalize(path)
-                .map_err(|_| AgentError::Protocol("refusing to delete path outside the agents worktree folder".into()))?
+            std::fs::canonicalize(path).map_err(|_| {
+                AgentError::Protocol("refusing to delete path outside the agents worktree folder".into())
+            })?
         } else {
-            let parent = path
-                .parent()
-                .ok_or_else(|| AgentError::Protocol("refusing to delete path outside the agents worktree folder".into()))?;
-            let leaf = path
-                .file_name()
-                .ok_or_else(|| AgentError::Protocol("refusing to delete path outside the agents worktree folder".into()))?;
-            let resolved_parent = std::fs::canonicalize(parent).or_else(|_| std::path::absolute(parent)).map_err(
-                |_| AgentError::Protocol("refusing to delete path outside the agents worktree folder".into()),
-            )?;
+            let parent = path.parent().ok_or_else(|| {
+                AgentError::Protocol("refusing to delete path outside the agents worktree folder".into())
+            })?;
+            let leaf = path.file_name().ok_or_else(|| {
+                AgentError::Protocol("refusing to delete path outside the agents worktree folder".into())
+            })?;
+            let resolved_parent =
+                std::fs::canonicalize(parent).or_else(|_| std::path::absolute(parent)).map_err(|_| {
+                    AgentError::Protocol("refusing to delete path outside the agents worktree folder".into())
+                })?;
             resolved_parent.join(leaf)
         };
         if same_path(&candidate, &root_base) || !candidate.starts_with(&root_base) {

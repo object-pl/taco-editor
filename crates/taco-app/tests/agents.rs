@@ -1104,11 +1104,7 @@ fn polish_prompt_transliterates_slug_keeps_polish_title_strips_agent_prefix_and_
 
     // Dropdown also shows the Polish title.
     h.click(Id::new("agent-session-picker"));
-    assert!(
-        h.tree().find(Role::MenuItemCheckBox, "cześć, krótko w Rust (mz1)").is_some(),
-        "{}",
-        h.tree().dump()
-    );
+    assert!(h.tree().find(Role::MenuItemCheckBox, "cześć, krótko w Rust (mz1)").is_some(), "{}", h.tree().dump());
     h.assert_a11y_clean();
 }
 
@@ -1188,18 +1184,9 @@ fn chat_messages_show_local_times_today_and_earlier_days_with_hover_focus_full_t
         tree.find(Role::Label, "Sent at 2026-12-08 23:15:45").and_then(|n| n.value()).as_deref(),
         Some("2026-12-08 23:15")
     );
-    assert_eq!(
-        tree.find(Role::Label, "Sent at 2026-12-09 12:20:25").and_then(|n| n.value()).as_deref(),
-        Some("12:20")
-    );
-    assert_eq!(
-        tree.find(Role::Label, "Sent at 2026-12-09 12:20:55").and_then(|n| n.value()).as_deref(),
-        Some("12:20")
-    );
-    assert_eq!(
-        tree.find(Role::Label, "Sent at 2026-12-09 15:30:45").and_then(|n| n.value()).as_deref(),
-        Some("15:30")
-    );
+    assert_eq!(tree.find(Role::Label, "Sent at 2026-12-09 12:20:25").and_then(|n| n.value()).as_deref(), Some("12:20"));
+    assert_eq!(tree.find(Role::Label, "Sent at 2026-12-09 12:20:55").and_then(|n| n.value()).as_deref(), Some("12:20"));
+    assert_eq!(tree.find(Role::Label, "Sent at 2026-12-09 15:30:45").and_then(|n| n.value()).as_deref(), Some("15:30"));
     // Message accessibility labels include the full date and time.
     assert!(tree.find(Role::TextInput, "User message, 2026-12-08 23:15:45").is_some());
     assert!(tree.find(Role::TextInput, "Tool output, 2026-12-09 12:20:25").is_some());
@@ -1326,10 +1313,7 @@ fn delete_session_dialog_handles_finished_running_unmerged_branch_and_delete_all
             && h.tree().find(Role::CheckBox, "Also delete branch").is_some()
     });
     // Checkbox starts unchecked by default; confirming keeps the unmerged branch.
-    assert_eq!(
-        h.tree().find(Role::CheckBox, "Also delete branch").unwrap().toggled(),
-        Some(accesskit::Toggled::False)
-    );
+    assert_eq!(h.tree().find(Role::CheckBox, "Also delete branch").unwrap().toggled(), Some(accesskit::Toggled::False));
     h.click(Id::new("agent-delete-confirm"));
     h.until("write-docs removed from list", |h| h.tree().by_role(Role::ListBoxOption).len() == 2);
     assert_eq!(*cluster.deleted.lock().unwrap(), vec![("alpha".into(), "write-docs".into(), false)]);

@@ -504,15 +504,9 @@ impl AgentHost {
         let manager = WorktreeManager::new(&repo, config.worktrees.join(&spec.repo));
         let worktree = manager.create(&spec.name, &base)?;
         let policy = read_policy(&repo);
-        let title =
-            spec.title.as_deref().and_then(derive_session_title).or_else(|| derive_session_title(&spec.task));
-        let agent_spec = AgentSpec {
-            name: spec.name.clone(),
-            command,
-            node: config.node.clone(),
-            repo: spec.repo.clone(),
-            title,
-        };
+        let title = spec.title.as_deref().and_then(derive_session_title).or_else(|| derive_session_title(&spec.task));
+        let agent_spec =
+            AgentSpec { name: spec.name.clone(), command, node: config.node.clone(), repo: spec.repo.clone(), title };
         let token =
             self.shared.present.register(&spec.name, repo.clone(), worktree.path.clone(), worktree.branch.clone());
         let mcp_url = self.shared.present_mcp.as_ref().map(|s| s.url(&token));
@@ -535,10 +529,9 @@ impl AgentHost {
         if state.slots.contains_key(&spec.name) {
             return Err(AgentError::Protocol(format!("an agent named `{}` is already running", spec.name)));
         }
-        state.slots.insert(
-            spec.name,
-            Slot { agent, repo, repo_name: spec.repo, base, activity, refreshed: Instant::now() },
-        );
+        state
+            .slots
+            .insert(spec.name, Slot { agent, repo, repo_name: spec.repo, base, activity, refreshed: Instant::now() });
         Ok(())
     }
 }
