@@ -987,3 +987,169 @@ fn read_buffer_caps_default_to_200_lines_and_honors_explicit_ranges() {
     assert!(res3.get("note").is_none());
     assert_eq!(res3["text"].as_str().unwrap().lines().count(), 4);
 }
+
+#[test]
+fn ui_action_reply_retried_after_transient_present_sync_failure_and_slow_poll() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    struct FlakySlowConnector {
+        inner: FakeConnector,
+        /// When > 0, fails the next `PresentSync` carrying an `action_reply` with a simulated timeout.
+        fail_reply_syncs: Arc<Mutex<usize>>,
+        /// Extra delay added to `Info` polls so a poll can stay in flight across a click.
+        slow_poll: Arc<AtomicBool>,
+        /// Number of times a `PresentSync` carried at least one `UiActionReply`.
+        reply_sync_attempts: Arc<AtomicUsize>,
+    }
+
+    impl AgentsConnector for FlakySlowConnector {
+        fn nodes(&self) -> Vec<String> {
+            self.inner.nodes()
+        }
+
+        fn call(&self, node: &str, request: &AgentRequest) -> Result<AgentResponse, String> {
+            if matches!(request, AgentRequest::Info) && self.slow_poll.load(Ordering::Relaxed) {
+                std::thread::sleep(Duration::from_millis(45));
+            }
+            if let AgentRequest::PresentSync { ui: Some(snap), .. } = request
+                && !snap.action_replies.is_empty()
+            {
+                self.reply_sync_attempts.fetch_add(1, Ordering::Relaxed);
+                let mut left = self.fail_reply_syncs.lock().unwrap();
+                if *left > 0 {
+                    *left -= 1;
+                    return Err(format!("{node}: timed out waiting for node"));
+                }
+            }
+            self.inner.call(node, request)
+        }
+
+        fn place(&self, repo: &str) -> Result<String, String> {
+            self.inner.place(repo)
+        }
+    }
+
+    let dir = TempDir::new("flaky-reply");
+    dir.write("README.md", "# Demo\n\nA small project.\n");
+    let host_dir = TempDir::new("flaky-reply-host");
+    let machine = host_dir.0.join("machine.toml");
+    let group = host_dir.0.join("group.toml");
+    std::fs::write(&machine, "auto_save = false\n[lsp]\nrust = \"off\"\n").unwrap();
+    std::fs::write(&group, "").unwrap();
+    let host = HostPaths { group: Some(group), machine: Some(machine), identity: None };
+
+    let hub = Arc::new(PresentHub::with_action_timeout(Duration::from_secs(10)));
+    let activity = Arc::new(Mutex::new(Vec::new()));
+    let token = hub.register("controller", dir.0.clone(), dir.0.clone(), "agent/controller".into());
+    let fail_reply_syncs = Arc::new(Mutex::new(2usize));
+    let slow_poll = Arc::new(AtomicBool::new(true));
+    let reply_sync_attempts = Arc::new(AtomicUsize::new(0));
+    let connector = Arc::new(FlakySlowConnector {
+        inner: FakeConnector {
+            node: "desktop".into(),
+            agent: "controller".into(),
+            title: None,
+            kind: Some("claude".into()),
+            activity: activity.clone(),
+            hub: hub.clone(),
+        },
+        fail_reply_syncs: fail_reply_syncs.clone(),
+        slow_poll: slow_poll.clone(),
+        reply_sync_attempts: reply_sync_attempts.clone(),
+    });
+
+    let specs = vec![WorkspaceSpec::local(&dir.0).unwrap()];
+    let (mut ui, mut app) = new_app(false, specs, host);
+    app.set_agents_connector(connector);
+    ui.set_viewport(1280.0, 800.0, 1.0);
+    let mut platform = HeadlessPlatform::default();
+    let mut now = 0.0;
+    let mut tick = |app: &mut App, ui: &mut Ui, dt: f64, wait_ms: u64| {
+        if wait_ms > 0 {
+            std::thread::sleep(Duration::from_millis(wait_ms));
+        }
+        now += dt;
+        ui.set_time(now);
+        app.service(&mut ui.cx, &mut platform);
+        ui.frame(now, &mut |cx| app.view(cx));
+    };
+
+    tick(&mut app, &mut ui, 0.1, 0);
+    app.handle(&mut ui.cx, Msg::TogglePanel(Panel::Agents));
+    for _ in 0..8 {
+        tick(&mut app, &mut ui, 0.25, 25);
+    }
+    app.handle(&mut ui.cx, Msg::Agents(taco_app::AgentsMsg::Select(0)));
+    for _ in 0..4 {
+        tick(&mut app, &mut ui, 0.25, 25);
+    }
+
+    // Start `taco_edit_file` in the background (waiting for approval).
+    let hub_bg = hub.clone();
+    let tok_bg = token.clone();
+    let call = std::thread::spawn(move || {
+        hub_bg.call_tool(
+            &tok_bg,
+            "taco_edit_file",
+            &json!({"path": "README.md", "edits": [{"old_text": "# Demo", "new_text": "# Agent Demo"}]}),
+        )
+    });
+
+    // Pump until the approval card arrives.
+    let mut action_id = None;
+    for _ in 0..40 {
+        tick(&mut app, &mut ui, 0.1, 25);
+        if let Some(p) = app.pending_ui_actions_for("desktop", "controller").first() {
+            action_id = Some(p.id.clone());
+            break;
+        }
+    }
+    let action_id = action_id.expect("approval card should appear");
+
+    // Advance virtual time so a slow background poll starts right before clicking AllowSession.
+    tick(&mut app, &mut ui, 1.0, 0);
+
+    // Click "Allow for this session" while the slow poll is still in flight; the next two
+    // PresentSync calls carrying the reply will also fail transiently with timeouts.
+    app.handle(
+        &mut ui.cx,
+        Msg::UiControl(UiControlMsg::AllowSession {
+            node: "desktop".into(),
+            agent: "controller".into(),
+            id: action_id,
+        }),
+    );
+
+    // Keep pumping frames; the reply must be retried after both simulated PresentSync timeouts
+    // and delivered cleanly without leaving the MCP call hanging.
+    let mut done = false;
+    for _ in 0..80 {
+        tick(&mut app, &mut ui, 0.1, 25);
+        if call.is_finished() {
+            done = true;
+            break;
+        }
+    }
+    assert!(done, "MCP call hung despite pumping frames after transient PresentSync failures");
+    let res = call.join().unwrap().expect("taco_edit_file should succeed after retry");
+    assert_eq!(res["ok"], true);
+    assert_eq!(res["dirty"], true);
+    assert_eq!(*fail_reply_syncs.lock().unwrap(), 0, "both simulated failures must have been hit");
+    assert!(
+        reply_sync_attempts.load(Ordering::Relaxed) >= 3,
+        "expected >= 3 attempts (2 failed + 1 delivered), got {}",
+        reply_sync_attempts.load(Ordering::Relaxed)
+    );
+
+    // Once acknowledged, subsequent polls must NOT resend the delivered reply.
+    slow_poll.store(false, Ordering::Relaxed);
+    let attempts_after_ack = reply_sync_attempts.load(Ordering::Relaxed);
+    for _ in 0..6 {
+        tick(&mut app, &mut ui, 1.0, 20);
+    }
+    assert_eq!(
+        reply_sync_attempts.load(Ordering::Relaxed),
+        attempts_after_ack,
+        "acknowledged reply must not be resent on subsequent polls"
+    );
+}

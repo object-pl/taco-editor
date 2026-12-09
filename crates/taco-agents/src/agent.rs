@@ -72,7 +72,7 @@ pub struct Agent {
 
 /// Splits a path into components with `.` and `..` resolved, without touching the disk.
 fn components(path: &str) -> Vec<String> {
-    let path = path.strip_prefix("\\\\?\\").unwrap_or(path);
+    let path = path.strip_prefix("\\\\?\\UNC\\").or_else(|| path.strip_prefix("\\\\?\\")).unwrap_or(path);
     let mut out: Vec<String> = Vec::new();
     for part in path.replace('\\', "/").split('/') {
         match part {
@@ -715,5 +715,26 @@ mod tests {
     fn the_task_is_the_first_line() {
         assert_eq!(first_line("\n  Fix the bug\nmore"), "Fix the bug");
         assert_eq!(first_line(&"x".repeat(500)).len(), TASK_CHARS);
+    }
+
+    #[test]
+    fn relative_to_worktree_strips_windows_verbatim_prefixes() {
+        let verbatim = PathBuf::from(r"\\?\D:\a\taco-editor\wt\controller");
+        assert_eq!(
+            relative_to_worktree(&verbatim, r"D:\a\taco-editor\wt\controller\README.md").as_deref(),
+            Some("README.md")
+        );
+        assert_eq!(relative_to_worktree(&verbatim, "README.md").as_deref(), Some("README.md"));
+        assert_eq!(
+            relative_to_worktree(&verbatim, r"\\?\D:\a\taco-editor\wt\controller\src\main.rs").as_deref(),
+            Some("src/main.rs")
+        );
+        assert_eq!(relative_to_worktree(&verbatim, r"D:\a\taco-editor\other\README.md"), None);
+
+        let unc_verbatim = PathBuf::from(r"\\?\UNC\fileserver\share\wt\controller");
+        assert_eq!(
+            relative_to_worktree(&unc_verbatim, r"\\fileserver\share\wt\controller\README.md").as_deref(),
+            Some("README.md")
+        );
     }
 }

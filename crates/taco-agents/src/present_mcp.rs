@@ -421,14 +421,25 @@ fn respond(stream: &mut TcpStream, status: &str, body: &str) -> std::io::Result<
     stream.flush()
 }
 
-fn peer_disconnected(stream: &TcpStream) -> bool {
-    let mut byte = [0u8; 1];
-    match stream.peek(&mut byte) {
+fn is_peer_disconnected_peek(res: &std::io::Result<usize>) -> bool {
+    match res {
         Ok(0) => true,
         Ok(_) => false,
-        Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted) => false,
+        Err(e)
+            if matches!(
+                e.kind(),
+                std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted | std::io::ErrorKind::TimedOut
+            ) =>
+        {
+            false
+        }
         Err(_) => true,
     }
+}
+
+fn peer_disconnected(stream: &TcpStream) -> bool {
+    let mut byte = [0u8; 1];
+    is_peer_disconnected_peek(&stream.peek(&mut byte))
 }
 
 fn serve(mut stream: TcpStream, hub: &PresentHub, inflight: &InFlightMap) -> std::io::Result<()> {
@@ -470,11 +481,15 @@ fn serve(mut stream: TcpStream, hub: &PresentHub, inflight: &InFlightMap) -> std
     }
 
     // Put the socket into non-blocking mode while awaiting a potentially long UI approval so we
-    // can detect peer TCP close immediately and withdraw the pending approval card.
-    let _ = stream.set_nonblocking(true);
-    let reply =
-        answer_cancellable(&message, token, hub, &|| cancel_flag.load(Ordering::Relaxed) || peer_disconnected(&stream));
-    let _ = stream.set_nonblocking(false);
+    // can detect peer TCP close immediately and withdraw the pending approval card. Only peek if
+    // non-blocking mode actually succeeded so we never block on `peek` for the 660s read timeout.
+    let nonblocking = stream.set_nonblocking(true).is_ok();
+    let reply = answer_cancellable(&message, token, hub, &|| {
+        cancel_flag.load(Ordering::Relaxed) || (nonblocking && peer_disconnected(&stream))
+    });
+    if nonblocking {
+        let _ = stream.set_nonblocking(false);
+    }
 
     if let Some(key) = inflight_key {
         inflight.lock().unwrap_or_else(|e| e.into_inner()).remove(&key);
@@ -1096,5 +1111,95 @@ mod tests {
             cmds.iter().any(|e| matches!(&e.command, PresentCommand::WithdrawUiAction { id } if id == &action_id2)),
             "notifications/cancelled must enqueue WithdrawUiAction"
         );
+    }
+
+    #[test]
+    fn peek_disconnect_classification_handles_windows_and_posix_error_kinds() {
+        use std::io::{Error, ErrorKind};
+
+        assert!(is_peer_disconnected_peek(&Ok(0)), "EOF (0 bytes) means peer closed");
+        assert!(!is_peer_disconnected_peek(&Ok(1)), "buffered byte means peer is still connected");
+        for alive in [ErrorKind::WouldBlock, ErrorKind::Interrupted, ErrorKind::TimedOut] {
+            assert!(
+                !is_peer_disconnected_peek(&Err(Error::new(alive, "transient"))),
+                "{alive:?} must not be treated as peer disconnect"
+            );
+        }
+        for dead in [ErrorKind::ConnectionReset, ErrorKind::ConnectionAborted, ErrorKind::BrokenPipe] {
+            assert!(
+                is_peer_disconnected_peek(&Err(Error::new(dead, "closed"))),
+                "{dead:?} must be treated as peer disconnect"
+            );
+        }
+    }
+
+    #[test]
+    fn slow_approval_over_http_mcp_succeeds_across_multiple_peek_cycles() {
+        let tmp = Tmp::new();
+        let hub = Arc::new(PresentHub::with_action_timeout(std::time::Duration::from_secs(10)));
+        let token = hub.register("slow", tmp.0.clone(), tmp.0.clone(), "agent/slow".into());
+        hub.sync(
+            "slow",
+            0,
+            Some(crate::present::UiSnapshot {
+                ui_control: crate::present::UiControlMode::Ask,
+                ..crate::present::UiSnapshot::default()
+            }),
+        )
+        .unwrap();
+        let server = PresentMcpServer::start(hub.clone()).unwrap();
+        let url = server.url(&token);
+
+        let hub_bg = hub.clone();
+        let bg = std::thread::spawn(move || {
+            let mut action_id = None;
+            let mut cursor = 0;
+            for _ in 0..80 {
+                let (cmds, next) = hub_bg.sync("slow", cursor, None).unwrap();
+                cursor = next;
+                for env in cmds {
+                    if let PresentCommand::UiAction { id, .. } = env.command {
+                        action_id = Some(id);
+                    }
+                }
+                if action_id.is_some() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(15));
+            }
+            let id = action_id.expect("expected UiAction to be queued");
+            // Wait across several 100 ms non-blocking peek cycles before answering, simulating a
+            // person taking time to approve while the HTTP socket sits open.
+            std::thread::sleep(std::time::Duration::from_millis(450));
+            let reply = crate::present::UiActionReply {
+                id,
+                ok: true,
+                summary: "Edited README.md".into(),
+                data_json: Some(json!({"path": "README.md", "dirty": true}).to_string()),
+            };
+            hub_bg
+                .sync(
+                    "slow",
+                    cursor,
+                    Some(crate::present::UiSnapshot {
+                        ui_control: crate::present::UiControlMode::Ask,
+                        action_replies: vec![reply],
+                        ..crate::present::UiSnapshot::default()
+                    }),
+                )
+                .unwrap();
+        });
+
+        let (text, is_err) = call_local_mcp(
+            &url,
+            "taco_edit_file",
+            &json!({"path": "README.md", "edits": [{"old_text": "# Demo", "new_text": "# Agent Demo"}]}),
+        )
+        .unwrap();
+        bg.join().unwrap();
+        assert!(!is_err, "slow approval must still deliver reply: {text}");
+        let v: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(v["ok"], true);
+        assert_eq!(v["dirty"], true);
     }
 }

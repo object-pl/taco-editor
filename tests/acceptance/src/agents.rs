@@ -871,8 +871,7 @@ fn ensure_tablet_present_synced(w: &mut TacoWorld) {
     w.eventually("Follow agent toggle on tablet", |t| t.find("button", "Follow agent").map(|_| ()));
     // Pump the headless tablet a few frames so the immediate PresentSync completes.
     for _ in 0..8 {
-        let _ = w.driver().tree();
-        std::thread::sleep(Duration::from_millis(60));
+        w.driver().wait(Duration::from_millis(60));
     }
 }
 
@@ -928,7 +927,9 @@ step!(tablet_allows_ui_action_session, |w, _a| {
 
 step!(agent_finishes_mcp_turn, |w, a| {
     let needle = a[0].clone();
-    // Drive the tablet UI briefly while waiting so its PresentSync poll delivers the reply.
+    // Wait from the moment of approval (when this step starts), pumping headless tablet frames on
+    // every tick via `driver.wait(...)` so any in-flight poll completes and the next `PresentSync`
+    // delivers the queued `UiActionReply` back to the node.
     let deadline = Instant::now() + Duration::from_secs(20);
     loop {
         let tree = w.driver().tree();
@@ -946,7 +947,7 @@ step!(agent_finishes_mcp_turn, |w, a| {
             rig(w).activity(),
             tree.map(|t| t.dump()).unwrap_or_default()
         );
-        std::thread::sleep(Duration::from_millis(80));
+        w.driver().wait(Duration::from_millis(80));
     }
 });
 

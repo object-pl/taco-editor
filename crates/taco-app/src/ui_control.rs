@@ -400,9 +400,25 @@ impl App {
         self.request_agents_poll_now();
     }
 
-    /// Takes queued action replies for `(node, agent)` to attach to `PresentSync`.
-    pub(crate) fn take_ui_action_replies(&mut self, node: &str, agent: &str) -> Vec<UiActionReply> {
-        self.ui_control.outbox_replies.remove(&(node.to_owned(), agent.to_owned())).unwrap_or_default()
+    /// Clones queued action replies for `(node, agent)` to attach to `PresentSync`.
+    /// Replies stay queued until [`Self::ack_ui_action_replies`] confirms delivery so a transient
+    /// network timeout or superseded poll can never drop a reply.
+    pub(crate) fn peek_ui_action_replies(&self, node: &str, agent: &str) -> Vec<UiActionReply> {
+        self.ui_control.outbox_replies.get(&(node.to_owned(), agent.to_owned())).cloned().unwrap_or_default()
+    }
+
+    /// Removes action replies whose `PresentSync` delivery to `(node, agent)` succeeded.
+    pub(crate) fn ack_ui_action_replies(&mut self, node: &str, agent: &str, delivered_ids: &[String]) {
+        if delivered_ids.is_empty() {
+            return;
+        }
+        let key = (node.to_owned(), agent.to_owned());
+        if let Some(queue) = self.ui_control.outbox_replies.get_mut(&key) {
+            queue.retain(|r| !delivered_ids.iter().any(|id| id == &r.id));
+            if queue.is_empty() {
+                self.ui_control.outbox_replies.remove(&key);
+            }
+        }
     }
 
     /// Whether there are unsent UI action replies waiting to be sent to a node immediately.

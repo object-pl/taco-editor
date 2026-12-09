@@ -1095,6 +1095,21 @@ impl App {
 
     // ---- every frame ----
 
+    fn next_poll_interval(&self) -> f64 {
+        let active_agent = self.agents.nodes.iter().any(|n| {
+            n.agents.iter().any(|a| {
+                matches!(a.status, AgentStatus::Working | AgentStatus::Starting | AgentStatus::WaitingForApproval)
+            })
+        });
+        if !self.agents.disconnected_nodes.is_empty() {
+            RECONNECT_POLL.min(FAST_POLL)
+        } else if active_agent || self.pending_ui_actions_count() > 0 {
+            FAST_POLL
+        } else {
+            POLL
+        }
+    }
+
     /// Reads what the workers sent and starts the next poll. Called with the platform's services,
     /// before the view is built.
     pub(crate) fn pump_agents(&mut self, cx: &mut Cx) {
@@ -1125,19 +1140,7 @@ impl App {
         }
         if !self.agents.polling && now >= self.agents.next_poll {
             self.agents.polling = true;
-            let active_agent = self.agents.nodes.iter().any(|n| {
-                n.agents.iter().any(|a| {
-                    matches!(a.status, AgentStatus::Working | AgentStatus::Starting | AgentStatus::WaitingForApproval)
-                })
-            });
-            let interval = if !self.agents.disconnected_nodes.is_empty() {
-                RECONNECT_POLL.min(FAST_POLL)
-            } else if active_agent || self.pending_ui_actions_count() > 0 {
-                FAST_POLL
-            } else {
-                POLL
-            };
-            self.agents.next_poll = now + interval;
+            self.agents.next_poll = now + self.next_poll_interval();
             let poll_gen = self.agents.poll_gen;
             let watch_key = self.agents.watched.clone().or_else(|| self.agents.selected(cx).map(|(n, a)| (n, a.name)));
             let watch = watch_key.map(|(n, a)| {
@@ -1155,6 +1158,9 @@ impl App {
         match event {
             Event::Polled { poll_gen, nodes, activity, present } => {
                 if poll_gen < self.agents.poll_gen {
+                    for (node, agent, ids) in present.delivered_replies {
+                        self.ack_ui_action_replies(&node, &agent, &ids);
+                    }
                     return;
                 }
                 self.agents.polling = false;
@@ -1261,6 +1267,8 @@ impl App {
                 self.on_present_polled(cx, present);
                 if resync_activity || self.needs_initial_present_poll(cx) || self.has_pending_ui_replies() {
                     self.agents.next_poll = 0.0;
+                } else {
+                    self.agents.next_poll = cx.now() + self.next_poll_interval();
                 }
                 cx.notify();
             }

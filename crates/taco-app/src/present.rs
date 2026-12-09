@@ -49,6 +49,9 @@ pub(crate) struct PresentPollRequest {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct PresentPollResult {
     pub updates: Vec<(String, String, Vec<PresentEnvelope>, u64)>,
+    /// `(node, agent, reply_ids)` whose `PresentSync` reached the node (or the agent is gone),
+    /// so those replies can now be removed from `ui_control.outbox_replies`.
+    pub delivered_replies: Vec<(String, String, Vec<String>)>,
     pub unsupported_nodes: Vec<String>,
 }
 
@@ -288,6 +291,7 @@ pub(crate) fn poll_present(conn: &dyn AgentsConnector, req: PresentPollRequest) 
         if bad_nodes.contains(&node) {
             continue;
         }
+        let reply_ids: Vec<String> = action_replies.iter().map(|r| r.id.clone()).collect();
         let mut ui = req.ui.clone();
         ui.action_replies = action_replies;
         let wire_req = AgentRequest::PresentSync {
@@ -298,6 +302,9 @@ pub(crate) fn poll_present(conn: &dyn AgentsConnector, req: PresentPollRequest) 
         };
         match conn.call(&node, &wire_req) {
             Ok(AgentResponse::PresentSync { version, commands, next }) if version == PRESENT_PROTOCOL_VERSION => {
+                if !reply_ids.is_empty() {
+                    out.delivered_replies.push((node.clone(), agent.clone(), reply_ids));
+                }
                 out.updates.push((node, agent, commands, next));
             }
             Ok(AgentResponse::PresentSync { .. }) => {
@@ -307,6 +314,12 @@ pub(crate) fn poll_present(conn: &dyn AgentsConnector, req: PresentPollRequest) 
                 if msg.contains("request:") || msg.contains("decode") || msg.contains("unknown") =>
             {
                 bad_nodes.insert(node);
+            }
+            Ok(AgentResponse::Error(msg)) if msg.contains("no agent named") => {
+                // Session no longer exists on the node; drop any stale replies for it.
+                if !reply_ids.is_empty() {
+                    out.delivered_replies.push((node, agent, reply_ids));
+                }
             }
             Ok(_) | Err(_) => {}
         }
@@ -356,6 +369,10 @@ impl App {
     }
 
     /// Builds the presentation poll request for the background thread.
+    ///
+    /// Pending `UiActionReply` entries are cloned (not removed) so a transient network failure,
+    /// timeout, or superseded poll never drops a reply; they are acknowledged in
+    /// [`Self::on_present_polled`] only after `PresentSync` confirms delivery.
     pub(crate) fn present_poll_request(&mut self, cx: &Cx) -> PresentPollRequest {
         let ui = self.ui_snapshot(cx);
         let mut seen = BTreeSet::new();
@@ -366,7 +383,7 @@ impl App {
             }
             seen.insert((node.clone(), agent.clone()));
             let since = self.present.cursors.get(&(node.clone(), agent.clone())).copied().unwrap_or(0);
-            let replies = self.take_ui_action_replies(&node, &agent);
+            let replies = self.peek_ui_action_replies(&node, &agent);
             targets.push((node, agent, since, replies));
         }
         // Also flush any pending UI-action replies for agents that are no longer followed.
@@ -377,7 +394,7 @@ impl App {
                 continue;
             }
             let since = self.present.cursors.get(&(node.clone(), agent.clone())).copied().unwrap_or(0);
-            let replies = self.take_ui_action_replies(&node, &agent);
+            let replies = self.peek_ui_action_replies(&node, &agent);
             if !replies.is_empty() {
                 targets.push((node, agent, since, replies));
             }
@@ -387,6 +404,9 @@ impl App {
 
     /// Applies the presentation poll results back on the UI thread.
     pub(crate) fn on_present_polled(&mut self, cx: &mut Cx, result: PresentPollResult) {
+        for (node, agent, ids) in result.delivered_replies {
+            self.ack_ui_action_replies(&node, &agent, &ids);
+        }
         for node in result.unsupported_nodes {
             self.present.unsupported_nodes.insert(node);
         }
