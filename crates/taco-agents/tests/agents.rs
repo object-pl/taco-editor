@@ -522,6 +522,7 @@ fn submit_decides_by_policy_without_an_agent() {
         paths: vec![],
         outside_worktree: false,
         edits: vec![],
+        meta_tool_name: None,
     };
     assert!(matches!(inbox.submit(&AgentPolicy::default(), request, NOW), Submitted::Pending(_)));
 }

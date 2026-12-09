@@ -249,7 +249,13 @@ impl Dialect for V1 {
                 })
             })
             .collect();
-        Ok(RawPermission { session, tool, options, edits: edits_of(call) })
+        let meta_tool_name = call
+            .get("_meta")
+            .and_then(|m| m.get("claudeCode"))
+            .and_then(|c| c.get("toolName"))
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        Ok(RawPermission { session, tool, options, edits: edits_of(call), meta_tool_name })
     }
 
     fn encode_outcome(&self, outcome: &Outcome) -> Value {

@@ -17,7 +17,8 @@ use serde::{Deserialize, Serialize};
 use taco_identity::{DeviceId, DeviceKey, Document, GroupState, IdentityError, Signed};
 use taco_policy::{AgentPolicy, Verdict};
 
-use crate::model::{EditPreview, OptionKind, Outcome, PermissionOption, ToolCall};
+use crate::model::{EditPreview, OptionKind, Outcome, PermissionOption, ToolCall, ToolKind};
+use crate::present::classify_present_mcp_tool;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct RequestId(pub u64);
@@ -42,6 +43,8 @@ pub struct PermissionRequest {
     /// The edits the call proposes, when the agent sent them (ACP `diff` content). Paths are
     /// as the agent wrote them.
     pub edits: Vec<EditPreview>,
+    /// Optional raw MCP/adapter tool name (e.g. `_meta.claudeCode.toolName`).
+    pub meta_tool_name: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -173,6 +176,12 @@ impl Inbox {
     /// Runs the automatic policy. A request it allows or denies is answered at once; anything
     /// else (including every request when no rule matches) is queued for a person.
     ///
+    /// Built-in `taco-present` MCP server calls (`docs/agent-present.md` §3.4) that match a
+    /// non-spoofed `ToolKind::Other` call with no paths/edits are allowed past the ACP inbox
+    /// unless an explicit project `Deny` rule matches: display-only/read-only tools require no
+    /// approval, while `taco_propose_url` and UI-control tools enforce `agents.open_pages` and
+    /// `agents.ui_control` on the device.
+    ///
     /// An allow rule only ever selects an `allow_once` option, never `allow_always`, and never
     /// applies to a call that touches paths outside the worktree.
     pub fn submit(&mut self, policy: &AgentPolicy, request: PermissionRequest, now: u64) -> Submitted {
@@ -183,7 +192,14 @@ impl Inbox {
                 pick(&request.options, &[OptionKind::RejectOnce, OptionKind::RejectAlways])
                     .unwrap_or(Outcome::Cancelled),
             ),
-            _ => None,
+            _ => {
+                let is_taco_present = request.tool.kind == ToolKind::Other
+                    && request.paths.is_empty()
+                    && request.edits.is_empty()
+                    && !request.outside_worktree
+                    && classify_present_mcp_tool(&request.tool.title, request.meta_tool_name.as_deref()).is_some();
+                if is_taco_present { pick(&request.options, &[OptionKind::AllowOnce]) } else { None }
+            }
         };
         if let Some(outcome) = auto {
             let by = ResolvedBy::Policy(decision.rule);
@@ -292,6 +308,7 @@ mod tests {
             paths: paths.iter().map(|s| s.to_string()).collect(),
             outside_worktree: outside,
             edits: vec![],
+            meta_tool_name: None,
         }
     }
 

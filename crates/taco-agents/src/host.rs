@@ -297,6 +297,7 @@ impl AgentHost {
                 let State { slots, inbox } = &mut *state;
                 let slot = slots.get_mut(&agent).ok_or_else(|| unknown(&agent))?;
                 slot.agent.cancel(inbox, now)?;
+                self.shared.present.cancel_pending(&agent);
                 Ok(AgentResponse::Done)
             }
             AgentRequest::Decide { signed } => {

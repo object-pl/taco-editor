@@ -8,7 +8,8 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -23,6 +24,8 @@ pub const PRESENT_PROTOCOL_VERSION: u16 = 1;
 
 /// Maximum presentation commands retained in one agent's ring buffer.
 const MAX_QUEUE: usize = 256;
+/// Maximum recent user UI events retained per agent.
+const MAX_UI_EVENTS: usize = 200;
 /// Maximum active marks/highlights/diffs tracked per agent.
 pub const MAX_ACTIVE_ITEMS: usize = 64;
 /// Maximum label characters kept on a mark or highlight.
@@ -31,6 +34,279 @@ const MAX_LABEL_CHARS: usize = 200;
 const MAX_REASON_CHARS: usize = 400;
 /// Maximum URL length accepted by `taco_propose_url`.
 const MAX_URL_CHARS: usize = 2048;
+/// Maximum text edits allowed in a single `taco_edit_file` call.
+const MAX_EDITS_PER_CALL: usize = 128;
+/// Default timeout waiting for a device to answer a UI control action (covers user approval time).
+const DEFAULT_ACTION_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// All tool names exposed by the `taco-present` MCP server.
+pub const PRESENT_TOOL_NAMES: &[&str] = &[
+    "taco_ui_state",
+    "taco_open_file",
+    "taco_highlight",
+    "taco_mark",
+    "taco_show_diff",
+    "taco_propose_url",
+    "taco_clear",
+    "taco_list_commands",
+    "taco_run_command",
+    "taco_get_setting",
+    "taco_set_setting",
+    "taco_edit_file",
+    "taco_save_file",
+    "taco_create_file",
+    "taco_rename_path",
+    "taco_delete_path",
+    "taco_ui_events",
+];
+
+/// Policy classification for tools of the `taco-present` MCP server (`docs/agent-present.md` §3.4).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PresentToolClass {
+    /// Pure inspection (`taco_ui_state`, `taco_list_commands`, `taco_get_setting`, `taco_ui_events`).
+    ReadOnly,
+    /// Display-only presentation (`taco_open_file`, `taco_highlight`, `taco_mark`, `taco_show_diff`, `taco_clear`).
+    DisplayOnly,
+    /// Proposes a web page; consent is enforced by `agents.open_pages` on the device.
+    OpenPage,
+    /// State-changing UI control or editor editing; consent is enforced by `agents.ui_control` on the device.
+    UiControl,
+    /// Destructive UI control (`taco_delete_path`); always asks on the device (refused under `never`).
+    DestructiveUiControl,
+}
+
+/// Classifies a canonical `taco-present` tool name (without any MCP server prefix).
+pub fn classify_present_tool_name(name: &str) -> Option<PresentToolClass> {
+    match name {
+        "taco_ui_state" | "taco_list_commands" | "taco_get_setting" | "taco_ui_events" => {
+            Some(PresentToolClass::ReadOnly)
+        }
+        "taco_open_file" | "taco_highlight" | "taco_mark" | "taco_show_diff" | "taco_clear" => {
+            Some(PresentToolClass::DisplayOnly)
+        }
+        "taco_propose_url" => Some(PresentToolClass::OpenPage),
+        "taco_run_command" | "taco_set_setting" | "taco_edit_file" | "taco_save_file" | "taco_create_file"
+        | "taco_rename_path" => Some(PresentToolClass::UiControl),
+        "taco_delete_path" => Some(PresentToolClass::DestructiveUiControl),
+        _ => None,
+    }
+}
+
+/// Strips a recognized `taco-present` MCP server prefix (e.g. `mcp__taco-present__`) if present,
+/// returning the canonical tool name only if it is one of [`PRESENT_TOOL_NAMES`].
+pub fn extract_present_mcp_tool<'a>(title: &'a str, meta_tool_name: Option<&'a str>) -> Option<&'a str> {
+    let strip = |raw: &'a str| -> Option<&'a str> {
+        let trimmed = raw.trim();
+        let candidate = trimmed
+            .strip_prefix("mcp__taco-present__")
+            .or_else(|| trimmed.strip_prefix("mcp__taco_present__"))
+            .or_else(|| trimmed.strip_prefix("taco-present/"))
+            .or_else(|| trimmed.strip_prefix("taco-present:"))
+            .or_else(|| trimmed.strip_prefix("taco_present/"))
+            .or_else(|| trimmed.strip_prefix("taco_present:"))
+            .map(str::trim)
+            .unwrap_or(trimmed);
+        classify_present_tool_name(candidate).map(|_| candidate)
+    };
+    if let Some(meta) = meta_tool_name {
+        return strip(meta);
+    }
+    strip(title)
+}
+
+/// Node-level policy classification of an ACP permission request's tool identity for `taco-present`.
+pub fn classify_present_mcp_tool(title: &str, meta_tool_name: Option<&str>) -> Option<PresentToolClass> {
+    extract_present_mcp_tool(title, meta_tool_name).and_then(classify_present_tool_name)
+}
+
+/// How the device handles state-changing UI control calls (`agents.ui_control`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UiControlMode {
+    /// Ask in the chat for each state-changing call (default).
+    #[default]
+    Ask,
+    /// Execute non-destructive calls automatically; destructive calls still ask.
+    Auto,
+    /// Refuse all state-changing UI control calls with a clear error.
+    Never,
+}
+
+impl UiControlMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Ask => "ask",
+            Self::Auto => "auto",
+            Self::Never => "never",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "ask" => Some(Self::Ask),
+            "auto" => Some(Self::Auto),
+            "never" => Some(Self::Never),
+            _ => None,
+        }
+    }
+}
+
+/// Settings layer targeted by `taco_set_setting`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SettingLayer {
+    #[default]
+    Machine,
+    Group,
+    Project,
+}
+
+impl SettingLayer {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Machine => "machine",
+            Self::Group => "group",
+            Self::Project => "project",
+        }
+    }
+
+    pub fn parse(s: &str) -> Result<Self, String> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "machine" | "user" => Ok(Self::Machine),
+            "group" => Ok(Self::Group),
+            "project" => Ok(Self::Project),
+            other => Err(format!("unknown setting layer `{other}`; valid layers are machine, group, project")),
+        }
+    }
+}
+
+/// One text replacement inside `taco_edit_file`. Either `range` or `old_text` is provided.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileEditSpec {
+    pub range: Option<TextRange>,
+    pub old_text: Option<String>,
+    pub new_text: String,
+}
+
+/// A state-changing UI control or editor editing action executed on the device (`docs/agent-present.md` §3).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum UiAction {
+    RunCommand { id: String, args_json: Option<String> },
+    SetSetting { key: String, value_json: String, layer: SettingLayer },
+    EditFile { path: String, edits: Vec<FileEditSpec> },
+    SaveFile { path: Option<String> },
+    CreateFile { path: String, content: String },
+    RenamePath { from: String, to: String },
+    DeletePath { path: String },
+}
+
+/// Device reply to a [`UiAction`], carried back on the next `PresentSync`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UiActionReply {
+    pub id: String,
+    pub ok: bool,
+    pub summary: String,
+    pub data_json: Option<String>,
+}
+
+/// Structured state of one Taco panel in `taco_ui_state`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PanelState {
+    pub id: String,
+    pub title: String,
+    pub visible: bool,
+    pub docked_side: String,
+    pub maximized: bool,
+}
+
+/// Structured state of one open tab in an editor group.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TabState {
+    pub path: String,
+    pub title: String,
+    pub kind: String,
+    pub dirty: bool,
+    pub pinned: bool,
+    pub active: bool,
+}
+
+/// Structured state of one editor group (pane) in `taco_ui_state`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EditorGroupInfo {
+    pub id: String,
+    pub title: String,
+    pub active: bool,
+    pub active_tab: Option<String>,
+    pub tabs: Vec<TabState>,
+}
+
+/// Active theme metadata in `taco_ui_state`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThemeInfo {
+    pub id: String,
+    pub name: String,
+    pub dark: bool,
+    pub high_contrast: bool,
+}
+
+/// Symbolic layout summary (no pixel coordinates) in `taco_ui_state`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LayoutInfo {
+    pub mode: String,
+    pub maximized_panel: Option<String>,
+    pub visible_tree: String,
+}
+
+/// Symbolic description of the currently focused UI element (no pixel coordinates).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FocusedInfo {
+    pub role: String,
+    pub label: String,
+    pub id: Option<String>,
+}
+
+/// Parameter specification for a command that accepts arguments.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommandArgSpec {
+    pub name: String,
+    pub arg_type: String,
+    pub required: bool,
+    pub description: String,
+    pub choices: Vec<String>,
+}
+
+/// One command advertised by Taco's command palette (`taco_list_commands`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommandInfo {
+    pub id: String,
+    pub title: String,
+    pub category: Option<String>,
+    pub args: Vec<CommandArgSpec>,
+    pub enabled: bool,
+    pub destructive: bool,
+}
+
+/// One setting reported by the device for `taco_get_setting` and `taco_ui_state`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SettingInfo {
+    pub key: String,
+    pub value_json: String,
+    pub default_json: String,
+    pub differs_from_default: bool,
+    pub origin: Option<String>,
+    pub value_type: String,
+    pub sensitive: bool,
+    pub description: String,
+}
+
+/// One recent user UI event reported for `taco_ui_events`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UiEvent {
+    pub seq: u64,
+    pub kind: String,
+    pub summary: String,
+    pub detail: Option<String>,
+}
 
 /// Known Taco panel names for validation before a device has reported its live UI snapshot.
 pub const KNOWN_PANELS: &[&str] = &[
@@ -223,6 +499,12 @@ pub enum PresentCommand {
         title: Option<String>,
         reason: Option<String>,
     },
+    /// Phase 3: state-changing UI control or editor editing action (`docs/agent-present.md` §3).
+    /// Appended at the end of `PresentCommand` to preserve postcard discriminant order.
+    UiAction {
+        id: String,
+        action: UiAction,
+    },
 }
 
 /// A sequenced presentation command emitted by `agent`.
@@ -263,9 +545,55 @@ pub struct UiSnapshot {
     pub visible_panels: Vec<String>,
     pub elements: Vec<NamedElement>,
     pub off_screen_ids: Vec<String>,
+    /// Phase 3 structured UI state (small stable IDs, no pixel coordinates).
+    pub panels: Vec<PanelState>,
+    pub editor_groups: Vec<EditorGroupInfo>,
+    pub theme: Option<ThemeInfo>,
+    pub layout: Option<LayoutInfo>,
+    pub focused: Option<FocusedInfo>,
+    pub open_dialogs: Vec<String>,
+    pub settings: Vec<SettingInfo>,
+    pub commands: Vec<CommandInfo>,
+    pub ui_control: UiControlMode,
+    pub recent_events: Vec<UiEvent>,
+    /// Replies to completed or rejected `PresentCommand::UiAction` requests.
+    pub action_replies: Vec<UiActionReply>,
 }
 
 impl UiSnapshot {
+    /// Builds the compact JSON representation returned by `taco_ui_state` (omits the full
+    /// command catalog and default settings; includes only settings that differ from default).
+    pub fn to_state_json(&self) -> Value {
+        let mut overrides = serde_json::Map::new();
+        for s in &self.settings {
+            if s.differs_from_default {
+                let val: Value = serde_json::from_str(&s.value_json).unwrap_or(Value::String(s.value_json.clone()));
+                overrides.insert(
+                    s.key.clone(),
+                    json!({
+                        "value": val,
+                        "layer": s.origin,
+                    }),
+                );
+            }
+        }
+        json!({
+            "active_pane": self.active_pane,
+            "active_file": self.active_file,
+            "editors": self.editors,
+            "visible_panels": self.visible_panels,
+            "elements": self.elements,
+            "off_screen_ids": self.off_screen_ids,
+            "panels": self.panels,
+            "editor_groups": self.editor_groups,
+            "theme": self.theme,
+            "layout": self.layout,
+            "focused": self.focused,
+            "open_dialogs": self.open_dialogs,
+            "settings_overrides": Value::Object(overrides),
+            "ui_control": self.ui_control,
+        })
+    }
     /// Whether `kind`/`name` resolves to an element in this snapshot.
     pub fn find_element(&self, kind: Option<ElementKind>, name: &str) -> Option<&NamedElement> {
         let needle = name.trim();
@@ -311,6 +639,42 @@ impl UiSnapshot {
     }
 }
 
+struct ActionWaiter {
+    reply: Mutex<Option<UiActionReply>>,
+    cv: Condvar,
+}
+
+impl ActionWaiter {
+    fn new() -> Arc<Self> {
+        Arc::new(Self { reply: Mutex::new(None), cv: Condvar::new() })
+    }
+
+    fn resolve(&self, reply: UiActionReply) {
+        let mut guard = self.reply.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.is_none() {
+            *guard = Some(reply);
+            self.cv.notify_all();
+        }
+    }
+
+    fn wait(&self, timeout: Duration) -> Option<UiActionReply> {
+        let mut guard = self.reply.lock().unwrap_or_else(|e| e.into_inner());
+        let deadline = Instant::now() + timeout;
+        while guard.is_none() {
+            let now = Instant::now();
+            if now >= deadline {
+                return None;
+            }
+            let (g, res) = self.cv.wait_timeout(guard, deadline - now).unwrap_or_else(|e| e.into_inner());
+            guard = g;
+            if res.timed_out() {
+                break;
+            }
+        }
+        guard.take()
+    }
+}
+
 struct AgentState {
     repo: PathBuf,
     worktree: PathBuf,
@@ -321,6 +685,9 @@ struct AgentState {
     active_ids: BTreeSet<String>,
     next_id: u64,
     ui: Option<UiSnapshot>,
+    events: VecDeque<UiEvent>,
+    last_event_seq: u64,
+    pending_actions: BTreeMap<String, Arc<ActionWaiter>>,
 }
 
 impl AgentState {
@@ -347,12 +714,37 @@ impl AgentState {
         self.next_id += 1;
         format!("{prefix}-{}", self.next_id)
     }
+
+    fn merge_events(&mut self, incoming: Vec<UiEvent>) {
+        for ev in incoming {
+            if ev.seq > self.last_event_seq {
+                self.last_event_seq = ev.seq;
+                self.events.push_back(ev);
+                while self.events.len() > MAX_UI_EVENTS {
+                    self.events.pop_front();
+                }
+            }
+        }
+    }
+
+    fn cancel_all_actions(&mut self, reason: &str) {
+        let pending = std::mem::take(&mut self.pending_actions);
+        for (id, waiter) in pending {
+            waiter.resolve(UiActionReply { id, ok: false, summary: reason.to_owned(), data_json: None });
+        }
+    }
 }
 
 /// Per-host registry of agent presentation sessions, queues, and latest device UI snapshots.
-#[derive(Default)]
 pub struct PresentHub {
     inner: Mutex<HubInner>,
+    action_timeout: Duration,
+}
+
+impl Default for PresentHub {
+    fn default() -> Self {
+        Self { inner: Mutex::new(HubInner::default()), action_timeout: DEFAULT_ACTION_TIMEOUT }
+    }
 }
 
 #[derive(Default)]
@@ -582,10 +974,16 @@ impl PresentHub {
         Self::default()
     }
 
+    /// Creates a hub with a custom timeout for synchronous UI control actions (used in tests).
+    pub fn with_action_timeout(timeout: Duration) -> Self {
+        Self { inner: Mutex::new(HubInner::default()), action_timeout: timeout }
+    }
+
     /// Registers an agent session and returns its fresh 128-bit random MCP session token.
     pub fn register(&self, agent: &str, repo: PathBuf, worktree: PathBuf, branch: String) -> String {
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(old) = inner.agents.remove(agent) {
+        if let Some(mut old) = inner.agents.remove(agent) {
+            old.cancel_all_actions("agent session restarted");
             inner.tokens.remove(&old.token);
         }
         let token = new_token();
@@ -602,6 +1000,9 @@ impl PresentHub {
                 active_ids: BTreeSet::new(),
                 next_id: 0,
                 ui: None,
+                events: VecDeque::new(),
+                last_event_seq: 0,
+                pending_actions: BTreeMap::new(),
             },
         );
         token
@@ -610,8 +1011,17 @@ impl PresentHub {
     /// Removes an agent's token so its MCP URL stops answering.
     pub fn unregister(&self, agent: &str) {
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(old) = inner.agents.remove(agent) {
+        if let Some(mut old) = inner.agents.remove(agent) {
+            old.cancel_all_actions("agent session stopped");
             inner.tokens.remove(&old.token);
+        }
+    }
+
+    /// Wakes and cancels any in-flight UI control actions for `agent` (e.g. on turn cancel).
+    pub fn cancel_pending(&self, agent: &str) {
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(state) = inner.agents.get_mut(agent) {
+            state.cancel_all_actions("agent turn cancelled");
         }
     }
 
@@ -631,13 +1041,73 @@ impl PresentHub {
     pub fn sync(&self, agent: &str, since: u64, ui: Option<UiSnapshot>) -> Result<(Vec<PresentEnvelope>, u64), String> {
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let state = inner.agents.get_mut(agent).ok_or_else(|| format!("no agent named `{agent}` on this node"))?;
-        if let Some(snapshot) = ui {
+        if let Some(mut snapshot) = ui {
+            let replies = std::mem::take(&mut snapshot.action_replies);
+            for reply in replies {
+                if let Some(waiter) = state.pending_actions.remove(&reply.id) {
+                    waiter.resolve(reply);
+                }
+            }
+            let incoming_events = std::mem::take(&mut snapshot.recent_events);
+            state.merge_events(incoming_events);
             state.ui = Some(snapshot);
         }
         Ok(state.since(since))
     }
 
-    /// Executes one presentation MCP tool call for the session owning `token`.
+    /// Dispatches a `UiAction` to the following device and blocks until it completes, is rejected,
+    /// is cancelled, or times out.
+    fn run_ui_action(&self, agent: &str, action: UiAction) -> Result<Value, String> {
+        let (id, waiter) = {
+            let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            let s = inner.agents.get_mut(agent).ok_or_else(|| "session is no longer active".to_owned())?;
+            let Some(ui) = &s.ui else {
+                return Err(
+                    "no Taco UI device is currently following this agent; open the Agents panel and follow this session first"
+                        .into(),
+                );
+            };
+            if ui.ui_control == UiControlMode::Never {
+                return Err(
+                    "UI control by agents is disabled on this device (agents.ui_control = \"never\"). Change Settings -> Agent UI control to enable it."
+                        .into(),
+                );
+            }
+            let id = s.alloc_id("u");
+            let waiter = ActionWaiter::new();
+            s.pending_actions.insert(id.clone(), waiter.clone());
+            s.push(agent, PresentCommand::UiAction { id: id.clone(), action });
+            (id, waiter)
+        };
+
+        let Some(reply) = waiter.wait(self.action_timeout) else {
+            let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(s) = inner.agents.get_mut(agent) {
+                s.pending_actions.remove(&id);
+            }
+            return Err(format!("timed out waiting for Taco UI response to action `{id}`"));
+        };
+
+        if reply.ok {
+            let mut out = match reply.data_json.as_deref().and_then(|s| serde_json::from_str::<Value>(s).ok()) {
+                Some(Value::Object(map)) => map,
+                Some(other) => {
+                    let mut m = serde_json::Map::new();
+                    m.insert("data".into(), other);
+                    m
+                }
+                None => serde_json::Map::new(),
+            };
+            out.entry("ok").or_insert(Value::Bool(true));
+            out.entry("id").or_insert(Value::String(reply.id));
+            out.entry("summary").or_insert(Value::String(reply.summary));
+            Ok(Value::Object(out))
+        } else {
+            Err(reply.summary)
+        }
+    }
+
+    /// Executes one presentation / UI-control MCP tool call for the session owning `token`.
     pub fn call_tool(&self, token: &str, name: &str, args: &Value) -> Result<Value, String> {
         let (agent, repo, worktree, branch) = {
             let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
@@ -656,7 +1126,8 @@ impl PresentHub {
                         "ids": active_ids,
                         "summary": ui.describe(),
                         "connected": true,
-                        "ui": ui,
+                        "ui_control": ui.ui_control,
+                        "ui": ui.to_state_json(),
                     })),
                     None => Ok(json!({
                         "ids": active_ids,
@@ -884,9 +1355,236 @@ impl PresentHub {
                     }
                 }
             }
-            other => Err(format!(
-                "unknown tool `{other}`; available presentation tools are taco_ui_state, taco_open_file, taco_highlight, taco_mark, taco_show_diff, taco_propose_url, taco_clear"
-            )),
+            "taco_list_commands" => {
+                let query = args.get("query").and_then(Value::as_str).map(|s| s.trim().to_ascii_lowercase());
+                let category = args.get("category").and_then(Value::as_str).map(|s| s.trim().to_ascii_lowercase());
+                let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+                let s = inner.agents.get(&agent).ok_or_else(|| "session is no longer active".to_owned())?;
+                let Some(ui) = &s.ui else {
+                    return Ok(json!({
+                        "connected": false,
+                        "commands": [],
+                        "count": 0,
+                        "summary": "no device is currently following this agent",
+                    }));
+                };
+                let commands: Vec<&CommandInfo> = ui
+                    .commands
+                    .iter()
+                    .filter(|c| {
+                        let cat_ok = category.as_deref().is_none_or(|cat| {
+                            cat.is_empty()
+                                || c.category.as_deref().is_some_and(|cc| cc.to_ascii_lowercase() == cat)
+                        });
+                        let q_ok = query.as_deref().is_none_or(|q| {
+                            q.is_empty()
+                                || c.id.to_ascii_lowercase().contains(q)
+                                || c.title.to_ascii_lowercase().contains(q)
+                        });
+                        cat_ok && q_ok
+                    })
+                    .collect();
+                let count = commands.len();
+                Ok(json!({
+                    "connected": true,
+                    "count": count,
+                    "commands": commands,
+                    "summary": format!("{count} command(s) available"),
+                }))
+            }
+            "taco_run_command" => {
+                let id = args
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| "missing non-empty `id` string".to_owned())?
+                    .to_owned();
+                let args_json = match args.get("args") {
+                    None | Some(Value::Null) => None,
+                    Some(v) if v.is_object() => Some(v.to_string()),
+                    Some(_) => return Err("`args` must be a JSON object when provided".into()),
+                };
+                // Validate against the device's live command catalog when reported.
+                {
+                    let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+                    let s = inner.agents.get(&agent).ok_or_else(|| "session is no longer active".to_owned())?;
+                    if let Some(ui) = &s.ui
+                        && !ui.commands.is_empty()
+                        && !ui.commands.iter().any(|c| c.id == id)
+                    {
+                        let needle = id.to_ascii_lowercase();
+                        let mut close: Vec<&str> = ui
+                            .commands
+                            .iter()
+                            .filter(|c| {
+                                c.id.to_ascii_lowercase().contains(&needle)
+                                    || c.title.to_ascii_lowercase().contains(&needle)
+                            })
+                            .take(6)
+                            .map(|c| c.id.as_str())
+                            .collect();
+                        if close.is_empty() {
+                            close = ui.commands.iter().take(6).map(|c| c.id.as_str()).collect();
+                        }
+                        return Err(format!(
+                            "unknown command `{id}`; call taco_list_commands to see valid ids (examples: {})",
+                            close.join(", ")
+                        ));
+                    }
+                }
+                self.run_ui_action(&agent, UiAction::RunCommand { id, args_json })
+            }
+            "taco_get_setting" => {
+                let key = args.get("key").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
+                let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+                let s = inner.agents.get(&agent).ok_or_else(|| "session is no longer active".to_owned())?;
+                let Some(ui) = &s.ui else {
+                    return Err("no Taco UI device is currently following this agent".into());
+                };
+                let to_json = |info: &SettingInfo| {
+                    let value: Value =
+                        serde_json::from_str(&info.value_json).unwrap_or(Value::String(info.value_json.clone()));
+                    let default: Value =
+                        serde_json::from_str(&info.default_json).unwrap_or(Value::String(info.default_json.clone()));
+                    json!({
+                        "key": info.key,
+                        "value": value,
+                        "default": default,
+                        "differs_from_default": info.differs_from_default,
+                        "origin": info.origin,
+                        "type": info.value_type,
+                        "sensitive": info.sensitive,
+                        "description": info.description,
+                    })
+                };
+                match key {
+                    Some(k) => {
+                        let Some(found) = ui.settings.iter().find(|item| item.key == k) else {
+                            let valid: Vec<&str> = ui.settings.iter().map(|item| item.key.as_str()).collect();
+                            return Err(format!("unknown setting `{k}`; valid keys: {}", valid.join(", ")));
+                        };
+                        Ok(to_json(found))
+                    }
+                    None => {
+                        let all: Vec<Value> = ui.settings.iter().map(to_json).collect();
+                        let overrides: Vec<Value> =
+                            ui.settings.iter().filter(|item| item.differs_from_default).map(to_json).collect();
+                        Ok(json!({
+                            "settings": all,
+                            "overrides": overrides,
+                            "summary": format!("{} settings ({} differ from default)", all.len(), overrides.len()),
+                        }))
+                    }
+                }
+            }
+            "taco_set_setting" => {
+                let key = args
+                    .get("key")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| "missing non-empty `key` string".to_owned())?
+                    .to_owned();
+                let value = args.get("value").ok_or_else(|| "missing `value`".to_owned())?;
+                let layer = match args.get("layer").and_then(Value::as_str) {
+                    Some(raw) => SettingLayer::parse(raw)?,
+                    None => SettingLayer::Machine,
+                };
+                self.run_ui_action(&agent, UiAction::SetSetting { key, value_json: value.to_string(), layer })
+            }
+            "taco_edit_file" => {
+                let raw_path =
+                    args.get("path").and_then(Value::as_str).ok_or_else(|| "missing `path` string".to_owned())?;
+                let path = validate_worktree_path(&worktree, raw_path, false)?;
+                let raw_edits = args
+                    .get("edits")
+                    .and_then(Value::as_array)
+                    .filter(|a| !a.is_empty())
+                    .ok_or_else(|| "missing non-empty `edits` array".to_owned())?;
+                if raw_edits.len() > MAX_EDITS_PER_CALL {
+                    return Err(format!("too many edits in one call (max {MAX_EDITS_PER_CALL})"));
+                }
+                let mut edits = Vec::with_capacity(raw_edits.len());
+                for item in raw_edits {
+                    let Some(obj) = item.as_object() else {
+                        return Err("each entry in `edits` must be an object".into());
+                    };
+                    let new_text = obj
+                        .get("new_text")
+                        .and_then(Value::as_str)
+                        .ok_or_else(|| "each edit requires a `new_text` string".to_owned())?
+                        .to_owned();
+                    let range = match obj.get("range") {
+                        None | Some(Value::Null) => None,
+                        Some(r) => Some(parse_range(r)?),
+                    };
+                    let old_text = match obj.get("old_text") {
+                        None | Some(Value::Null) => None,
+                        Some(s) => {
+                            let s = s.as_str().ok_or_else(|| "`old_text` must be a string".to_owned())?;
+                            if s.is_empty() {
+                                return Err("`old_text` must not be empty; use `range` to insert text".into());
+                            }
+                            Some(s.to_owned())
+                        }
+                    };
+                    if range.is_none() && old_text.is_none() {
+                        return Err("each edit must specify either `range` or `old_text`".into());
+                    }
+                    if range.is_some() && old_text.is_some() {
+                        return Err("each edit must specify only one of `range` or `old_text`, not both".into());
+                    }
+                    edits.push(FileEditSpec { range, old_text, new_text });
+                }
+                self.run_ui_action(&agent, UiAction::EditFile { path, edits })
+            }
+            "taco_save_file" => {
+                let path = match args.get("path").and_then(Value::as_str) {
+                    Some(raw) if !raw.trim().is_empty() => Some(validate_worktree_path(&worktree, raw, false)?),
+                    _ => None,
+                };
+                self.run_ui_action(&agent, UiAction::SaveFile { path })
+            }
+            "taco_create_file" => {
+                let raw_path =
+                    args.get("path").and_then(Value::as_str).ok_or_else(|| "missing `path` string".to_owned())?;
+                let path = validate_worktree_path(&worktree, raw_path, false)?;
+                let content = args.get("content").and_then(Value::as_str).unwrap_or("").to_owned();
+                self.run_ui_action(&agent, UiAction::CreateFile { path, content })
+            }
+            "taco_rename_path" => {
+                let raw_from =
+                    args.get("from").and_then(Value::as_str).ok_or_else(|| "missing `from` string".to_owned())?;
+                let raw_to = args.get("to").and_then(Value::as_str).ok_or_else(|| "missing `to` string".to_owned())?;
+                let from = validate_worktree_path(&worktree, raw_from, false)?;
+                let to = validate_worktree_path(&worktree, raw_to, false)?;
+                if from == to {
+                    return Err("`from` and `to` are the same path".into());
+                }
+                self.run_ui_action(&agent, UiAction::RenamePath { from, to })
+            }
+            "taco_delete_path" => {
+                let raw_path =
+                    args.get("path").and_then(Value::as_str).ok_or_else(|| "missing `path` string".to_owned())?;
+                let path = validate_worktree_path(&worktree, raw_path, false)?;
+                self.run_ui_action(&agent, UiAction::DeletePath { path })
+            }
+            "taco_ui_events" => {
+                let since = args.get("since").and_then(Value::as_u64).unwrap_or(0);
+                let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(50).clamp(1, MAX_UI_EVENTS as u64) as usize;
+                let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+                let s = inner.agents.get(&agent).ok_or_else(|| "session is no longer active".to_owned())?;
+                let events: Vec<&UiEvent> = s.events.iter().filter(|e| e.seq > since).take(limit).collect();
+                let next = events.last().map_or(s.last_event_seq, |e| e.seq);
+                Ok(json!({
+                    "events": events,
+                    "count": events.len(),
+                    "next": next,
+                    "summary": format!("{} recent UI event(s)", events.len()),
+                }))
+            }
+            other => Err(format!("unknown tool `{other}`; available tools: {}", PRESENT_TOOL_NAMES.join(", "))),
         }
     }
 }
@@ -1001,6 +1699,7 @@ mod tests {
                 NamedElement { kind: ElementKind::Button, name: "Review changes".into() },
             ],
             off_screen_ids: Vec::new(),
+            ..UiSnapshot::default()
         };
         let (cmds, next) = hub.sync("scout", 0, Some(ui)).unwrap();
         assert_eq!(cmds.len(), 2);

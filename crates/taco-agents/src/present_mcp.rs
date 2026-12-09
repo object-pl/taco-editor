@@ -43,8 +43,8 @@ impl PresentMcpServer {
                 match listener.accept() {
                     Ok((stream, _)) => {
                         let _ = stream.set_nonblocking(false);
-                        let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
-                        let _ = stream.set_write_timeout(Some(Duration::from_secs(30)));
+                        let _ = stream.set_read_timeout(Some(Duration::from_secs(180)));
+                        let _ = stream.set_write_timeout(Some(Duration::from_secs(180)));
                         let hub = hub.clone();
                         thread::spawn(move || {
                             let _ = serve(stream, &hub);
@@ -78,7 +78,7 @@ impl Drop for PresentMcpServer {
     }
 }
 
-/// JSON Schema definitions for the seven presentation MCP tools.
+/// JSON Schema definitions for all `taco-present` MCP tools (Phases 1–3).
 pub fn tool_definitions() -> Value {
     let range_schema = json!({
         "type": "object",
@@ -90,10 +90,19 @@ pub fn tool_definitions() -> Value {
         },
         "required": ["start_line", "end_line"]
     });
+    let edit_item_schema = json!({
+        "type": "object",
+        "properties": {
+            "range": range_schema,
+            "old_text": {"type": "string", "description": "Exact unique text to replace (alternative to range)"},
+            "new_text": {"type": "string", "description": "Replacement text"}
+        },
+        "required": ["new_text"]
+    });
     json!([
         {
             "name": "taco_ui_state",
-            "description": "Inspect what the user currently sees in Taco: open editor tabs, active file, visible line range, cursor/selection, visible panels, and valid named UI elements.",
+            "description": "Inspect the current Taco UI as structured data: panels (docked side, visibility, maximized), editor groups and tabs (path, dirty, pinned, active), active theme and layout, focused element, open dialogs, non-default settings, and valid named UI elements. No pixel coordinates.",
             "inputSchema": {
                 "type": "object",
                 "properties": {},
@@ -181,6 +190,129 @@ pub fn tool_definitions() -> Value {
                 "type": "object",
                 "properties": {
                     "id": {"type": "string", "description": "Optional id returned by taco_highlight, taco_mark, or taco_show_diff"}
+                },
+                "required": []
+            }
+        },
+        {
+            "name": "taco_list_commands",
+            "description": "List every command known to Taco's command palette, including id, title, category, accepted arguments, whether it is currently enabled, and whether it is destructive. Read-only.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string", "description": "Optional substring filter matching command id or title"},
+                    "category": {"type": "string", "description": "Optional category filter (e.g. 'View', 'File', 'Theme')"}
+                },
+                "required": []
+            }
+        },
+        {
+            "name": "taco_run_command",
+            "description": "Run a Taco command palette command through the same code path as the user (panels, layout presets, splits, closing/pinning tabs, themes, toggles, undo/redo). Governed by agents.ui_control; destructive commands always ask.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "id": {"type": "string", "description": "Command id from taco_list_commands (e.g. 'panel.hide', 'view.split_right', 'theme.set')"},
+                    "args": {"type": "object", "description": "Optional command arguments object (e.g. {panel: 'terminal'} or {theme: 'light'})"}
+                },
+                "required": ["id"]
+            }
+        },
+        {
+            "name": "taco_get_setting",
+            "description": "Read one Taco setting by key (value, default, origin layer, schema type) or list all settings and non-default overrides when key is omitted. Read-only.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "key": {"type": "string", "description": "Optional dotted setting key (e.g. 'theme', 'editor.tab_size', 'agents.ui_control')"}
+                },
+                "required": []
+            }
+        },
+        {
+            "name": "taco_set_setting",
+            "description": "Change a Taco setting in machine (default), group, or project settings, validated by the same schema the settings UI uses. Governed by agents.ui_control; security and group settings always ask.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "key": {"type": "string", "description": "Dotted setting key (e.g. 'theme', 'editor.tab_size', 'auto_save')"},
+                    "value": {"description": "New value matching the setting's schema"},
+                    "layer": {"type": "string", "enum": ["machine", "group", "project"], "description": "Target settings layer (default 'machine')"}
+                },
+                "required": ["key", "value"]
+            }
+        },
+        {
+            "name": "taco_edit_file",
+            "description": "Edit a workspace file through Taco's open editor buffer as a single undoable transaction (opening the tab if needed), so the change appears live and Ctrl+Z undoes it. Paths are restricted to the workspace/worktree. Governed by agents.ui_control.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string", "description": "File path relative to the workspace/worktree"},
+                    "edits": {
+                        "type": "array",
+                        "minItems": 1,
+                        "items": edit_item_schema,
+                        "description": "Ordered list of edits (each with either 1-based range or unique old_text, plus new_text)"
+                    }
+                },
+                "required": ["path", "edits"]
+            }
+        },
+        {
+            "name": "taco_save_file",
+            "description": "Save an open editor buffer to disk through Taco's normal save path (Ctrl+S). Saves the active buffer when path is omitted. Governed by agents.ui_control.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string", "description": "Optional workspace-relative path of the buffer to save"}
+                },
+                "required": []
+            }
+        },
+        {
+            "name": "taco_create_file",
+            "description": "Create a new file inside the workspace/worktree, refresh Explorer, and open it in an editor tab. Fails if the file already exists. Governed by agents.ui_control.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string", "description": "New file path relative to the workspace/worktree"},
+                    "content": {"type": "string", "description": "Initial file content (default empty)"}
+                },
+                "required": ["path"]
+            }
+        },
+        {
+            "name": "taco_rename_path",
+            "description": "Rename a file or folder inside the workspace/worktree, updating open tabs and Explorer. Governed by agents.ui_control.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "from": {"type": "string", "description": "Existing relative path"},
+                    "to": {"type": "string", "description": "Destination relative path"}
+                },
+                "required": ["from", "to"]
+            }
+        },
+        {
+            "name": "taco_delete_path",
+            "description": "Delete a file or folder inside the workspace/worktree through the same trash/delete logic as Explorer. Always asks for approval (refused when agents.ui_control is 'never').",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string", "description": "Relative path of the file or folder to delete"}
+                },
+                "required": ["path"]
+            }
+        },
+        {
+            "name": "taco_ui_events",
+            "description": "Inspect recent user actions in Taco (opened/saved/closed files, commands run, panels toggled, settings changed) so the agent can follow what the user is doing. Read-only.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "since": {"type": "integer", "minimum": 0, "description": "Return events with seq > since (default 0)"},
+                    "limit": {"type": "integer", "minimum": 1, "maximum": 200, "description": "Maximum events to return (default 50)"}
                 },
                 "required": []
             }
@@ -443,23 +575,12 @@ mod tests {
         let (status, _) = post(server.port(), &path, &json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
         assert!(status.contains("202"), "{status}");
 
-        // List all seven presentation tools.
+        // List all 17 presentation and UI-control tools.
         let (_, body) = post(server.port(), &path, &json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}));
         let v: Value = serde_json::from_str(&body).unwrap();
         let names: Vec<&str> =
             v["result"]["tools"].as_array().unwrap().iter().filter_map(|t| t["name"].as_str()).collect();
-        assert_eq!(
-            names,
-            [
-                "taco_ui_state",
-                "taco_open_file",
-                "taco_highlight",
-                "taco_mark",
-                "taco_show_diff",
-                "taco_propose_url",
-                "taco_clear"
-            ]
-        );
+        assert_eq!(names, crate::present::PRESENT_TOOL_NAMES);
 
         // Device sync reports UI snapshot.
         let snapshot = UiSnapshot {
@@ -479,6 +600,7 @@ mod tests {
                 NamedElement { kind: ElementKind::Panel, name: "Editor".into() },
             ],
             off_screen_ids: Vec::new(),
+            ..UiSnapshot::default()
         };
         let (cmds, seq) = hub.sync("presenter", 0, Some(snapshot)).unwrap();
         assert!(cmds.is_empty() && seq == 0);
