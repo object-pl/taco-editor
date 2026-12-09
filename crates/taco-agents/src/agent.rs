@@ -185,6 +185,12 @@ impl Agent {
             .stderr(Stdio::piped());
         if let Some(url) = present_mcp_url {
             command.env(crate::present_mcp::ENV_VAR, url);
+            // Claude Code ends an MCP tool call after 60 s by default. A UI action can wait that
+            // long for the person to approve it, so give the editor tools the same limit as the
+            // node (`DEFAULT_ACTION_TIMEOUT`, 10 minutes) plus a margin, unless already set.
+            if std::env::var_os(MCP_TOOL_TIMEOUT).is_none() {
+                command.env(MCP_TOOL_TIMEOUT, MCP_TOOL_TIMEOUT_MS);
+            }
         }
         #[cfg(windows)]
         {
@@ -667,6 +673,10 @@ fn tail_of(stderr: &Mutex<VecDeque<String>>) -> String {
     let lines = stderr.lock().unwrap_or_else(|e| e.into_inner());
     lines.iter().map(String::as_str).collect::<Vec<_>>().join(" | ")
 }
+
+/// Claude Code reads its MCP tool call timeout (milliseconds) from this variable.
+const MCP_TOOL_TIMEOUT: &str = "MCP_TOOL_TIMEOUT";
+const MCP_TOOL_TIMEOUT_MS: &str = "660000";
 
 #[cfg(test)]
 mod tests {
