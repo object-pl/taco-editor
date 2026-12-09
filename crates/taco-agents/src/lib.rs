@@ -48,6 +48,8 @@ pub use present::{
     ThemeInfo, Tone, UiAction, UiActionReply, UiControlMode, UiEvent, UiSnapshot, classify_present_mcp_tool,
     classify_present_tool_name, extract_present_mcp_tool, validate_web_url,
 };
-pub use status::{AgentEvent, AgentSnapshot, AgentStatus, Tokens};
-pub use wire::{AGENTS_ALPN, AgentRequest, AgentResponse, NodeInfo, PendingView, StartSpec};
+pub use status::{AgentEvent, AgentSnapshot, AgentStatus, Tokens, derive_session_title};
+pub use wire::{
+    AGENTS_ALPN, ActivityEntry, AgentRequest, AgentResponse, DeleteInfo, Deleted, NodeInfo, PendingView, StartSpec,
+};
 pub use worktree::{Worktree, WorktreeManager};

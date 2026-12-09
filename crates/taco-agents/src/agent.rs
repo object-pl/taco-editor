@@ -36,6 +36,8 @@ pub struct AgentSpec {
     /// Shown in the panel next to the status.
     pub node: String,
     pub repo: String,
+    /// Human-readable session title (keeps Unicode / Polish characters).
+    pub title: Option<String>,
 }
 
 const STDERR_LINES: usize = 20;
@@ -279,6 +281,8 @@ impl Agent {
             cost: self.cost.clone(),
             pending_approvals: self.awaiting.len(),
             version: self.version,
+            present_connected: false,
+            title: self.spec.title.clone(),
         }
     }
 

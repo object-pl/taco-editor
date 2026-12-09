@@ -20,6 +20,7 @@ Feature: Kilo CLI on a node, seen from a device
     When I take a screenshot "kilo-agents-2-proposed-edit"
     And I click the button "Close proposal"
     And I click the button "Allow once"
+    And I click the button "Agent sessions"
     Then a list box option containing ", done, 1 changed files" is shown
     When I take a screenshot "kilo-agents-3-agent-idle"
     And I click the button "Review changes"

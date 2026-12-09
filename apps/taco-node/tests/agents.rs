@@ -122,6 +122,7 @@ fn an_agent_on_another_node_asks_the_tablet_and_its_work_is_accepted() {
                 repo: "demo".into(),
                 base: String::new(),
                 task: "edit src/lib.rs pub fn answer() -> u32 { 43 }".into(),
+                title: None,
             }),
         )
         .unwrap();

@@ -511,6 +511,7 @@ impl App {
                             left_col: (e.view.scroll_left() / m.char_width).round() as u32,
                         },
                         folds: Vec::<FoldRange>::new(),
+                        pinned: live.panes.iter().any(|p| p.is_pinned(&b.id)),
                     }
                 })
             })
@@ -533,7 +534,16 @@ impl App {
                 let tabs: Vec<&str> =
                     p.files.iter().filter(|f| files.iter().any(|b| b.id == **f)).map(String::as_str).collect();
                 let open = live.pane_buffer(cx, &p.id).filter(|b| tabs.contains(&b.as_str()));
+                let pinned: Vec<&str> = p
+                    .files
+                    .iter()
+                    .filter(|f| p.is_pinned(f) && tabs.contains(&f.as_str()))
+                    .map(String::as_str)
+                    .collect();
                 let mut e = serde_json::json!({ "id": p.id, "tabs": tabs, "active": open });
+                if !pinned.is_empty() {
+                    e["pinned"] = serde_json::json!(pinned);
+                }
                 if let Some((of, side)) = &p.split {
                     e["of"] = serde_json::json!(of);
                     e["side"] = serde_json::json!(crate::editors::side_name(*side));
@@ -657,6 +667,7 @@ impl App {
     fn apply_ui(&mut self, cx: &mut Cx, ui: &UiState) -> usize {
         let mut restored = 0;
         let mut order: Vec<String> = Vec::new();
+        let mut pinned_all: Vec<String> = Vec::new();
         for tab in &ui.tabs {
             if self.live().is_some_and(|l| l.buffer(&tab.path).is_none()) {
                 self.open_file(cx, &tab.path);
@@ -665,6 +676,9 @@ impl App {
             let editor = buffer.editor;
             cx.update(&editor, |e, _| apply_tab(e, tab));
             order.push(tab.path.clone());
+            if tab.pinned {
+                pinned_all.push(tab.path.clone());
+            }
             restored += 1;
         }
         let layout = ui.layout.as_object();
@@ -672,6 +686,7 @@ impl App {
         self.apply_editors(
             cx,
             &order,
+            &pinned_all,
             active,
             layout.and_then(|l| l.get("editors")),
             layout.and_then(|l| l.get("active_editor")),
@@ -698,6 +713,7 @@ impl App {
         &mut self,
         cx: &mut Cx,
         order: &[String],
+        pinned_all: &[String],
         active: Option<String>,
         editors: Option<&serde_json::Value>,
         active_editor: Option<&serde_json::Value>,
@@ -708,6 +724,7 @@ impl App {
             of: Option<String>,
             side: DockSide,
             tabs: Vec<String>,
+            pinned: Vec<String>,
             open: Option<String>,
         }
         let mut specs: Vec<Spec> = Vec::new();
@@ -732,6 +749,11 @@ impl App {
                     .and_then(|v| v.as_array())
                     .map(|a| a.iter().filter_map(|t| t.as_str().map(str::to_owned)).collect())
                     .unwrap_or_default(),
+                pinned: e
+                    .get("pinned")
+                    .and_then(|v| v.as_array())
+                    .map(|a| a.iter().filter_map(|t| t.as_str().map(str::to_owned)).collect())
+                    .unwrap_or_default(),
                 open: e.get("active").and_then(|v| v.as_str()).map(str::to_owned),
             });
         }
@@ -743,6 +765,7 @@ impl App {
                 of: None,
                 side: DockSide::Right,
                 tabs: order.to_vec(),
+                pinned: pinned_all.to_vec(),
                 open: active.clone(),
             });
         }
@@ -771,6 +794,8 @@ impl App {
                         pane.files.iter().filter(|f| !order.contains(f) && !claimed.contains(f)).cloned().collect();
                     pane.files = s.tabs.iter().filter(|t| live.buffers.iter().any(|b| &b.id == *t)).cloned().collect();
                     pane.files.extend(others.into_iter().filter(|f| !live.buffers.iter().any(|b| &b.id == f)));
+                    pane.pinned = s.pinned.iter().filter(|t| pane.files.contains(t)).cloned().collect();
+                    pane.normalize_tab_order();
                     let open =
                         s.open.clone().filter(|o| pane.files.contains(o)).or_else(|| pane.files.first().cloned());
                     tabs_to_set.push((pane.tabs, open.unwrap_or_default()));

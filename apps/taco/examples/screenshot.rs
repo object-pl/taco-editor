@@ -7,7 +7,11 @@
 //! `dialog=pair|join|rename|leave`, `junit=path`, `git`, `demo` (fake group and agents data),
 //! `present=highlights|marks|diff|diff-long|ui-approval|ui-actions|web-ask|web-panel` (with `demo`: queues fake agent presentation commands),
 //! `submenu=<label>` (with `menu=`: opens a submenu item by its accessibility label),
-//! `agent=<index|new|new-picker>` (select an agent chat, open the new-session form, or open its picker),
+//! `agent=<index|new|new-picker|session-picker>` (select an agent chat, open the new-session form, or open a picker),
+//! `focus-sessions` (focus the Agent sessions list so the selected row outline shows),
+//! `select-chat` (highlight a text selection in the active agent chat message),
+//! `present-blocked` (with `demo`: include a blocked `taco-present` MCP notice in the chat),
+//! `web-url=<url>` (open Panel::Web, type `<url>` into the address bar and press Enter),
 //! `terminal=command`, `problems`, `hc`, `touch`, `fold`, `type=text`, `nosidebar`, `frameless` (the
 //! window without a system title bar, as on Windows), `maximized` (with `frameless`),
 //! `corner=8` (with `frameless`: the radius of the rounded window corners, logical px),
@@ -15,6 +19,8 @@
 //! so its outline shows), `update` or `update=<version>` (shows the update notice under the top bar),
 //! `add-folder=<path>` (repeatable: adds another root folder to the workspace),
 //! `explorer-menu=<header|node_id>` (opens the Explorer header "..." menu or a row's context menu),
+//! `pin=<path>` (repeatable: pins the open tab in the main editor),
+//! `tab-menu=<path>` (opens the tab context menu for `<path>` in the main editor),
 //! `file-dialog=new-file|delete|delete-permanent` (opens the New file or Delete confirmation dialog).
 
 use std::sync::Arc;
@@ -23,13 +29,13 @@ use std::sync::mpsc::{Receiver, channel};
 use std::time::Duration;
 
 use taco_agents::{
-    AgentRequest, AgentResponse, AgentSnapshot, AgentStatus, AgentsConnector, ElementKind, FileEditSpec,
-    HighlightStyle, MarkTarget, NodeInfo, PRESENT_PROTOCOL_VERSION, PendingView, PresentCommand, PresentEnvelope,
-    TextRange, Tokens, Tone, UiAction,
+    ActivityEntry, AgentRequest, AgentResponse, AgentSnapshot, AgentStatus, AgentsConnector, DeleteInfo, ElementKind,
+    FileEditSpec, HighlightStyle, MarkTarget, NodeInfo, PRESENT_PROTOCOL_VERSION, PendingView, PresentCommand,
+    PresentEnvelope, TextRange, Tokens, Tone, UiAction,
 };
 use taco_app::{
-    AgentPicker, AgentsMsg, FileMsg, HostPaths, MenuKind, Msg, PaletteMode, Panel, TaskMsg, UiControlMsg, WebMsg,
-    WorkspaceSpec, ids, new_app,
+    AgentPicker, AgentsMsg, FileMsg, HostPaths, MenuKind, Msg, PaletteMode, Panel, TabMsg, TaskMsg, UiControlMsg,
+    WebMsg, WorkspaceSpec, ids, new_app,
 };
 use taco_node::group::{AcceptView, DeviceView, GroupConnector, GroupView, RunningView};
 use taco_platform::{
@@ -178,6 +184,7 @@ impl GroupConnector for DemoGroup {
 
 struct DemoAgents {
     present: Option<String>,
+    present_blocked: bool,
 }
 
 fn demo_present_envelopes(mode: &str) -> Vec<PresentEnvelope> {
@@ -348,7 +355,7 @@ fn demo_present_envelopes(mode: &str) -> Vec<PresentEnvelope> {
                 3,
                 PresentCommand::UiAction {
                     id: "u-3".into(),
-                    action: UiAction::RunCommand { id: "tab.pin".into(), args_json: None },
+                    action: UiAction::RunCommand { id: "view.pin_tab".into(), args_json: None },
                 },
             ),
         ],
@@ -390,6 +397,8 @@ impl AgentsConnector for DemoAgents {
                     cost: None,
                     pending_approvals: 1,
                     version: 3,
+                    present_connected: false,
+                    title: None,
                 },
                 AgentSnapshot {
                     name: "bench-parser".into(),
@@ -403,20 +412,24 @@ impl AgentsConnector for DemoAgents {
                     cost: None,
                     pending_approvals: 0,
                     version: 1,
+                    present_connected: false,
+                    title: None,
                 },
             ]),
             AgentRequest::List => AgentResponse::Agents(vec![AgentSnapshot {
-                name: "write-docs".into(),
+                name: "zazolc-gesla-jazn".into(),
                 node: "alpha".into(),
                 repo: "demo".into(),
-                branch: "agent/write-docs".into(),
+                branch: "agent/zazolc-gesla-jazn".into(),
                 status: AgentStatus::Idle,
-                task: Some("Document public formatting helpers in src/util".into()),
+                task: Some("Zażółć gęślą jaźń — opisy w src/util".into()),
                 changed_files: vec!["src/util/mod.rs".into()],
                 tokens: Some(Tokens { spent: 6_800, context_used: None, context_size: None }),
                 cost: None,
                 pending_approvals: 0,
                 version: 2,
+                present_connected: false,
+                title: Some("Zażółć gęślą jaźń".into()),
             }]),
             AgentRequest::Approvals if node == "beta" => {
                 if matches!(self.present.as_deref(), Some("ui-approval" | "ui-actions")) {
@@ -437,31 +450,61 @@ impl AgentsConnector for DemoAgents {
                 }
             }
             AgentRequest::Approvals => AgentResponse::Approvals(Vec::new()),
-            AgentRequest::Activity { agent, since } if agent == "fix-totals" => AgentResponse::Activity {
-                lines: if *since >= 5 {
-                    Vec::new()
-                } else {
-                    vec![
-                        "you: Fix off-by-one in line totals and add regression test".into(),
-                        "Read src/main.rs (lines 1..42)".into(),
-                        "Edit src/main.rs (+4 -2)".into(),
-                        "Edit tests/totals.rs (+12 -0)".into(),
-                        "Fixed the loop bound in line_total() and added a regression test. Ready to run the test suite.".into(),
-                    ]
-                },
-                next: 5,
-            },
-            AgentRequest::Activity { since, .. } => AgentResponse::Activity {
-                lines: if *since >= 2 {
-                    Vec::new()
-                } else {
-                    vec![
-                        "Read src/util/mod.rs".into(),
-                        "Added module and function docstrings in src/util/mod.rs".into(),
-                    ]
-                },
-                next: 2,
-            },
+            AgentRequest::DeleteInfo { agent } => AgentResponse::DeleteInfo(DeleteInfo {
+                agent: agent.clone(),
+                branch: format!("agent/{agent}"),
+                base: "main".into(),
+                unmerged_commits: 2,
+                running: agent != "zazolc-gesla-jazn",
+            }),
+            AgentRequest::ActivityLog { agent, since } if agent == "fix-totals" => {
+                // Fixed demo clock: 2026-12-09 15:30:45 +01:00 (1796826645 UTC).
+                let yesterday = 1_796_826_645_u64 - (16 * 3600 + 15 * 60); // 2026-12-08 23:15
+                let today = 1_796_826_645_u64 - (88 * 60); // 2026-12-09 14:02
+                let mut entries = Vec::new();
+                if self.present_blocked {
+                    entries.push(ActivityEntry {
+                        at: yesterday,
+                        text: "error: Session s-demo starts without MCP server taco-present: Your organization's managed settings (disableSideloadFlags) let Claude Code use MCP servers only from sources that your administrator approved.".into(),
+                    });
+                }
+                entries.extend([
+                    ActivityEntry {
+                        at: yesterday,
+                        text: "you: Fix off-by-one in line totals and add regression test".into(),
+                    },
+                    ActivityEntry { at: today, text: "Read src/main.rs (lines 1..42)".into() },
+                    ActivityEntry { at: today + 25, text: "Edit src/main.rs (+4 -2)".into() },
+                    ActivityEntry {
+                        at: today + 60,
+                        text: "agent: Fixed the loop bound in line_total() and added a regression test:".into(),
+                    },
+                    ActivityEntry { at: today + 60, text: "```rust".into() },
+                    ActivityEntry { at: today + 60, text: "pub fn line_total(limit: u64) -> u64 {".into() },
+                    ActivityEntry { at: today + 60, text: "    (1..=limit).sum()".into() },
+                    ActivityEntry { at: today + 60, text: "}".into() },
+                    ActivityEntry { at: today + 60, text: "```".into() },
+                ]);
+                let total = entries.len() as u64;
+                AgentResponse::ActivityLog { entries: if *since >= total { Vec::new() } else { entries }, next: total }
+            }
+            AgentRequest::ActivityLog { since, .. } => {
+                let today = 1_796_826_645_u64 - (45 * 60);
+                let entries = vec![
+                    ActivityEntry { at: today, text: "started on agent/zazolc-gesla-jazn in demo".into() },
+                    ActivityEntry {
+                        at: today + 10,
+                        text: "you: Zażółć gęślą jaźń — uzupełnij opisy w src/util".into(),
+                    },
+                    ActivityEntry { at: today + 40, text: "Read src/util/mod.rs".into() },
+                    ActivityEntry {
+                        at: today + 95,
+                        text: "agent: Uzupełniłem opisy modułu i funkcji w src/util/mod.rs (ą ć ę ł ń ó ś ź ż).".into(),
+                    },
+                ];
+                let total = entries.len() as u64;
+                AgentResponse::ActivityLog { entries: if *since >= total { Vec::new() } else { entries }, next: total }
+            }
             AgentRequest::PresentSync { agent, since, .. } if node == "beta" && agent == "fix-totals" => {
                 let commands = if *since == 0 {
                     self.present.as_deref().map(demo_present_envelopes).unwrap_or_default()
@@ -515,14 +558,19 @@ fn main() {
         app.set_update_source(Arc::new(ShotUpdate(version)));
     }
     let present = values("present").first().cloned();
+    let web_url = values("web-url").first().cloned();
     if flag("demo") {
+        app.set_chat_clock(Arc::new(|| 1_796_826_645_u64), Some(3600));
         app.set_group_connector(Arc::new(DemoGroup));
-        app.set_agents_connector(Arc::new(DemoAgents { present: present.clone() }));
+        app.set_agents_connector(Arc::new(DemoAgents {
+            present: present.clone(),
+            present_blocked: flag("present-blocked"),
+        }));
     }
     let file_dialog = values("file-dialog").first().cloned();
     let mut platform = ShotPlatform {
         inner: taco_platform_desktop::DesktopPlatform::new(),
-        webview: matches!(present.as_deref(), Some("web-ask" | "web-panel")),
+        webview: matches!(present.as_deref(), Some("web-ask" | "web-panel")) || web_url.is_some(),
         trash: file_dialog.as_deref() != Some("delete-permanent"),
     };
     ui.set_viewport(w, h, scale);
@@ -563,6 +611,10 @@ fn main() {
     for path in values("open") {
         app.handle(&mut ui.cx, Msg::Open(path));
         frames!(4);
+    }
+    for path in values("pin") {
+        app.handle(&mut ui.cx, Msg::Tabs(TabMsg::Pin { pane: "editor".into(), tab: path }));
+        frames!(3);
     }
     if flag("fold") {
         app.run_command(&mut ui.cx, "editor.fold");
@@ -609,6 +661,21 @@ fn main() {
     }
     if let Some(a) = values("agent").first() {
         match a.as_str() {
+            "session-picker" => {
+                let anchor = ui.rect_of(Id::new("agent-session-picker")).unwrap_or_default();
+                app.handle(&mut ui.cx, Msg::Agents(AgentsMsg::OpenPicker(AgentPicker::Session, anchor)));
+                frames!(4);
+            }
+            "delete-dialog" => {
+                app.handle(
+                    &mut ui.cx,
+                    Msg::Agents(AgentsMsg::RequestDelete { node: "alpha".into(), agent: "zazolc-gesla-jazn".into() }),
+                );
+                for _ in 0..8 {
+                    std::thread::sleep(Duration::from_millis(25));
+                    frames!(1);
+                }
+            }
             "new" | "new-picker" => {
                 app.handle(&mut ui.cx, Msg::Agents(AgentsMsg::ToggleCreate));
                 frames!(4);
@@ -628,6 +695,67 @@ fn main() {
                 }
             }
         }
+    }
+    if flag("focus-sessions") {
+        ui.set_focus(Some(Id::new("agents-list")));
+        frames!(3);
+    }
+    if flag("present-blocked")
+        && let Some(vp) = ui.rect_of(Id::new("agent-chat-viewport"))
+    {
+        ui.scroll(vp.x + vp.w / 2.0, vp.y + vp.h / 2.0, 0.0, -1000.0);
+        frames!(4);
+    }
+    if flag("select-chat") {
+        let target = [
+            Id::new("chat-msg").with(3usize).with(0usize),
+            Id::new("chat-msg").with(4usize).with(0usize),
+            Id::new("chat-msg").with(0usize),
+        ]
+        .into_iter()
+        .find(|id| ui.rect_of(*id).is_some());
+        if let Some(id) = target {
+            if let (Some(vp), Some(r)) = (ui.rect_of(Id::new("agent-chat-viewport")), ui.rect_of(id)) {
+                if r.y < vp.y + 8.0 {
+                    ui.scroll(vp.x + vp.w / 2.0, vp.y + vp.h / 2.0, 0.0, r.y - vp.y - 28.0);
+                    frames!(4);
+                } else if r.bottom() > vp.bottom() - 8.0 {
+                    ui.scroll(vp.x + vp.w / 2.0, vp.y + vp.h / 2.0, 0.0, r.bottom() - vp.bottom() + 28.0);
+                    frames!(4);
+                }
+            }
+            if let Some(r) = ui.rect_of(id) {
+                let y = r.y + (r.h * 0.5).clamp(4.0, 10.0);
+                let x0 = (r.x + 36.0).min(r.right() - 8.0);
+                let x1 = (r.x + (r.w * 0.78).max(120.0)).min(r.right() - 2.0);
+                ui.pointer_down(x0, y, Button::Primary, Modifiers::NONE, false);
+                frames!(1);
+                ui.pointer_move(x1, y, Modifiers::NONE, false);
+                frames!(1);
+                ui.pointer_up(x1, y, Button::Primary, Modifiers::NONE, false);
+                frames!(4);
+            }
+        }
+    }
+    if let Some(url) = &web_url {
+        if app.phone_mode() {
+            app.handle(&mut ui.cx, Msg::PhonePanel(Panel::Web.id().to_owned()));
+        } else if !app.panel_open(&ui.cx, Panel::Web) {
+            app.handle(&mut ui.cx, Msg::TogglePanel(Panel::Web));
+        }
+        frames!(4);
+        if let Some(r) = ui.rect_of(ids::web_address_bar()) {
+            ui.pointer_down(r.x + 12.0, r.y + r.h / 2.0, Button::Primary, Modifiers::NONE, false);
+            ui.pointer_up(r.x + 12.0, r.y + r.h / 2.0, Button::Primary, Modifiers::NONE, false);
+            frames!(2);
+            ui.text_input(&TextInput::Insert(url.clone()));
+            frames!(2);
+            ui.key_down(&Keystroke::new("enter", Modifiers::NONE), None);
+            frames!(4);
+        }
+        let scale = ui.cx.scale;
+        app.sync_webview(&mut ui.cx, &mut platform, scale, false);
+        frames!(2);
     }
     if flag("git") {
         app.run_command(&mut ui.cx, "git.changes");
@@ -696,6 +824,18 @@ fn main() {
                 )),
             );
         }
+        frames!(4);
+    }
+    if let Some(tm) = values("tab-menu").first() {
+        let anchor = ui.rect_of(ids::tabs_in("editor").with("strip").with(tm)).unwrap_or_default();
+        app.handle(
+            &mut ui.cx,
+            Msg::Tabs(TabMsg::ShowMenu {
+                pane: "editor".into(),
+                tab: tm.clone(),
+                anchor: taco_render::Rect::new(anchor.x + 12.0, anchor.bottom(), 1.0, 1.0),
+            }),
+        );
         frames!(4);
     }
     if let Some(fd) = &file_dialog {

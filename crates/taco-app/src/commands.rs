@@ -35,6 +35,9 @@ pub const COMMANDS: &[Command] = &[
     c!("file.save", "File: Save", Some("ctrl-s")),
     c!("file.save_all", "File: Save all", Some("ctrl-shift-s")),
     c!("file.close", "File: Close tab", Some("ctrl-w")),
+    c!("file.copy_path", "File: Copy path", None),
+    c!("file.copy_relative_path", "File: Copy relative path", None),
+    c!("file.reveal_in_explorer", "File: Reveal in Explorer", None),
     c!("file.reload", "File: Reload from disk", None),
     c!("file.open", "Go to file...", Some("ctrl-p")),
     c!("folder.open", "File: Open folder... (Ctrl+K Ctrl+O)", None),
@@ -55,6 +58,12 @@ pub const COMMANDS: &[Command] = &[
     c!("view.editor_3", "View: Focus editor 3", Some("ctrl-3")),
     c!("view.move_editor", "View: Move editor to next panel", None),
     c!("view.close_editor", "View: Close editor panel", None),
+    c!("view.close_others", "View: Close others", None),
+    c!("view.close_right", "View: Close to the right", None),
+    c!("view.close_saved", "View: Close saved", None),
+    c!("view.close_all", "View: Close all", None),
+    c!("view.pin_tab", "View: Pin tab", None),
+    c!("view.unpin_tab", "View: Unpin tab", None),
     c!("view.next_region", "View: Focus the next region", Some("f6")),
     c!("view.previous_region", "View: Focus the previous region", Some("shift-f6")),
     c!("view.terminal", "View: Toggle terminal", Some("ctrl-j")),
@@ -67,6 +76,7 @@ pub const COMMANDS: &[Command] = &[
     c!("tests.run_failed", "Tests: Rerun failed", None),
     c!("tests.run_caret", "Tests: Run the test at the caret", None),
     c!("tests.refresh", "Tests: Refresh the list from the files", None),
+    c!("view.agent_sessions", "View: Show agent sessions", None),
     c!("view.agents", "View: Show agents", Some("ctrl-shift-a")),
     c!("view.web", "View: Show web", None),
     c!("agents.review", "Agents: Review the selected agent's branch", None),
@@ -124,6 +134,8 @@ pub const COMMANDS: &[Command] = &[
     c!("view.hide_tests", "View: Close test explorer panel", None),
     c!("view.show_references", "View: Open references panel", None),
     c!("view.hide_references", "View: Close references panel", None),
+    c!("view.show_agent_sessions", "View: Open agent sessions panel", None),
+    c!("view.hide_agent_sessions", "View: Close agent sessions panel", None),
     c!("view.show_agents", "View: Open agents panel", None),
     c!("view.hide_agents", "View: Close agents panel", None),
     c!("view.show_web", "View: Open web panel", None),
@@ -141,9 +153,6 @@ pub const COMMANDS: &[Command] = &[
     c!("editor.undo", "Editor: Undo", None),
     c!("editor.redo", "Editor: Redo", None),
     c!("tab.activate", "Tab: Activate tab", None),
-    c!("tab.pin", "Tab: Toggle pin tab", None),
-    c!("tab.close_others", "Tab: Close other tabs", None),
-    c!("tab.close_all", "Tab: Close all tabs", None),
     c!("session.open", "Session: Open (wait for the other device)", None),
     c!("session.take", "Session: Take session", None),
     c!("session.release", "Session: Release session", None),
@@ -220,12 +229,12 @@ pub fn command_args(id: &str) -> Vec<taco_agents::CommandArgSpec> {
             description: "Built-in or user theme id".into(),
             choices: themes(),
         }],
-        "tab.activate" | "tab.pin" => vec![
+        "tab.activate" | "view.pin_tab" | "view.unpin_tab" | "view.close_others" | "view.close_right" => vec![
             CommandArgSpec {
                 name: "path".into(),
                 arg_type: "string".into(),
                 required: id == "tab.activate",
-                description: "Workspace-relative path of the tab (defaults to active tab for tab.pin)".into(),
+                description: "Workspace-relative path of the tab (defaults to active tab when omitted)".into(),
                 choices: Vec::new(),
             },
             CommandArgSpec {
@@ -236,6 +245,13 @@ pub fn command_args(id: &str) -> Vec<taco_agents::CommandArgSpec> {
                 choices: Vec::new(),
             },
         ],
+        "view.close_saved" | "view.close_all" => vec![CommandArgSpec {
+            name: "pane".into(),
+            arg_type: "string".into(),
+            required: false,
+            description: "Optional editor pane id (e.g. 'editor', 'editor-2')".into(),
+            choices: Vec::new(),
+        }],
         "file.close" => vec![CommandArgSpec {
             name: "path".into(),
             arg_type: "string".into(),
@@ -307,6 +323,9 @@ pub fn keymap() -> Keymap {
     // Second keys for the tabs, as in other editors: Ctrl+Tab and Ctrl+Shift+Tab step through them.
     k.bind("ctrl-tab", "command::tab.next", Some("App"));
     k.bind("ctrl-shift-tab", "command::tab.previous", Some("App"));
+    // Context menu for the focused tab strip, mirroring `tree::menu` in the Explorer tree.
+    k.bind("shift-f10", "tabs::menu", Some("TabList"));
+    k.bind("alt-enter", "tabs::menu", Some("TabList"));
     k
 }
 

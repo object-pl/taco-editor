@@ -688,6 +688,7 @@ struct AgentState {
     events: VecDeque<UiEvent>,
     last_event_seq: u64,
     pending_actions: BTreeMap<String, Arc<ActionWaiter>>,
+    mcp_connected: bool,
 }
 
 impl AgentState {
@@ -1003,6 +1004,7 @@ impl PresentHub {
                 events: VecDeque::new(),
                 last_event_seq: 0,
                 pending_actions: BTreeMap::new(),
+                mcp_connected: false,
             },
         );
         token
@@ -1035,6 +1037,22 @@ impl PresentHub {
     pub fn token_of(&self, agent: &str) -> Option<String> {
         let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         inner.agents.get(agent).map(|a| a.token.clone())
+    }
+
+    /// Marks the session owning `token` as having connected to the presentation MCP server.
+    pub fn mark_mcp_connected(&self, token: &str) {
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(agent) = inner.tokens.get(token).cloned()
+            && let Some(state) = inner.agents.get_mut(&agent)
+        {
+            state.mcp_connected = true;
+        }
+    }
+
+    /// Whether the session has connected to the loopback `taco-present` MCP server.
+    pub fn is_mcp_connected(&self, agent: &str) -> bool {
+        let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        inner.agents.get(agent).is_some_and(|a| a.mcp_connected)
     }
 
     /// Called by `AgentHost::run` when a device polls `AgentRequest::PresentSync`.

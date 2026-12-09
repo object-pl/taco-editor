@@ -192,8 +192,12 @@ fn known_buttons() -> Vec<(String, Id)> {
 /// Resolves a symbolic panel name or id to its canonical dock panel id.
 pub fn resolve_panel_id(name: &str) -> Option<String> {
     let needle = name.trim();
+    let dashed = needle.replace('_', "-");
     for p in Panel::ALL {
-        if p.id().eq_ignore_ascii_case(needle) || p.title().eq_ignore_ascii_case(needle) {
+        if p.id().eq_ignore_ascii_case(needle)
+            || p.id().eq_ignore_ascii_case(&dashed)
+            || p.title().eq_ignore_ascii_case(needle)
+        {
             return Some(p.id().to_owned());
         }
     }

@@ -4,9 +4,11 @@
 //! controls, overlay occlusion detection, placeholder rendering, and `Platform` webview sync in one
 //! platform-free module.
 
+use std::rc::Rc;
+
 use taco_platform::{Platform, WebViewCommand, WebViewEvent, WebViewSync, split_display_url, validate_http_url};
-use taco_ui::widgets::{ButtonKind, PanelHeader, button, icon_button};
-use taco_ui::{Access, Cx, Element, Id, Role, div, text};
+use taco_ui::widgets::{ButtonKind, InputHooks, InputState, PanelHeader, button, icon_button, input};
+use taco_ui::{Access, Cx, Element, Entity, Id, Role, div, text};
 
 use crate::app::{App, Msg, ids, send};
 use crate::icons::{ExtraIcon, Icon, SIZE_SMALL, extra_icon_sized, icon_sized};
@@ -33,6 +35,39 @@ pub enum WebMsg {
     OpenExternal(String),
     /// Dismiss the blocked-popup banner in the Web panel.
     DismissNotice,
+    /// Navigate to a URL typed by the user in the Web address field.
+    NavigateAddress(String),
+    /// Restore the Web address field to the currently loaded URL (Escape).
+    ResetAddress,
+}
+
+/// Returns whether `raw` explicitly specifies a URI scheme (e.g. `https://`, `javascript:`,
+/// `file:///`, `ftp://`) rather than a bare `host` or `host:port/path`.
+fn has_explicit_scheme(raw: &str) -> bool {
+    if raw.contains("://") {
+        return true;
+    }
+    let Some((before, after)) = raw.split_once(':') else { return false };
+    let valid_scheme = !before.is_empty()
+        && before.as_bytes()[0].is_ascii_alphabetic()
+        && before.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'));
+    if !valid_scheme {
+        return false;
+    }
+    let port_part = after.split(['/', '?', '#']).next().unwrap_or("");
+    let looks_like_port = !port_part.is_empty() && port_part.bytes().all(|b| b.is_ascii_digit());
+    !looks_like_port
+}
+
+/// Normalizes and validates a URL typed by the user: bare hostnames like `example.com` get
+/// `https://` prepended; only `http://` and `https://` URLs pass [`validate_http_url`].
+pub fn normalize_typed_url(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || has_explicit_scheme(trimmed) {
+        validate_http_url(trimmed)
+    } else {
+        validate_http_url(&format!("https://{trimmed}"))
+    }
 }
 
 /// One URL proposed by an agent via `taco_propose_url`.
@@ -49,14 +84,15 @@ pub struct UrlProposal {
 }
 
 /// Per-application state for `Panel::Web` and agent URL proposals.
-#[derive(Default)]
 pub(crate) struct WebPanelState {
     pub proposals: Vec<UrlProposal>,
     /// Currently loaded validated `http(s)` URL in `Panel::Web`.
     pub current_url: Option<String>,
+    /// Editable address bar input state.
+    pub address_input: Entity<InputState>,
     /// Proposal currently shown in `Panel::Web`, if any.
     pub active_proposal_id: Option<String>,
-    /// Agent that proposed the currently loaded page.
+    /// Agent that proposed the currently loaded page (`None` when the user navigated by hand).
     pub active_agent: Option<String>,
     /// Optional title of the currently loaded page.
     pub active_title: Option<String>,
@@ -72,6 +108,25 @@ pub(crate) struct WebPanelState {
     pub pending_external: Vec<String>,
     /// Overlay currently covering the Web panel (hides native child webview and shows placeholder).
     pub occluded_by: Option<&'static str>,
+}
+
+impl WebPanelState {
+    pub(crate) fn new(cx: &mut Cx) -> Self {
+        Self {
+            proposals: Vec::new(),
+            current_url: None,
+            address_input: cx.new_entity(InputState::new("")),
+            active_proposal_id: None,
+            active_agent: None,
+            active_title: None,
+            blocked_popup: None,
+            notice: None,
+            platform_supported: false,
+            pending_commands: Vec::new(),
+            pending_external: Vec::new(),
+            occluded_by: None,
+        }
+    }
 }
 
 impl App {
@@ -139,7 +194,19 @@ impl App {
         }
     }
 
-    /// Opens a validated `http(s)` URL in `Panel::Web`.
+    fn sync_web_address_input(&mut self, cx: &mut Cx) {
+        let text = self.web.current_url.as_deref().unwrap_or("");
+        cx.update(&self.web.address_input, |s, _| *s = InputState::new(text));
+    }
+
+    /// Whether the currently loaded page may be embedded in the native webview: `agents.open_pages`
+    /// restricts agent-proposed pages only, never addresses the user typed by hand.
+    fn can_embed_current_page(&self, platform_supported: bool) -> bool {
+        platform_supported
+            && (self.web.active_agent.is_none() || self.settings.agents_open_pages != AgentOpenPages::Never)
+    }
+
+    /// Opens a validated `http(s)` URL proposed by an agent in `Panel::Web`.
     fn open_in_web_panel(
         &mut self,
         cx: &mut Cx,
@@ -163,7 +230,40 @@ impl App {
         self.web.active_title = title;
         self.web.blocked_popup = None;
         self.web.notice = None;
+        self.sync_web_address_input(cx);
         self.web.pending_commands.push(WebViewCommand::Navigate(url.clone()));
+        self.show_panel(cx, Panel::Web);
+        self.say(format!("Opened {url}"));
+        cx.notify();
+    }
+
+    /// Navigates `Panel::Web` to a URL typed by hand in the address bar. Ignores `agents.open_pages`.
+    fn navigate_typed_url(&mut self, cx: &mut Cx, raw: &str) {
+        let url = match normalize_typed_url(raw) {
+            Ok(valid) => valid,
+            Err(why) => {
+                self.web.notice = Some(why.clone());
+                self.say(format!("Web panel: {why}"));
+                cx.notify();
+                return;
+            }
+        };
+        if let Some(pid) = self.web.active_proposal_id.take() {
+            for p in &mut self.web.proposals {
+                if p.id == pid {
+                    p.opened = false;
+                }
+            }
+        }
+        self.web.current_url = Some(url.clone());
+        self.web.active_agent = None;
+        self.web.active_title = None;
+        self.web.blocked_popup = None;
+        self.web.notice = None;
+        self.sync_web_address_input(cx);
+        if self.web.platform_supported {
+            self.web.pending_commands.push(WebViewCommand::Navigate(url.clone()));
+        }
         self.show_panel(cx, Panel::Web);
         self.say(format!("Opened {url}"));
         cx.notify();
@@ -183,6 +283,7 @@ impl App {
         self.web.active_title = None;
         self.web.blocked_popup = None;
         self.web.notice = None;
+        self.sync_web_address_input(cx);
         if had_page {
             self.web.pending_commands.push(WebViewCommand::Close);
             cx.notify();
@@ -203,7 +304,7 @@ impl App {
             "agents.open_pages",
             toml::Value::String(mode.as_str().into()),
         );
-        if mode == AgentOpenPages::Never {
+        if mode == AgentOpenPages::Never && self.web.active_agent.is_some() {
             self.close_web_page(cx);
         }
         self.say(match mode {
@@ -244,12 +345,12 @@ impl App {
                 self.hide_panel(cx, Panel::Web);
             }
             WebMsg::Back => {
-                if self.web.current_url.is_some() && self.effective_open_pages() != AgentOpenPages::Never {
+                if self.web.current_url.is_some() && self.can_embed_current_page(self.web.platform_supported) {
                     self.web.pending_commands.push(WebViewCommand::Back);
                 }
             }
             WebMsg::Reload => {
-                if self.web.current_url.is_some() && self.effective_open_pages() != AgentOpenPages::Never {
+                if self.web.current_url.is_some() && self.can_embed_current_page(self.web.platform_supported) {
                     self.web.pending_commands.push(WebViewCommand::Reload);
                 }
             }
@@ -263,6 +364,13 @@ impl App {
                 self.web.blocked_popup = None;
                 self.web.notice = None;
             }
+            WebMsg::NavigateAddress(raw) => {
+                self.navigate_typed_url(cx, &raw);
+            }
+            WebMsg::ResetAddress => {
+                self.sync_web_address_input(cx);
+                self.web.notice = None;
+            }
         }
         cx.notify();
     }
@@ -272,7 +380,12 @@ impl App {
     /// Detects any Taco overlay that can cover the Web panel so the native child webview hides
     /// immediately and never clips menus, palettes, dialogs, or dock drag targets.
     pub(crate) fn web_overlay_reason(&self, cx: &Cx, shell_overlay: bool) -> Option<&'static str> {
-        if shell_overlay || self.menu.is_some() || self.files.menu.is_some() || self.agents_picker_open() {
+        if shell_overlay
+            || self.menu.is_some()
+            || self.files.menu.is_some()
+            || self.tab_menu.menu.is_some()
+            || self.agents_picker_open()
+        {
             return Some("menu");
         }
         if cx.rect_of(App::dock_id().with("menu")).is_some_and(|r| !r.is_empty()) {
@@ -281,7 +394,11 @@ impl App {
         if self.palette.is_some() {
             return Some("command palette");
         }
-        if self.dialog.is_some() || self.updates.dialog.is_some() || self.files.dialog.is_some() {
+        if self.dialog.is_some()
+            || self.updates.dialog.is_some()
+            || self.files.dialog.is_some()
+            || self.tab_menu.confirm_close.is_some()
+        {
             return Some("dialog");
         }
         if cx.read(&self.dock, |d| d.busy()) {
@@ -298,7 +415,7 @@ impl App {
             self.web.platform_supported = supported;
             cx.notify();
         }
-        if self.settings.agents_open_pages == AgentOpenPages::Never && self.web.current_url.is_some() {
+        if self.settings.agents_open_pages == AgentOpenPages::Never && self.web.active_agent.is_some() {
             self.close_web_page(cx);
         }
 
@@ -308,6 +425,7 @@ impl App {
                     if let Ok(valid) = validate_http_url(&url) {
                         self.web.current_url = Some(valid);
                         self.web.notice = None;
+                        self.sync_web_address_input(cx);
                         cx.notify();
                     }
                 }
@@ -365,7 +483,7 @@ impl App {
             })
         };
         let rect = cx.rect_of(ids::web_body()).unwrap_or_default();
-        let can_embed = platform.has_webview() && self.settings.agents_open_pages != AgentOpenPages::Never;
+        let can_embed = self.can_embed_current_page(platform.has_webview());
         let visible = can_embed
             && dock_visible
             && self.web.current_url.is_some()
@@ -601,7 +719,23 @@ impl App {
             move |cx| send(cx, q, Msg::Web(WebMsg::Reload)),
         );
 
-        let address_bar = address_bar_element(cx, current_url.as_deref());
+        let address_hooks = InputHooks {
+            on_submit: Some(Rc::new(move |cx, value| {
+                send(cx, q, Msg::Web(WebMsg::NavigateAddress(value.to_owned())));
+            })),
+            on_escape: Some(Rc::new(move |cx| {
+                send(cx, q, Msg::Web(WebMsg::ResetAddress));
+            })),
+            ..InputHooks::default()
+        };
+        let address_bar = input(
+            cx,
+            ids::web_address_bar(),
+            "Web address",
+            "Enter URL (e.g. example.com)",
+            &self.web.address_input,
+            address_hooks,
+        );
 
         let ext_url = current_url.clone();
         let external_btn = icon_button(
@@ -718,9 +852,9 @@ impl App {
             let empty_msg = if !self.web.platform_supported {
                 "Embedded web view is disabled in this build (links open in your external browser)."
             } else if self.settings.agents_open_pages == AgentOpenPages::Never {
-                "Embedded web view is off (agents.open_pages = \"never\"). Proposed links open in your external browser."
+                "Agent page proposals open in your external browser (agents.open_pages = \"never\"). Type a URL above to open a page here."
             } else {
-                "No page open. When an agent proposes a web page or video, it appears in the agent's chat."
+                "No page open. Type a URL in the address bar above, or open a page proposed by an agent."
             };
             return div()
                 .col()
@@ -737,7 +871,7 @@ impl App {
         let heading = match self.web.occluded_by {
             Some(reason) => format!("Web view paused while {reason} is open"),
             None if !self.web.platform_supported => "Embedded web view is disabled in this Linux build".to_owned(),
-            None if self.settings.agents_open_pages == AgentOpenPages::Never => {
+            None if !self.can_embed_current_page(self.web.platform_supported) => {
                 "Embedded web view is off (agents.open_pages = \"never\")".to_owned()
             }
             None => self.web.active_title.clone().unwrap_or_else(|| "Embedded web view".to_owned()),
@@ -783,40 +917,6 @@ impl App {
     }
 }
 
-/// Read-only address bar element inside Taco's own Web panel header/toolbar.
-fn address_bar_element(cx: &Cx, current_url: Option<&str>) -> Element {
-    let t = &cx.theme;
-    let h = t.control_height();
-    let content = match current_url.and_then(split_display_url) {
-        Some(parts) => div()
-            .row()
-            .items_center()
-            .clip()
-            .child(text(&parts.scheme, t.small_mono(), t.text_muted).no_shrink())
-            .child(text(&parts.authority, t.small_mono().weight(600), t.text).no_shrink())
-            .child(text(&parts.rest, t.small_mono(), t.text_muted)),
-        None => div().row().items_center().clip().child(text(
-            current_url.unwrap_or("No URL loaded"),
-            t.small_mono(),
-            t.text_muted,
-        )),
-    };
-    let value = current_url.unwrap_or("");
-    div()
-        .id(ids::web_address_bar())
-        .focusable()
-        .row()
-        .items_center()
-        .h(h)
-        .px(8.0)
-        .bg(t.paper)
-        .border(t.line)
-        .focus_ring(t.focus)
-        .clip()
-        .child(content.grow(1.0))
-        .access(Access::new(Role::TextInput).label("Web address").value(value).read_only(true))
-}
-
 /// Highlighted full URL display box used on proposal cards and the placeholder card.
 fn url_display_box(cx: &Cx, url: &str) -> Element {
     let t = &cx.theme;
@@ -831,4 +931,34 @@ fn url_display_box(cx: &Cx, url: &str) -> Element {
         None => div().row().child(text(url, t.small_mono(), t.text).wrapped()),
     };
     div().w_full().px(8.0).py(4.0).bg(t.paper).border(t.line).child(row)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalize_typed_url_adds_https_to_bare_hosts_and_rejects_disallowed_schemes() {
+        assert_eq!(normalize_typed_url("example.com").unwrap(), "https://example.com/");
+        assert_eq!(normalize_typed_url("  example.com/docs?q=1  ").unwrap(), "https://example.com/docs?q=1");
+        assert_eq!(normalize_typed_url("localhost:8080/app").unwrap(), "https://localhost:8080/app");
+        assert_eq!(normalize_typed_url("127.0.0.1:8080").unwrap(), "https://127.0.0.1:8080/");
+        assert_eq!(normalize_typed_url("http://127.0.0.1:8080/spec").unwrap(), "http://127.0.0.1:8080/spec");
+        assert_eq!(normalize_typed_url("https://example.test/page").unwrap(), "https://example.test/page");
+
+        for bad in [
+            "",
+            "   ",
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+            "data:text/html,<h1>hi</h1>",
+            "ftp://example.com/file",
+            "about:blank",
+            "mailto:user@example.test",
+            "https://user:pass@example.com/",
+            "user:pass@example.com",
+        ] {
+            assert!(normalize_typed_url(bad).is_err(), "expected error for {bad:?}");
+        }
+    }
 }

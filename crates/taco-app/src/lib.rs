@@ -19,6 +19,8 @@ mod agents_panel;
 mod app;
 mod autosave;
 mod caption;
+mod chat_text;
+mod chat_time;
 pub mod commands;
 pub mod diff_widget;
 mod editors;
@@ -45,6 +47,7 @@ mod session_app;
 pub mod settings;
 pub mod status;
 pub mod syntax;
+pub mod tab_menu;
 mod tasks;
 pub mod terminal;
 mod termview;
@@ -55,7 +58,7 @@ mod view;
 pub mod web_panel;
 pub mod workspace_files;
 
-pub use agents_panel::{AgentPicker, AgentsMsg};
+pub use agents_panel::{AgentPicker, AgentsMsg, PRESENT_MCP_DOCS_URL};
 pub use app::{
     App, Buffer, BufferKind, HostPaths, Live, MenuKind, Msg, PROJECT_SETTINGS, PaletteItem, PaletteMode, Problem, Slot,
     WorkspaceSpec, display_keys, ids,
@@ -69,6 +72,7 @@ pub use phone::{PHONE_SHORT_SIDE, SWIPE_DISTANCE, SWIPE_EDGE, SWIPE_SLOPE, Swipe
 pub use present::PresentMsg;
 pub use session_app::{Dialog, PairDialog, Phase, RestoreSummary, SessionAction, SessionSlot};
 pub use settings::{AgentOpenPages, AgentUiControl};
+pub use tab_menu::{CloseConfirm, TabMenuTarget, TabMsg};
 pub use tasks::TaskMsg;
 pub use ui_control::{PendingUiAction, UiActionLogEntry, UiControlMsg};
 pub use updates::{UpdateLauncher, UpdateMsg};

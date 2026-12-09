@@ -82,7 +82,7 @@ impl Fixture {
         let worktree = self.manager.create(name, "main").unwrap();
         let mut command = taco_exec::Command::new(program, &[]);
         command.env = env.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
-        let spec = AgentSpec { name: name.into(), command, node: "desk".into(), repo: "demo".into() };
+        let spec = AgentSpec { name: name.into(), command, node: "desk".into(), repo: "demo".into(), title: None };
         Agent::start(spec, worktree, policy, Duration::from_secs(20))
     }
 }

@@ -77,6 +77,8 @@ impl AgentsConnector for FakeConnector {
                 cost: None,
                 pending_approvals: 0,
                 version: 1,
+                present_connected: false,
+                title: None,
             }]),
             AgentRequest::Approvals => AgentResponse::Approvals(Vec::new()),
             AgentRequest::Activity { since, .. } => AgentResponse::Activity { lines: Vec::new(), next: *since },
@@ -279,7 +281,7 @@ fn run_command_close_panel_change_theme_split_and_layout_presets() {
     assert_eq!(h.app.live().unwrap().panes.len(), 2, "editor should be split into two panes");
 
     // 4. Pin active tab and verify `taco_ui_state` reflects pinned = true and theme = light.
-    let call = h.spawn_tool("taco_run_command", json!({"id": "tab.pin"}));
+    let call = h.spawn_tool("taco_run_command", json!({"id": "view.pin_tab"}));
     let res = h.finish_tool(call).unwrap();
     assert_eq!(res["ok"], true);
     h.pump_polls(3);

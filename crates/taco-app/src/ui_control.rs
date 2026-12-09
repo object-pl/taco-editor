@@ -359,9 +359,9 @@ impl App {
                     }
                     _ => {
                         if let Some(rest) = id.strip_prefix("view.hide_") {
-                            format!("close panel {}", panel_display_name(rest))
+                            format!("close panel {}", panel_display_name(&rest.replace('_', "-")))
                         } else if let Some(rest) = id.strip_prefix("view.show_") {
-                            format!("open panel {}", panel_display_name(rest))
+                            format!("open panel {}", panel_display_name(&rest.replace('_', "-")))
                         } else if let Some(cmd) = commands::find(id) {
                             cmd.title.to_owned()
                         } else {
@@ -661,7 +661,7 @@ impl App {
                 }
                 Ok(format!("Activated tab {path}"))
             }
-            "tab.pin" => {
+            "view.pin_tab" => {
                 let pane_id = args
                     .get("pane")
                     .and_then(Value::as_str)
@@ -672,13 +672,84 @@ impl App {
                     .get("path")
                     .and_then(Value::as_str)
                     .map(str::to_owned)
-                    .or_else(|| self.live().and_then(|l| l.pane_active_tab(cx, &pane_id)))
+                    .or_else(|| self.active_displayed_tab(cx, &pane_id))
                     .ok_or_else(|| "no active tab to pin".to_owned())?;
-                let pinned = self
-                    .toggle_pin_tab(&pane_id, &tab_id)
-                    .ok_or_else(|| format!("tab `{tab_id}` is not open in `{pane_id}`"))?;
-                self.say(format!("{} {tab_id}", if pinned { "Pinned" } else { "Unpinned" }));
-                Ok(format!("{} tab {tab_id}", if pinned { "Pinned" } else { "Unpinned" }))
+                if !self.live().and_then(|l| l.pane(&pane_id)).is_some_and(|p| p.has(&tab_id)) {
+                    return Err(format!("tab `{tab_id}` is not open in `{pane_id}`"));
+                }
+                self.pin_tab(cx, &pane_id, &tab_id);
+                Ok(format!("Pinned tab {tab_id}"))
+            }
+            "view.unpin_tab" => {
+                let pane_id = args
+                    .get("pane")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+                    .or_else(|| self.active_pane_id().map(str::to_owned))
+                    .ok_or_else(|| "no active editor pane".to_owned())?;
+                let tab_id = args
+                    .get("path")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+                    .or_else(|| self.active_displayed_tab(cx, &pane_id))
+                    .ok_or_else(|| "no active tab to unpin".to_owned())?;
+                if !self.live().and_then(|l| l.pane(&pane_id)).is_some_and(|p| p.has(&tab_id)) {
+                    return Err(format!("tab `{tab_id}` is not open in `{pane_id}`"));
+                }
+                self.unpin_tab(cx, &pane_id, &tab_id);
+                Ok(format!("Unpinned tab {tab_id}"))
+            }
+            "view.close_others" => {
+                let pane_id = args
+                    .get("pane")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+                    .or_else(|| self.active_pane_id().map(str::to_owned))
+                    .ok_or_else(|| "no active editor pane".to_owned())?;
+                let keep = args
+                    .get("path")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+                    .or_else(|| self.active_displayed_tab(cx, &pane_id))
+                    .ok_or_else(|| "no active tab".to_owned())?;
+                self.close_other_tabs(cx, &pane_id, &keep);
+                Ok(format!("Closed other tabs in {pane_id}"))
+            }
+            "view.close_right" => {
+                let pane_id = args
+                    .get("pane")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+                    .or_else(|| self.active_pane_id().map(str::to_owned))
+                    .ok_or_else(|| "no active editor pane".to_owned())?;
+                let from = args
+                    .get("path")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+                    .or_else(|| self.active_displayed_tab(cx, &pane_id))
+                    .ok_or_else(|| "no active tab".to_owned())?;
+                self.close_tabs_to_right(cx, &pane_id, &from);
+                Ok(format!("Closed tabs to the right of {from}"))
+            }
+            "view.close_saved" => {
+                let pane_id = args
+                    .get("pane")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+                    .or_else(|| self.active_pane_id().map(str::to_owned))
+                    .ok_or_else(|| "no active editor pane".to_owned())?;
+                self.close_saved_tabs(cx, &pane_id);
+                Ok(format!("Closed saved tabs in {pane_id}"))
+            }
+            "view.close_all" => {
+                let pane_id = args
+                    .get("pane")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+                    .or_else(|| self.active_pane_id().map(str::to_owned))
+                    .ok_or_else(|| "no active editor pane".to_owned())?;
+                self.close_all_tabs(cx, &pane_id);
+                Ok(format!("Closed all unpinned tabs in {pane_id}"))
             }
             "file.close" if args.get("path").and_then(Value::as_str).is_some() => {
                 let path = args["path"].as_str().unwrap();
@@ -702,7 +773,7 @@ impl App {
     /// (from the palette, menu, or keymap).
     pub(crate) fn extra_ui_command(&mut self, cx: &mut Cx, id: &str) -> bool {
         if let Some(rest) = id.strip_prefix("view.show_")
-            && let Some(p) = Panel::from_id(rest)
+            && let Some(p) = Panel::from_id(rest).or_else(|| Panel::from_id(&rest.replace('_', "-")))
         {
             if !self.prepare_panel(cx, p) {
                 self.open_panel(cx, p);
@@ -710,7 +781,7 @@ impl App {
             return true;
         }
         if let Some(rest) = id.strip_prefix("view.hide_")
-            && let Some(p) = Panel::from_id(rest)
+            && let Some(p) = Panel::from_id(rest).or_else(|| Panel::from_id(&rest.replace('_', "-")))
         {
             self.hide_panel(cx, p);
             return true;
@@ -739,25 +810,6 @@ impl App {
                     cx.update(&editor, |e, _| {
                         e.doc.redo();
                     });
-                }
-            }
-            "tab.pin" => {
-                if let Some(pane) = self.active_pane_id().map(str::to_owned)
-                    && let Some(tab) = self.live().and_then(|l| l.pane_active_tab(cx, &pane))
-                    && let Some(pinned) = self.toggle_pin_tab(&pane, &tab)
-                {
-                    self.say(format!("{} {tab}", if pinned { "Pinned" } else { "Unpinned" }));
-                }
-            }
-            "tab.close_others" => {
-                if let Some(pane) = self.active_pane_id().map(str::to_owned) {
-                    let active = self.live().and_then(|l| l.pane_active_tab(cx, &pane));
-                    self.close_tabs_except(cx, &pane, active.as_deref());
-                }
-            }
-            "tab.close_all" => {
-                if let Some(pane) = self.active_pane_id().map(str::to_owned) {
-                    self.close_tabs_except(cx, &pane, None);
                 }
             }
             "theme.light" => self.set_setting(cx, Layer::Machine, "theme", toml::Value::String("light".into())),
@@ -963,7 +1015,18 @@ impl App {
                     | "explorer.collapse_all"
                     | "explorer.refresh"
                     | "git.changes" => has_workspace,
-                    "file.close" | "tab.next" | "tab.previous" | "tab.pin" | "tab.close_others" | "tab.close_all" => {
+                    "file.close"
+                    | "tab.next"
+                    | "tab.previous"
+                    | "view.pin_tab"
+                    | "view.unpin_tab"
+                    | "view.close_others"
+                    | "view.close_right"
+                    | "view.close_saved"
+                    | "view.close_all"
+                    | "file.copy_path"
+                    | "file.copy_relative_path"
+                    | "file.reveal_in_explorer" => {
                         self.live().and_then(|l| l.pane(active_pane)).is_some_and(|p| !p.files.is_empty())
                     }
                     "view.next_editor" | "view.previous_editor" | "view.move_editor" => pane_count >= 2,
@@ -1158,6 +1221,15 @@ impl App {
         }
         if self.present.diff.is_some() {
             out.push("present_diff".into());
+        }
+        if self.tab_menu.menu.is_some() {
+            out.push("menu:tab".into());
+        }
+        if self.close_confirm_open() {
+            out.push("close_tabs_confirm".into());
+        }
+        if self.agents_delete_dialog_open() {
+            out.push("agent_delete_dialog".into());
         }
         out
     }
