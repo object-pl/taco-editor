@@ -16,6 +16,7 @@ use crate::error::AgentError;
 use crate::inbox::{ApprovalDecision, Pending};
 use crate::model::{EditPreview, Outcome, PermissionOption};
 use crate::present::{PresentEnvelope, UiSnapshot};
+use crate::publish::{PublishInfo, PullRequest, Pushed};
 use crate::review::{Accepted, ReviewSummary, Sides};
 use crate::status::AgentSnapshot;
 
@@ -24,7 +25,7 @@ pub const AGENTS_ALPN: &[u8] = b"taco/agents/1";
 
 /// Protocol version of the agents wire service (`taco/agents/1`). Older nodes that do not advertise
 /// a version are treated as version 1.
-pub const AGENTS_PROTOCOL_VERSION: u32 = 3;
+pub const AGENTS_PROTOCOL_VERSION: u32 = 4;
 
 /// What a node offers: the repositories agents can work in and the agents it can run.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -142,6 +143,24 @@ pub enum AgentRequest {
         /// Optional agent kind override when no saved kind is recorded for a legacy worktree.
         kind: Option<String>,
     },
+    /// What a push or a pull request of the session's branch would do, for the confirmation
+    /// dialog. `remote` `None` picks `origin` (appended for wire compatibility, protocol 4).
+    PublishInfo {
+        agent: String,
+        remote: Option<String>,
+    },
+    /// `git push -u <remote> agent/<name>` on the node, after committing the agent's
+    /// uncommitted work (appended for wire compatibility, protocol 4).
+    Push {
+        agent: String,
+        remote: String,
+    },
+    /// `gh pr create` for the session's branch, which `remote` must have at its tip (appended
+    /// for wire compatibility, protocol 4).
+    OpenPullRequest {
+        agent: String,
+        remote: String,
+    },
 }
 
 /// A request waiting for a person, with what the person needs to answer it. The nonce binds a
@@ -229,6 +248,12 @@ pub enum AgentResponse {
         /// True when the agent loaded the previous conversation through ACP `session/load`.
         loaded_conversation: bool,
     },
+    /// The answer to [`AgentRequest::PublishInfo`] (appended for wire compatibility).
+    PublishInfo(PublishInfo),
+    /// The branch was pushed (appended for wire compatibility).
+    Pushed(Pushed),
+    /// A pull request was created (appended for wire compatibility).
+    PullRequest(PullRequest),
 }
 
 pub fn encode_request(request: &AgentRequest) -> Result<Vec<u8>, AgentError> {
@@ -460,6 +485,9 @@ mod tests {
             AgentRequest::DeleteInfo { agent: "a1".into() },
             AgentRequest::Delete { agent: "a1".into(), delete_branch: false },
             AgentRequest::Resume { agent: "a1".into(), kind: None },
+            AgentRequest::PublishInfo { agent: "a1".into(), remote: None },
+            AgentRequest::Push { agent: "a1".into(), remote: "origin".into() },
+            AgentRequest::OpenPullRequest { agent: "a1".into(), remote: "origin".into() },
             AgentRequest::PresentSync {
                 version: crate::present::PRESENT_PROTOCOL_VERSION,
                 agent: "a1".into(),
@@ -496,6 +524,33 @@ mod tests {
         assert!(view.option(OptionKind::AllowOnce).is_some() && view.option(OptionKind::RejectOnce).is_none());
         let resumed = AgentResponse::Resumed { loaded_conversation: true };
         assert_eq!(decode_response(&encode_response(&resumed).unwrap()).unwrap(), resumed);
+        for r in [
+            AgentResponse::PublishInfo(crate::publish::PublishInfo {
+                agent: "a1".into(),
+                remote: Some("origin".into()),
+                remote_url: "/srv/git/demo.git".into(),
+                remotes: vec!["origin".into()],
+                branch: "agent/a1".into(),
+                base: "develop".into(),
+                ahead: 2,
+                uncommitted: 1,
+                pushed: false,
+                gh: true,
+            }),
+            AgentResponse::Pushed(crate::publish::Pushed {
+                remote: "origin".into(),
+                branch: "agent/a1".into(),
+                commit: "0123abcd".into(),
+                committed_files: 1,
+            }),
+            AgentResponse::PullRequest(crate::publish::PullRequest {
+                url: "https://git.example/demo/pull/1".into(),
+                base: "develop".into(),
+                branch: "agent/a1".into(),
+            }),
+        ] {
+            assert_eq!(decode_response(&encode_response(&r).unwrap()).unwrap(), r);
+        }
         assert!(decode_request(&[0xff, 0xff, 0xff, 0xff]).is_err());
     }
 

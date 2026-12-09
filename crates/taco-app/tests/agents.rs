@@ -1900,3 +1900,174 @@ fn restarting_node_skips_redundant_calls_and_shows_resume_promptly() {
     );
     h.assert_a11y_clean();
 }
+
+/// Push branch and Open pull request in the review: each asks in a dialog that names the remote
+/// and the branch, Cancel sends nothing, and the pull request's URL becomes a page card that
+/// opens in the Web panel only when the person asks.
+#[test]
+fn review_pushes_and_opens_a_pull_request_only_after_the_dialog_confirms() {
+    use taco_agents::publish::{PublishInfo, PullRequest, Pushed};
+    use taco_agents::review::{ChangeKind, ReviewFile, ReviewSummary, Sides};
+
+    #[derive(Default)]
+    struct PublishingNode {
+        pushed: Mutex<Vec<(String, String, String)>>,
+        pull_requests: Mutex<Vec<(String, String, String)>>,
+    }
+    impl PublishingNode {
+        fn info(&self, agent: &str) -> PublishInfo {
+            let pushed = !self.pushed.lock().unwrap().is_empty();
+            PublishInfo {
+                agent: agent.to_owned(),
+                remote: Some("origin".into()),
+                remote_url: "/srv/git/demo.git".into(),
+                remotes: vec!["origin".into()],
+                branch: format!("agent/{agent}"),
+                base: "main".into(),
+                ahead: if pushed { 0 } else { 1 },
+                uncommitted: if pushed { 0 } else { 2 },
+                pushed,
+                gh: true,
+            }
+        }
+    }
+    impl AgentsConnector for PublishingNode {
+        fn nodes(&self) -> Vec<String> {
+            vec!["beta".into()]
+        }
+        fn call(&self, node: &str, request: &AgentRequest) -> Result<AgentResponse, String> {
+            Ok(match request {
+                AgentRequest::Info => AgentResponse::Info(NodeInfo {
+                    node: node.to_owned(),
+                    repos: vec!["demo".into()],
+                    kinds: vec!["claude".into()],
+                }),
+                AgentRequest::List => AgentResponse::Agents(vec![AgentSnapshot {
+                    name: "fix-totals".into(),
+                    node: node.to_owned(),
+                    repo: "demo".into(),
+                    branch: "agent/fix-totals".into(),
+                    status: AgentStatus::Idle,
+                    task: Some("Fix totals".into()),
+                    changed_files: vec!["src/lib.rs".into()],
+                    tokens: None,
+                    cost: None,
+                    pending_approvals: 0,
+                    version: 1,
+                    present_connected: false,
+                    title: None,
+                    kind: Some("claude".into()),
+                }]),
+                AgentRequest::Approvals => AgentResponse::Approvals(Vec::new()),
+                AgentRequest::Review { .. } => AgentResponse::Review(ReviewSummary {
+                    into: "main".into(),
+                    base: "0123abcd".into(),
+                    branch: "agent/fix-totals".into(),
+                    files: vec![ReviewFile { path: "src/lib.rs".into(), kind: ChangeKind::Modified }],
+                }),
+                AgentRequest::ReviewFile { .. } => {
+                    AgentResponse::File(Sides { old: Some("a\n".into()), new: Some("b\n".into()) })
+                }
+                AgentRequest::PublishInfo { agent, remote } => {
+                    assert!(remote.as_deref().is_none_or(|r| r == "origin"), "{remote:?}");
+                    AgentResponse::PublishInfo(self.info(agent))
+                }
+                AgentRequest::Push { agent, remote } => {
+                    self.pushed.lock().unwrap().push((node.to_owned(), agent.clone(), remote.clone()));
+                    AgentResponse::Pushed(Pushed {
+                        remote: remote.clone(),
+                        branch: format!("agent/{agent}"),
+                        commit: "89abcdef".into(),
+                        committed_files: 2,
+                    })
+                }
+                AgentRequest::OpenPullRequest { agent, remote } => {
+                    self.pull_requests.lock().unwrap().push((node.to_owned(), agent.clone(), remote.clone()));
+                    AgentResponse::PullRequest(PullRequest {
+                        url: "https://git.example/demo/pull/7".into(),
+                        base: "main".into(),
+                        branch: format!("agent/{agent}"),
+                    })
+                }
+                _ => AgentResponse::Done,
+            })
+        }
+        fn place(&self, _repo: &str) -> Result<String, String> {
+            Ok("beta".into())
+        }
+    }
+
+    let label = |h: &Harness, s: &str| h.tree().find(Role::Label, s).is_some();
+    let node = Arc::new(PublishingNode::default());
+    let dir = project("publish");
+    let mut h = Harness::desktop(&dir);
+    h.platform = Box::new(HeadlessPlatform::default().with_webview());
+    h.app.set_agents_connector(node.clone());
+    h.click(Id::new("rail").with("agent-sessions"));
+    h.until("the session", |h| h.tree().by_role(Role::ListBoxOption).len() == 1);
+    h.click(Id::new("agents-list").with(0usize));
+    h.until("Review changes", |h| h.tree().find(Role::Button, "Review changes").is_some());
+    h.click(Id::new("agent-review"));
+    h.until("the publish buttons", |h| {
+        h.tree().find(Role::Button, "Push branch").is_some()
+            && h.tree().find(Role::Button, "Open pull request").is_some()
+    });
+
+    // Before the push the pull request dialog only says why it cannot go yet.
+    h.click(Id::new("review-open-pr"));
+    h.until("the pull request dialog", |h| {
+        label(
+            h,
+            "gh pr create on beta opens a pull request from agent/fix-totals into main on origin. The title and the description come from the branch's commits.",
+        )
+    });
+    assert!(label(&h, "agent/fix-totals has 2 uncommitted files that are not pushed. Push the branch first."));
+    assert!(h.tree().find(Role::Button, "Create pull request").is_none(), "{}", h.tree().dump());
+    h.click(Id::new("agent-publish-cancel"));
+
+    // The push dialog names the node, the remote and the branch, and the files it commits first.
+    h.click(Id::new("review-push"));
+    h.until("the push dialog", |h| h.tree().find(Role::Button, "Push to origin").is_some());
+    let tree = h.tree();
+    assert!(tree.find(Role::Dialog, "Push branch").is_some(), "{}", tree.dump());
+    assert!(label(&h, "agent/fix-totals on beta"));
+    assert!(label(&h, "Remote origin: /srv/git/demo.git"));
+    assert!(label(
+        &h,
+        "2 uncommitted files will be committed first on agent/fix-totals as \"Work of agent fix-totals\"."
+    ));
+    assert!(label(&h, "git push -u origin agent/fix-totals sends 2 commits and sets origin as the branch's upstream."));
+
+    // Cancel sends nothing.
+    h.click(Id::new("agent-publish-cancel"));
+    assert!(h.tree().find(Role::Dialog, "Push branch").is_none());
+    h.frames(10);
+    assert!(node.pushed.lock().unwrap().is_empty());
+
+    // Confirming pushes on the node that hosts the session.
+    h.click(Id::new("review-push"));
+    h.until("the push dialog", |h| h.tree().find(Role::Button, "Push to origin").is_some());
+    h.click(Id::new("agent-publish-confirm"));
+    h.until("the push", |_| !node.pushed.lock().unwrap().is_empty());
+    assert_eq!(*node.pushed.lock().unwrap(), [("beta".to_owned(), "fix-totals".to_owned(), "origin".to_owned())]);
+
+    // Now the pull request can go; it is created only after the confirmation.
+    h.click(Id::new("review-open-pr"));
+    h.until("the confirm button", |h| h.tree().find(Role::Button, "Create pull request").is_some());
+    assert!(node.pull_requests.lock().unwrap().is_empty());
+    h.click(Id::new("agent-publish-confirm"));
+    h.until("View pull request", |h| h.tree().find(Role::Button, "View pull request").is_some());
+    assert_eq!(
+        *node.pull_requests.lock().unwrap(),
+        [("beta".to_owned(), "fix-totals".to_owned(), "origin".to_owned())]
+    );
+
+    // The URL is offered, not opened.
+    let proposals = h.app.web_proposals();
+    assert_eq!(proposals.len(), 1);
+    assert_eq!(proposals[0].url, "https://git.example/demo/pull/7");
+    assert!(!proposals[0].opened);
+    assert_eq!(h.app.web_current_url(), None);
+    h.click(Id::new("review-view-pr"));
+    assert_eq!(h.app.web_current_url(), Some("https://git.example/demo/pull/7"));
+}

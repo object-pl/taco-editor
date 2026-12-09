@@ -155,6 +155,8 @@ impl App {
             root = root.child(dialog);
         } else if let Some(dialog) = self.agents_delete_dialog_popup(cx) {
             root = root.child(dialog);
+        } else if let Some(dialog) = self.agents_publish_dialog_popup(cx) {
+            root = root.child(dialog);
         } else if let Some(dialog) = self.close_confirm_dialog_popup(cx) {
             root = root.child(dialog);
         } else if let Some(dialog) = self.update_dialog_popup(cx) {

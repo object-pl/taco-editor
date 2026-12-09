@@ -26,6 +26,7 @@ pub mod inbox;
 pub mod model;
 pub mod present;
 pub mod present_mcp;
+pub mod publish;
 pub mod review;
 pub mod rpc;
 pub mod status;

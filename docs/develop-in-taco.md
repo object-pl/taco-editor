@@ -6,7 +6,7 @@ This page describes the setup used to work on this repository from Taco itself, 
 
 - The Taco editor and its node (the tray on Windows) on the developer's machine.
 - An agent kind `claude` in the node's `machine.toml`: the ACP adapter `@agentclientprotocol/claude-agent-acp` started with Node.js, which runs the Claude Code that is installed and signed in on the same machine (see [agents.md](agents.md), section "Claude Code").
-- The agent works in its own git worktree on a branch `agent/<name>`. Its commits reach the checkout only through Review, "Accept changes" and "Confirm merge into develop". Pushing and pull requests stay with the developer.
+- The agent works in its own git worktree on a branch `agent/<name>`. Its commits reach the checkout only through Review, "Accept changes" and "Confirm merge into develop". The branch reaches the remote only through Review, "Push branch" and "Open pull request", each confirmed in a dialog.
 
 ## Setup on Windows
 
@@ -44,7 +44,10 @@ The agent loads the user's other Claude Code settings as well: MCP servers from 
 - New session: choose the model `claude` and the machine, and type the first prompt.
 - The agent can open files, highlight lines, put marks, show a diff and propose a web page in the editor. Each request appears in the chat, and requests that need consent wait in the approvals inbox.
 - The agent follows the repository's `CLAUDE.md`. If its replies switch language, say which one to use in the prompt.
-- Review shows the branch against `develop`. Accepting merges it into the local checkout; push and open the pull request from there.
+- Review shows the branch against `develop`. Accepting merges it into the local checkout.
+- "Push branch" in Review runs `git push -u <remote> agent/<name>` on the node that hosts the session. The remote is `origin` unless the dialog picks another one. The dialog shows the remote's URL, the branch and the number of commits, and when the agent left work uncommitted it says how many files get committed first, with the message Accept uses.
+- "Open pull request" appears when the node has the GitHub CLI `gh` in `PATH`, signed in with `gh auth login` there; Taco never passes it a token. It runs `gh pr create --base <base> --head agent/<name>` in the agent's worktree after the branch was pushed. The base is the branch the session started from, or the branch checked out in the repository when the session started from a commit. One commit gives the title and the description; several give the session's title and a list of the commit subjects. The URL appears as a page card in the session's chat and as "View pull request" in Review, and opens in the Web panel only on a click.
+- A node older than protocol 4 does not know these requests; Review then shows no publish buttons.
 
 ## Driving Taco from outside for checks
 

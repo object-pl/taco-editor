@@ -17,6 +17,7 @@ use taco_agents::{
 use taco_identity::{DeviceKey, GroupKey, GroupState};
 
 const FAKE: &str = env!("CARGO_BIN_EXE_taco-fake-acp-agent");
+const FAKE_GH: &str = env!("CARGO_BIN_EXE_taco-fake-gh");
 
 fn have_git() -> bool {
     let ok = Command::new("git").arg("--version").output().is_ok_and(|o| o.status.success());
@@ -51,6 +52,11 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
+        Self::with_gh(None)
+    }
+
+    /// `gh` is the GitHub CLI the host uses; `None` leaves the host's default (`gh` in `PATH`).
+    fn with_gh(gh: Option<PathBuf>) -> Self {
         static N: AtomicU32 = AtomicU32::new(0);
         let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
             "host-{}-{}",
@@ -77,6 +83,10 @@ impl Fixture {
         let config = HostConfig::new("node-a", root.join("worktrees"), Arc::new(move || group.clone()))
             .repo("demo", &repo)
             .kind("fake", taco_exec::Command::new(FAKE, &[]));
+        let config = match gh {
+            Some(gh) => config.gh(gh),
+            None => config,
+        };
         let host = AgentHost::start(config);
         let connector = InProcess::new(vec![host.clone()]);
         Self { root, repo, desktop, tablet, outsider, host, connector }
@@ -840,4 +850,151 @@ fn claude_resume_capture_delivers_mcp_warning_and_multi_chunk_reply() {
             "post_load_at={post_load_at}: sessions.json missing reply: {persisted}"
         );
     }
+}
+
+/// A bare repository next to the fixture's repository, added to it as `origin`. Nothing in
+/// these tests talks to a real remote.
+fn bare_origin(fx: &Fixture) -> PathBuf {
+    let bare = fx.root.join("remote.git");
+    std::fs::create_dir_all(&bare).unwrap();
+    git(&bare, &["init", "-q", "--bare"]);
+    git(&fx.repo, &["remote", "add", "origin", bare.to_str().unwrap()]);
+    bare
+}
+
+fn edited_and_idle(fx: &Fixture, name: &str) {
+    fx.start(name, "edit src/lib.rs pub fn one() -> u32 { 11 }");
+    let view = fx.wait("a pending request", |fx| fx.pending().into_iter().find(|p| p.agent == name));
+    fx.decide(&view, &fx.desktop, OptionKind::AllowOnce);
+    fx.wait("the turn to end", |fx| (fx.snapshot(name).status == AgentStatus::Idle).then_some(()));
+}
+
+#[test]
+fn a_branch_is_pushed_to_a_local_bare_remote_and_a_pull_request_is_opened_through_gh() {
+    if !have_git() {
+        return;
+    }
+    let fx = Fixture::with_gh(Some(FAKE_GH.into()));
+    let bare = bare_origin(&fx);
+    edited_and_idle(&fx, "pub");
+
+    // The dialog's facts: origin by default, one file not committed yet, nothing pushed.
+    let AgentResponse::PublishInfo(info) = fx.call(AgentRequest::PublishInfo { agent: "pub".into(), remote: None })
+    else {
+        panic!("not publish info")
+    };
+    assert_eq!(info.remote.as_deref(), Some("origin"));
+    assert_eq!(info.remotes, ["origin"]);
+    assert!(info.remote_url.ends_with("remote.git"), "{}", info.remote_url);
+    assert_eq!((info.branch.as_str(), info.base.as_str()), ("agent/pub", "main"));
+    assert_eq!((info.uncommitted, info.ahead, info.pushed, info.gh), (1, 0, false, true));
+
+    // A pull request needs the branch on the remote first.
+    let AgentResponse::Error(e) =
+        fx.call(AgentRequest::OpenPullRequest { agent: "pub".into(), remote: "origin".into() })
+    else {
+        panic!("a pull request before the push")
+    };
+    assert!(e.contains("push the branch first"), "{e}");
+
+    // The push commits the work like Accept does and sets the upstream.
+    let AgentResponse::Pushed(pushed) = fx.call(AgentRequest::Push { agent: "pub".into(), remote: "origin".into() })
+    else {
+        panic!("not pushed")
+    };
+    assert_eq!((pushed.remote.as_str(), pushed.branch.as_str(), pushed.committed_files), ("origin", "agent/pub", 1));
+    assert_eq!(git(&bare, &["rev-parse", "--short=8", "refs/heads/agent/pub"]), pushed.commit);
+    assert_eq!(git(&bare, &["log", "--format=%s", "-1", "agent/pub"]), "Work of agent pub");
+    assert!(git(&bare, &["show", "agent/pub:src/lib.rs"]).contains("11 }"));
+    assert_eq!(git(&fx.repo, &["config", "branch.agent/pub.remote"]), "origin");
+    // The user's branch is untouched.
+    assert_eq!(std::fs::read_to_string(fx.repo.join("src/lib.rs")).unwrap(), "pub fn one() -> u32 { 1 }\n");
+
+    let AgentResponse::PublishInfo(info) = fx.call(AgentRequest::PublishInfo { agent: "pub".into(), remote: None })
+    else {
+        panic!("not publish info")
+    };
+    assert_eq!((info.uncommitted, info.ahead, info.pushed), (0, 0, true));
+
+    // gh gets the base, the head and the title of the one commit, in the agent's worktree.
+    let AgentResponse::PullRequest(pr) =
+        fx.call(AgentRequest::OpenPullRequest { agent: "pub".into(), remote: "origin".into() })
+    else {
+        panic!("no pull request")
+    };
+    assert_eq!(pr.url, "https://git.example/demo/pull/1");
+    assert_eq!((pr.base.as_str(), pr.branch.as_str()), ("main", "agent/pub"));
+    let log = std::fs::read_to_string(fx.root.join("worktrees/demo/fake-gh.log")).unwrap();
+    let lines: Vec<&str> = log.lines().collect();
+    assert!(lines[0].ends_with("pub"), "{log}");
+    assert_eq!(
+        lines[1..],
+        ["pr", "create", "--base", "main", "--head", "agent/pub", "--title", "Work of agent pub", "--body", ""]
+    );
+    let AgentResponse::Activity { lines, .. } = fx.call(AgentRequest::Activity { agent: "pub".into(), since: 0 })
+    else {
+        panic!("not activity")
+    };
+    assert!(lines.iter().any(|l| l.starts_with("pushed agent/pub to origin")), "{lines:?}");
+    assert!(lines.iter().any(|l| l.contains("https://git.example/demo/pull/1")), "{lines:?}");
+}
+
+#[test]
+fn publishing_refuses_unknown_remotes_option_like_names_a_working_agent_and_a_node_without_gh() {
+    if !have_git() {
+        return;
+    }
+    let fx = Fixture::with_gh(Some(fx_missing()));
+    let bare = bare_origin(&fx);
+
+    // While the agent waits for an approval nothing is pushed.
+    fx.start("busy", "edit src/lib.rs pub fn one() -> u32 { 11 }");
+    let view = fx.wait("a pending request", |fx| fx.pending().into_iter().next());
+    let AgentResponse::Error(e) = fx.call(AgentRequest::Push { agent: "busy".into(), remote: "origin".into() }) else {
+        panic!("pushed a working agent")
+    };
+    assert!(e.contains("still working"), "{e}");
+    fx.decide(&view, &fx.desktop, OptionKind::AllowOnce);
+    fx.wait("the turn to end", |fx| (fx.snapshot("busy").status == AgentStatus::Idle).then_some(()));
+
+    for remote in ["nope", "-x", "--upload-pack=touch x", "/tmp/elsewhere"] {
+        let AgentResponse::Error(e) = fx.call(AgentRequest::Push { agent: "busy".into(), remote: remote.into() })
+        else {
+            panic!("pushed to {remote}")
+        };
+        assert!(e.contains("remote"), "{remote}: {e}");
+        let AgentResponse::Error(_) =
+            fx.call(AgentRequest::PublishInfo { agent: "busy".into(), remote: Some(remote.into()) })
+        else {
+            panic!("info for {remote}")
+        };
+    }
+    assert!(
+        Command::new("git")
+            .arg("-C")
+            .arg(&bare)
+            .args(["rev-parse", "--verify", "--quiet", "refs/heads/agent/busy"])
+            .output()
+            .is_ok_and(|o| !o.status.success())
+    );
+
+    // No gh on the node: the dialog hides the action and the node refuses it.
+    let AgentResponse::PublishInfo(info) = fx.call(AgentRequest::PublishInfo { agent: "busy".into(), remote: None })
+    else {
+        panic!("not publish info")
+    };
+    assert!(!info.gh);
+    let AgentResponse::Pushed(_) = fx.call(AgentRequest::Push { agent: "busy".into(), remote: "origin".into() }) else {
+        panic!("not pushed")
+    };
+    let AgentResponse::Error(e) =
+        fx.call(AgentRequest::OpenPullRequest { agent: "busy".into(), remote: "origin".into() })
+    else {
+        panic!("a pull request without gh")
+    };
+    assert!(e.contains("`gh` is not installed"), "{e}");
+}
+
+fn fx_missing() -> PathBuf {
+    Path::new(env!("CARGO_TARGET_TMPDIR")).join("no-such-gh")
 }

@@ -1602,6 +1602,9 @@ impl App {
         if self.agents_delete_dialog_open() {
             out.push("agent_delete_dialog".into());
         }
+        if self.agents_publish_dialog_open() {
+            out.push("agent_publish_dialog".into());
+        }
         out
     }
 
