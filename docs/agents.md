@@ -51,6 +51,8 @@ offers it, so the edit reaches the inbox.
 A Rust agent that starts the `claude` already installed on the machine, without Node.js, is an experiment and is
 not packaged or installed by anything: `docs/claude-adapter-spike.md`. As an agent kind it is `program = ".../taco-agent-claude"`.
 
+The setup for working on this repository from Taco with a Claude Code session, including the editor tools under an organization's managed settings, is in `docs/develop-in-taco.md`.
+
 ## Kilo CLI (manual, optional)
 
 Kilo CLI is not installed by the Taco Installer and is not in the feed. The user installs it with npm (the command below), and `scripts/agents-devices.sh` does the same for the device check. The entry is a manual one.
