@@ -196,6 +196,14 @@ pub fn run(os: Arc<dyn Os>, make_backend: impl FnOnce(&Logger) -> Result<Box<dyn
                     want_start = true;
                 }
                 Command::Action => {}
+                Command::NewWindow => {
+                    let started =
+                        std::env::current_exe().map_err(|e| e.to_string()).and_then(|exe| crate::editor::start(&exe));
+                    if let Err(e) = started {
+                        log.say(format!("tray: no new editor window: {e}"));
+                        os.error(&format!("Cannot start Taco: {e}"));
+                    }
+                }
                 Command::Pair => show_pairing(&os, group_dir.clone(), log.clone(), pairing_active.clone()),
                 Command::Join => join_from_clipboard(&os, group_dir.clone(), log.clone()),
                 Command::Leave => {
