@@ -442,14 +442,27 @@ impl Agent {
     /// inbox are delivered first, so a decision made on a tablet reaches the agent on the next
     /// call. Returns the events this call produced.
     pub fn pump(&mut self, inbox: &mut Inbox, now: u64, timeout: Duration) -> Result<Vec<AgentEvent>> {
+        self.pump_step(inbox, now, timeout).map(|(events, _)| events)
+    }
+
+    /// Like [`Agent::pump`], also reporting whether a protocol message was received (even if it
+    /// produced no `AgentEvent`, e.g. `available_commands_update` or auth status notifications).
+    pub(crate) fn pump_step(
+        &mut self,
+        inbox: &mut Inbox,
+        now: u64,
+        timeout: Duration,
+    ) -> Result<(Vec<AgentEvent>, bool)> {
         let before = self.version;
         self.deliver(inbox)?;
+        let mut received = false;
         if self.alive
             && let Some(message) = self.conn.recv(timeout)
         {
+            received = true;
             self.handle(message, inbox, now)?;
         }
-        Ok(self.changes_since(before).into_iter().map(|(_, e)| e).collect())
+        Ok((self.changes_since(before).into_iter().map(|(_, e)| e).collect(), received))
     }
 
     fn deliver(&mut self, inbox: &mut Inbox) -> Result<()> {

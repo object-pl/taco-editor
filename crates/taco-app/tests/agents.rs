@@ -1618,3 +1618,158 @@ fn restarted_node_marks_session_stopped_immediately_and_shows_first_reply_after_
     });
     h.assert_a11y_clean();
 }
+
+#[test]
+fn claude_resume_capture_shows_full_reply_and_mcp_notice_in_chat_and_on_disk() {
+    use std::process::Command;
+    use taco_agents::{AgentHost, HostConfig, InProcess};
+    use taco_identity::{DeviceKey, GroupKey, GroupState};
+
+    if !Command::new("git").arg("--version").output().is_ok_and(|o| o.status.success()) {
+        return;
+    }
+
+    // Locate or build `taco-fake-acp-agent` in the same Cargo target profile directory.
+    let bin_name = if cfg!(windows) { "taco-fake-acp-agent.exe" } else { "taco-fake-acp-agent" };
+    let exe = std::env::current_exe().unwrap();
+    let profile_dir = exe
+        .ancestors()
+        .find(|p| p.join(".fingerprint").is_dir() || p.file_name().is_some_and(|n| n == "debug" || n == "release"))
+        .expect("target profile directory")
+        .to_owned();
+    let fake_bin = profile_dir.join(bin_name);
+    if !fake_bin.is_file() {
+        let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+        let status = Command::new(cargo)
+            .args(["build", "-q", "-p", "taco-agents", "--bin", "taco-fake-acp-agent"])
+            .env("CARGO_TARGET_DIR", profile_dir.parent().unwrap())
+            .status()
+            .expect("build taco-fake-acp-agent");
+        assert!(status.success(), "building taco-fake-acp-agent failed");
+    }
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .join("taco-agents/tests/fixtures/claude_resume_capture.jsonl");
+    assert!(fixture.is_file(), "missing fixture: {}", fixture.display());
+
+    for (post_load_at, chunk_ms, after_mcp_ms) in [("load", "20", "0"), ("prompt", "250", "1100")] {
+        let root = TempDir::new(&format!("claude-capture-ui-{post_load_at}"));
+        let repo = root.0.join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let git = |args: &[&str]| {
+            let out = Command::new("git")
+                .arg("-C")
+                .arg(&repo)
+                .args(args)
+                .env("GIT_AUTHOR_NAME", "Test")
+                .env("GIT_AUTHOR_EMAIL", "test@example.com")
+                .env("GIT_COMMITTER_NAME", "Test")
+                .env("GIT_COMMITTER_EMAIL", "test@example.com")
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        };
+        git(&["init", "-b", "main"]);
+        std::fs::write(repo.join("README.md"), "# Demo\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-m", "initial"]);
+
+        let group_fn = {
+            let gk = GroupKey::generate();
+            let desktop = DeviceKey::generate();
+            let group = GroupState::create(&gk, &desktop, "desktop", 1).unwrap();
+            Arc::new(move || group.clone())
+        };
+        let worktrees = root.0.join("worktrees");
+        let make_host = |worktrees: PathBuf, repo: PathBuf, group: Arc<dyn Fn() -> GroupState + Send + Sync>| {
+            let mut cmd = taco_exec::Command::new(fake_bin.to_string_lossy().as_ref(), &[]);
+            cmd.env.push(("TACO_FAKE_REPLAY_FILE".into(), fixture.to_string_lossy().into_owned()));
+            cmd.env.push(("TACO_FAKE_SESSION_ID".into(), "5307459b-064f-42b4-a50d-5d2a810fe3e6".into()));
+            cmd.env.push(("TACO_FAKE_REPLAY_POST_LOAD_AT".into(), post_load_at.into()));
+            cmd.env.push(("TACO_FAKE_REPLAY_CHUNK_MS".into(), chunk_ms.into()));
+            cmd.env.push(("TACO_FAKE_REPLAY_AFTER_MCP_MS".into(), after_mcp_ms.into()));
+            let config = HostConfig::new("node-a", worktrees, group).repo("demo", repo).kind("claude", cmd);
+            AgentHost::start(config)
+        };
+
+        struct Swappable(Mutex<Arc<dyn AgentsConnector>>);
+        impl AgentsConnector for Swappable {
+            fn nodes(&self) -> Vec<String> {
+                self.0.lock().unwrap().nodes()
+            }
+            fn call(&self, node: &str, request: &AgentRequest) -> Result<AgentResponse, String> {
+                self.0.lock().unwrap().call(node, request)
+            }
+            fn place(&self, repo: &str) -> Result<String, String> {
+                self.0.lock().unwrap().place(repo)
+            }
+        }
+
+        let host1 = make_host(worktrees.clone(), repo.clone(), group_fn.clone());
+        assert_eq!(
+            host1.handle(AgentRequest::Start(StartSpec {
+                name: "owoce".into(),
+                kind: "claude".into(),
+                repo: "demo".into(),
+                base: String::new(),
+                task: "say śliwka".into(),
+                title: Some("Owoce".into()),
+            })),
+            AgentResponse::Done
+        );
+        let start_wait = Instant::now();
+        loop {
+            if let AgentResponse::Agents(list) = host1.handle(AgentRequest::List)
+                && list.iter().any(|a| a.name == "owoce" && a.status == AgentStatus::Idle)
+            {
+                break;
+            }
+            assert!(start_wait.elapsed() < Duration::from_secs(10), "initial turn timed out");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+
+        let conn = Arc::new(Swappable(Mutex::new(Arc::new(InProcess::new(vec![host1.clone()])))));
+        let mut h = Harness::desktop(&root);
+        h.app.set_agents_connector(conn.clone());
+        h.key("ctrl-shift-a");
+        h.until("initial reply visible before restart", |h| {
+            h.tree().by_role(Role::TextInput).iter().any(|n| n.text().as_deref() == Some("śliwka"))
+        });
+
+        // Restart the host while the editor stays open.
+        host1.shutdown();
+        drop(host1);
+        let host2 = make_host(worktrees.clone(), repo.clone(), group_fn);
+        *conn.0.lock().unwrap() = Arc::new(InProcess::new(vec![host2.clone()]));
+
+        h.until("restored stopped session shows Resume button", |h| h.tree().find(Role::Button, "Resume").is_some());
+
+        // Click Resume, wait for prompt bar, and send the prompt from the capture.
+        h.click(Id::new("agent-resume"));
+        h.until("prompt bar ready after Resume", |h| {
+            h.tree().find(Role::TextInput, "Prompt for the selected agent").is_some()
+        });
+        h.click(Id::new("agent-prompt"));
+        h.type_text("Jakie owoce padły wcześniej w tej rozmowie? Odpowiedz jednym zdaniem.");
+        h.key("enter");
+
+        let expected_reply = "W tej rozmowie padły trzy owoce: banan, gruszka i śliwka.";
+        h.until(&format!("multi-chunk reply after Resume appears in chat ({post_load_at})"), |h| {
+            h.tree().by_role(Role::TextInput).iter().any(|n| n.text().as_deref() == Some(expected_reply))
+        });
+        let tree = h.tree();
+        assert!(
+            tree.by_role(Role::TextInput).iter().any(|n| {
+                n.text().is_some_and(|t| t.contains("Editor tools (taco-present) blocked by organization policy"))
+            }),
+            "expected MCP notice in chat ({post_load_at}):\n{}",
+            tree.dump()
+        );
+        h.assert_a11y_clean();
+
+        let persisted = std::fs::read_to_string(worktrees.join("sessions.json")).unwrap();
+        assert!(persisted.contains(expected_reply), "sessions.json missing reply ({post_load_at}): {persisted}");
+        host2.shutdown();
+    }
+}

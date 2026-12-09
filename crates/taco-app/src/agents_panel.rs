@@ -136,7 +136,7 @@ enum Event {
     Polled {
         poll_gen: u64,
         nodes: Vec<NodeView>,
-        activity: Option<(String, String, Vec<ActivityEntry>, u64)>,
+        activity: Option<(String, String, u64, Vec<ActivityEntry>, u64)>,
         present: crate::present::PresentPollResult,
     },
     /// The host answered a prompt/action saying this session is stopped (e.g., right after a node restart).
@@ -530,7 +530,10 @@ enum ChatItem {
 
 fn split_blocked_present_mcp_line(line: &str) -> Option<(String, Option<String>)> {
     let s = line.strip_prefix("error: ").or_else(|| line.strip_prefix("agent: ")).unwrap_or(line).trim();
-    if !(s.contains("taco-present") && (s.contains("disableSideloadFlags") || s.contains("starts without MCP server")))
+    if !(s.contains("taco-present")
+        && (s.contains("disableSideloadFlags")
+            || s.contains("starts without MCP server")
+            || s.contains("failed to start")))
     {
         return None;
     }
@@ -881,13 +884,13 @@ fn poll(
                     e.at = fallback;
                 }
             }
-            return Some((node, agent, entries, next));
+            return Some((node, agent, since, entries, next));
         }
         match conn.call(&node, &AgentRequest::Activity { agent: agent.clone(), since }) {
             Ok(AgentResponse::Activity { lines, next }) => {
                 let arrived = clock.now_unix();
                 let entries = lines.into_iter().map(|text| ActivityEntry { at: arrived, text }).collect();
-                Some((node, agent, entries, next))
+                Some((node, agent, since, entries, next))
             }
             _ => None,
         }
@@ -1096,18 +1099,21 @@ impl App {
                         l.selected = if count == 0 { None } else { Some(l.selected.unwrap_or(0).min(count - 1)) };
                     });
                 }
-                if !resync_activity && let Some((node, agent, entries, next)) = activity {
+                if !resync_activity && let Some((node, agent, since, entries, next)) = activity {
                     let slot = self.agents.activity_cache.entry((node, agent)).or_insert_with(|| (0, Vec::new()));
                     if next < slot.0 {
                         // The host restarted with a shorter activity log: reset and re-fetch from 0.
                         slot.0 = 0;
                         slot.1.clear();
                         resync_activity = true;
-                    } else {
+                    } else if since == slot.0 {
                         slot.0 = next;
                         slot.1.extend(entries);
                         let excess = slot.1.len().saturating_sub(200);
                         slot.1.drain(..excess);
+                    } else {
+                        // Cursor moved while this poll was in flight: trigger an immediate poll at the current cursor.
+                        resync_activity = true;
                     }
                 }
                 // Keep the watched session aligned with the selected session while preserving cached entries.

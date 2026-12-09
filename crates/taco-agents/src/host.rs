@@ -461,6 +461,7 @@ fn describe(event: &AgentEvent, activity: &mut Activity, now: u64) {
             }
         }
         AgentEvent::TurnEnded(stop) => activity.push(now, format!("turn ended: {stop:?}")),
+        AgentEvent::Status(AgentStatus::Idle) => activity.flush_message(),
         AgentEvent::Status(AgentStatus::Error(e)) => activity.push(now, format!("error: {e}")),
         AgentEvent::Status(AgentStatus::Stopped) => activity.push(now, "stopped".to_owned()),
         _ => {}
@@ -965,33 +966,46 @@ fn drive(shared: &Shared, stop: &AtomicBool) {
             let State { slots, inbox } = &mut *state;
             for slot in slots.values_mut() {
                 let Some(live) = slot.agent.as_mut() else { continue };
-                match live.pump(inbox, now, PUMP) {
-                    Ok(events) => {
-                        for event in &events {
-                            busy = true;
-                            describe(event, &mut slot.activity, now);
-                            match event {
-                                AgentEvent::TurnEnded(_) => {
-                                    let _ = live.refresh_changed_files();
-                                    slot.changed_files = live.snapshot().changed_files;
-                                    slot.refreshed = Instant::now();
-                                    dirty = true;
-                                }
-                                AgentEvent::Status(status) => {
-                                    slot.status = status.clone();
-                                    if matches!(status, AgentStatus::Stopped | AgentStatus::Error(_)) {
+                // Drain already-buffered protocol messages in one tick (bounded so one chatty
+                // adapter never starves other slots), even when intermediate notifications such as
+                // `available_commands_update` or auth status produce zero `AgentEvent`s.
+                for step in 0..64 {
+                    let wait = if step == 0 { PUMP } else { Duration::ZERO };
+                    match live.pump_step(inbox, now, wait) {
+                        Ok((events, received)) => {
+                            if received {
+                                busy = true;
+                            }
+                            for event in &events {
+                                busy = true;
+                                describe(event, &mut slot.activity, now);
+                                match event {
+                                    AgentEvent::TurnEnded(_) => {
+                                        let _ = live.refresh_changed_files();
+                                        slot.changed_files = live.snapshot().changed_files;
+                                        slot.refreshed = Instant::now();
                                         dirty = true;
                                     }
+                                    AgentEvent::Status(status) => {
+                                        slot.status = status.clone();
+                                        if matches!(status, AgentStatus::Stopped | AgentStatus::Error(_)) {
+                                            dirty = true;
+                                        }
+                                    }
+                                    _ => {}
                                 }
-                                _ => {}
+                            }
+                            if !received {
+                                break;
                             }
                         }
-                    }
-                    Err(e) => {
-                        let line = format!("error: {e}");
-                        if slot.activity.entries.back().map(|e| e.text.as_str()) != Some(line.as_str()) {
-                            slot.activity.push(now, line);
-                            dirty = true;
+                        Err(e) => {
+                            let line = format!("error: {e}");
+                            if slot.activity.entries.back().map(|e| e.text.as_str()) != Some(line.as_str()) {
+                                slot.activity.push(now, line);
+                                dirty = true;
+                            }
+                            break;
                         }
                     }
                 }

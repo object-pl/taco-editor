@@ -730,3 +730,114 @@ fn resumed_session_first_prompt_reply_reaches_transcript_in_both_modes() {
     run_first_and_second_prompt(&fx, "loaded-s", true);
     run_first_and_second_prompt(&fx, "fresh-s", false);
 }
+
+#[test]
+fn claude_resume_capture_delivers_mcp_warning_and_multi_chunk_reply() {
+    if !have_git() {
+        return;
+    }
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/claude_resume_capture.jsonl");
+    assert!(fixture.is_file(), "missing fixture: {}", fixture.display());
+
+    for post_load_at in ["load", "prompt"] {
+        let mut fx = Fixture::new();
+        let group_fn = {
+            let gk = GroupKey::generate();
+            let desktop = DeviceKey::generate();
+            let group = GroupState::create(&gk, &desktop, "desktop", 1).unwrap();
+            Arc::new(move || group.clone())
+        };
+        let make_host = |worktrees: PathBuf, repo: PathBuf, group: Arc<dyn Fn() -> GroupState + Send + Sync>| {
+            let mut cmd = taco_exec::Command::new(FAKE, &[]);
+            cmd.env.push(("TACO_FAKE_REPLAY_FILE".into(), fixture.to_string_lossy().into_owned()));
+            cmd.env.push(("TACO_FAKE_SESSION_ID".into(), "5307459b-064f-42b4-a50d-5d2a810fe3e6".into()));
+            cmd.env.push(("TACO_FAKE_REPLAY_POST_LOAD_AT".into(), post_load_at.into()));
+            cmd.env.push(("TACO_FAKE_REPLAY_CHUNK_MS".into(), "15".into()));
+            let config = HostConfig::new("node-a", worktrees, group).repo("demo", repo).kind("claude", cmd);
+            AgentHost::start(config)
+        };
+
+        fx.host = make_host(fx.root.join("worktrees"), fx.repo.clone(), group_fn.clone());
+        fx.connector = InProcess::new(vec![fx.host.clone()]);
+
+        // Initial session before node restart.
+        assert_eq!(
+            fx.call(AgentRequest::Start(StartSpec {
+                name: "owoce".into(),
+                kind: "claude".into(),
+                repo: "demo".into(),
+                base: String::new(),
+                task: "say śliwka".into(),
+                title: Some("Owoce".into()),
+            })),
+            AgentResponse::Done
+        );
+        fx.wait("initial turn idle", |fx| (fx.snapshot("owoce").status == AgentStatus::Idle).then_some(()));
+
+        // Restart host so the session comes back as stopped with saved acp_session_id & transcript.
+        fx.host.shutdown();
+        fx.host = make_host(fx.root.join("worktrees"), fx.repo.clone(), group_fn);
+        fx.connector = InProcess::new(vec![fx.host.clone()]);
+
+        let AgentResponse::ActivityLog { entries: initial, next: mut cursor } =
+            fx.call(AgentRequest::ActivityLog { agent: "owoce".into(), since: 0 })
+        else {
+            panic!("not activity log")
+        };
+        let mut seen: Vec<String> = initial.into_iter().map(|e| e.text).collect();
+
+        // Resume via session/load (replays L2..L18, then L19..L25).
+        assert_eq!(
+            fx.call(AgentRequest::Resume { agent: "owoce".into(), kind: None }),
+            AgentResponse::Resumed { loaded_conversation: true }
+        );
+
+        // Immediately send the first prompt after Resume (as in the capture).
+        assert_eq!(
+            fx.call(AgentRequest::Prompt {
+                agent: "owoce".into(),
+                text: "Jakie owoce padły wcześniej w tej rozmowie? Odpowiedz jednym zdaniem.".into(),
+            }),
+            AgentResponse::Done
+        );
+
+        // Poll incrementally every 5ms until Idle (and once more after Idle).
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let AgentResponse::ActivityLog { entries, next } =
+                fx.call(AgentRequest::ActivityLog { agent: "owoce".into(), since: cursor })
+            else {
+                panic!("not activity log")
+            };
+            cursor = next;
+            seen.extend(entries.into_iter().map(|e| e.text));
+            if fx.snapshot("owoce").status == AgentStatus::Idle {
+                let AgentResponse::ActivityLog { entries, .. } =
+                    fx.call(AgentRequest::ActivityLog { agent: "owoce".into(), since: cursor })
+                else {
+                    panic!("not activity log")
+                };
+                seen.extend(entries.into_iter().map(|e| e.text));
+                break;
+            }
+            assert!(Instant::now() < deadline, "timed out waiting for idle (post_load_at={post_load_at})");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+
+        let expected_reply = "agent: W tej rozmowie padły trzy owoce: banan, gruszka i śliwka.";
+        assert!(
+            seen.iter().any(|l| l == expected_reply),
+            "post_load_at={post_load_at}: streamed reply missing from polled transcript: {seen:#?}"
+        );
+        assert!(
+            seen.iter().any(|l| l.contains("taco-present") && l.contains("disableSideloadFlags")),
+            "post_load_at={post_load_at}: MCP warning missing from polled transcript: {seen:#?}"
+        );
+        // Check persisted sessions.json on disk also has the full reply.
+        let persisted = std::fs::read_to_string(fx.root.join("worktrees").join("sessions.json")).unwrap();
+        assert!(
+            persisted.contains("W tej rozmowie padły trzy owoce: banan, gruszka i śliwka."),
+            "post_load_at={post_load_at}: sessions.json missing reply: {persisted}"
+        );
+    }
+}

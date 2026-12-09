@@ -210,7 +210,16 @@ impl Dialect for V1 {
     fn decode_update(&self, params: &Value) -> Option<Update> {
         let update = params.get("update")?;
         match text(update, "sessionUpdate")? {
-            "agent_message_chunk" => content_text(update).map(Update::Message),
+            "agent_message_chunk" => content_text(update).map(|mut text| {
+                // Keep adapter-injected MCP status notices on their own line so they can never
+                // merge with the following streamed reply chunks.
+                if update.pointer("/_meta/claudeCode/kind").and_then(Value::as_str) == Some("mcpServerStatus")
+                    && !text.ends_with('\n')
+                {
+                    text.push('\n');
+                }
+                Update::Message(text)
+            }),
             "agent_thought_chunk" => content_text(update).map(Update::Thought),
             "tool_call" => Some(Update::ToolCall(ToolCall {
                 id: text(update, "toolCallId")?.to_owned(),
@@ -298,6 +307,14 @@ mod tests {
         assert_eq!(
             update(json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "hi"}})),
             Some(Update::Message("hi".into()))
+        );
+        assert_eq!(
+            update(json!({
+                "sessionUpdate": "agent_message_chunk",
+                "content": {"type": "text", "text": "MCP server taco-present failed"},
+                "_meta": {"claudeCode": {"kind": "mcpServerStatus", "server": "taco-present", "status": "failed"}}
+            })),
+            Some(Update::Message("MCP server taco-present failed\n".into()))
         );
         assert_eq!(update(json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "image"}})), None);
         let call = update(json!({
