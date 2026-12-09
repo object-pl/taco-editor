@@ -534,8 +534,12 @@ impl App {
                 let tabs: Vec<&str> =
                     p.files.iter().filter(|f| files.iter().any(|b| b.id == **f)).map(String::as_str).collect();
                 let open = live.pane_buffer(cx, &p.id).filter(|b| tabs.contains(&b.as_str()));
-                let pinned: Vec<&str> =
-                    p.files.iter().filter(|f| p.is_pinned(f) && tabs.contains(&f.as_str())).map(String::as_str).collect();
+                let pinned: Vec<&str> = p
+                    .files
+                    .iter()
+                    .filter(|f| p.is_pinned(f) && tabs.contains(&f.as_str()))
+                    .map(String::as_str)
+                    .collect();
                 let mut e = serde_json::json!({ "id": p.id, "tabs": tabs, "active": open });
                 if !pinned.is_empty() {
                     e["pinned"] = serde_json::json!(pinned);

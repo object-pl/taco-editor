@@ -109,7 +109,9 @@ impl App {
 
     /// Whether `id` is a buffer with unsaved changes.
     pub(crate) fn is_tab_dirty(&self, cx: &Cx, id: &str) -> bool {
-        self.live().and_then(|l| l.buffer(id)).is_some_and(|b| cx.read(&b.editor, |e| e.doc.model().version()) != b.saved)
+        self.live()
+            .and_then(|l| l.buffer(id))
+            .is_some_and(|b| cx.read(&b.editor, |e| e.doc.model().version()) != b.saved)
     }
 
     // ---- upkeep (touch long-press) ----
@@ -397,8 +399,7 @@ impl App {
         let dirty: Vec<String> = targets
             .iter()
             .filter(|id| {
-                let shown_elsewhere =
-                    self.live().is_some_and(|l| l.panes.iter().any(|p| p.id != pane_id && p.has(id)));
+                let shown_elsewhere = self.live().is_some_and(|l| l.panes.iter().any(|p| p.id != pane_id && p.has(id)));
                 !shown_elsewhere && self.is_tab_dirty(cx, id)
             })
             .cloned()
@@ -516,7 +517,11 @@ impl App {
         let (pane_empty, tabs_update) = match self.live().and_then(|l| l.pane(pane_id)) {
             Some(pane) => {
                 let current = cx.read(&pane.tabs, |t| t.active.clone());
-                let next = if pane.has(&current) { None } else { Some((pane.tabs, pane.files.first().cloned().unwrap_or_default())) };
+                let next = if pane.has(&current) {
+                    None
+                } else {
+                    Some((pane.tabs, pane.files.first().cloned().unwrap_or_default()))
+                };
                 (pane.files.is_empty(), next)
             }
             None => (false, None),
@@ -575,24 +580,19 @@ impl App {
         let cancel_btn = button(cx, ids::close_dialog_cancel(), "Cancel", ButtonKind::Ghost, move |cx| {
             send(cx, q, Msg::Tabs(TabMsg::ConfirmCancel))
         });
-        let content = div()
-            .col()
-            .w(width)
-            .child(body)
-            .child(div().h(1.0).bg(t.line).no_shrink())
-            .child(
-                div()
-                    .row()
-                    .items_center()
-                    .justify_end()
-                    .gap(8.0)
-                    .px(16.0)
-                    .py(10.0)
-                    .bg(t.raised)
-                    .child(save_btn)
-                    .child(discard_btn)
-                    .child(cancel_btn),
-            );
+        let content = div().col().w(width).child(body).child(div().h(1.0).bg(t.line).no_shrink()).child(
+            div()
+                .row()
+                .items_center()
+                .justify_end()
+                .gap(8.0)
+                .px(16.0)
+                .py(10.0)
+                .bg(t.raised)
+                .child(save_btn)
+                .child(discard_btn)
+                .child(cancel_btn),
+        );
         let dismiss: Rc<dyn Fn(&mut Cx)> = Rc::new(move |cx| send(cx, q, Msg::Tabs(TabMsg::ConfirmCancel)));
         Some(dialog(cx, ids::close_dialog(), "Save changes?", dismiss, content))
     }
@@ -706,8 +706,7 @@ impl App {
             let is_active = i == active;
             let is_hovered = hovered.as_deref() == Some(tab.id.as_str());
             let is_pinned = pane.is_pinned(&tab.id);
-            let is_menu_open =
-                menu_target.as_ref().is_some_and(|m| m.pane == pane_id && m.tab == tab.id);
+            let is_menu_open = menu_target.as_ref().is_some_and(|m| m.pane == pane_id && m.tab == tab.id);
             let tab_el_id = strip_id.with(&tab.id);
 
             let fg = if is_active && !look.quiet { t.text } else { t.text_muted };

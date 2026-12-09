@@ -601,9 +601,8 @@ impl App {
         }
         let Some(from) = from.filter(|f| live.pane(f).is_some()) else { return };
         let Some(id) = (2..=MOST_EDITORS).map(editor_panel_id).find(|id| live.pane(id).is_none()) else { return };
-        let file = file
-            .filter(|f| live.buffer(f).is_some() || live.media(f).is_some())
-            .or_else(|| self.buffer_in(cx, &from));
+        let file =
+            file.filter(|f| live.buffer(f).is_some() || live.media(f).is_some()).or_else(|| self.buffer_in(cx, &from));
         // On a narrow screen two columns do not hold code: the new editor goes below.
         let width = cx.rect_of(App::dock_id()).map_or(f32::INFINITY, |r| r.w);
         let side = match side {
