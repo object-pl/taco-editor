@@ -131,6 +131,13 @@ pub enum AgentRequest {
         agent: String,
         delete_branch: bool,
     },
+    /// Restarts a stopped session in its existing worktree, loading the previous conversation when
+    /// the adapter supports ACP `session/load` (appended for wire compatibility).
+    Resume {
+        agent: String,
+        /// Optional agent kind override when no saved kind is recorded for a legacy worktree.
+        kind: Option<String>,
+    },
 }
 
 /// A request waiting for a person, with what the person needs to answer it. The nonce binds a
@@ -213,6 +220,11 @@ pub enum AgentResponse {
     DeleteInfo(DeleteInfo),
     /// The session and its worktree were removed.
     Deleted(Deleted),
+    /// A stopped session was restarted in its existing worktree (appended for wire compatibility).
+    Resumed {
+        /// True when the agent loaded the previous conversation through ACP `session/load`.
+        loaded_conversation: bool,
+    },
 }
 
 pub fn encode_request(request: &AgentRequest) -> Result<Vec<u8>, AgentError> {
@@ -254,6 +266,7 @@ mod tests {
             AgentRequest::ActivityLog { agent: "a1".into(), since: 7 },
             AgentRequest::DeleteInfo { agent: "a1".into() },
             AgentRequest::Delete { agent: "a1".into(), delete_branch: false },
+            AgentRequest::Resume { agent: "a1".into(), kind: None },
             AgentRequest::PresentSync {
                 version: crate::present::PRESENT_PROTOCOL_VERSION,
                 agent: "a1".into(),
@@ -288,6 +301,8 @@ mod tests {
         let answer = AgentResponse::Approvals(vec![view.clone()]);
         assert_eq!(decode_response(&encode_response(&answer).unwrap()).unwrap(), answer);
         assert!(view.option(OptionKind::AllowOnce).is_some() && view.option(OptionKind::RejectOnce).is_none());
+        let resumed = AgentResponse::Resumed { loaded_conversation: true };
+        assert_eq!(decode_response(&encode_response(&resumed).unwrap()).unwrap(), resumed);
         assert!(decode_request(&[0xff, 0xff, 0xff, 0xff]).is_err());
     }
 }

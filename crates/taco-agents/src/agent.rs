@@ -114,6 +114,17 @@ fn first_line(text: &str) -> String {
     line.chars().take(TASK_CHARS).collect()
 }
 
+/// How a resumed agent started its ACP session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ResumeMode {
+    /// Loaded the previous conversation through ACP `session/load`.
+    Loaded,
+    /// Started a fresh conversation because the adapter does not advertise `loadSession: true`.
+    UnsupportedNewConversation,
+    /// Started a fresh conversation (no prior ACP session ID or `session/load` failed).
+    FreshConversation,
+}
+
 impl Agent {
     /// Starts the process in `worktree`, negotiates the protocol version and opens a session.
     /// The version the agent answers with must be one this build has a dialect for.
@@ -136,6 +147,34 @@ impl Agent {
         handshake_timeout: Duration,
         present_mcp_url: Option<&str>,
     ) -> Result<Self> {
+        let (agent, _) = Self::launch(spec, worktree, policy, handshake_timeout, present_mcp_url, None, false)?;
+        Ok(agent)
+    }
+
+    /// Starts the process in an existing `worktree` and attempts to load `previous_session` through
+    /// ACP `session/load` when the agent advertises `loadSession: true`. Falls back to a new
+    /// conversation in the same worktree otherwise.
+    pub fn resume_with_mcp(
+        spec: AgentSpec,
+        worktree: Worktree,
+        policy: AgentPolicy,
+        handshake_timeout: Duration,
+        present_mcp_url: Option<&str>,
+        previous_session: Option<&str>,
+        discard_replay: bool,
+    ) -> Result<(Self, ResumeMode)> {
+        Self::launch(spec, worktree, policy, handshake_timeout, present_mcp_url, previous_session, discard_replay)
+    }
+
+    fn launch(
+        spec: AgentSpec,
+        worktree: Worktree,
+        policy: AgentPolicy,
+        handshake_timeout: Duration,
+        present_mcp_url: Option<&str>,
+        previous_session: Option<&str>,
+        discard_replay: bool,
+    ) -> Result<(Self, ResumeMode)> {
         let mut command = Command::new(&spec.command.program);
         command
             .args(&spec.command.args)
@@ -188,19 +227,57 @@ impl Agent {
                 })
                 .into_iter()
                 .collect();
-            let created = conn.call(
-                dialect.methods().new_session,
-                dialect.new_session_params_with_mcp(&cwd, &mcp_servers),
-                handshake_timeout,
-            )?;
-            let session = dialect.session_id(&created)?;
+            let supports_load = dialect.supports_load_session(&answer);
+            let (session, mode_source, resume_mode) = if let Some(prev) = previous_session.filter(|s| !s.is_empty()) {
+                if supports_load {
+                    match conn.call(
+                        dialect.methods().load_session,
+                        dialect.load_session_params(prev, &cwd, &mcp_servers),
+                        handshake_timeout,
+                    ) {
+                        Ok(loaded) => {
+                            if discard_replay {
+                                conn.discard_stashed_notifications(dialect.methods().update);
+                            }
+                            (prev.to_owned(), loaded, ResumeMode::Loaded)
+                        }
+                        Err(_) => {
+                            let created = conn.call(
+                                dialect.methods().new_session,
+                                dialect.new_session_params_with_mcp(&cwd, &mcp_servers),
+                                handshake_timeout,
+                            )?;
+                            let session = dialect.session_id(&created)?;
+                            (session, created, ResumeMode::FreshConversation)
+                        }
+                    }
+                } else {
+                    let created = conn.call(
+                        dialect.methods().new_session,
+                        dialect.new_session_params_with_mcp(&cwd, &mcp_servers),
+                        handshake_timeout,
+                    )?;
+                    let session = dialect.session_id(&created)?;
+                    (session, created, ResumeMode::UnsupportedNewConversation)
+                }
+            } else {
+                let created = conn.call(
+                    dialect.methods().new_session,
+                    dialect.new_session_params_with_mcp(&cwd, &mcp_servers),
+                    handshake_timeout,
+                )?;
+                let session = dialect.session_id(&created)?;
+                let mode =
+                    if supports_load { ResumeMode::FreshConversation } else { ResumeMode::UnsupportedNewConversation };
+                (session, created, mode)
+            };
             // Best effort: an agent that refuses keeps its own mode, and whatever it asks still reaches the inbox.
-            if let Some(params) = dialect.ask_mode_params(&created, &session) {
+            if let Some(params) = dialect.ask_mode_params(&mode_source, &session) {
                 let _ = conn.call(dialect.methods().set_mode, params, handshake_timeout);
             }
-            Ok::<_, AgentError>((dialect, session))
+            Ok::<_, AgentError>((dialect, session, resume_mode))
         })();
-        let (dialect, session) = match handshake {
+        let (dialect, session, resume_mode) = match handshake {
             Ok(ok) => ok,
             Err(e) => {
                 let _ = child.kill();
@@ -238,11 +315,15 @@ impl Agent {
             version: 0,
         };
         agent.set_status(AgentStatus::Idle);
-        Ok(agent)
+        Ok((agent, resume_mode))
     }
 
     pub fn name(&self) -> &str {
         &self.spec.name
+    }
+
+    pub fn session_id(&self) -> &str {
+        &self.session
     }
 
     pub fn worktree(&self) -> &Worktree {

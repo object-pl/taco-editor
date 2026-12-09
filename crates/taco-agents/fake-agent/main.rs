@@ -11,10 +11,12 @@
 //! - `run <command>`: asks permission to run a command (nothing is run).
 //! - `present <tool> <json>`: calls the presentation MCP server (`TACO_PRESENT_MCP_URL`) and echoes its reply.
 //! - `mode`: says the session mode (`TACO_FAKE_MODES=1` offers the modes of the Claude adapter).
+//! - `session`: says `loaded:<id>` when started via `session/load`, or `new:<id>` otherwise.
 //!
 //! `edit <file> [text]` writes the text (a fixed line by default).
 //!
 //! `TACO_FAKE_VERSION` changes the protocol version it answers `initialize` with.
+//! `TACO_FAKE_LOAD_SESSION=1` advertises `loadSession: true` and handles `session/load`.
 
 use std::io::{self, BufRead, Write};
 use std::path::PathBuf;
@@ -28,6 +30,8 @@ struct Fake {
     cancelled: bool,
     /// The session mode, changed by `session/set_mode`.
     mode: String,
+    /// Whether the active session was loaded through `session/load`.
+    loaded: bool,
 }
 
 fn send(value: Value) {
@@ -185,6 +189,14 @@ impl Fake {
                     json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}}),
                 );
             }
+            "session" => {
+                let kind = if self.loaded { "loaded" } else { "new" };
+                let text = format!("{kind}:{session}");
+                self.update(
+                    session,
+                    json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}}),
+                );
+            }
             "wait" => {
                 while !self.cancelled {
                     let Some(message) = self.read() else { return "cancelled" };
@@ -244,23 +256,44 @@ fn main() {
         next_request: 0,
         cancelled: false,
         mode: "auto".to_owned(),
+        loaded: false,
     };
     let version: u64 = std::env::var("TACO_FAKE_VERSION").ok().and_then(|v| v.parse().ok()).unwrap_or(1);
-    let session = "fake-session-1";
+    let load_session = std::env::var("TACO_FAKE_LOAD_SESSION").is_ok_and(|v| v == "1" || v == "true");
+    let mut session = std::env::var("TACO_FAKE_SESSION_ID").unwrap_or_else(|_| "fake-session-1".to_owned());
     while let Some(message) = fake.read() {
         let id = message.get("id").cloned();
         match (message.get("method").and_then(Value::as_str), id) {
             (Some("initialize"), Some(id)) => result(
                 &id,
-                json!({"protocolVersion": version, "agentCapabilities": {"loadSession": false}, "agentInfo": {"name": "fake", "version": "0"}}),
+                json!({"protocolVersion": version, "agentCapabilities": {"loadSession": load_session}, "agentInfo": {"name": "fake", "version": "0"}}),
             ),
             (Some("session/new"), Some(id)) => {
+                fake.loaded = false;
                 let mut created = json!({"sessionId": session});
                 if std::env::var_os("TACO_FAKE_MODES").is_some() {
                     created["modes"] = json!({"currentModeId": "auto", "availableModes": [
                         {"id": "auto", "name": "Auto"}, {"id": "default", "name": "Ask before acting"}]});
                 }
                 result(&id, created);
+            }
+            (Some("session/load"), Some(id)) if load_session => {
+                if let Some(prev) = message.pointer("/params/sessionId").and_then(Value::as_str) {
+                    session = prev.to_owned();
+                }
+                fake.loaded = true;
+                if std::env::var_os("TACO_FAKE_REPLAY").is_some() {
+                    fake.update(
+                        &session,
+                        json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "replayed history"}}),
+                    );
+                }
+                let mut loaded = json!({});
+                if std::env::var_os("TACO_FAKE_MODES").is_some() {
+                    loaded["modes"] = json!({"currentModeId": "auto", "availableModes": [
+                        {"id": "auto", "name": "Auto"}, {"id": "default", "name": "Ask before acting"}]});
+                }
+                result(&id, loaded);
             }
             (Some("session/set_mode"), Some(id)) => {
                 fake.mode = message["params"]["modeId"].as_str().unwrap_or("").to_owned();
@@ -269,7 +302,7 @@ fn main() {
             (Some("session/prompt"), Some(id)) => {
                 fake.cancelled = false;
                 let text = message["params"]["prompt"][0]["text"].as_str().unwrap_or("").to_owned();
-                let stop = fake.turn(session, &text);
+                let stop = fake.turn(&session, &text);
                 result(
                     &id,
                     json!({"stopReason": stop, "usage": {"inputTokens": 10, "outputTokens": 5, "totalTokens": 15}}),
