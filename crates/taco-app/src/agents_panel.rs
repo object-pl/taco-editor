@@ -30,12 +30,13 @@ use taco_agents::{
 use taco_identity::DeviceKey;
 use taco_render::{Color, Rect};
 use taco_ui::widgets::{
-    ButtonKind, DiffHandles, DiffModel, InputHooks, InputState, ListState, MenuItem, MenuState, PanelHeader,
-    RowContent, button, diff_view, icon_button, input, list, menu,
+    ButtonKind, InputHooks, InputState, ListState, MenuItem, MenuState, PanelHeader, RowContent, button, icon_button,
+    input, list, menu,
 };
 use taco_ui::{Access, Cx, Element, Entity, Id, Live, Role, Side, div, text};
 
 use crate::app::{App, Msg, send};
+use crate::diff_widget::{DiffHandles, DiffModel, diff_view};
 use crate::features::spans_of;
 use crate::icons::{ExtraIcon, Icon, SIZE_SMALL, extra_icon_sized, icon_sized};
 use crate::panels::Panel;

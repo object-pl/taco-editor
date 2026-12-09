@@ -21,13 +21,13 @@ use rustaco_core::{Edit, Rope};
 #[cfg(feature = "grammars")]
 use taco_render::Color;
 use taco_ui::widgets::{
-    DiffHandles, DiffModel, HunkAction, ListState, PanelHeader, RowContent, Spans, Tab, TabsLook, TabsState, diff_view,
-    icon_button, list, tabs_in,
+    HunkAction, ListState, PanelHeader, RowContent, Spans, Tab, TabsLook, TabsState, icon_button, list, tabs_in,
 };
 use taco_ui::{Cx, Element, Entity, Id, Theme, div, text};
 
 use super::{EditorExt, ExtMsg};
 use crate::app::{App, Msg, ids, send};
+use crate::diff_widget::{DiffHandles, DiffModel, diff_view};
 use crate::gitcli::{self, Entry};
 use crate::icons::{ExtraIcon, Icon, SIZE_SMALL, extra_icon_sized, icon_sized};
 use crate::panels::Panel;

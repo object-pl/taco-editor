@@ -15,10 +15,11 @@ use taco_agents::{
     UiSnapshot,
 };
 use taco_render::{Color, Rect, Scene, TextStyle};
-use taco_ui::widgets::{ButtonKind, DiffHandles, DiffModel, PanelHeader, button, diff_view, dock_panel_id};
+use taco_ui::widgets::{ButtonKind, PanelHeader, button, dock_panel_id};
 use taco_ui::{Access, Cx, Element, Id, Role, Theme, canvas, div, text};
 
 use crate::app::{App, Msg, ids, send};
+use crate::diff_widget::{DiffHandles, DiffModel, diff_view};
 use crate::editors::pane_title;
 use crate::features::spans_of;
 use crate::icons::{ExtraIcon, Icon, SIZE_SMALL, extra_icon_sized, icon_sized};
