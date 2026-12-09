@@ -605,3 +605,68 @@ fn approval_request_buttons_fit_inside_a_portrait_phone_window() {
     }
     assert!(h.ui.audit_accessibility().is_empty(), "{:?}", h.ui.audit_accessibility());
 }
+
+#[test]
+fn the_delete_session_dialog_is_centred_in_a_phone_window_like_the_other_dialogs() {
+    use taco_agents::{AgentRequest, AgentResponse, AgentSnapshot, AgentStatus, AgentsConnector, NodeInfo};
+
+    struct OneFinished;
+    impl AgentsConnector for OneFinished {
+        fn nodes(&self) -> Vec<String> {
+            vec!["beta".into()]
+        }
+        fn call(&self, node: &str, request: &AgentRequest) -> Result<AgentResponse, String> {
+            Ok(match request {
+                AgentRequest::Info => AgentResponse::Info(NodeInfo {
+                    node: node.to_owned(),
+                    repos: vec!["demo".into()],
+                    kinds: vec!["claude".into()],
+                }),
+                AgentRequest::List => AgentResponse::Agents(vec![AgentSnapshot {
+                    name: "fix-totals".into(),
+                    node: "beta".into(),
+                    repo: "demo".into(),
+                    branch: "agent/fix-totals-in-the-monthly-report-of-the-demo-project".into(),
+                    status: AgentStatus::Stopped,
+                    task: Some("Fix totals".into()),
+                    changed_files: Vec::new(),
+                    tokens: None,
+                    cost: None,
+                    pending_approvals: 0,
+                    version: 1,
+                    present_connected: false,
+                    title: None,
+                    kind: Some("claude".into()),
+                }]),
+                _ => AgentResponse::Done,
+            })
+        }
+        fn place(&self, _repo: &str) -> Result<String, String> {
+            Ok("beta".into())
+        }
+    }
+
+    for (w, h_px) in [(412.0, 915.0), (915.0, 412.0)] {
+        let dir = project(&format!("delete-centred-{w}x{h_px}"));
+        let mut h = Harness::sized(&dir.0, (w, h_px), true);
+        h.app.set_agents_connector(std::sync::Arc::new(OneFinished));
+        h.app.handle(&mut h.ui.cx, taco_app::Msg::PhonePanel("agents".into()));
+        for _ in 0..8 {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            h.frames(1);
+        }
+        for msg in [
+            taco_app::AgentsMsg::RequestDelete { node: "beta".into(), agent: "fix-totals".into() },
+            taco_app::AgentsMsg::RequestDeleteAllFinished,
+        ] {
+            h.app.handle(&mut h.ui.cx, taco_app::Msg::Agents(msg));
+            h.frames(4);
+            let d = h.ui.rect_of(Id::new("agent-delete-dialog")).expect("delete dialog");
+            assert!(d.x >= 0.0 && d.right() <= w && d.y >= 0.0 && d.bottom() <= h_px, "{d:?} in {w}x{h_px}");
+            assert!(((d.x + d.w / 2.0) - w / 2.0).abs() <= 1.0, "horizontally: {d:?} in {w}x{h_px}");
+            assert!(((d.y + d.h / 2.0) - h_px / 2.0).abs() <= 1.0, "vertically: {d:?} in {w}x{h_px}");
+            h.app.handle(&mut h.ui.cx, taco_app::Msg::Agents(taco_app::AgentsMsg::CancelDelete));
+            h.frames(2);
+        }
+    }
+}
