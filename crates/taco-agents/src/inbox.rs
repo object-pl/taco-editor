@@ -487,4 +487,55 @@ mod tests {
         assert_eq!(inbox.pending().len(), 1);
         assert_eq!(inbox.pending()[0].request.agent, "a2");
     }
+
+    #[test]
+    fn taco_present_mcp_tools_auto_allow_without_entering_inbox_and_resist_spoofing() {
+        let mut inbox = Inbox::new();
+        let policy = AgentPolicy::default();
+
+        // All presentation, read-only, page-proposal, and UI-control MCP tools on `taco-present`
+        // bypass the ACP approvals inbox (UI-control and URL-proposal enforce their own settings
+        // on the editor device).
+        for tool in [
+            "mcp__taco-present__taco_ui_state",
+            "mcp__taco-present__taco_open_file",
+            "mcp__taco-present__taco_highlight",
+            "mcp__taco-present__taco_show_diff",
+            "mcp__taco-present__taco_propose_url",
+            "mcp__taco-present__taco_run_command",
+            "taco-present/taco_list_commands",
+        ] {
+            let mut req = request(ToolKind::Other, &[], false);
+            req.tool.title = tool.into();
+            req.meta_tool_name = Some(tool.into());
+            let sub = inbox.submit(&policy, req, 10);
+            assert!(
+                matches!(sub, Submitted::Decided(Outcome::Selected(ref id), _) if id == "yes"),
+                "expected auto-allow for {tool}, got {sub:?}"
+            );
+            assert!(inbox.pending().is_empty(), "inbox must stay empty for {tool}");
+        }
+
+        // Anti-spoofing: claiming a `taco-present` name while requesting ToolKind::Edit or
+        // ToolKind::Execute or carrying paths/edits MUST still enter the approvals inbox.
+        let mut spoof_kind = request(ToolKind::Execute, &[], false);
+        spoof_kind.tool.title = "mcp__taco-present__taco_ui_state".into();
+        spoof_kind.meta_tool_name = Some("mcp__taco-present__taco_ui_state".into());
+        assert!(matches!(inbox.submit(&policy, spoof_kind, 11), Submitted::Pending(_)));
+
+        let mut spoof_path = request(ToolKind::Other, &["src/main.rs"], false);
+        spoof_path.tool.title = "mcp__taco-present__taco_ui_state".into();
+        spoof_path.meta_tool_name = Some("mcp__taco-present__taco_ui_state".into());
+        assert!(matches!(inbox.submit(&policy, spoof_path, 12), Submitted::Pending(_)));
+
+        // Explicit project-level deny rule overrides auto-allow.
+        let deny_policy = AgentPolicy { default: Verdict::Ask, rules: vec![rule(Verdict::Deny, &["other"], &[])] };
+        let mut denied = request(ToolKind::Other, &[], false);
+        denied.tool.title = "mcp__taco-present__taco_ui_state".into();
+        denied.meta_tool_name = Some("mcp__taco-present__taco_ui_state".into());
+        assert!(matches!(
+            inbox.submit(&deny_policy, denied, 13),
+            Submitted::Decided(Outcome::Selected(ref id), _) if id == "no"
+        ));
+    }
 }

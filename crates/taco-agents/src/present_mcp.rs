@@ -716,4 +716,70 @@ mod tests {
         );
         assert_eq!(cmds[1].command, PresentCommand::Clear { id: Some(pid) });
     }
+
+    #[test]
+    fn mcp_ui_control_round_trip_over_http() {
+        let tmp = Tmp::new();
+        let hub = Arc::new(PresentHub::with_action_timeout(std::time::Duration::from_secs(3)));
+        let token = hub.register("driver", tmp.0.clone(), tmp.0.clone(), "agent/driver".into());
+        hub.sync(
+            "driver",
+            0,
+            Some(crate::present::UiSnapshot {
+                ui_control: crate::present::UiControlMode::Ask,
+                commands: vec![crate::present::CommandInfo {
+                    id: "theme.set".into(),
+                    title: "Theme: Set theme by name".into(),
+                    category: Some("Theme".into()),
+                    args: vec![],
+                    enabled: true,
+                    destructive: false,
+                }],
+                ..crate::present::UiSnapshot::default()
+            }),
+        )
+        .unwrap();
+        let server = PresentMcpServer::start(hub.clone()).unwrap();
+        let url = server.url(&token);
+
+        let (list_text, is_err) = call_local_mcp(&url, "taco_list_commands", &json!({"query": "theme"})).unwrap();
+        assert!(!is_err, "{list_text}");
+        let list_val: Value = serde_json::from_str(&list_text).unwrap();
+        assert_eq!(list_val["commands"][0]["id"], "theme.set");
+
+        let hub_bg = hub.clone();
+        let bg = std::thread::spawn(move || {
+            for _ in 0..80 {
+                let (cmds, _) = hub_bg.sync("driver", 0, None).unwrap();
+                if let Some(PresentCommand::UiAction { id, .. }) = cmds.last().map(|e| &e.command) {
+                    let reply = crate::present::UiActionReply {
+                        id: id.clone(),
+                        ok: true,
+                        summary: "Switched theme to Light".into(),
+                        data_json: Some(json!({"theme": "light"}).to_string()),
+                    };
+                    hub_bg
+                        .sync(
+                            "driver",
+                            cmds.len() as u64,
+                            Some(crate::present::UiSnapshot {
+                                action_replies: vec![reply],
+                                ..crate::present::UiSnapshot::default()
+                            }),
+                        )
+                        .unwrap();
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        });
+
+        let (run_text, is_err) =
+            call_local_mcp(&url, "taco_run_command", &json!({"id": "theme.set", "args": {"theme": "light"}})).unwrap();
+        bg.join().unwrap();
+        assert!(!is_err, "{run_text}");
+        let run_val: Value = serde_json::from_str(&run_text).unwrap();
+        assert_eq!(run_val["ok"], true);
+        assert_eq!(run_val["theme"], "light");
+    }
 }

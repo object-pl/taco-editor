@@ -1760,4 +1760,256 @@ mod tests {
         assert!(validate_web_url("https://example.test/a\nb").is_err());
         assert!(validate_web_url(&format!("https://example.test/{}", "a".repeat(2100))).is_err());
     }
+
+    #[test]
+    fn classify_present_mcp_tool_covers_all_17_tools_and_rejects_unknowns() {
+        assert_eq!(PRESENT_TOOL_NAMES.len(), 17);
+        for name in PRESENT_TOOL_NAMES {
+            assert!(classify_present_tool_name(name).is_some(), "missing class for {name}");
+            let claude = format!("mcp__taco-present__{name}");
+            assert_eq!(classify_present_mcp_tool(&claude, Some(&claude)), classify_present_tool_name(name));
+            let slash = format!("taco-present/{name}");
+            assert_eq!(classify_present_mcp_tool(&slash, None), classify_present_tool_name(name));
+        }
+        assert_eq!(
+            classify_present_mcp_tool("mcp__taco-present__taco_ui_state", None),
+            Some(PresentToolClass::ReadOnly)
+        );
+        assert_eq!(
+            classify_present_mcp_tool("mcp__taco-present__taco_open_file", None),
+            Some(PresentToolClass::DisplayOnly)
+        );
+        assert_eq!(
+            classify_present_mcp_tool("mcp__taco-present__taco_propose_url", None),
+            Some(PresentToolClass::OpenPage)
+        );
+        assert_eq!(
+            classify_present_mcp_tool("mcp__taco-present__taco_run_command", None),
+            Some(PresentToolClass::UiControl)
+        );
+        assert_eq!(
+            classify_present_mcp_tool("mcp__taco-present__taco_delete_path", None),
+            Some(PresentToolClass::DestructiveUiControl)
+        );
+        assert_eq!(classify_present_mcp_tool("mcp__taco-present__unknown", None), None);
+        assert_eq!(classify_present_mcp_tool("mcp__other__taco_ui_state", None), None);
+        assert_eq!(classify_present_mcp_tool("Bash", None), None);
+    }
+
+    #[test]
+    fn ui_state_commands_settings_events_and_never_mode_work_via_hub() {
+        let dir = Tmp::new();
+        std::fs::create_dir_all(dir.0.join("src")).unwrap();
+        std::fs::write(dir.0.join("src/main.rs"), "fn main() {}\n").unwrap();
+
+        let hub = PresentHub::with_action_timeout(std::time::Duration::from_secs(2));
+        let tok = hub.register("ctrl", dir.0.clone(), dir.0.clone(), "agent/ctrl".into());
+
+        let ui = UiSnapshot {
+            active_pane: Some("editor".into()),
+            active_file: Some("src/main.rs".into()),
+            panels: vec![
+                PanelState {
+                    id: "explorer".into(),
+                    title: "Explorer".into(),
+                    visible: true,
+                    docked_side: "left".into(),
+                    maximized: false,
+                },
+                PanelState {
+                    id: "terminal".into(),
+                    title: "Terminal".into(),
+                    visible: false,
+                    docked_side: "bottom".into(),
+                    maximized: false,
+                },
+            ],
+            editor_groups: vec![EditorGroupInfo {
+                id: "editor".into(),
+                title: "Editor".into(),
+                active: true,
+                active_tab: Some("src/main.rs".into()),
+                tabs: vec![TabState {
+                    path: "src/main.rs".into(),
+                    title: "main.rs".into(),
+                    dirty: true,
+                    pinned: false,
+                    active: true,
+                    kind: "file".into(),
+                }],
+            }],
+            theme: Some(ThemeInfo { id: "dark".into(), name: "Dark".into(), dark: true, high_contrast: false }),
+            layout: Some(LayoutInfo { mode: "desktop".into(), maximized_panel: None, visible_tree: "split".into() }),
+            focused: Some(FocusedInfo {
+                role: "editor".into(),
+                label: "src/main.rs".into(),
+                id: Some("editor:src/main.rs".into()),
+            }),
+            open_dialogs: vec![],
+            commands: vec![
+                CommandInfo {
+                    id: "panel.hide".into(),
+                    title: "Panel: Hide panel".into(),
+                    category: Some("Panel".into()),
+                    args: vec![CommandArgSpec {
+                        name: "panel".into(),
+                        arg_type: "string".into(),
+                        required: true,
+                        description: "panel id".into(),
+                        choices: vec!["terminal".into()],
+                    }],
+                    enabled: true,
+                    destructive: false,
+                },
+                CommandInfo {
+                    id: "theme.set".into(),
+                    title: "Theme: Set theme by name".into(),
+                    category: Some("Theme".into()),
+                    args: vec![],
+                    enabled: true,
+                    destructive: false,
+                },
+            ],
+            settings: vec![
+                SettingInfo {
+                    key: "theme".into(),
+                    value_json: "\"dark\"".into(),
+                    default_json: "\"dark\"".into(),
+                    differs_from_default: false,
+                    origin: None,
+                    value_type: "string".into(),
+                    sensitive: false,
+                    description: "Active theme".into(),
+                },
+                SettingInfo {
+                    key: "tab_size".into(),
+                    value_json: "2".into(),
+                    default_json: "4".into(),
+                    differs_from_default: true,
+                    origin: Some("machine".into()),
+                    value_type: "integer".into(),
+                    sensitive: false,
+                    description: "Spaces per tab".into(),
+                },
+            ],
+            ui_control: UiControlMode::Never,
+            recent_events: vec![
+                UiEvent {
+                    seq: 1,
+                    kind: "file.open".into(),
+                    summary: "Opened src/main.rs".into(),
+                    detail: Some("src/main.rs".into()),
+                },
+                UiEvent {
+                    seq: 2,
+                    kind: "command".into(),
+                    summary: "Ran theme.set".into(),
+                    detail: Some("theme.set".into()),
+                },
+            ],
+            ..UiSnapshot::default()
+        };
+
+        hub.sync("ctrl", 0, Some(ui)).unwrap();
+
+        // Read-only tools succeed even when ui_control = never.
+        let state = hub.call_tool(&tok, "taco_ui_state", &json!({})).unwrap();
+        assert_eq!(state["connected"], true);
+        assert_eq!(state["ui"]["theme"]["id"], "dark");
+        assert_eq!(state["ui"]["settings_overrides"]["tab_size"]["value"], 2);
+        assert_eq!(state["ui"]["ui_control"], "never");
+
+        let cmds = hub.call_tool(&tok, "taco_list_commands", &json!({"query": "theme"})).unwrap();
+        assert_eq!(cmds["count"], 1);
+        assert_eq!(cmds["commands"][0]["id"], "theme.set");
+
+        let setting = hub.call_tool(&tok, "taco_get_setting", &json!({"key": "tab_size"})).unwrap();
+        assert_eq!(setting["value"], 2);
+        assert_eq!(setting["differs_from_default"], true);
+
+        let events = hub.call_tool(&tok, "taco_ui_events", &json!({"since": 1, "limit": 10})).unwrap();
+        assert_eq!(events["events"].as_array().unwrap().len(), 1);
+        assert_eq!(events["events"][0]["seq"], 2);
+
+        // State-changing tools fail fast when ui_control = never.
+        for (tool, args) in [
+            ("taco_run_command", json!({"id": "theme.set", "args": {"theme": "light"}})),
+            ("taco_set_setting", json!({"key": "tab_size", "value": 2})),
+            ("taco_edit_file", json!({"path": "src/main.rs", "edits": [{"old_text": "fn main", "new_text": "pub fn main"}]})),
+            ("taco_save_file", json!({"path": "src/main.rs"})),
+            ("taco_create_file", json!({"path": "src/new.rs", "content": ""})),
+            ("taco_rename_path", json!({"from": "src/main.rs", "to": "src/app.rs"})),
+            ("taco_delete_path", json!({"path": "src/main.rs"})),
+        ] {
+            let err = hub.call_tool(&tok, tool, &args).unwrap_err();
+            assert!(err.contains("never"), "{tool} expected 'never' refusal, got: {err}");
+        }
+    }
+
+    #[test]
+    fn file_tools_reject_paths_outside_workspace_and_dot_git() {
+        let dir = Tmp::new();
+        let hub = PresentHub::with_action_timeout(std::time::Duration::from_millis(200));
+        let tok = hub.register("sec", dir.0.clone(), dir.0.clone(), "agent/sec".into());
+        hub.sync("sec", 0, Some(UiSnapshot { ui_control: UiControlMode::Auto, ..UiSnapshot::default() })).unwrap();
+
+        for bad in ["../outside.txt", "/etc/passwd", ".git/config", "sub/../../escape.rs"] {
+            assert!(
+                hub.call_tool(&tok, "taco_edit_file", &json!({"path": bad, "edits": [{"old_text": "a", "new_text": "b"}]})).is_err(),
+                "edit should reject {bad}"
+            );
+            assert!(hub.call_tool(&tok, "taco_save_file", &json!({"path": bad})).is_err(), "save should reject {bad}");
+            assert!(hub.call_tool(&tok, "taco_create_file", &json!({"path": bad})).is_err(), "create should reject {bad}");
+            assert!(hub.call_tool(&tok, "taco_rename_path", &json!({"from": bad, "to": "ok.rs"})).is_err(), "rename from should reject {bad}");
+            assert!(hub.call_tool(&tok, "taco_rename_path", &json!({"from": "ok.rs", "to": bad})).is_err(), "rename to should reject {bad}");
+            assert!(hub.call_tool(&tok, "taco_delete_path", &json!({"path": bad})).is_err(), "delete should reject {bad}");
+        }
+    }
+
+    #[test]
+    fn sync_ui_action_round_trip_and_cancel_wakes_waiter() {
+        let dir = Tmp::new();
+        let hub = std::sync::Arc::new(PresentHub::with_action_timeout(std::time::Duration::from_secs(3)));
+        let tok = hub.register("act", dir.0.clone(), dir.0.clone(), "agent/act".into());
+        hub.sync("act", 0, Some(UiSnapshot { ui_control: UiControlMode::Ask, ..UiSnapshot::default() })).unwrap();
+
+        // Spawn a background device responder that delivers a UiActionReply on the next sync.
+        let hub_bg = hub.clone();
+        let responder = std::thread::spawn(move || {
+            for _ in 0..50 {
+                let (cmds, _) = hub_bg.sync("act", 0, None).unwrap();
+                if let Some(PresentCommand::UiAction { id, .. }) = cmds.last().map(|e| &e.command) {
+                    let reply = UiActionReply {
+                        id: id.clone(),
+                        ok: true,
+                        summary: "Closed panel Terminal".into(),
+                        data_json: Some(json!({"closed": "terminal"}).to_string()),
+                    };
+                    hub_bg
+                        .sync("act", cmds.len() as u64, Some(UiSnapshot { action_replies: vec![reply], ..UiSnapshot::default() }))
+                        .unwrap();
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        });
+
+        let res = hub
+            .call_tool(&tok, "taco_run_command", &json!({"id": "panel.hide", "args": {"panel": "terminal"}}))
+            .unwrap();
+        responder.join().unwrap();
+        assert_eq!(res["ok"], true);
+        assert_eq!(res["summary"], "Closed panel Terminal");
+        assert_eq!(res["closed"], "terminal");
+
+        // Now verify cancel_pending wakes a blocked action immediately.
+        let hub_cancel = hub.clone();
+        let canceller = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(40));
+            hub_cancel.cancel_pending("act");
+        });
+        let err = hub.call_tool(&tok, "taco_run_command", &json!({"id": "view.split_right"})).unwrap_err();
+        canceller.join().unwrap();
+        assert!(err.contains("cancelled"), "{err}");
+    }
 }

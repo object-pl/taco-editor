@@ -1819,9 +1819,12 @@ impl App {
 
         let inner = div().col().w_full().gap(6.0).p(10.0).no_shrink().mt(-offset).children(stream_children).on_layout(
             move |cx, rect| {
-                let known = cx.read(&st_content, |s| s.content);
+                let (known, pinned) = cx.read(&st_content, |s| (s.content, s.pinned_bottom));
                 if (known - rect.h).abs() > 0.5 {
                     cx.update(&st_content, |s, _| s.content = rect.h);
+                    if pinned {
+                        cx.notify();
+                    }
                 }
             },
         );
