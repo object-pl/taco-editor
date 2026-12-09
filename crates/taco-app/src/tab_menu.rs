@@ -886,7 +886,7 @@ impl App {
         }
         strip = strip.child(tab_row).child(div().grow(1.0));
         if let Some(status) = status {
-            strip = strip.child(div().row().items_center().pr(12.0).clip().child(status));
+            strip = strip.child(div().row().items_center().pl(8.0).pr(12.0).clip().child(status));
         }
 
         let (st_prev, st_next, st_first, st_last, st_menu) = (state, state, state, state, state);
