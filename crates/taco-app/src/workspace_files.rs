@@ -423,8 +423,8 @@ impl App {
             }
             return Some(parent_workspace_id(&selected).to_owned());
         }
-        if let Some(active) = self.active_buffer_id(cx)
-            && live.buffer(&active).is_some_and(|b| b.kind == BufferKind::File)
+        if let Some(active) = live.pane_active_tab(cx, &live.active().id)
+            && (live.buffer(&active).is_some_and(|b| b.kind == BufferKind::File) || live.media(&active).is_some())
         {
             return Some(parent_workspace_id(&active).to_owned());
         }
@@ -445,8 +445,8 @@ impl App {
                 return Some(selected);
             }
         }
-        if let Some(active) = self.active_buffer_id(cx)
-            && live.buffer(&active).is_some_and(|b| b.kind == BufferKind::File)
+        if let Some(active) = live.pane_active_tab(cx, &live.active().id)
+            && (live.buffer(&active).is_some_and(|b| b.kind == BufferKind::File) || live.media(&active).is_some())
         {
             return Some(active);
         }
@@ -868,6 +868,12 @@ impl App {
                     lsp_reopen.push((prev_id, updated));
                 }
             }
+            for m in &mut live.media {
+                if let Some(updated) = map_id(&m.id) {
+                    m.id = updated.clone();
+                    m.label = basename_of(&updated).to_owned();
+                }
+            }
             for pane in &mut live.panes {
                 for f in &mut pane.files {
                     if let Some(updated) = map_id(f) {
@@ -925,6 +931,11 @@ impl App {
             for b in &mut live.buffers {
                 if b.kind == BufferKind::File && matches(&b.id) {
                     b.deleted = true;
+                }
+            }
+            for m in &mut live.media {
+                if matches(&m.id) {
+                    m.deleted = true;
                 }
             }
         }

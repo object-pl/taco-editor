@@ -334,7 +334,7 @@ impl App {
             ));
             return;
         }
-        // Close clean open buffers belonging to the removed folder.
+        // Close clean open buffers and media tabs belonging to the removed folder.
         let to_close: Vec<String> = self
             .live()
             .map(|l| {
@@ -342,6 +342,7 @@ impl App {
                     .iter()
                     .filter(|b| b.kind == BufferKind::File && b.id.starts_with(&prefix))
                     .map(|b| b.id.clone())
+                    .chain(l.media.iter().filter(|m| m.id.starts_with(&prefix)).map(|m| m.id.clone()))
                     .collect()
             })
             .unwrap_or_default();
@@ -399,6 +400,11 @@ impl App {
                 && let Some(new_id) = map(&b.id)
             {
                 b.id = new_id;
+            }
+        }
+        for m in &mut live.media {
+            if let Some(new_id) = map(&m.id) {
+                m.id = new_id;
             }
         }
         for pane in &mut live.panes {

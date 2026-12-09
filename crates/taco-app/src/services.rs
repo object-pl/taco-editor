@@ -377,6 +377,8 @@ impl App {
         for id in changed {
             if self.live().is_some_and(|l| l.buffer(&id).is_some_and(|b| b.kind == BufferKind::File)) {
                 self.check_buffer(cx, &id);
+            } else if self.live().is_some_and(|l| l.media(&id).is_some()) {
+                self.check_media(cx, &id);
             }
         }
     }
@@ -404,6 +406,36 @@ impl App {
             .unwrap_or_default();
         for id in ids {
             self.check_buffer(cx, &id);
+        }
+        let media_ids: Vec<String> =
+            self.live().map(|l| l.media.iter().map(|m| m.id.clone()).collect()).unwrap_or_default();
+        for id in media_ids {
+            self.check_media(cx, &id);
+        }
+    }
+
+    fn check_media(&mut self, cx: &mut Cx, id: &str) {
+        let Some(slot) = self.slots.get(self.active) else { return };
+        match slot.ws.read(Path::new(id)) {
+            Ok(bytes) => {
+                let updated = match crate::media::classify_file(id, &bytes) {
+                    crate::media::FileContent::Image(decoded) => crate::media::MediaKind::Image(decoded),
+                    crate::media::FileContent::Binary { bytes } => crate::media::MediaKind::Binary { bytes },
+                    crate::media::FileContent::Text(t) => crate::media::MediaKind::Binary { bytes: t.len() },
+                };
+                if let Some(m) = self.live_mut().and_then(|l| l.media_mut(id)) {
+                    m.kind = updated;
+                    m.deleted = false;
+                }
+                cx.notify();
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                if let Some(m) = self.live_mut().and_then(|l| l.media_mut(id)) {
+                    m.deleted = true;
+                }
+                cx.notify();
+            }
+            Err(_) => {}
         }
     }
 

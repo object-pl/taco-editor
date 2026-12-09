@@ -722,6 +722,41 @@ impl App {
         }
         let q = self.queue;
         let items = self.pane_items(cx, pane);
+        if let (Some(live), Some(active_media)) = (self.live(), self.live().and_then(|l| l.pane_media(cx, pane)))
+            && let Some(media) = live.media(&active_media)
+        {
+            let pane_entity = live.pane(pane).expect("the editor panel has a pane");
+            let tabs = pane_entity.tabs;
+            let body = crate::media::media_view(cx, pane, media, q);
+            let owner = pane.to_owned();
+            let close = Rc::new(move |cx: &mut Cx, id: &str| send(cx, q, Msg::CloseIn(owner.clone(), id.to_owned())));
+            let several = live.panes.len() > 1;
+            let is_active = live.active().id == pane;
+            let status = (is_active || !several).then(|| text(media.status_summary(), t.small_mono(), t.text_muted));
+            let look = TabsLook {
+                quiet: several && !is_active,
+                label: if pane == "editor" {
+                    "Open files".to_owned()
+                } else {
+                    format!("Open files in {}", pane_title(pane))
+                },
+            };
+            let strip = tabs_in(cx, ids::tabs_in(pane), &tabs, &items, Some(close), status, body, &look);
+            let mut header = header.counter(active_media);
+            if self.phone.on && pane != "editor" {
+                let close_pane = pane.to_owned();
+                header = header.action(icon_button(
+                    cx,
+                    Id::new("editor-close").with(pane),
+                    "Close panel",
+                    24.0,
+                    None,
+                    icon_sized(Icon::Close, t.text_muted, SIZE_SMALL),
+                    move |cx| send(cx, q, Msg::PaneCommand(close_pane.clone(), "view.close_editor")),
+                ));
+            }
+            return (header, strip);
+        }
         let (Some(live), Some(active)) = (self.live(), self.buffer_in(cx, pane)) else {
             if self.live().is_none() {
                 return (header, self.empty_state(cx));

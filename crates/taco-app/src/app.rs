@@ -57,6 +57,10 @@ pub mod ids {
     pub fn editor_in(pane: &str, path: &str) -> Id {
         if pane == "editor" { editor(path) } else { editor(path).with(pane) }
     }
+    /// The media (image or binary placeholder) view for `path` in editor panel `pane`.
+    pub fn media_in(pane: &str, path: &str) -> Id {
+        Id::new("media").with(pane).with(path)
+    }
     pub fn tabs() -> Id {
         Id::new("editor-tabs")
     }
@@ -308,6 +312,8 @@ pub struct Problem {
 pub struct Live {
     pub scan: Scan,
     pub buffers: Vec<Buffer>,
+    /// Open non-text tabs (images and binary placeholders).
+    pub media: Vec<crate::media::MediaTab>,
     pub tree: Entity<TreeState>,
     /// The editor panels with their tabs, the first one first (see `editors`).
     pub panes: Vec<Pane>,
@@ -334,6 +340,7 @@ impl Live {
         Live {
             scan,
             buffers: Vec::new(),
+            media: Vec::new(),
             tree: cx.new_entity(TreeState::default()),
             panes: vec![Pane::new(cx, "editor")],
             active_pane: "editor".to_owned(),
@@ -372,6 +379,14 @@ impl Live {
 
     pub fn buffer(&self, id: &str) -> Option<&Buffer> {
         self.buffers.iter().find(|b| b.id == id)
+    }
+
+    pub fn media(&self, id: &str) -> Option<&crate::media::MediaTab> {
+        self.media.iter().find(|m| m.id == id)
+    }
+
+    pub fn media_mut(&mut self, id: &str) -> Option<&mut crate::media::MediaTab> {
+        self.media.iter_mut().find(|m| m.id == id)
     }
 }
 
@@ -996,7 +1011,7 @@ impl App {
 
     pub(crate) fn open_file(&mut self, cx: &mut Cx, path: &str) {
         let Some(live) = self.live() else { return };
-        if live.buffer(path).is_none() {
+        if live.buffer(path).is_none() && live.media(path).is_none() {
             let bytes = match self.slots[self.active].ws.read(Path::new(path)) {
                 Ok(b) => b,
                 Err(e) if e.kind() == io::ErrorKind::NotFound && self.is_project_settings_path(path) => Vec::new(),
@@ -1005,18 +1020,25 @@ impl App {
                     return;
                 }
             };
-            let text = match String::from_utf8(bytes) {
-                Ok(t) => t,
-                Err(_) => {
-                    self.say(format!("{path} is not UTF-8 text"));
-                    return;
-                }
-            };
             let label = path.rsplit('/').next().unwrap_or(path).to_owned();
-            let buffer = self.make_buffer(cx, path, &label, BufferKind::File, &text);
-            self.live_mut().expect("live").buffers.push(buffer);
-            self.say(format!("Opened {path}"));
-            self.lsp_did_open(cx, path);
+            match crate::media::classify_file(path, &bytes) {
+                crate::media::FileContent::Text(text) => {
+                    let buffer = self.make_buffer(cx, path, &label, BufferKind::File, &text);
+                    self.live_mut().expect("live").buffers.push(buffer);
+                    self.say(format!("Opened {path}"));
+                    self.lsp_did_open(cx, path);
+                }
+                crate::media::FileContent::Image(decoded) => {
+                    let tab = crate::media::MediaTab::image(path, &label, decoded);
+                    self.live_mut().expect("live").media.push(tab);
+                    self.say(format!("Opened {path}"));
+                }
+                crate::media::FileContent::Binary { bytes } => {
+                    let tab = crate::media::MediaTab::binary(path, &label, bytes);
+                    self.live_mut().expect("live").media.push(tab);
+                    self.say(format!("Opened {path} (binary file, {bytes} bytes)"));
+                }
+            }
         }
         self.activate_tab(cx, path);
     }
@@ -1056,6 +1078,26 @@ impl App {
             return;
         }
         let Some(live) = self.live() else { return };
+        if live.media(id).is_some() {
+            let shown_elsewhere = live.panes.iter().any(|p| p.id != pane && p.has(id));
+            let was_active = live.active().id == pane && live.pane_media(cx, pane).as_deref() == Some(id);
+            if !shown_elsewhere
+                && let Some(live) = self.live_mut()
+                && let Some(at) = live.media.iter().position(|m| m.id == id)
+            {
+                live.media.remove(at);
+            }
+            self.remove_tab(cx, pane, id);
+            if was_active {
+                let pane = self.active_pane_id().map(str::to_owned);
+                match pane {
+                    Some(p) => self.focus_pane(cx, &p),
+                    None => cx.request_focus(ids::tree()),
+                }
+            }
+            self.say(format!("Closed {id}"));
+            return;
+        }
         let Some(buffer) = live.buffer(id) else { return };
         let shown_elsewhere = live.panes.iter().any(|p| p.id != pane && p.has(id));
         let was_active = live.active().id == pane && live.pane_buffer(cx, pane).as_deref() == Some(id);
@@ -1538,11 +1580,12 @@ impl App {
 
     fn step_tab(&mut self, cx: &mut Cx, delta: isize) {
         let Some(live) = self.live() else { return };
-        let files: Vec<&String> = live.active().files.iter().filter(|f| live.buffer(f).is_some()).collect();
+        let files: Vec<&String> =
+            live.active().files.iter().filter(|f| live.buffer(f).is_some() || live.media(f).is_some()).collect();
         if files.is_empty() {
             return;
         }
-        let Some(active) = self.active_buffer_id(cx) else { return };
+        let Some(active) = live.pane_active_tab(cx, &live.active().id) else { return };
         let n = files.len() as isize;
         let at = files.iter().position(|f| **f == active).unwrap_or(0) as isize;
         let next = files[(at + delta).rem_euclid(n) as usize].clone();
@@ -1568,7 +1611,8 @@ impl App {
                 if self.close_active_diff(cx) {
                     return;
                 }
-                if let Some(b) = self.active_buffer_id(cx) {
+                let active = self.live().and_then(|l| l.pane_active_tab(cx, &l.active().id));
+                if let Some(b) = active {
                     self.close_buffer(cx, &b);
                 }
             }
