@@ -15,7 +15,7 @@ use taco_agents::{
 use taco_app::{AgentOpenPages, App, HostPaths, Msg, Panel, WorkspaceSpec, ids, new_app};
 use taco_platform::headless::{FakeWebView, HeadlessPlatform};
 use taco_platform::{Platform, WebViewCommand, WebViewEvent};
-use taco_ui::{A11yTree, Button, Id, Modifiers, Role, Toggled, Ui};
+use taco_ui::{A11yTree, Button, Id, Keystroke, Modifiers, Role, TextInput, Toggled, Ui};
 
 struct TempDir(PathBuf);
 
@@ -461,4 +461,85 @@ fn phone_layout_shows_web_panel_and_hides_webview_when_another_panel_is_active()
     h.app.handle(&mut h.ui.cx, Msg::PhonePanel(Panel::Web.id().to_owned()));
     h.frames(3);
     assert!(h.webviews.is_visible());
+}
+
+#[test]
+fn typing_address_in_web_panel_navigates_validates_and_escape_restores() {
+    let mut h = Harness::new("typed-addr");
+    h.app.handle(&mut h.ui.cx, Msg::TogglePanel(Panel::Web));
+    h.frames(4);
+
+    // Focus Web address bar, type a bare host `example.com`, press Enter -> navigates to https://example.com/.
+    h.click(ids::web_address_bar());
+    h.ui.text_input(&TextInput::Insert("example.com".into()));
+    h.frames(2);
+    h.ui.key_down(&Keystroke::parse("enter").unwrap(), None);
+    h.frames(4);
+
+    assert_eq!(h.app.web_current_url(), Some("https://example.com/"));
+    assert_eq!(h.webviews.last_navigated_url().as_deref(), Some("https://example.com/"));
+    assert!(h.webviews.is_visible());
+    assert_eq!(h.tree().expect(Role::TextInput, "Web address").value(), Some("https://example.com/"));
+
+    // Start typing something else, then press Escape -> restores the current URL without navigating.
+    h.click(ids::web_address_bar());
+    h.ui.key_down(&Keystroke::parse("ctrl-a").unwrap(), None);
+    h.ui.text_input(&TextInput::Insert("unfinished.example".into()));
+    h.frames(2);
+    assert_eq!(h.tree().expect(Role::TextInput, "Web address").value(), Some("unfinished.example"));
+    h.ui.key_down(&Keystroke::parse("escape").unwrap(), None);
+    h.frames(4);
+    assert_eq!(h.tree().expect(Role::TextInput, "Web address").value(), Some("https://example.com/"));
+    assert_eq!(h.app.web_current_url(), Some("https://example.com/"));
+
+    // Disallowed scheme is rejected with a notice and does not navigate.
+    h.click(ids::web_address_bar());
+    h.ui.key_down(&Keystroke::parse("ctrl-a").unwrap(), None);
+    h.ui.text_input(&TextInput::Insert("file:///etc/passwd".into()));
+    h.frames(2);
+    h.ui.key_down(&Keystroke::parse("enter").unwrap(), None);
+    h.frames(4);
+    assert_eq!(h.app.web_current_url(), Some("https://example.com/"));
+    assert_eq!(h.webviews.last_navigated_url().as_deref(), Some("https://example.com/"));
+    assert!(
+        h.tree().by_role(Role::Note).iter().any(|n| n.label().is_some_and(|l| l.contains("not allowed"))),
+        "{}",
+        h.tree().dump()
+    );
+    // Escape clears the bad input back to the loaded URL.
+    h.ui.key_down(&Keystroke::parse("escape").unwrap(), None);
+    h.frames(4);
+    assert_eq!(h.tree().expect(Role::TextInput, "Web address").value(), Some("https://example.com/"));
+
+    // Redirect reported by the platform updates the editable address field too.
+    h.webviews.push_event(WebViewEvent::UrlChanged("https://example.com/welcome".into()));
+    h.frames(3);
+    assert_eq!(h.tree().expect(Role::TextInput, "Web address").value(), Some("https://example.com/welcome"));
+}
+
+#[test]
+fn typed_address_ignores_agents_open_pages_never_while_agent_proposals_still_obey_it() {
+    let mut h = Harness::with_setting("typed-never", "never");
+    assert_eq!(h.app.effective_open_pages(), AgentOpenPages::Never);
+
+    // Agent proposal still obeys `agents.open_pages = "never"`.
+    let pid = h.propose("https://example.test/from-agent", "Agent doc", "Ref");
+    h.pump_polls();
+    assert!(!h.app.panel_open(&h.ui.cx, Panel::Web));
+    assert!(h.ui.rect_of(Id::new("web-prop-open").with(&pid)).is_none());
+
+    // Opening Panel::Web manually and typing an address navigates and embeds normally.
+    h.app.handle(&mut h.ui.cx, Msg::TogglePanel(Panel::Web));
+    h.frames(4);
+    h.click(ids::web_address_bar());
+    h.ui.text_input(&TextInput::Insert("example.test/typed".into()));
+    h.frames(2);
+    h.ui.key_down(&Keystroke::parse("enter").unwrap(), None);
+    h.frames(4);
+
+    assert_eq!(h.app.web_current_url(), Some("https://example.test/typed"));
+    assert_eq!(h.webviews.last_navigated_url().as_deref(), Some("https://example.test/typed"));
+    assert!(h.webviews.is_visible());
+    assert_eq!(h.tree().expect(Role::TextInput, "Web address").value(), Some("https://example.test/typed"));
+    assert!(h.ui.audit_accessibility().is_empty(), "{:?}", h.ui.audit_accessibility());
 }

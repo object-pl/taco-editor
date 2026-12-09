@@ -115,7 +115,7 @@ pub mod ids {
     pub fn web_body() -> Id {
         Id::new("web-panel-body")
     }
-    /// Read-only address bar in `Panel::Web`'s Taco chrome header.
+    /// Editable address bar in `Panel::Web`'s Taco chrome header.
     pub fn web_address_bar() -> Id {
         Id::new("web-address-bar")
     }
@@ -689,7 +689,7 @@ impl App {
             tasks: crate::tasks::TasksState::new(cx),
             agents: Default::default(),
             present: Default::default(),
-            web: Default::default(),
+            web: crate::web_panel::WebPanelState::new(cx),
             group: Default::default(),
             remote: Default::default(),
             autosave: Default::default(),
