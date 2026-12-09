@@ -90,6 +90,7 @@ pub struct DesktopPlatform {
     clipboard: SystemClipboard,
     window: webview::WindowSlot,
     webview: webview::DesktopWebView,
+    trash: bool,
 }
 
 impl Default for DesktopPlatform {
@@ -102,7 +103,14 @@ impl DesktopPlatform {
     pub fn new() -> DesktopPlatform {
         let window: webview::WindowSlot = Rc::new(RefCell::new(None));
         let webview = webview::DesktopWebView::new(window.clone());
-        DesktopPlatform { clipboard: SystemClipboard::default(), window, webview }
+        DesktopPlatform { clipboard: SystemClipboard::default(), window, webview, trash: true }
+    }
+
+    /// A platform that deletes permanently instead of using the system trash, for test drivers
+    /// that must not fill the trash of the machine they run on.
+    pub fn without_trash(mut self) -> DesktopPlatform {
+        self.trash = false;
+        self
     }
 
     fn window_attacher(&self) -> impl FnMut(Arc<taco_platform_winit::winit::window::Window>) + 'static {
@@ -178,10 +186,13 @@ impl Platform for DesktopPlatform {
     }
 
     fn has_trash(&self) -> bool {
-        cfg!(any(windows, target_os = "linux", target_os = "macos"))
+        self.trash && cfg!(any(windows, target_os = "linux", target_os = "macos"))
     }
 
     fn trash(&mut self, path: &std::path::Path) -> Result<(), PlatformError> {
+        if !self.trash {
+            return Err(PlatformError::unsupported("the system trash", self.name()));
+        }
         #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
         {
             trash::delete(path).map_err(|e| PlatformError(e.to_string()))
