@@ -187,6 +187,12 @@ impl Connection {
         }
     }
 
+    /// Drops stashed notifications with `method` (used when `session/load` replays history that the
+    /// host already restored from disk).
+    pub fn discard_stashed_notifications(&mut self, method: &str) {
+        self.stash.retain(|m| !matches!(m, Message::Notification { method: got, .. } if got == method));
+    }
+
     /// Sends a request and waits for its answer. Other messages that arrive meanwhile are kept
     /// and returned by later calls to [`recv`](Self::recv), in order.
     pub fn call(&mut self, method: &str, params: Value, timeout: Duration) -> Result<Value> {

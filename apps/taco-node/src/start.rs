@@ -18,6 +18,81 @@ use std::time::{Duration, Instant};
 /// The environment variable that names the program to start, for a build that is not installed.
 pub const PROGRAM_ENV: &str = "TACO_TRAY_EXE";
 
+/// File written by the editor in the group directory with the PID of the node process it started,
+/// so a newer build of the editor knows it owns that process and may safely restart it on version mismatch.
+pub const OWNED_PID_FILE: &str = "editor-owned.pid";
+
+/// Records that the editor started the local node process `pid`.
+pub fn write_owned_pid(dir: &Path, pid: u32) {
+    let _ = std::fs::create_dir_all(dir);
+    let _ = std::fs::write(dir.join(OWNED_PID_FILE), pid.to_string());
+}
+
+/// Returns `true` when `dir/editor-owned.pid` records `pid` as started by the editor.
+pub fn is_owned_pid(dir: &Path, pid: u32) -> bool {
+    std::fs::read_to_string(dir.join(OWNED_PID_FILE))
+        .ok()
+        .and_then(|s| s.trim().parse::<u32>().ok())
+        .is_some_and(|saved| saved == pid)
+}
+
+/// Stops an editor-owned local node process: asks for a clean IPC shutdown first, then falls back
+/// to terminating `pid` if an older node does not understand `Op::Shutdown`.
+pub fn stop_owned_node(dir: &Path, pid: u32) {
+    use crate::ipc::{ENDPOINT_FILE, Endpoint, ProbeStatus, probe_status, request_shutdown};
+    let _ = request_shutdown(dir);
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < deadline {
+        if probe_status(dir) == ProbeStatus::Unreachable {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    terminate_pid(pid);
+    let kill_deadline = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < kill_deadline {
+        if probe_status(dir) == ProbeStatus::Unreachable {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    if Endpoint::read(dir).is_ok_and(|e| e.pid == pid) && probe_status(dir) == ProbeStatus::Unreachable {
+        let _ = std::fs::remove_file(dir.join(ENDPOINT_FILE));
+    }
+}
+
+#[cfg(unix)]
+fn terminate_pid(pid: u32) {
+    unsafe extern "C" {
+        fn kill(pid: i32, sig: i32) -> i32;
+    }
+    let Ok(raw) = i32::try_from(pid) else { return };
+    if raw <= 1 {
+        return;
+    }
+    // SAFETY: sending SIGTERM to an owned child/detached node process recorded by this editor.
+    let _ = unsafe { kill(raw, 15) };
+    std::thread::sleep(Duration::from_millis(400));
+    // SAFETY: follow-up SIGKILL if the stale process ignored SIGTERM (harmless ESRCH if already exited).
+    let _ = unsafe { kill(raw, 9) };
+}
+
+#[cfg(windows)]
+fn terminate_pid(pid: u32) {
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+    let _ = Command::new("taskkill")
+        .args(["/PID", &pid.to_string(), "/F"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(0x0800_0000)
+        .status();
+}
+
+#[cfg(not(any(unix, windows)))]
+fn terminate_pid(_pid: u32) {}
+
 /// The names the node program has on this system, the first found wins.
 pub fn program_names() -> &'static [&'static str] {
     if cfg!(windows) { &["taco-tray.exe"] } else { &["taco-tray", "taco-node"] }
@@ -206,7 +281,9 @@ impl Launcher for SystemLauncher {
             command.process_group(0);
         }
         // The child is not waited for; the editor ends without it.
-        command.spawn().map(|_| ())
+        let child = command.spawn()?;
+        write_owned_pid(dir, child.id());
+        Ok(())
     }
 }
 
@@ -219,6 +296,8 @@ pub enum Outcome {
     Started,
     /// The node package is not installed (no program was found).
     NotInstalled,
+    /// A node process not owned by the editor is running an incompatible version.
+    VersionMismatch { node: String, editor: String },
     /// The program was found but could not be started, or did not answer in time.
     Failed(String),
 }
@@ -237,6 +316,9 @@ impl Outcome {
                  Install the taco-node package with the Taco installer."
                     .to_owned(),
             ),
+            Outcome::VersionMismatch { node, editor } => {
+                Some(format!("The Taco node on this machine is version {node}, the editor is {editor}; restart Taco"))
+            }
             Outcome::Failed(why) => Some(format!("The Taco node of this device could not be started: {why}")),
         }
     }
@@ -285,6 +367,67 @@ pub fn ensure(
             ));
         }
         std::thread::sleep(wait.poll);
+    }
+}
+
+/// Like [`ensure`], checking the local node's protocol and build version. On mismatch: restarts
+/// the node automatically when the editor owns it (`editor_owned`), otherwise returns
+/// [`Outcome::VersionMismatch`] without terminating an externally managed node.
+#[allow(clippy::too_many_arguments, reason = "injectable probes and launcher for deterministic unit tests")]
+pub fn ensure_compatible(
+    dir: &Path,
+    probe: &dyn Fn() -> crate::ipc::ProbeStatus,
+    stop_owned: &dyn Fn(u32),
+    locate: &dyn Fn() -> Option<PathBuf>,
+    launcher: &dyn Launcher,
+    wait: Wait,
+    editor_version: &str,
+    editor_protocol: u32,
+) -> Outcome {
+    use crate::ipc::{ProbeStatus, format_version_label};
+    match probe() {
+        ProbeStatus::Compatible => return Outcome::Running,
+        ProbeStatus::Mismatch { pid, node_protocol, node_version, editor_owned } => {
+            let node_label = format_version_label(node_version.as_deref(), node_protocol);
+            let editor_label = format_version_label(Some(editor_version), editor_protocol);
+            if !editor_owned {
+                return Outcome::VersionMismatch { node: node_label, editor: editor_label };
+            }
+            stop_owned(pid);
+            let stop_deadline = Instant::now() + wait.total;
+            while probe() != ProbeStatus::Unreachable {
+                if Instant::now() >= stop_deadline {
+                    return Outcome::VersionMismatch { node: node_label, editor: editor_label };
+                }
+                std::thread::sleep(wait.poll);
+            }
+        }
+        ProbeStatus::Unreachable => {}
+    }
+    let Some(exe) = locate() else { return Outcome::NotInstalled };
+    if let Err(e) = launcher.launch(&exe, dir) {
+        return Outcome::Failed(format!("{}: {e}", exe.display()));
+    }
+    let deadline = Instant::now() + wait.total;
+    loop {
+        match probe() {
+            ProbeStatus::Compatible => return Outcome::Started,
+            ProbeStatus::Mismatch { node_protocol, node_version, .. } if Instant::now() >= deadline => {
+                return Outcome::VersionMismatch {
+                    node: format_version_label(node_version.as_deref(), node_protocol),
+                    editor: format_version_label(Some(editor_version), editor_protocol),
+                };
+            }
+            _ if Instant::now() >= deadline => {
+                return Outcome::Failed(format!(
+                    "{} did not answer within {} s; see node.log in {}",
+                    exe.display(),
+                    wait.total.as_secs(),
+                    dir.display()
+                ));
+            }
+            _ => std::thread::sleep(wait.poll),
+        }
     }
 }
 
@@ -489,5 +632,65 @@ mod tests {
         assert!(matches!(&out, Outcome::Failed(why) if why.contains("did not answer")), "{out:?}");
         assert!(started.elapsed() < Duration::from_secs(2), "the wait is bounded");
         assert!(out.note().unwrap().contains("could not be started"));
+    }
+
+    #[test]
+    fn ensure_compatible_restarts_editor_owned_stale_node_and_reports_unowned_mismatch() {
+        use crate::ipc::ProbeStatus;
+
+        // 1. Unowned node with older protocol -> reports VersionMismatch and never stops/restarts it.
+        let stopped = Cell::new(0u32);
+        let launcher = fake(false);
+        let out = ensure_compatible(
+            Path::new("/g"),
+            &|| ProbeStatus::Mismatch {
+                pid: 4242,
+                node_protocol: 1,
+                node_version: Some("0.1.0".into()),
+                editor_owned: false,
+            },
+            &|pid| stopped.set(pid),
+            &|| Some("/p/taco-node".into()),
+            &launcher,
+            FAST,
+            "0.2.0",
+            2,
+        );
+        assert_eq!(stopped.get(), 0, "must not stop a node not owned by the editor");
+        assert!(launcher.launched.borrow().is_empty());
+        assert_eq!(
+            out.note().as_deref(),
+            Some(
+                "The Taco node on this machine is version 0.1.0 (protocol 1), the editor is 0.2.0 (protocol 2); restart Taco"
+            )
+        );
+
+        // 2. Editor-owned stale node -> stops old PID, launches new binary, waits for Compatible.
+        let stage = Cell::new(0u8);
+        let stopped_pid = Cell::new(0u32);
+        let launcher = fake(false);
+        let out = ensure_compatible(
+            Path::new("/g"),
+            &|| match stage.get() {
+                0 => ProbeStatus::Mismatch { pid: 7777, node_protocol: 1, node_version: None, editor_owned: true },
+                1 => {
+                    stage.set(2);
+                    ProbeStatus::Unreachable
+                }
+                _ => ProbeStatus::Compatible,
+            },
+            &|pid| {
+                stopped_pid.set(pid);
+                stage.set(1);
+            },
+            &|| Some("/p/taco-node".into()),
+            &launcher,
+            FAST,
+            "0.0.0",
+            2,
+        );
+        assert_eq!(stopped_pid.get(), 7777);
+        assert_eq!(out, Outcome::Started);
+        assert_eq!(*launcher.launched.borrow(), vec![(PathBuf::from("/p/taco-node"), PathBuf::from("/g"))]);
     }
 }

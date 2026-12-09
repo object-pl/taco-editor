@@ -58,13 +58,35 @@ impl AgentsConnector for NodeAgentsConnector {
         }
         let id = NodeId::new(node);
         let device = h.cache.device_of(&id).ok_or_else(|| format!("no node named `{node}` answers in the group"))?;
+        let remote_proto =
+            h.cache.entries().into_iter().find(|e| e.device == device).map_or(1, |e| e.state.caps.protocol_version());
         let peer = h.peers.get(&device).ok_or_else(|| format!("the address of `{node}` is not known"))?;
         let bytes = wire::encode_request(request).map_err(|e| e.to_string())?;
         let _active = h.activity.begin("agent call");
         let wire_out = h.agents_wire.clone();
-        let answer =
-            h.runtime.block_on(async move { wire_out.call(&peer, bytes).await }).map_err(|e| format!("{node}: {e}"))?;
-        wire::decode_response(&answer).map_err(|e| e.to_string())
+        let read_only = matches!(
+            request,
+            AgentRequest::Info
+                | AgentRequest::List
+                | AgentRequest::Approvals
+                | AgentRequest::Activity { .. }
+                | AgentRequest::ActivityLog { .. }
+                | AgentRequest::PresentSync { .. }
+        );
+        let answer = h
+            .runtime
+            .block_on(async move {
+                if read_only {
+                    tokio::time::timeout(std::time::Duration::from_secs(3), wire_out.call(&peer, bytes))
+                        .await
+                        .map_err(|_| "timed out waiting for node".to_owned())?
+                        .map_err(|e| e.to_string())
+                } else {
+                    wire_out.call(&peer, bytes).await.map_err(|e| e.to_string())
+                }
+            })
+            .map_err(|e| format!("{node}: {e}"))?;
+        translate_remote_answer(node, remote_proto, &answer)
     }
 
     fn place(&self, repo: &str) -> Result<String, String> {
@@ -90,5 +112,53 @@ impl AgentsConnector for NodeAgentsConnector {
         } else {
             refused.join("; ")
         })
+    }
+}
+
+/// Decodes an agent service response from remote device `node`, translating wire decode failures
+/// into a clear version-mismatch message naming the device.
+pub fn translate_remote_answer(node: &str, remote_proto: u32, answer: &[u8]) -> Result<AgentResponse, String> {
+    let version_err = || {
+        if remote_proto > wire::AGENTS_PROTOCOL_VERSION {
+            format!("device {node} runs a newer Taco (update Taco on this device)")
+        } else {
+            format!("device {node} runs an older Taco (update Taco on {node})")
+        }
+    };
+    match wire::decode_response(answer) {
+        Ok(AgentResponse::Error(msg)) if wire::is_decode_error(&msg) => Ok(AgentResponse::Error(version_err())),
+        Ok(resp) => Ok(resp),
+        Err(_) => Err(version_err()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn remote_decode_errors_become_clear_older_taco_messages() {
+        let older_err =
+            wire::encode_response(&AgentResponse::Error("request: Hit the end of buffer, expected more data".into()))
+                .unwrap();
+        let got = translate_remote_answer("beta", 1, &older_err).unwrap();
+        assert_eq!(got, AgentResponse::Error("device beta runs an older Taco (update Taco on beta)".into()));
+
+        let undecodable = translate_remote_answer("beta", 1, &[0xff, 0xff, 0xff]).unwrap_err();
+        assert!(undecodable.contains("device beta runs an older Taco"), "{undecodable}");
+
+        let newer_err = wire::encode_response(&AgentResponse::Error(
+            "request: Found a serde_enum variant that was not valid".into(),
+        ))
+        .unwrap();
+        let got = translate_remote_answer("gamma", wire::AGENTS_PROTOCOL_VERSION + 1, &newer_err).unwrap();
+        assert_eq!(got, AgentResponse::Error("device gamma runs a newer Taco (update Taco on this device)".into()));
+
+        // Normal application errors pass through unchanged.
+        let normal = wire::encode_response(&AgentResponse::Error("no agent named `x` on this node".into())).unwrap();
+        assert_eq!(
+            translate_remote_answer("beta", 1, &normal).unwrap(),
+            AgentResponse::Error("no agent named `x` on this node".into())
+        );
     }
 }

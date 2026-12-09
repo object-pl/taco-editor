@@ -1149,18 +1149,25 @@ fn chat_messages_show_local_times_today_and_earlier_days_with_hover_focus_full_t
                 }]),
                 AgentRequest::Approvals => AgentResponse::Approvals(Vec::new()),
                 AgentRequest::ActivityLog { since, .. } => AgentResponse::ActivityLog {
-                    entries: if *since >= 4 {
+                    entries: if *since >= 6 {
                         Vec::new()
                     } else {
                         vec![
+                            // Start notice and user prompt share the same timestamp (as AgentHost logs).
+                            ActivityEntry {
+                                at: self.yesterday_utc,
+                                text: "started on agent/clock-test in demo".into(),
+                            },
                             ActivityEntry { at: self.yesterday_utc, text: "you: Check timestamps".into() },
                             ActivityEntry { at: self.earlier_today_utc, text: "Read src/main.rs".into() },
                             ActivityEntry { at: self.earlier_today_utc + 30, text: "agent: All set.".into() },
+                            // Turn-ended notice shares the assistant message timestamp.
+                            ActivityEntry { at: self.earlier_today_utc + 30, text: "turn ended: EndTurn".into() },
                             // Entry with at=0 falls back to device arrival time (now_utc = 15:30:45).
-                            ActivityEntry { at: 0, text: "started on agent/clock-test in demo".into() },
+                            ActivityEntry { at: 0, text: "stopped".into() },
                         ]
                     },
-                    next: 4,
+                    next: 6,
                 },
                 _ => AgentResponse::Done,
             })
@@ -1179,19 +1186,27 @@ fn chat_messages_show_local_times_today_and_earlier_days_with_hover_focus_full_t
     h.until("timed chat loaded", |h| h.tree().find(Role::Label, "Sent at 2026-12-08 23:15:45").is_some());
     let tree = h.tree();
 
-    // Earlier day shows date + HH:MM; today's messages show HH:MM; arrival-fallback uses clock now (15:30).
-    assert_eq!(tree.find(Role::Label, "Sent at 2026-12-08 23:15:45").and_then(|n| n.value()), Some("2026-12-08 23:15"));
-    assert_eq!(tree.find(Role::Label, "Sent at 2026-12-09 12:20:25").and_then(|n| n.value()), Some("12:20"));
-    assert_eq!(tree.find(Role::Label, "Sent at 2026-12-09 12:20:55").and_then(|n| n.value()), Some("12:20"));
-    assert_eq!(tree.find(Role::Label, "Sent at 2026-12-09 15:30:45").and_then(|n| n.value()), Some("15:30"));
-    // Message accessibility labels include the full date and time.
+    // Exactly one "Sent at <time>" label per chat message (User + Assistant), not duplicated by
+    // adjacent system notices or tool output rows.
+    let sent_at_labels: Vec<(&str, Option<&str>)> = tree
+        .by_role(Role::Label)
+        .into_iter()
+        .filter_map(|n| n.label().filter(|l| l.starts_with("Sent at ")).map(|l| (l, n.value())))
+        .collect();
+    assert_eq!(
+        sent_at_labels,
+        vec![("Sent at 2026-12-08 23:15:45", Some("2026-12-08 23:15")), ("Sent at 2026-12-09 12:20:55", Some("12:20"))],
+        "expected exactly one Sent at label per chat message:\n{}",
+        tree.dump()
+    );
+    // Message and notice accessibility labels still include the full date and time (including arrival fallback).
     assert!(tree.find(Role::TextInput, "User message, 2026-12-08 23:15:45").is_some());
     assert!(tree.find(Role::TextInput, "Tool output, 2026-12-09 12:20:25").is_some());
     assert!(tree.find(Role::TextInput, "Message from clock-test, 2026-12-09 12:20:55").is_some());
     assert!(tree.find(Role::TextInput, "Session notice, 2026-12-09 15:30:45").is_some());
 
-    // Focusing a timestamp badge expands it to the full date and time.
-    h.ui.set_focus(Some(Id::new("chat-time").with(2usize)));
+    // Focusing a message's timestamp badge expands it to the full date and time.
+    h.ui.set_focus(Some(Id::new("chat-time").with(3usize)));
     h.frames(2);
     assert_eq!(
         h.tree().find(Role::Label, "Sent at 2026-12-09 12:20:55").and_then(|n| n.value()),
@@ -1345,5 +1360,515 @@ fn delete_session_dialog_handles_finished_running_unmerged_branch_and_delete_all
     h.click(Id::new("agent-delete-confirm"));
     h.until("all sessions gone", |h| h.tree().by_role(Role::ListBoxOption).is_empty());
     assert_eq!(cluster.deleted.lock().unwrap().last(), Some(&("beta".into(), "old-stopped".into(), false)));
+    h.assert_a11y_clean();
+}
+
+#[test]
+fn stopped_restored_session_offers_review_delete_and_resume() {
+    use taco_agents::ActivityEntry;
+
+    struct ResumableCluster {
+        status: Mutex<AgentStatus>,
+        log: Mutex<Vec<ActivityEntry>>,
+        resumed: Mutex<Vec<(String, String)>>,
+    }
+    impl AgentsConnector for ResumableCluster {
+        fn nodes(&self) -> Vec<String> {
+            vec!["beta".into()]
+        }
+        fn call(&self, node: &str, request: &AgentRequest) -> Result<AgentResponse, String> {
+            Ok(match request {
+                AgentRequest::Info => AgentResponse::Info(NodeInfo {
+                    node: node.to_owned(),
+                    repos: vec!["demo".into()],
+                    kinds: vec!["claude".into()],
+                }),
+                AgentRequest::List => AgentResponse::Agents(vec![AgentSnapshot {
+                    name: "fix-totals".into(),
+                    node: node.to_owned(),
+                    repo: "demo".into(),
+                    branch: "agent/fix-totals".into(),
+                    status: self.status.lock().unwrap().clone(),
+                    task: Some("Fix totals".into()),
+                    changed_files: vec!["src/lib.rs".into()],
+                    tokens: None,
+                    cost: None,
+                    pending_approvals: 0,
+                    version: 1,
+                    present_connected: false,
+                    title: Some("Fix totals after restart".into()),
+                }]),
+                AgentRequest::Approvals => AgentResponse::Approvals(Vec::new()),
+                AgentRequest::ActivityLog { since, .. } => {
+                    let all = self.log.lock().unwrap();
+                    let skip = (*since as usize).min(all.len());
+                    AgentResponse::ActivityLog { entries: all[skip..].to_vec(), next: all.len() as u64 }
+                }
+                AgentRequest::Resume { agent, .. } => {
+                    self.resumed.lock().unwrap().push((node.to_owned(), agent.clone()));
+                    *self.status.lock().unwrap() = AgentStatus::Idle;
+                    self.log
+                        .lock()
+                        .unwrap()
+                        .push(ActivityEntry { at: 1_796_826_700, text: format!("resumed session on agent/{agent}") });
+                    AgentResponse::Resumed { loaded_conversation: true }
+                }
+                _ => AgentResponse::Done,
+            })
+        }
+        fn place(&self, _repo: &str) -> Result<String, String> {
+            Ok("beta".into())
+        }
+    }
+
+    let cluster = Arc::new(ResumableCluster {
+        status: Mutex::new(AgentStatus::Stopped),
+        log: Mutex::new(vec![
+            ActivityEntry { at: 1_796_826_500, text: "you: Fix totals".into() },
+            ActivityEntry { at: 1_796_826_520, text: "agent: Updated src/lib.rs.".into() },
+        ]),
+        resumed: Mutex::new(Vec::new()),
+    });
+
+    let dir = project("resume-stopped");
+    let mut h = Harness::desktop(&dir);
+    h.app.set_agents_connector(cluster.clone());
+    h.click(Id::new("rail").with("agent-sessions"));
+    h.key("ctrl-shift-a");
+
+    h.until("stopped session shown with Resume button", |h| {
+        h.tree().find(Role::Button, "Resume").is_some() && h.tree().find(Role::Button, "Review changes").is_some()
+    });
+    let tree = h.tree();
+    assert!(
+        tree.by_role(Role::ListBoxOption)
+            .iter()
+            .any(|n| n.label().is_some_and(|l| l.contains("Fix totals after restart") && l.contains("stopped"))),
+        "{}",
+        tree.dump()
+    );
+    assert!(tree.find(Role::Button, "Stop agent").is_none(), "stopped session hides Stop button");
+    h.assert_a11y_clean();
+
+    // Chat header menu also offers Resume session and Delete session.
+    h.click(Id::new("agent-chat-actions"));
+    assert!(h.tree().find(Role::MenuItem, "Resume session").is_some());
+    assert!(h.tree().find(Role::MenuItem, "Delete session...").is_some());
+    h.key("escape");
+
+    // Clicking Resume sends AgentRequest::Resume and restores the prompt input once Idle.
+    h.click(Id::new("agent-resume"));
+    h.until("session resumed to idle with prompt bar", |h| {
+        h.tree().find(Role::TextInput, "Prompt for the selected agent").is_some()
+    });
+    assert_eq!(*cluster.resumed.lock().unwrap(), vec![("beta".into(), "fix-totals".into())]);
+    h.assert_a11y_clean();
+}
+
+#[test]
+fn version_mismatch_and_older_device_errors_render_clearly() {
+    struct FailingCluster {
+        node: String,
+        err: String,
+    }
+    impl AgentsConnector for FailingCluster {
+        fn nodes(&self) -> Vec<String> {
+            vec![self.node.clone()]
+        }
+        fn call(&self, _node: &str, _request: &AgentRequest) -> Result<AgentResponse, String> {
+            Err(self.err.clone())
+        }
+        fn place(&self, _repo: &str) -> Result<String, String> {
+            Err(self.err.clone())
+        }
+    }
+
+    let local_msg =
+        "The Taco node on this machine is version 0.1.0 (protocol 1), the editor is 0.2.0 (protocol 2); restart Taco";
+    let dir = project("version-mismatch-ui");
+    let mut h = Harness::desktop(&dir);
+    h.app.set_agents_connector(Arc::new(FailingCluster { node: "this machine".into(), err: local_msg.into() }));
+    h.click(Id::new("rail").with("agent-sessions"));
+    h.key("ctrl-shift-a");
+    h.until("local version mismatch shown", |h| h.tree().find(Role::Label, local_msg).is_some());
+    assert!(
+        !h.tree().by_role(Role::Label).iter().any(|n| n.label().is_some_and(|l| l.contains("A node did not answer"))),
+        "mismatch message should not be wrapped in generic prefix: {}",
+        h.tree().dump()
+    );
+    h.assert_a11y_clean();
+
+    let remote_msg = "device beta runs an older Taco (update Taco on beta)";
+    h.app.set_agents_connector(Arc::new(FailingCluster { node: "beta".into(), err: remote_msg.into() }));
+    h.until("remote older-device error shown", |h| h.tree().find(Role::Label, remote_msg).is_some());
+    h.assert_a11y_clean();
+}
+
+#[test]
+fn restarted_node_marks_session_stopped_immediately_and_shows_first_reply_after_resume() {
+    use std::sync::atomic::{AtomicU8, Ordering};
+    use taco_agents::ActivityEntry;
+
+    // Phase 0: running (Idle) before restart
+    // Phase 1: node restarted -> host has session Stopped (version=0), Prompt returns "is stopped; resume it first"
+    // Phase 2: resumed (Idle, version=1) -> first prompt emits blocked MCP notice + reply
+    struct RestartingCluster {
+        phase: AtomicU8,
+        log: Mutex<Vec<ActivityEntry>>,
+    }
+    impl AgentsConnector for RestartingCluster {
+        fn nodes(&self) -> Vec<String> {
+            vec!["beta".into()]
+        }
+        fn call(&self, node: &str, request: &AgentRequest) -> Result<AgentResponse, String> {
+            let phase = self.phase.load(Ordering::SeqCst);
+            Ok(match request {
+                AgentRequest::Info => AgentResponse::Info(NodeInfo {
+                    node: node.to_owned(),
+                    repos: vec!["demo".into()],
+                    kinds: vec!["claude".into()],
+                }),
+                AgentRequest::List => AgentResponse::Agents(vec![AgentSnapshot {
+                    name: "banan".into(),
+                    node: node.to_owned(),
+                    repo: "demo".into(),
+                    branch: "agent/banan".into(),
+                    status: if phase == 1 { AgentStatus::Stopped } else { AgentStatus::Idle },
+                    task: Some("Napisz banan".into()),
+                    changed_files: Vec::new(),
+                    tokens: None,
+                    cost: None,
+                    pending_approvals: 0,
+                    version: if phase == 1 { 0 } else { 2 },
+                    present_connected: true,
+                    title: Some("Banan".into()),
+                }]),
+                AgentRequest::Approvals => AgentResponse::Approvals(Vec::new()),
+                AgentRequest::ActivityLog { since, .. } => {
+                    let all = self.log.lock().unwrap();
+                    let skip = (*since as usize).min(all.len());
+                    AgentResponse::ActivityLog { entries: all[skip..].to_vec(), next: all.len() as u64 }
+                }
+                AgentRequest::Prompt { agent, text } => {
+                    if phase == 1 {
+                        return Ok(AgentResponse::Error(format!("{agent} is stopped; resume it first")));
+                    }
+                    let mut log = self.log.lock().unwrap();
+                    log.push(ActivityEntry { at: 1_796_826_700, text: format!("you: {text}") });
+                    log.push(ActivityEntry {
+                        at: 1_796_826_701,
+                        text: "agent: Session s-1 starts without MCP server taco-present: Your organization's managed settings (disableSideloadFlags) let Claude Code use MCP servers only from sources that your administrator approved.".into(),
+                    });
+                    log.push(ActivityEntry { at: 1_796_826_702, text: "agent: Napisałem słowo „banan”.".into() });
+                    log.push(ActivityEntry { at: 1_796_826_702, text: "turn ended: EndTurn".into() });
+                    AgentResponse::Done
+                }
+                AgentRequest::Resume { agent, .. } => {
+                    self.phase.store(2, Ordering::SeqCst);
+                    self.log
+                        .lock()
+                        .unwrap()
+                        .push(ActivityEntry { at: 1_796_826_690, text: format!("resumed session on agent/{agent}") });
+                    AgentResponse::Resumed { loaded_conversation: true }
+                }
+                _ => AgentResponse::Done,
+            })
+        }
+        fn place(&self, _repo: &str) -> Result<String, String> {
+            Ok("beta".into())
+        }
+    }
+
+    let cluster = Arc::new(RestartingCluster {
+        phase: AtomicU8::new(0),
+        log: Mutex::new(vec![
+            ActivityEntry { at: 1_796_826_500, text: "you: Napisz banan".into() },
+            ActivityEntry { at: 1_796_826_510, text: "agent: banan".into() },
+            ActivityEntry { at: 1_796_826_510, text: "turn ended: EndTurn".into() },
+        ]),
+    });
+
+    let dir = project("restart-immediate-stopped");
+    let mut h = Harness::desktop(&dir);
+    h.app.set_agents_connector(cluster.clone());
+    h.key("ctrl-shift-a");
+    h.until("initial prompt bar ready", |h| h.tree().find(Role::TextInput, "Prompt for the selected agent").is_some());
+
+    // Simulate node restart right before user hits Send: Prompt answers "is stopped; resume it first"
+    // and the UI must immediately mark the session Stopped and show Resume without waiting for slow polls.
+    cluster.phase.store(1, Ordering::SeqCst);
+    h.click(Id::new("agent-prompt"));
+    h.type_text("co napisałeś?");
+    h.key("enter");
+    h.until("Resume button appears immediately after stopped prompt answer", |h| {
+        h.tree().find(Role::Button, "Resume").is_some()
+    });
+    h.assert_a11y_clean();
+
+    // Resume and send the first prompt after Resume: reply must appear even when present_connected hides MCP notice.
+    h.click(Id::new("agent-resume"));
+    h.until("prompt bar restored after Resume", |h| {
+        h.tree().find(Role::TextInput, "Prompt for the selected agent").is_some()
+    });
+    h.click(Id::new("agent-prompt"));
+    h.type_text("co napisałeś?");
+    h.key("enter");
+    h.until("first reply after Resume shown in chat", |h| {
+        h.tree().by_role(Role::TextInput).iter().any(|n| n.text().as_deref() == Some("Napisałem słowo „banan”."))
+    });
+    h.assert_a11y_clean();
+}
+
+#[test]
+fn claude_resume_capture_shows_full_reply_and_mcp_notice_in_chat_and_on_disk() {
+    use std::process::Command;
+    use taco_agents::{AgentHost, HostConfig, InProcess};
+    use taco_identity::{DeviceKey, GroupKey, GroupState};
+
+    if !Command::new("git").arg("--version").output().is_ok_and(|o| o.status.success()) {
+        return;
+    }
+
+    // Locate or build `taco-fake-acp-agent` in the same Cargo target profile directory.
+    let bin_name = if cfg!(windows) { "taco-fake-acp-agent.exe" } else { "taco-fake-acp-agent" };
+    let exe = std::env::current_exe().unwrap();
+    let profile_dir = exe
+        .ancestors()
+        .find(|p| p.join(".fingerprint").is_dir() || p.file_name().is_some_and(|n| n == "debug" || n == "release"))
+        .expect("target profile directory")
+        .to_owned();
+    let fake_bin = profile_dir.join(bin_name);
+    if !fake_bin.is_file() {
+        let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+        let status = Command::new(cargo)
+            .args(["build", "-q", "-p", "taco-agents", "--bin", "taco-fake-acp-agent"])
+            .env("CARGO_TARGET_DIR", profile_dir.parent().unwrap())
+            .status()
+            .expect("build taco-fake-acp-agent");
+        assert!(status.success(), "building taco-fake-acp-agent failed");
+    }
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .join("taco-agents/tests/fixtures/claude_resume_capture.jsonl");
+    assert!(fixture.is_file(), "missing fixture: {}", fixture.display());
+
+    for (post_load_at, chunk_ms, after_mcp_ms) in [("load", "20", "0"), ("prompt", "250", "1100")] {
+        let root = TempDir::new(&format!("claude-capture-ui-{post_load_at}"));
+        let repo = root.0.join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let git = |args: &[&str]| {
+            let out = Command::new("git")
+                .arg("-C")
+                .arg(&repo)
+                .args(args)
+                .env("GIT_AUTHOR_NAME", "Test")
+                .env("GIT_AUTHOR_EMAIL", "test@example.com")
+                .env("GIT_COMMITTER_NAME", "Test")
+                .env("GIT_COMMITTER_EMAIL", "test@example.com")
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        };
+        git(&["init", "-b", "main"]);
+        std::fs::write(repo.join("README.md"), "# Demo\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-m", "initial"]);
+
+        let group_fn = {
+            let gk = GroupKey::generate();
+            let desktop = DeviceKey::generate();
+            let group = GroupState::create(&gk, &desktop, "desktop", 1).unwrap();
+            Arc::new(move || group.clone())
+        };
+        let worktrees = root.0.join("worktrees");
+        let make_host = |worktrees: PathBuf, repo: PathBuf, group: Arc<dyn Fn() -> GroupState + Send + Sync>| {
+            let mut cmd = taco_exec::Command::new(fake_bin.to_string_lossy().as_ref(), &[]);
+            cmd.env.push(("TACO_FAKE_REPLAY_FILE".into(), fixture.to_string_lossy().into_owned()));
+            cmd.env.push(("TACO_FAKE_SESSION_ID".into(), "5307459b-064f-42b4-a50d-5d2a810fe3e6".into()));
+            cmd.env.push(("TACO_FAKE_REPLAY_POST_LOAD_AT".into(), post_load_at.into()));
+            cmd.env.push(("TACO_FAKE_REPLAY_CHUNK_MS".into(), chunk_ms.into()));
+            cmd.env.push(("TACO_FAKE_REPLAY_AFTER_MCP_MS".into(), after_mcp_ms.into()));
+            let config = HostConfig::new("node-a", worktrees, group).repo("demo", repo).kind("claude", cmd);
+            AgentHost::start(config)
+        };
+
+        struct Swappable(Mutex<Arc<dyn AgentsConnector>>);
+        impl AgentsConnector for Swappable {
+            fn nodes(&self) -> Vec<String> {
+                self.0.lock().unwrap().nodes()
+            }
+            fn call(&self, node: &str, request: &AgentRequest) -> Result<AgentResponse, String> {
+                self.0.lock().unwrap().call(node, request)
+            }
+            fn place(&self, repo: &str) -> Result<String, String> {
+                self.0.lock().unwrap().place(repo)
+            }
+        }
+
+        let host1 = make_host(worktrees.clone(), repo.clone(), group_fn.clone());
+        assert_eq!(
+            host1.handle(AgentRequest::Start(StartSpec {
+                name: "owoce".into(),
+                kind: "claude".into(),
+                repo: "demo".into(),
+                base: String::new(),
+                task: "say śliwka".into(),
+                title: Some("Owoce".into()),
+            })),
+            AgentResponse::Done
+        );
+        let start_wait = Instant::now();
+        loop {
+            if let AgentResponse::Agents(list) = host1.handle(AgentRequest::List)
+                && list.iter().any(|a| a.name == "owoce" && a.status == AgentStatus::Idle)
+            {
+                break;
+            }
+            assert!(start_wait.elapsed() < Duration::from_secs(10), "initial turn timed out");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+
+        let conn = Arc::new(Swappable(Mutex::new(Arc::new(InProcess::new(vec![host1.clone()])))));
+        let mut h = Harness::desktop(&root);
+        h.app.set_agents_connector(conn.clone());
+        h.key("ctrl-shift-a");
+        h.until("initial reply visible before restart", |h| {
+            h.tree().by_role(Role::TextInput).iter().any(|n| n.text().as_deref() == Some("śliwka"))
+        });
+
+        // Restart the host while the editor stays open.
+        host1.shutdown();
+        drop(host1);
+        let host2 = make_host(worktrees.clone(), repo.clone(), group_fn);
+        *conn.0.lock().unwrap() = Arc::new(InProcess::new(vec![host2.clone()]));
+
+        h.until("restored stopped session shows Resume button", |h| h.tree().find(Role::Button, "Resume").is_some());
+
+        // Click Resume, wait for prompt bar, and send the prompt from the capture.
+        h.click(Id::new("agent-resume"));
+        h.until("prompt bar ready after Resume", |h| {
+            h.tree().find(Role::TextInput, "Prompt for the selected agent").is_some()
+        });
+        h.click(Id::new("agent-prompt"));
+        h.type_text("Jakie owoce padły wcześniej w tej rozmowie? Odpowiedz jednym zdaniem.");
+        h.key("enter");
+
+        let expected_reply = "W tej rozmowie padły trzy owoce: banan, gruszka i śliwka.";
+        h.until(&format!("multi-chunk reply after Resume appears in chat ({post_load_at})"), |h| {
+            h.tree().by_role(Role::TextInput).iter().any(|n| n.text().as_deref() == Some(expected_reply))
+        });
+        let tree = h.tree();
+        assert!(
+            tree.by_role(Role::TextInput).iter().any(|n| {
+                n.text().is_some_and(|t| t.contains("Editor tools (taco-present) blocked by organization policy"))
+            }),
+            "expected MCP notice in chat ({post_load_at}):\n{}",
+            tree.dump()
+        );
+        h.assert_a11y_clean();
+
+        let persisted = std::fs::read_to_string(worktrees.join("sessions.json")).unwrap();
+        assert!(persisted.contains(expected_reply), "sessions.json missing reply ({post_load_at}): {persisted}");
+        host2.shutdown();
+    }
+}
+
+#[test]
+fn restarting_node_skips_redundant_calls_and_shows_resume_promptly() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use taco_agents::ActivityEntry;
+
+    // 0 = live Idle, 1 = offline (Info fails), 2 = restarted Stopped (version 0).
+    let phase = Arc::new(AtomicUsize::new(0));
+    let offline_extra_calls = Arc::new(AtomicUsize::new(0));
+
+    struct FlappingNode {
+        phase: Arc<AtomicUsize>,
+        offline_extra_calls: Arc<AtomicUsize>,
+    }
+
+    impl AgentsConnector for FlappingNode {
+        fn nodes(&self) -> Vec<String> {
+            vec!["alpha".into()]
+        }
+        fn call(&self, _node: &str, request: &AgentRequest) -> Result<AgentResponse, String> {
+            let p = self.phase.load(Ordering::SeqCst);
+            if p == 1 {
+                if !matches!(request, AgentRequest::Info) {
+                    self.offline_extra_calls.fetch_add(1, Ordering::SeqCst);
+                }
+                return Err("the link to the node was lost: connection refused".into());
+            }
+            Ok(match request {
+                AgentRequest::Info => AgentResponse::Info(NodeInfo {
+                    node: "alpha".into(),
+                    repos: vec!["demo".into()],
+                    kinds: vec!["claude".into()],
+                }),
+                AgentRequest::List => AgentResponse::Agents(vec![AgentSnapshot {
+                    name: "owoce".into(),
+                    node: "alpha".into(),
+                    repo: "demo".into(),
+                    branch: "agent/owoce".into(),
+                    status: if p == 0 { AgentStatus::Idle } else { AgentStatus::Stopped },
+                    task: None,
+                    changed_files: Vec::new(),
+                    tokens: None,
+                    cost: None,
+                    pending_approvals: 0,
+                    version: if p == 0 { 5 } else { 0 },
+                    present_connected: false,
+                    title: Some("Owoce".into()),
+                }]),
+                AgentRequest::Approvals => AgentResponse::Approvals(Vec::new()),
+                AgentRequest::ActivityLog { since, .. } => {
+                    let entries = [
+                        ActivityEntry { at: 1_796_826_500, text: "you: Napisz śliwka".into() },
+                        ActivityEntry { at: 1_796_826_501, text: "agent: śliwka".into() },
+                    ];
+                    let skip = (*since as usize).min(entries.len());
+                    AgentResponse::ActivityLog { entries: entries[skip..].to_vec(), next: entries.len() as u64 }
+                }
+                _ => AgentResponse::Done,
+            })
+        }
+        fn place(&self, _repo: &str) -> Result<String, String> {
+            Ok("alpha".into())
+        }
+    }
+
+    let dir = TempDir::new("restart-fast-recovery");
+    let mut h = Harness::desktop(&dir);
+    h.app.set_agents_connector(Arc::new(FlappingNode {
+        phase: phase.clone(),
+        offline_extra_calls: offline_extra_calls.clone(),
+    }));
+    h.key("ctrl-shift-a");
+    h.until("initial live session prompt bar", |h| {
+        h.tree().find(Role::TextInput, "Prompt for the selected agent").is_some()
+    });
+
+    // Simulate node going offline: poll must not issue ActivityLog/Activity/PresentSync to the dead node.
+    phase.store(1, Ordering::SeqCst);
+    h.until("offline error observed", |h| {
+        h.tree().by_role(Role::Label).iter().any(|n| n.label().is_some_and(|l| l.contains("connection refused")))
+            || h.tree().find(Role::TextInput, "Prompt for the selected agent").is_none()
+    });
+    assert_eq!(
+        offline_extra_calls.load(Ordering::SeqCst),
+        0,
+        "poll must skip ActivityLog/Activity/PresentSync when Info fails on a restarting node"
+    );
+
+    // Bring the node back with the restored Stopped session and measure recovery time.
+    let recovered = Instant::now();
+    phase.store(2, Ordering::SeqCst);
+    h.until("Resume appears promptly after node reconnects", |h| h.tree().find(Role::Button, "Resume").is_some());
+    assert!(
+        recovered.elapsed() < Duration::from_secs(3),
+        "Resume took too long to appear after reconnect: {:?}",
+        recovered.elapsed()
+    );
     h.assert_a11y_clean();
 }

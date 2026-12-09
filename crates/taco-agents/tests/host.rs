@@ -428,3 +428,416 @@ fn delete_removes_worktree_drops_approvals_keeps_unmerged_branch_unless_requeste
     let AgentResponse::Agents(list) = fx.call(AgentRequest::List) else { panic!("not list") };
     assert!(list.is_empty(), "all deleted sessions gone from List");
 }
+
+#[test]
+fn sessions_survive_node_restart_and_support_review_resume_and_delete() {
+    if !have_git() {
+        return;
+    }
+    let mut fx = Fixture::new();
+    let group_fn = {
+        let gk = GroupKey::generate();
+        let desktop = DeviceKey::generate();
+        let group = GroupState::create(&gk, &desktop, "desktop", 1).unwrap();
+        Arc::new(move || group.clone())
+    };
+    let make_host = |worktrees: PathBuf, repo: PathBuf, group: Arc<dyn Fn() -> GroupState + Send + Sync>| {
+        let mut loadable = taco_exec::Command::new(FAKE, &[]);
+        loadable.env.push(("TACO_FAKE_LOAD_SESSION".into(), "1".into()));
+        loadable.env.push(("TACO_FAKE_SESSION_ID".into(), "sess-persist-42".into()));
+        loadable.env.push(("TACO_FAKE_REPLAY".into(), "1".into()));
+        let config = HostConfig::new("node-a", worktrees, group)
+            .repo("demo", repo)
+            .kind("fake", taco_exec::Command::new(FAKE, &[]))
+            .kind("claude-like", loadable);
+        AgentHost::start(config)
+    };
+
+    // Replace default host with one that has both `fake` (no loadSession) and `claude-like` (loadSession: true).
+    fx.host = make_host(fx.root.join("worktrees"), fx.repo.clone(), group_fn.clone());
+    fx.connector = InProcess::new(vec![fx.host.clone()]);
+
+    // 1. Start a session with a non-loadSession kind, talk to it, then stop it.
+    assert_eq!(
+        fx.call(AgentRequest::Start(StartSpec {
+            name: "stopped-one".into(),
+            kind: "fake".into(),
+            repo: "demo".into(),
+            base: String::new(),
+            task: "say first reply".into(),
+            title: Some("Zażółć gęślą jaźń".into()),
+        })),
+        AgentResponse::Done
+    );
+    fx.wait("stopped-one idle", |fx| (fx.snapshot("stopped-one").status == AgentStatus::Idle).then_some(()));
+    assert_eq!(fx.call(AgentRequest::Stop { agent: "stopped-one".into() }), AgentResponse::Done);
+    assert_eq!(fx.snapshot("stopped-one").status, AgentStatus::Stopped);
+
+    // 2. Start a session with a loadSession-capable kind and give it an unmerged commit.
+    assert_eq!(
+        fx.call(AgentRequest::Start(StartSpec {
+            name: "with-commit".into(),
+            kind: "claude-like".into(),
+            repo: "demo".into(),
+            base: String::new(),
+            task: "say hello before restart".into(),
+            title: Some("Fix totals".into()),
+        })),
+        AgentResponse::Done
+    );
+    fx.wait("with-commit idle", |fx| (fx.snapshot("with-commit").status == AgentStatus::Idle).then_some(()));
+    let commit_wt = fx.root.join("worktrees/demo/with-commit");
+    std::fs::write(commit_wt.join("feature.rs"), "pub fn answer() -> u32 { 42 }\n").unwrap();
+    git(&commit_wt, &["add", "feature.rs"]);
+    git(&commit_wt, &["commit", "-q", "-m", "add answer"]);
+
+    // 3. Also create a worktree OUTSIDE the agents worktrees folder: it must never appear in List.
+    let outside_wt = fx.root.join("outside-wt");
+    git(&fx.repo, &["worktree", "add", "-b", "agent/external", outside_wt.to_str().unwrap(), "main"]);
+
+    // Shut down and restart the node host cleanly.
+    fx.host.shutdown();
+    let restarted = make_host(fx.root.join("worktrees"), fx.repo.clone(), group_fn.clone());
+    fx.host = restarted;
+    fx.connector = InProcess::new(vec![fx.host.clone()]);
+
+    // Both owned sessions come back as stopped with their titles, branches and transcripts; external does not.
+    let AgentResponse::Agents(list) = fx.call(AgentRequest::List) else { panic!("not list") };
+    let names: Vec<&str> = list.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(names, ["stopped-one", "with-commit"]);
+    assert!(!names.contains(&"external"));
+
+    let s1 = fx.snapshot("stopped-one");
+    assert_eq!(s1.status, AgentStatus::Stopped);
+    assert_eq!(s1.title.as_deref(), Some("Zażółć gęślą jaźń"));
+    assert_eq!(s1.branch, "agent/stopped-one");
+
+    let s2 = fx.snapshot("with-commit");
+    assert_eq!(s2.status, AgentStatus::Stopped);
+    assert_eq!(s2.title.as_deref(), Some("Fix totals"));
+    assert_eq!(s2.branch, "agent/with-commit");
+
+    // Saved transcript is still available after restart.
+    let AgentResponse::ActivityLog { entries, .. } =
+        fx.call(AgentRequest::ActivityLog { agent: "with-commit".into(), since: 0 })
+    else {
+        panic!("not activity log")
+    };
+    assert!(entries.iter().any(|e| e.text.contains("hello before restart")), "{entries:?}");
+
+    // Review works on a restored stopped session with unmerged commits.
+    let AgentResponse::Review(rev) = fx.call(AgentRequest::Review { agent: "with-commit".into() }) else {
+        panic!("expected review")
+    };
+    assert_eq!(rev.files.len(), 1);
+    assert_eq!(rev.files[0].path, "feature.rs");
+
+    // Resume on the loadSession-capable session loads the previous ACP session id without duplicating replay.
+    assert_eq!(
+        fx.call(AgentRequest::Resume { agent: "with-commit".into(), kind: None }),
+        AgentResponse::Resumed { loaded_conversation: true }
+    );
+    assert_eq!(fx.snapshot("with-commit").status, AgentStatus::Idle);
+    assert_eq!(
+        fx.call(AgentRequest::Prompt { agent: "with-commit".into(), text: "session".into() }),
+        AgentResponse::Done
+    );
+    fx.wait("loaded session reply", |fx| (fx.snapshot("with-commit").status == AgentStatus::Idle).then_some(()));
+    let AgentResponse::ActivityLog { entries, .. } =
+        fx.call(AgentRequest::ActivityLog { agent: "with-commit".into(), since: 0 })
+    else {
+        panic!("not activity log")
+    };
+    assert!(entries.iter().any(|e| e.text.contains("loaded:sess-persist-42")), "{entries:?}");
+    assert!(
+        !entries.iter().any(|e| e.text.contains("replayed history")),
+        "replay should not duplicate saved log: {entries:?}"
+    );
+
+    // Resume on a non-loadSession session starts a new conversation in the same worktree and says so in chat.
+    assert_eq!(
+        fx.call(AgentRequest::Resume { agent: "stopped-one".into(), kind: None }),
+        AgentResponse::Resumed { loaded_conversation: false }
+    );
+    assert_eq!(fx.snapshot("stopped-one").status, AgentStatus::Idle);
+    let AgentResponse::ActivityLog { entries, .. } =
+        fx.call(AgentRequest::ActivityLog { agent: "stopped-one".into(), since: 0 })
+    else {
+        panic!("not activity log")
+    };
+    assert!(entries.iter().any(|e| e.text.contains("new conversation")), "{entries:?}");
+
+    // Delete works after restart (including keeping unmerged branch when delete_branch is false).
+    fx.host.shutdown();
+    fx.host = make_host(fx.root.join("worktrees"), fx.repo.clone(), group_fn.clone());
+    fx.connector = InProcess::new(vec![fx.host.clone()]);
+
+    let AgentResponse::DeleteInfo(info) = fx.call(AgentRequest::DeleteInfo { agent: "with-commit".into() }) else {
+        panic!("expected DeleteInfo")
+    };
+    assert_eq!(info.unmerged_commits, 1);
+    assert!(!info.running);
+
+    let AgentResponse::Deleted(done) =
+        fx.call(AgentRequest::Delete { agent: "with-commit".into(), delete_branch: false })
+    else {
+        panic!("expected Deleted")
+    };
+    assert!(!done.branch_deleted, "unmerged branch stays when delete_branch is false");
+    assert!(!commit_wt.exists());
+    assert!(git(&fx.repo, &["show", "agent/with-commit:feature.rs"]).contains("42"));
+
+    let AgentResponse::Deleted(done_stopped) =
+        fx.call(AgentRequest::Delete { agent: "stopped-one".into(), delete_branch: false })
+    else {
+        panic!("expected Deleted")
+    };
+    assert!(done_stopped.branch_deleted, "branch with 0 unmerged commits is deleted");
+
+    // Restart once more: deleted sessions stay gone.
+    fx.host.shutdown();
+    fx.host = make_host(fx.root.join("worktrees"), fx.repo.clone(), group_fn);
+    fx.connector = InProcess::new(vec![fx.host.clone()]);
+    let AgentResponse::Agents(list) = fx.call(AgentRequest::List) else { panic!("not list") };
+    assert!(list.is_empty(), "deleted sessions must not reappear: {list:?}");
+}
+
+#[test]
+fn resumed_session_first_prompt_reply_reaches_transcript_in_both_modes() {
+    if !have_git() {
+        return;
+    }
+    let mut fx = Fixture::new();
+    let group_fn = {
+        let gk = GroupKey::generate();
+        let desktop = DeviceKey::generate();
+        let group = GroupState::create(&gk, &desktop, "desktop", 1).unwrap();
+        Arc::new(move || group.clone())
+    };
+    let make_host = |worktrees: PathBuf, repo: PathBuf, group: Arc<dyn Fn() -> GroupState + Send + Sync>| {
+        let mut loadable = taco_exec::Command::new(FAKE, &[]);
+        loadable.env.push(("TACO_FAKE_LOAD_SESSION".into(), "1".into()));
+        loadable.env.push(("TACO_FAKE_SESSION_ID".into(), "sess-resume-stream-1".into()));
+        loadable.env.push(("TACO_FAKE_REPLAY".into(), "1".into()));
+        let config = HostConfig::new("node-a", worktrees, group)
+            .repo("demo", repo)
+            .kind("fake", taco_exec::Command::new(FAKE, &[]))
+            .kind("claude-like", loadable);
+        AgentHost::start(config)
+    };
+
+    fx.host = make_host(fx.root.join("worktrees"), fx.repo.clone(), group_fn.clone());
+    fx.connector = InProcess::new(vec![fx.host.clone()]);
+
+    // Start two sessions: one with loadSession: true, one with loadSession: false.
+    for (name, kind) in [("loaded-s", "claude-like"), ("fresh-s", "fake")] {
+        assert_eq!(
+            fx.call(AgentRequest::Start(StartSpec {
+                name: name.into(),
+                kind: kind.into(),
+                repo: "demo".into(),
+                base: String::new(),
+                task: "say banan".into(),
+                title: None,
+            })),
+            AgentResponse::Done
+        );
+        fx.wait("initial turn idle", |fx| (fx.snapshot(name).status == AgentStatus::Idle).then_some(()));
+    }
+
+    // Restart the host so both sessions come back as stopped.
+    fx.host.shutdown();
+    fx.host = make_host(fx.root.join("worktrees"), fx.repo.clone(), group_fn);
+    fx.connector = InProcess::new(vec![fx.host.clone()]);
+
+    // Helper: poll ActivityLog incrementally while a streamed turn runs (just like the editor).
+    let run_first_and_second_prompt = |fx: &Fixture, name: &str, expect_loaded: bool| {
+        let AgentResponse::ActivityLog { entries: initial, next: mut cursor } =
+            fx.call(AgentRequest::ActivityLog { agent: name.into(), since: 0 })
+        else {
+            panic!("not activity log")
+        };
+        let mut seen: Vec<String> = initial.into_iter().map(|e| e.text).collect();
+
+        assert_eq!(
+            fx.call(AgentRequest::Resume { agent: name.into(), kind: None }),
+            AgentResponse::Resumed { loaded_conversation: expect_loaded }
+        );
+        // Poll right after Resume.
+        let AgentResponse::ActivityLog { entries, next } =
+            fx.call(AgentRequest::ActivityLog { agent: name.into(), since: cursor })
+        else {
+            panic!("not activity log")
+        };
+        cursor = next;
+        seen.extend(entries.into_iter().map(|e| e.text));
+
+        // First prompt after Resume: streams a leading MCP notice line followed by multi-chunk Polish reply.
+        let streamed = "stream Session s-1 starts without MCP server taco-present: disableSideloadFlags.\\n\\n|Napisałem |słowo |„banan”.";
+        assert_eq!(fx.call(AgentRequest::Prompt { agent: name.into(), text: streamed.into() }), AgentResponse::Done);
+        // Poll aggressively every 5ms mid-stream until Idle (and once more after Idle).
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let AgentResponse::ActivityLog { entries, next } =
+                fx.call(AgentRequest::ActivityLog { agent: name.into(), since: cursor })
+            else {
+                panic!("not activity log")
+            };
+            cursor = next;
+            seen.extend(entries.into_iter().map(|e| e.text));
+            if fx.snapshot(name).status == AgentStatus::Idle {
+                let AgentResponse::ActivityLog { entries, next } =
+                    fx.call(AgentRequest::ActivityLog { agent: name.into(), since: cursor })
+                else {
+                    panic!("not activity log")
+                };
+                cursor = next;
+                seen.extend(entries.into_iter().map(|e| e.text));
+                break;
+            }
+            assert!(Instant::now() < deadline, "timed out waiting for first prompt after resume on {name}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+
+        // The incrementally polled transcript must have the complete first reply as its own entry before EndTurn.
+        let reply_pos = seen
+            .iter()
+            .position(|l| l == "agent: Napisałem słowo „banan”.")
+            .unwrap_or_else(|| panic!("first prompt reply missing on {name} (loaded={expect_loaded}): {seen:?}"));
+        let end_pos = seen[reply_pos..]
+            .iter()
+            .position(|l| l == "turn ended: EndTurn")
+            .map(|p| reply_pos + p)
+            .unwrap_or_else(|| panic!("turn ended missing after reply on {name}: {seen:?}"));
+        assert!(reply_pos < end_pos);
+        assert!(!seen.iter().any(|l| l.contains("replayed history")), "replay must not duplicate: {seen:?}");
+
+        // Second prompt also reaches the transcript cleanly.
+        assert_eq!(
+            fx.call(AgentRequest::Prompt { agent: name.into(), text: "stream druga |odpowiedź".into() }),
+            AgentResponse::Done
+        );
+        fx.wait("second turn idle", |fx| (fx.snapshot(name).status == AgentStatus::Idle).then_some(()));
+        let AgentResponse::ActivityLog { entries, .. } =
+            fx.call(AgentRequest::ActivityLog { agent: name.into(), since: cursor })
+        else {
+            panic!("not activity log")
+        };
+        seen.extend(entries.into_iter().map(|e| e.text));
+        assert!(seen.iter().any(|l| l == "agent: druga odpowiedź"), "second reply missing on {name}: {seen:?}");
+    };
+
+    run_first_and_second_prompt(&fx, "loaded-s", true);
+    run_first_and_second_prompt(&fx, "fresh-s", false);
+}
+
+#[test]
+fn claude_resume_capture_delivers_mcp_warning_and_multi_chunk_reply() {
+    if !have_git() {
+        return;
+    }
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/claude_resume_capture.jsonl");
+    assert!(fixture.is_file(), "missing fixture: {}", fixture.display());
+
+    for post_load_at in ["load", "prompt"] {
+        let mut fx = Fixture::new();
+        let group_fn = {
+            let gk = GroupKey::generate();
+            let desktop = DeviceKey::generate();
+            let group = GroupState::create(&gk, &desktop, "desktop", 1).unwrap();
+            Arc::new(move || group.clone())
+        };
+        let make_host = |worktrees: PathBuf, repo: PathBuf, group: Arc<dyn Fn() -> GroupState + Send + Sync>| {
+            let mut cmd = taco_exec::Command::new(FAKE, &[]);
+            cmd.env.push(("TACO_FAKE_REPLAY_FILE".into(), fixture.to_string_lossy().into_owned()));
+            cmd.env.push(("TACO_FAKE_SESSION_ID".into(), "5307459b-064f-42b4-a50d-5d2a810fe3e6".into()));
+            cmd.env.push(("TACO_FAKE_REPLAY_POST_LOAD_AT".into(), post_load_at.into()));
+            cmd.env.push(("TACO_FAKE_REPLAY_CHUNK_MS".into(), "15".into()));
+            let config = HostConfig::new("node-a", worktrees, group).repo("demo", repo).kind("claude", cmd);
+            AgentHost::start(config)
+        };
+
+        fx.host = make_host(fx.root.join("worktrees"), fx.repo.clone(), group_fn.clone());
+        fx.connector = InProcess::new(vec![fx.host.clone()]);
+
+        // Initial session before node restart.
+        assert_eq!(
+            fx.call(AgentRequest::Start(StartSpec {
+                name: "owoce".into(),
+                kind: "claude".into(),
+                repo: "demo".into(),
+                base: String::new(),
+                task: "say śliwka".into(),
+                title: Some("Owoce".into()),
+            })),
+            AgentResponse::Done
+        );
+        fx.wait("initial turn idle", |fx| (fx.snapshot("owoce").status == AgentStatus::Idle).then_some(()));
+
+        // Restart host so the session comes back as stopped with saved acp_session_id & transcript.
+        fx.host.shutdown();
+        fx.host = make_host(fx.root.join("worktrees"), fx.repo.clone(), group_fn);
+        fx.connector = InProcess::new(vec![fx.host.clone()]);
+
+        let AgentResponse::ActivityLog { entries: initial, next: mut cursor } =
+            fx.call(AgentRequest::ActivityLog { agent: "owoce".into(), since: 0 })
+        else {
+            panic!("not activity log")
+        };
+        let mut seen: Vec<String> = initial.into_iter().map(|e| e.text).collect();
+
+        // Resume via session/load (replays L2..L18, then L19..L25).
+        assert_eq!(
+            fx.call(AgentRequest::Resume { agent: "owoce".into(), kind: None }),
+            AgentResponse::Resumed { loaded_conversation: true }
+        );
+
+        // Immediately send the first prompt after Resume (as in the capture).
+        assert_eq!(
+            fx.call(AgentRequest::Prompt {
+                agent: "owoce".into(),
+                text: "Jakie owoce padły wcześniej w tej rozmowie? Odpowiedz jednym zdaniem.".into(),
+            }),
+            AgentResponse::Done
+        );
+
+        // Poll incrementally every 5ms until Idle (and once more after Idle).
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let AgentResponse::ActivityLog { entries, next } =
+                fx.call(AgentRequest::ActivityLog { agent: "owoce".into(), since: cursor })
+            else {
+                panic!("not activity log")
+            };
+            cursor = next;
+            seen.extend(entries.into_iter().map(|e| e.text));
+            if fx.snapshot("owoce").status == AgentStatus::Idle {
+                let AgentResponse::ActivityLog { entries, .. } =
+                    fx.call(AgentRequest::ActivityLog { agent: "owoce".into(), since: cursor })
+                else {
+                    panic!("not activity log")
+                };
+                seen.extend(entries.into_iter().map(|e| e.text));
+                break;
+            }
+            assert!(Instant::now() < deadline, "timed out waiting for idle (post_load_at={post_load_at})");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+
+        let expected_reply = "agent: W tej rozmowie padły trzy owoce: banan, gruszka i śliwka.";
+        assert!(
+            seen.iter().any(|l| l == expected_reply),
+            "post_load_at={post_load_at}: streamed reply missing from polled transcript: {seen:#?}"
+        );
+        assert!(
+            seen.iter().any(|l| l.contains("taco-present") && l.contains("disableSideloadFlags")),
+            "post_load_at={post_load_at}: MCP warning missing from polled transcript: {seen:#?}"
+        );
+        // Check persisted sessions.json on disk also has the full reply.
+        let persisted = std::fs::read_to_string(fx.root.join("worktrees").join("sessions.json")).unwrap();
+        assert!(
+            persisted.contains("W tej rozmowie padły trzy owoce: banan, gruszka i śliwka."),
+            "post_load_at={post_load_at}: sessions.json missing reply: {persisted}"
+        );
+    }
+}

@@ -18,6 +18,7 @@ use crate::model::*;
 pub struct Methods {
     pub initialize: &'static str,
     pub new_session: &'static str,
+    pub load_session: &'static str,
     pub prompt: &'static str,
     pub cancel: &'static str,
     pub update: &'static str,
@@ -40,6 +41,10 @@ pub trait Dialect: Send + Sync {
         params
     }
     fn session_id(&self, result: &Value) -> Result<String>;
+    /// Whether the agent advertised `agentCapabilities.loadSession: true` in `initialize`.
+    fn supports_load_session(&self, init_result: &Value) -> bool;
+    /// Parameters for `session/load` to resume an existing conversation in `cwd`.
+    fn load_session_params(&self, session: &str, cwd: &str, mcp_servers: &[Value]) -> Value;
     /// The parameters of the call that puts a new session into the mode in which the agent asks before it
     /// acts, when the agent offers one and the session is not in it already. Taco decides what is
     /// allowed without asking in the project's `[agents]` rules, not in the agent's own settings.
@@ -72,6 +77,7 @@ pub struct V1;
 static V1_METHODS: Methods = Methods {
     initialize: "initialize",
     new_session: "session/new",
+    load_session: "session/load",
     prompt: "session/prompt",
     cancel: "session/cancel",
     update: "session/update",
@@ -172,6 +178,18 @@ impl Dialect for V1 {
             .ok_or_else(|| AgentError::Protocol("session/new answered without a sessionId".into()))
     }
 
+    fn supports_load_session(&self, init_result: &Value) -> bool {
+        init_result
+            .get("agentCapabilities")
+            .and_then(|c| c.get("loadSession"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+    }
+
+    fn load_session_params(&self, session: &str, cwd: &str, mcp_servers: &[Value]) -> Value {
+        json!({"sessionId": session, "cwd": cwd, "mcpServers": mcp_servers})
+    }
+
     fn ask_mode_params(&self, new_session: &Value, session: &str) -> Option<Value> {
         let modes = new_session.get("modes")?;
         if text(modes, "currentModeId") == Some("default") {
@@ -192,7 +210,16 @@ impl Dialect for V1 {
     fn decode_update(&self, params: &Value) -> Option<Update> {
         let update = params.get("update")?;
         match text(update, "sessionUpdate")? {
-            "agent_message_chunk" => content_text(update).map(Update::Message),
+            "agent_message_chunk" => content_text(update).map(|mut text| {
+                // Keep adapter-injected MCP status notices on their own line so they can never
+                // merge with the following streamed reply chunks.
+                if update.pointer("/_meta/claudeCode/kind").and_then(Value::as_str) == Some("mcpServerStatus")
+                    && !text.ends_with('\n')
+                {
+                    text.push('\n');
+                }
+                Update::Message(text)
+            }),
             "agent_thought_chunk" => content_text(update).map(Update::Thought),
             "tool_call" => Some(Update::ToolCall(ToolCall {
                 id: text(update, "toolCallId")?.to_owned(),
@@ -280,6 +307,14 @@ mod tests {
         assert_eq!(
             update(json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "hi"}})),
             Some(Update::Message("hi".into()))
+        );
+        assert_eq!(
+            update(json!({
+                "sessionUpdate": "agent_message_chunk",
+                "content": {"type": "text", "text": "MCP server taco-present failed"},
+                "_meta": {"claudeCode": {"kind": "mcpServerStatus", "server": "taco-present", "status": "failed"}}
+            })),
+            Some(Update::Message("MCP server taco-present failed\n".into()))
         );
         assert_eq!(update(json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "image"}})), None);
         let call = update(json!({
@@ -441,5 +476,16 @@ mod tests {
     fn only_version_one_is_known() {
         assert_eq!(for_version(1).unwrap().version(), 1);
         assert!(matches!(for_version(2), Err(AgentError::UnsupportedVersion(2))));
+    }
+
+    #[test]
+    fn load_session_capability_and_params_follow_acp_v1() {
+        assert!(V1.supports_load_session(&json!({"agentCapabilities": {"loadSession": true}})));
+        assert!(!V1.supports_load_session(&json!({"agentCapabilities": {"loadSession": false}})));
+        assert!(!V1.supports_load_session(&json!({})));
+        let params = V1.load_session_params("sess-42", "/work/a1", &[json!({"name": "taco-present"})]);
+        assert_eq!(params["sessionId"], "sess-42");
+        assert_eq!(params["cwd"], "/work/a1");
+        assert_eq!(params["mcpServers"].as_array().unwrap().len(), 1);
     }
 }
