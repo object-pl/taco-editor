@@ -36,8 +36,12 @@ const MAX_REASON_CHARS: usize = 400;
 const MAX_URL_CHARS: usize = 2048;
 /// Maximum text edits allowed in a single `taco_edit_file` call.
 const MAX_EDITS_PER_CALL: usize = 128;
-/// Default timeout waiting for a device to answer a UI control action (covers user approval time).
-const DEFAULT_ACTION_TIMEOUT: Duration = Duration::from_secs(120);
+/// Safety-limit timeout waiting for a device to answer a UI control action (10 minutes).
+/// Actions wait until answered, cancelled, the client disconnects, the turn is cancelled, or the
+/// session stops; if this safety limit fires, the request is withdrawn from the chat.
+pub const DEFAULT_ACTION_TIMEOUT: Duration = Duration::from_secs(600);
+/// Poll slice while waiting on a pending UI action so client disconnect / cancellation is detected promptly.
+const ACTION_WAIT_SLICE: Duration = Duration::from_millis(100);
 
 /// All tool names exposed by the `taco-present` MCP server.
 pub const PRESENT_TOOL_NAMES: &[&str] = &[
@@ -546,6 +550,12 @@ pub enum PresentCommand {
         id: String,
         action: UiAction,
     },
+    /// Withdraws a previously queued `UiAction` whose tool call ended (timed out, client closed,
+    /// turn cancelled, or session stopped) so its approval card disappears and never runs later.
+    /// Appended at the end of `PresentCommand` to preserve postcard discriminant order.
+    WithdrawUiAction {
+        id: String,
+    },
 }
 
 /// A sequenced presentation command emitted by `agent`.
@@ -688,6 +698,13 @@ struct ActionWaiter {
     cv: Condvar,
 }
 
+#[derive(Debug)]
+enum WaitOutcome {
+    Replied(UiActionReply),
+    Cancelled,
+    TimedOut,
+}
+
 impl ActionWaiter {
     fn new() -> Arc<Self> {
         Arc::new(Self { reply: Mutex::new(None), cv: Condvar::new() })
@@ -701,21 +718,25 @@ impl ActionWaiter {
         }
     }
 
-    fn wait(&self, timeout: Duration) -> Option<UiActionReply> {
+    fn wait_cancellable(&self, timeout: Duration, is_cancelled: &dyn Fn() -> bool) -> WaitOutcome {
         let mut guard = self.reply.lock().unwrap_or_else(|e| e.into_inner());
         let deadline = Instant::now() + timeout;
         while guard.is_none() {
+            if is_cancelled() {
+                return WaitOutcome::Cancelled;
+            }
             let now = Instant::now();
             if now >= deadline {
-                return None;
+                return WaitOutcome::TimedOut;
             }
-            let (g, res) = self.cv.wait_timeout(guard, deadline - now).unwrap_or_else(|e| e.into_inner());
+            let wait_for = (deadline - now).min(ACTION_WAIT_SLICE);
+            let (g, _) = self.cv.wait_timeout(guard, wait_for).unwrap_or_else(|e| e.into_inner());
             guard = g;
-            if res.timed_out() {
-                break;
-            }
         }
-        guard.take()
+        match guard.take() {
+            Some(reply) => WaitOutcome::Replied(reply),
+            None => WaitOutcome::TimedOut,
+        }
     }
 }
 
@@ -772,9 +793,10 @@ impl AgentState {
         }
     }
 
-    fn cancel_all_actions(&mut self, reason: &str) {
+    fn cancel_all_actions(&mut self, agent: &str, reason: &str) {
         let pending = std::mem::take(&mut self.pending_actions);
         for (id, waiter) in pending {
+            self.push(agent, PresentCommand::WithdrawUiAction { id: id.clone() });
             waiter.resolve(UiActionReply { id, ok: false, summary: reason.to_owned(), data_json: None });
         }
     }
@@ -1028,7 +1050,7 @@ impl PresentHub {
     pub fn register(&self, agent: &str, repo: PathBuf, worktree: PathBuf, branch: String) -> String {
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(mut old) = inner.agents.remove(agent) {
-            old.cancel_all_actions("agent session restarted");
+            old.cancel_all_actions(agent, "agent session restarted");
             inner.tokens.remove(&old.token);
         }
         let token = new_token();
@@ -1058,7 +1080,7 @@ impl PresentHub {
     pub fn unregister(&self, agent: &str) {
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(mut old) = inner.agents.remove(agent) {
-            old.cancel_all_actions("agent session stopped");
+            old.cancel_all_actions(agent, "agent session stopped");
             inner.tokens.remove(&old.token);
         }
     }
@@ -1067,7 +1089,7 @@ impl PresentHub {
     pub fn cancel_pending(&self, agent: &str) {
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(state) = inner.agents.get_mut(agent) {
-            state.cancel_all_actions("agent turn cancelled");
+            state.cancel_all_actions(agent, "agent turn cancelled");
         }
     }
 
@@ -1118,8 +1140,10 @@ impl PresentHub {
     }
 
     /// Dispatches a `UiAction` to the following device and blocks until it completes, is rejected,
-    /// is cancelled, or times out.
-    fn run_ui_action(&self, agent: &str, action: UiAction) -> Result<Value, String> {
+    /// is cancelled (turn cancel / session stop / MCP client disconnect), or hits the safety limit.
+    /// If the call ends without a device reply, enqueues `PresentCommand::WithdrawUiAction` so the
+    /// pending approval card is removed from chat and never executes later.
+    fn run_ui_action(&self, agent: &str, action: UiAction, is_cancelled: &dyn Fn() -> bool) -> Result<Value, String> {
         let (id, waiter) = {
             let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             let s = inner.agents.get_mut(agent).ok_or_else(|| "session is no longer active".to_owned())?;
@@ -1142,12 +1166,29 @@ impl PresentHub {
             (id, waiter)
         };
 
-        let Some(reply) = waiter.wait(self.action_timeout) else {
-            let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(s) = inner.agents.get_mut(agent) {
-                s.pending_actions.remove(&id);
+        let reply = match waiter.wait_cancellable(self.action_timeout, is_cancelled) {
+            WaitOutcome::Replied(reply) => reply,
+            WaitOutcome::Cancelled => {
+                let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(s) = inner.agents.get_mut(agent) {
+                    s.pending_actions.remove(&id);
+                    s.push(agent, PresentCommand::WithdrawUiAction { id: id.clone() });
+                }
+                return Err(format!(
+                    "action `{id}` was cancelled before approval and withdrawn from the chat so it will not execute later"
+                ));
             }
-            return Err(format!("timed out waiting for Taco UI response to action `{id}`"));
+            WaitOutcome::TimedOut => {
+                let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(s) = inner.agents.get_mut(agent) {
+                    s.pending_actions.remove(&id);
+                    s.push(agent, PresentCommand::WithdrawUiAction { id: id.clone() });
+                }
+                let secs = self.action_timeout.as_secs();
+                return Err(format!(
+                    "timed out after the {secs}s safety limit waiting for user approval of action `{id}`; the pending request was withdrawn from the chat so it will not execute later"
+                ));
+            }
         };
 
         if reply.ok {
@@ -1171,6 +1212,18 @@ impl PresentHub {
 
     /// Executes one presentation / UI-control MCP tool call for the session owning `token`.
     pub fn call_tool(&self, token: &str, name: &str, args: &Value) -> Result<Value, String> {
+        self.call_tool_cancellable(token, name, args, &|| false)
+    }
+
+    /// Executes one presentation / UI-control MCP tool call, aborting and withdrawing any waiting
+    /// UI approval if `is_cancelled()` becomes `true` (e.g. MCP client disconnect or cancellation).
+    pub fn call_tool_cancellable(
+        &self,
+        token: &str,
+        name: &str,
+        args: &Value,
+        is_cancelled: &dyn Fn() -> bool,
+    ) -> Result<Value, String> {
         let (agent, repo, worktree, branch) = {
             let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             let agent = inner.tokens.get(token).ok_or_else(|| "unknown session token".to_owned())?.clone();
@@ -1494,7 +1547,7 @@ impl PresentHub {
                         ));
                     }
                 }
-                self.run_ui_action(&agent, UiAction::RunCommand { id, args_json })
+                self.run_ui_action(&agent, UiAction::RunCommand { id, args_json }, is_cancelled)
             }
             "taco_get_setting" => {
                 let key = args.get("key").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
@@ -1552,7 +1605,11 @@ impl PresentHub {
                     Some(raw) => SettingLayer::parse(raw)?,
                     None => SettingLayer::Machine,
                 };
-                self.run_ui_action(&agent, UiAction::SetSetting { key, value_json: value.to_string(), layer })
+                self.run_ui_action(
+                    &agent,
+                    UiAction::SetSetting { key, value_json: value.to_string(), layer },
+                    is_cancelled,
+                )
             }
             "taco_edit_file" => {
                 let raw_path =
@@ -1598,21 +1655,21 @@ impl PresentHub {
                     }
                     edits.push(FileEditSpec { range, old_text, new_text });
                 }
-                self.run_ui_action(&agent, UiAction::EditFile { path, edits })
+                self.run_ui_action(&agent, UiAction::EditFile { path, edits }, is_cancelled)
             }
             "taco_save_file" => {
                 let path = match args.get("path").and_then(Value::as_str) {
                     Some(raw) if !raw.trim().is_empty() => Some(validate_worktree_path(&worktree, raw, false)?),
                     _ => None,
                 };
-                self.run_ui_action(&agent, UiAction::SaveFile { path })
+                self.run_ui_action(&agent, UiAction::SaveFile { path }, is_cancelled)
             }
             "taco_create_file" => {
                 let raw_path =
                     args.get("path").and_then(Value::as_str).ok_or_else(|| "missing `path` string".to_owned())?;
                 let path = validate_worktree_path(&worktree, raw_path, false)?;
                 let content = args.get("content").and_then(Value::as_str).unwrap_or("").to_owned();
-                self.run_ui_action(&agent, UiAction::CreateFile { path, content })
+                self.run_ui_action(&agent, UiAction::CreateFile { path, content }, is_cancelled)
             }
             "taco_rename_path" => {
                 let raw_from =
@@ -1623,13 +1680,13 @@ impl PresentHub {
                 if from == to {
                     return Err("`from` and `to` are the same path".into());
                 }
-                self.run_ui_action(&agent, UiAction::RenamePath { from, to })
+                self.run_ui_action(&agent, UiAction::RenamePath { from, to }, is_cancelled)
             }
             "taco_delete_path" => {
                 let raw_path =
                     args.get("path").and_then(Value::as_str).ok_or_else(|| "missing `path` string".to_owned())?;
                 let path = validate_worktree_path(&worktree, raw_path, false)?;
-                self.run_ui_action(&agent, UiAction::DeletePath { path })
+                self.run_ui_action(&agent, UiAction::DeletePath { path }, is_cancelled)
             }
             "taco_ui_events" => {
                 let since = args.get("since").and_then(Value::as_u64).unwrap_or(0);
@@ -1673,7 +1730,7 @@ impl PresentHub {
                 {
                     return Err(format!("`end_line` ({e}) must be >= `start_line` ({s})"));
                 }
-                self.run_ui_action(&agent, UiAction::ReadBuffer { path, start_line, end_line })
+                self.run_ui_action(&agent, UiAction::ReadBuffer { path, start_line, end_line }, is_cancelled)
             }
             other => Err(format!("unknown tool `{other}`; available tools: {}", PRESENT_TOOL_NAMES.join(", "))),
         }

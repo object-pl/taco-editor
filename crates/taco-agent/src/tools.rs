@@ -376,7 +376,7 @@ fn present_definitions() -> Vec<ToolDef> {
         },
         ToolDef {
             name: "taco_read_buffer",
-            description: "Read the current in-memory buffer text from the editor's open workspace (NOT the agent's git worktree), including unsaved edits. Read-only (DisplayOnly).",
+            description: "Read the current in-memory buffer text from the editor's open workspace (NOT the agent's git worktree), including unsaved edits. Without start_line/end_line, returns at most 200 lines plus total_lines. Read-only (DisplayOnly).",
             parameters: schema(
                 json!({
                     "path": {"type": "string"},

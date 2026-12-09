@@ -313,11 +313,7 @@ impl App {
         let dirty = self.live().map_or(0, |l| {
             l.buffers
                 .iter()
-                .filter(|b| {
-                    b.kind == BufferKind::File
-                        && b.id.starts_with(&prefix)
-                        && cx.read(&b.editor, |e| e.doc.model().version()) != b.saved
-                })
+                .filter(|b| b.kind == BufferKind::File && b.id.starts_with(&prefix) && b.is_dirty(cx))
                 .count()
         });
         if dirty > 0 {

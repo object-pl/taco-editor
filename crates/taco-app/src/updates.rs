@@ -531,11 +531,8 @@ impl App {
     fn finish_update(&mut self, cx: &mut Cx, platform: &mut dyn Platform, channel: Channel) {
         let Some(update) = self.updates.available.clone() else { return };
         let unsaved = self.dirty_count(cx);
-        let has_agent_unsaved = self.live().is_some_and(|l| {
-            l.buffers
-                .iter()
-                .any(|b| b.changed_by_agent.is_some() && cx.read(&b.editor, |e| e.doc.model().version()) != b.saved)
-        });
+        let has_agent_unsaved =
+            self.live().is_some_and(|l| l.buffers.iter().any(|b| b.changed_by_agent.is_some() && b.is_dirty(cx)));
         if unsaved > 0 {
             if (self.settings.auto_save && !has_agent_unsaved) || self.updates.confirmed_save {
                 self.save_all(cx);

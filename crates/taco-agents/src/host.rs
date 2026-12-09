@@ -279,10 +279,12 @@ impl Slot {
     }
 
     fn snapshot(&self, node: &str, present_connected: bool) -> AgentSnapshot {
+        let kind = (!self.kind.is_empty()).then(|| self.kind.clone());
         match &self.agent {
             Some(a) => {
                 let mut snap = a.snapshot();
                 snap.present_connected = present_connected;
+                snap.kind = kind;
                 snap
             }
             None => AgentSnapshot {
@@ -299,6 +301,7 @@ impl Slot {
                 version: 0,
                 present_connected: false,
                 title: self.title.clone(),
+                kind,
             },
         }
     }

@@ -50,6 +50,10 @@ pub struct AgentSnapshot {
     /// preserving non-ASCII characters such as Polish letters). Falls back to `name` when absent.
     #[serde(default)]
     pub title: Option<String>,
+    /// Agent kind/model label configured on the node (e.g. `"claude"`, `"codex"`, `"taco"`),
+    /// shown as the message author in chat rather than repeating the long session title.
+    #[serde(default)]
+    pub kind: Option<String>,
 }
 
 /// Derives a short human-readable session title from the first non-empty line of `raw`, keeping

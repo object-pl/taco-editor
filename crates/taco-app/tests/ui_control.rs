@@ -6,15 +6,15 @@
 //! shows approval cards in the chat, executes commands/settings/file edits, and returns replies.
 
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde_json::{Value, json};
 use taco_agents::{
-    AgentRequest, AgentResponse, AgentSnapshot, AgentStatus, AgentsConnector, NodeInfo, PRESENT_PROTOCOL_VERSION,
-    PresentHub,
+    ActivityEntry, AgentRequest, AgentResponse, AgentSnapshot, AgentStatus, AgentsConnector, NodeInfo,
+    PRESENT_PROTOCOL_VERSION, PresentHub, present::DEFAULT_ACTION_TIMEOUT,
 };
-use taco_app::{AgentUiControl, App, HostPaths, MenuKind, Msg, Panel, WorkspaceSpec, new_app};
+use taco_app::{AgentUiControl, App, HostPaths, MenuKind, Msg, Panel, UiControlMsg, WorkspaceSpec, new_app};
 use taco_platform::Platform;
 use taco_platform::headless::HeadlessPlatform;
 use taco_ui::{A11yTree, Button, Id, Keystroke, Modifiers, Role, TextInput, Toggled, Ui};
@@ -47,6 +47,9 @@ impl Drop for TempDir {
 struct FakeConnector {
     node: String,
     agent: String,
+    title: Option<String>,
+    kind: Option<String>,
+    activity: Arc<Mutex<Vec<ActivityEntry>>>,
     hub: Arc<PresentHub>,
 }
 
@@ -63,7 +66,7 @@ impl AgentsConnector for FakeConnector {
             AgentRequest::Info => AgentResponse::Info(NodeInfo {
                 node: self.node.clone(),
                 repos: vec!["demo".into()],
-                kinds: vec!["fake".into()],
+                kinds: vec!["claude".into()],
             }),
             AgentRequest::List => AgentResponse::Agents(vec![AgentSnapshot {
                 name: self.agent.clone(),
@@ -78,10 +81,17 @@ impl AgentsConnector for FakeConnector {
                 pending_approvals: 0,
                 version: 1,
                 present_connected: false,
-                title: None,
+                title: self.title.clone(),
+                kind: self.kind.clone(),
             }]),
             AgentRequest::Approvals => AgentResponse::Approvals(Vec::new()),
             AgentRequest::Activity { since, .. } => AgentResponse::Activity { lines: Vec::new(), next: *since },
+            AgentRequest::ActivityLog { since, .. } => {
+                let entries = self.activity.lock().unwrap();
+                let next = entries.len() as u64;
+                let slice = entries.iter().skip(*since as usize).cloned().collect();
+                AgentResponse::ActivityLog { entries: slice, next }
+            }
             AgentRequest::PresentSync { version, agent, since, ui } => {
                 if *version != PRESENT_PROTOCOL_VERSION {
                     return Ok(AgentResponse::PresentSync {
@@ -112,6 +122,7 @@ struct Harness {
     now: f64,
     platform: Box<dyn Platform>,
     hub: Arc<PresentHub>,
+    activity: Arc<Mutex<Vec<ActivityEntry>>>,
     token: String,
     dir: TempDir,
     _host_dir: TempDir,
@@ -119,10 +130,20 @@ struct Harness {
 
 impl Harness {
     fn new(tag: &str, extra_machine_toml: &str) -> Self {
-        Self::new_with_auto_save(tag, false, extra_machine_toml)
+        Self::new_custom(tag, false, Duration::from_secs(10), None, extra_machine_toml)
     }
 
     fn new_with_auto_save(tag: &str, auto_save: bool, extra_machine_toml: &str) -> Self {
+        Self::new_custom(tag, auto_save, Duration::from_secs(10), None, extra_machine_toml)
+    }
+
+    fn new_custom(
+        tag: &str,
+        auto_save: bool,
+        action_timeout: Duration,
+        title: Option<String>,
+        extra_machine_toml: &str,
+    ) -> Self {
         let dir = TempDir::new(tag);
         dir.write("Cargo.toml", "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n");
         dir.write("src/main.rs", "fn main() {\n    let x = 1;\n    println!(\"{x}\");\n}\n");
@@ -136,9 +157,17 @@ impl Harness {
         std::fs::write(&group, "").unwrap();
         let host = HostPaths { group: Some(group), machine: Some(machine), identity: None };
 
-        let hub = Arc::new(PresentHub::with_action_timeout(Duration::from_secs(10)));
+        let hub = Arc::new(PresentHub::with_action_timeout(action_timeout));
+        let activity = Arc::new(Mutex::new(Vec::new()));
         let token = hub.register("helper", dir.0.clone(), dir.0.clone(), "agent/helper".into());
-        let connector = Arc::new(FakeConnector { node: "desktop".into(), agent: "helper".into(), hub: hub.clone() });
+        let connector = Arc::new(FakeConnector {
+            node: "desktop".into(),
+            agent: "helper".into(),
+            title,
+            kind: Some("claude".into()),
+            activity: activity.clone(),
+            hub: hub.clone(),
+        });
 
         let specs = vec![WorkspaceSpec::local(&dir.0).unwrap()];
         let (mut ui, mut app) = new_app(false, specs, host);
@@ -151,6 +180,7 @@ impl Harness {
             now: 0.0,
             platform: Box::new(HeadlessPlatform::default()),
             hub,
+            activity,
             token,
             dir,
             _host_dir: host_dir,
@@ -743,4 +773,217 @@ fn three_open_files_autosave_isolation_agent_marker_tooltip_read_buffer_and_line
             .is_err()
     );
     assert_eq!(buf_text(&h, "CLAUDE.md"), claude_orig);
+}
+
+#[test]
+fn approval_timeout_withdraws_card_and_never_executes_duplicate_action() {
+    // Default safety limit is long (10 minutes), never a short 60s timeout.
+    assert_eq!(DEFAULT_ACTION_TIMEOUT, Duration::from_secs(600));
+
+    let mut h = Harness::new_custom("timeout-withdraw", false, Duration::from_millis(250), None, "");
+    assert_eq!(h.ui.cx.theme.id, "dark");
+
+    // 1. First request arrives and shows an approval card (`id_1`), then hits the safety timeout.
+    let call1 = h.spawn_tool("taco_run_command", json!({"id": "theme.set", "args": {"theme": "light"}}));
+    let id1 = h.wait_for_approval();
+    let err = h.finish_tool(call1).unwrap_err();
+    assert!(
+        err.contains("safety limit") && err.contains("withdrawn"),
+        "timeout error must state safety limit and withdrawal: {err}"
+    );
+
+    // 2. Next sync delivers WithdrawUiAction: approval card disappears from chat automatically.
+    h.pump_polls(4);
+    assert!(
+        h.app.pending_ui_actions_for("desktop", "helper").is_empty(),
+        "timed-out request `{id1}` must be withdrawn from chat"
+    );
+    assert!(h.ui.rect_of(Id::new("ui-act-allow").with(&id1)).is_none());
+
+    // 3. Even if a stale Allow click for `id1` arrives, it MUST NEVER execute later.
+    h.app.handle(
+        &mut h.ui.cx,
+        Msg::UiControl(UiControlMsg::AllowOnce { node: "desktop".into(), agent: "helper".into(), id: id1.clone() }),
+    );
+    h.frames(3);
+    assert_eq!(h.ui.cx.theme.id, "dark", "withdrawn action must never execute later");
+    assert!(h.app.ui_action_log_for("desktop", "helper").is_empty(), "withdrawn action must not log execution");
+
+    // 4. Agent retries with a fresh call (`id_2`); approving it executes ONCE (no duplicate!).
+    let mut h2 = Harness::new_custom("timeout-retry-once", false, Duration::from_secs(10), None, "");
+    let call2 = h2.spawn_tool("taco_run_command", json!({"id": "theme.set", "args": {"theme": "light"}}));
+    let id2 = h2.wait_for_approval();
+    h2.click(Id::new("ui-act-allow").with(&id2));
+    assert_eq!(h2.finish_tool(call2).unwrap()["ok"], true);
+    // Re-dispatching AllowOnce for the already-handled `id2` is also a no-op.
+    h2.app.handle(
+        &mut h2.ui.cx,
+        Msg::UiControl(UiControlMsg::AllowOnce { node: "desktop".into(), agent: "helper".into(), id: id2 }),
+    );
+    h2.frames(2);
+    assert_eq!(h2.ui.cx.theme.id, "light");
+    assert_eq!(h2.app.ui_action_log_for("desktop", "helper").len(), 1, "action must execute exactly once");
+}
+
+#[test]
+fn undo_to_saved_text_clears_dirty_for_agent_and_human_edits() {
+    let mut h = Harness::new_with_auto_save("undo-clears-dirty", true, "[agents]\nui_control = \"auto\"\n");
+
+    // 1. Agent edits README.md -> dirty == true, changed_by_agent == "helper".
+    let call = h.spawn_tool(
+        "taco_edit_file",
+        json!({"path": "README.md", "edits": [{"old_text": "Hello world.", "new_text": "Hello Taco."}]}),
+    );
+    assert_eq!(h.finish_tool(call).unwrap()["dirty"], true);
+    assert_eq!(h.app.dirty_count(&h.ui.cx), 1);
+    h.pump_polls(3);
+    let state_dirty = h.call_read("taco_ui_state", json!({})).unwrap();
+    let tab_dirty = state_dirty["ui"]["editor_groups"][0]["tabs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["path"] == "README.md")
+        .unwrap();
+    assert_eq!(tab_dirty["dirty"], true);
+    assert_eq!(tab_dirty["changed_by_agent"], "helper");
+
+    // 2. Undo restores exact saved content -> dirty and changed_by_agent clear immediately!
+    h.app.run_command(&mut h.ui.cx, "editor.undo");
+    h.pump_polls(3);
+    assert_eq!(h.app.dirty_count(&h.ui.cx), 0, "undoing agent edit to saved text must clear dirty_count");
+    assert_eq!(h.app.live().unwrap().buffer("README.md").unwrap().changed_by_agent, None);
+    let state_clean = h.call_read("taco_ui_state", json!({})).unwrap();
+    let tab_clean = state_clean["ui"]["editor_groups"][0]["tabs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["path"] == "README.md")
+        .unwrap();
+    assert_eq!(tab_clean["dirty"], false, "ui_state must report dirty: false after undo to saved: {tab_clean}");
+    assert!(tab_clean["changed_by_agent"].is_null());
+
+    // 3. Human typing followed by undo back to saved text ALSO clears dirty!
+    h.app.handle(&mut h.ui.cx, Msg::Open("Cargo.toml".into()));
+    h.frames(2);
+    h.ui.text_input(&TextInput::Insert("# note\n".into()));
+    h.frames(2);
+    assert_eq!(h.app.dirty_count(&h.ui.cx), 1);
+    h.app.run_command(&mut h.ui.cx, "editor.undo");
+    h.pump_polls(3);
+    assert_eq!(h.app.dirty_count(&h.ui.cx), 0, "undoing human edit to saved text must clear dirty_count");
+    let state_human = h.call_read("taco_ui_state", json!({})).unwrap();
+    let cargo_tab = state_human["ui"]["editor_groups"][0]["tabs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["path"] == "Cargo.toml")
+        .unwrap();
+    assert_eq!(cargo_tab["dirty"], false, "ui_state must report dirty: false for human undo: {cargo_tab}");
+}
+
+#[test]
+fn ui_action_notes_interleave_chronologically_with_markdown_and_agent_kind_labels() {
+    let long_title = "Użyj narzędzi taco-present: 1) taco_ui_state i powiedz, jaki...".to_owned();
+    let mut h = Harness::new_custom(
+        "chronological-md",
+        false,
+        Duration::from_secs(10),
+        Some(long_title.clone()),
+        "[agents]\nui_control = \"auto\"\n",
+    );
+
+    // Fix clock at t=1_796_826_610 so the UI action lands at t=1_796_826_610 between the tool
+    // line (t=605) and the assistant's Markdown reply (t=620).
+    let base_ts = 1_796_826_600_u64;
+    h.app.set_chat_clock(Arc::new(move || base_ts + 10), Some(3600));
+    *h.activity.lock().unwrap() = vec![
+        ActivityEntry { at: base_ts, text: "you: Switch theme to light".into() },
+        ActivityEntry { at: base_ts + 5, text: "tool other: mcp__taco-present__taco_run_command".into() },
+    ];
+    h.pump_polls(4);
+
+    // Execute a UI action at t = base_ts + 10.
+    let call = h.spawn_tool("taco_run_command", json!({"id": "theme.set", "args": {"theme": "light"}}));
+    assert_eq!(h.finish_tool(call).unwrap()["ok"], true);
+
+    // Now the assistant replies with Markdown at t = base_ts + 20.
+    h.activity.lock().unwrap().push(ActivityEntry {
+        at: base_ts + 20,
+        text: "agent: **Switched** theme to `light` and checked *Explorer*.".into(),
+    });
+    h.pump_polls(4);
+
+    // Verify chronological ordering in the accessibility tree:
+    // User message -> Tool output -> UI action note -> Assistant Markdown reply.
+    let dump = h.tree().dump();
+    let pos_user = dump.find("User message,").unwrap_or_else(|| panic!("missing User message:\n{dump}"));
+    let pos_tool = dump.find("Tool output,").unwrap_or_else(|| panic!("missing Tool output:\n{dump}"));
+    let pos_ui = dump
+        .find("Note \"UI action by helper: Switched theme to light\"")
+        .unwrap_or_else(|| panic!("missing UI action Note:\n{dump}"));
+    let pos_reply = dump.find("Message from claude,").unwrap_or_else(|| panic!("missing claude reply:\n{dump}"));
+    assert!(
+        pos_user < pos_tool && pos_tool < pos_ui && pos_ui < pos_reply,
+        "UI action note must appear chronologically between tool line and reply (user={pos_user}, tool={pos_tool}, ui={pos_ui}, reply={pos_reply}):\n{dump}"
+    );
+
+    // Verify Fix 2: author uses agent kind ("claude"), NOT the long session title; prompt uses
+    // short placeholder ("Message the agent"); title remains in the session dropdown button.
+    assert!(
+        !dump.contains(&format!("Message from {long_title}")),
+        "message author must use agent kind, not session title:\n{dump}"
+    );
+    assert!(!dump.contains("......"), "prompt placeholder must not have doubled ellipsis:\n{dump}");
+    assert!(dump.contains(&long_title), "session title must remain in the session picker:\n{dump}");
+
+    // Verify Fix 7: Markdown markers (**bold**, `code`, *italic*) are rendered without raw syntax.
+    let tree = h.tree();
+    let reply_node = tree
+        .by_role(Role::TextInput)
+        .into_iter()
+        .find(|n| n.label().is_some_and(|l| l.starts_with("Message from claude,")))
+        .expect("assistant message node");
+    let rendered = reply_node.text().unwrap_or_default();
+    assert_eq!(rendered, "Switched theme to light and checked Explorer.");
+}
+
+#[test]
+fn read_buffer_caps_default_to_200_lines_and_honors_explicit_ranges() {
+    let mut h = Harness::new("read-buffer-cap", "");
+    let mut big = String::new();
+    for i in 1..=603 {
+        big.push_str(&format!("Line {i} of README\n"));
+    }
+    h.dir.write("README.md", &big);
+    h.app.handle(&mut h.ui.cx, Msg::Open("README.md".into()));
+    h.pump_polls(3);
+
+    // 1. Omitting start_line and end_line caps output at 200 lines with total_lines + continuation note.
+    let call = h.spawn_tool("taco_read_buffer", json!({"path": "README.md"}));
+    let res = h.finish_tool(call).unwrap();
+    assert_eq!(res["ok"], true);
+    assert_eq!(res["total_lines"], 603);
+    assert_eq!(res["start_line"], 1);
+    assert_eq!(res["end_line"], 200);
+    assert_eq!(res["truncated"], true);
+    assert_eq!(res["text"].as_str().unwrap().lines().count(), 200);
+    let note = res["note"].as_str().expect("truncation note must explain how to request more");
+    assert!(note.contains("start_line=201") && note.contains("end_line=400"), "{note}");
+
+    // 2. Providing start_line without end_line returns the next 200-line window (201..=400).
+    let call = h.spawn_tool("taco_read_buffer", json!({"path": "README.md", "start_line": 201}));
+    let res2 = h.finish_tool(call).unwrap();
+    assert_eq!(res2["start_line"], 201);
+    assert_eq!(res2["end_line"], 400);
+    assert_eq!(res2["truncated"], true);
+    assert_eq!(res2["text"].as_str().unwrap().lines().count(), 200);
+
+    // 3. Explicit range returns exact requested lines with truncated == false.
+    let call = h.spawn_tool("taco_read_buffer", json!({"path": "README.md", "start_line": 600, "end_line": 603}));
+    let res3 = h.finish_tool(call).unwrap();
+    assert_eq!(res3["start_line"], 600);
+    assert_eq!(res3["end_line"], 603);
+    assert_eq!(res3["truncated"], false);
+    assert!(res3.get("note").is_none());
+    assert_eq!(res3["text"].as_str().unwrap().lines().count(), 4);
 }

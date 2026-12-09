@@ -778,6 +778,7 @@ fn restarted_node_restored_stopped_session_appears_under_five_seconds() {
                     version: if self.stopped { 0 } else { 4 },
                     present_connected: false,
                     title: Some("Owoce".into()),
+                    kind: Some("claude".into()),
                 }]),
                 AgentRequest::Approvals => AgentResponse::Approvals(Vec::new()),
                 AgentRequest::ActivityLog { since, .. } => {

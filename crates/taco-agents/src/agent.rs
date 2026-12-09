@@ -364,6 +364,7 @@ impl Agent {
             version: self.version,
             present_connected: false,
             title: self.spec.title.clone(),
+            kind: None,
         }
     }
 

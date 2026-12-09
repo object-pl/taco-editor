@@ -187,6 +187,7 @@ impl App {
     /// Writes every buffer with edits now: the window lost the focus, a tab was left, the
     /// workspace is being switched or the window is closing. Does nothing when auto save is off.
     pub(crate) fn auto_save_flush(&mut self, cx: &mut Cx) {
+        self.sync_clean_buffers(cx);
         if !self.settings.auto_save {
             return;
         }

@@ -896,6 +896,7 @@ impl taco_agents::AgentsConnector for SixRequests {
                 version: 1,
                 present_connected: false,
                 title: None,
+                kind: Some("claude".into()),
             }]),
             AgentRequest::Approvals => AgentResponse::Approvals(
                 (1..=6u64)

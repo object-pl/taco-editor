@@ -5,10 +5,11 @@
 //! Every agent session has its own 128-bit random token in the URL path; requests with an unknown
 //! token receive `404 Not Found`.
 
+use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
@@ -25,6 +26,9 @@ pub const ENV_VAR: &str = "TACO_PRESENT_MCP_URL";
 /// inline `old_text` / `new_text`).
 const MAX_BODY: usize = 2 * 1024 * 1024;
 
+/// Tracks in-flight MCP `tools/call` JSON-RPC requests so `notifications/cancelled` can abort them.
+type InFlightMap = Arc<Mutex<HashMap<(String, String), Arc<AtomicBool>>>>;
+
 pub struct PresentMcpServer {
     port: u16,
     stop: Arc<AtomicBool>,
@@ -38,16 +42,18 @@ impl PresentMcpServer {
         let port = listener.local_addr()?.port();
         let stop = Arc::new(AtomicBool::new(false));
         let stop_flag = stop.clone();
+        let inflight: InFlightMap = Arc::new(Mutex::new(HashMap::new()));
         let thread = thread::Builder::new().name("taco-present-mcp".into()).spawn(move || {
             while !stop_flag.load(Ordering::Relaxed) {
                 match listener.accept() {
                     Ok((stream, _)) => {
                         let _ = stream.set_nonblocking(false);
-                        let _ = stream.set_read_timeout(Some(Duration::from_secs(180)));
-                        let _ = stream.set_write_timeout(Some(Duration::from_secs(180)));
+                        let _ = stream.set_read_timeout(Some(Duration::from_secs(660)));
+                        let _ = stream.set_write_timeout(Some(Duration::from_secs(660)));
                         let hub = hub.clone();
+                        let inflight = inflight.clone();
                         thread::spawn(move || {
-                            let _ = serve(stream, &hub);
+                            let _ = serve(stream, &hub, &inflight);
                         });
                     }
                     Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
@@ -319,12 +325,12 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": "taco_read_buffer",
-            "description": "Read the current in-memory buffer text from the editor's open workspace (NOT the agent's git worktree), including unsaved edits, or read the file from the editor's workspace if not currently open in a tab. Read-only (DisplayOnly class).",
+            "description": "Read the current in-memory buffer text from the editor's open workspace (NOT the agent's git worktree), including unsaved edits, or read the file from the editor's workspace if not currently open in a tab. Without start_line/end_line, returns at most 200 lines plus total_lines and instructions to request further ranges. Read-only (DisplayOnly class).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "path": {"type": "string", "description": "File path relative to the editor's open workspace"},
-                    "start_line": {"type": "integer", "minimum": 1, "description": "Optional 1-based inclusive start line"},
+                    "start_line": {"type": "integer", "minimum": 1, "description": "Optional 1-based inclusive start line (omit for lines 1..=200)"},
                     "end_line": {"type": "integer", "minimum": 1, "description": "Optional 1-based inclusive end line"}
                 },
                 "required": ["path"]
@@ -415,7 +421,17 @@ fn respond(stream: &mut TcpStream, status: &str, body: &str) -> std::io::Result<
     stream.flush()
 }
 
-fn serve(mut stream: TcpStream, hub: &PresentHub) -> std::io::Result<()> {
+fn peer_disconnected(stream: &TcpStream) -> bool {
+    let mut byte = [0u8; 1];
+    match stream.peek(&mut byte) {
+        Ok(0) => true,
+        Ok(_) => false,
+        Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted) => false,
+        Err(_) => true,
+    }
+}
+
+fn serve(mut stream: TcpStream, hub: &PresentHub, inflight: &InFlightMap) -> std::io::Result<()> {
     let Some(request) = read_request(&stream)? else { return Ok(()) };
     let Some(token) = request.path.strip_prefix("/mcp/").map(|t| t.split('?').next().unwrap_or("")) else {
         return respond(&mut stream, "404 Not Found", "{}");
@@ -435,7 +451,36 @@ fn serve(mut stream: TcpStream, hub: &PresentHub) -> std::io::Result<()> {
             r#"{"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"parse error"}}"#,
         );
     };
-    match answer(&message, token, hub) {
+
+    // Handle MCP `notifications/cancelled` by flipping the cancellation flag of the matching request.
+    if message.get("method").and_then(Value::as_str) == Some("notifications/cancelled") {
+        if let Some(req_id) = message.get("params").and_then(|p| p.get("requestId")) {
+            let key = (token.to_owned(), req_id.to_string());
+            if let Some(flag) = inflight.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
+                flag.store(true, Ordering::Relaxed);
+            }
+        }
+        return write!(stream, "HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+    }
+
+    let cancel_flag = Arc::new(AtomicBool::new(false));
+    let inflight_key = message.get("id").filter(|v| !v.is_null()).map(|id| (token.to_owned(), id.to_string()));
+    if let Some(ref key) = inflight_key {
+        inflight.lock().unwrap_or_else(|e| e.into_inner()).insert(key.clone(), cancel_flag.clone());
+    }
+
+    // Put the socket into non-blocking mode while awaiting a potentially long UI approval so we
+    // can detect peer TCP close immediately and withdraw the pending approval card.
+    let _ = stream.set_nonblocking(true);
+    let reply =
+        answer_cancellable(&message, token, hub, &|| cancel_flag.load(Ordering::Relaxed) || peer_disconnected(&stream));
+    let _ = stream.set_nonblocking(false);
+
+    if let Some(key) = inflight_key {
+        inflight.lock().unwrap_or_else(|e| e.into_inner()).remove(&key);
+    }
+
+    match reply {
         Some(reply) => respond(&mut stream, "200 OK", &reply.to_string()),
         None => write!(stream, "HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"),
     }
@@ -443,6 +488,15 @@ fn serve(mut stream: TcpStream, hub: &PresentHub) -> std::io::Result<()> {
 
 /// Handles one MCP JSON-RPC message; returns `None` for notifications.
 pub fn answer(message: &Value, token: &str, hub: &PresentHub) -> Option<Value> {
+    answer_cancellable(message, token, hub, &|| false)
+}
+
+fn answer_cancellable(
+    message: &Value,
+    token: &str,
+    hub: &PresentHub,
+    is_cancelled: &dyn Fn() -> bool,
+) -> Option<Value> {
     let id = message.get("id").filter(|v| !v.is_null())?.clone();
     let params = &message["params"];
     let result = match message.get("method").and_then(Value::as_str) {
@@ -469,7 +523,7 @@ pub fn answer(message: &Value, token: &str, hub: &PresentHub) -> Option<Value> {
                 }));
             };
             let arguments = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
-            match hub.call_tool(token, name, &arguments) {
+            match hub.call_tool_cancellable(token, name, &arguments, is_cancelled) {
                 Ok(value) => json!({
                     "content": [{"type": "text", "text": value.to_string()}]
                 }),
@@ -913,5 +967,134 @@ mod tests {
         assert_eq!(res["ok"], true);
         assert_eq!(res["dirty"], true);
         assert_eq!(res["text"], "# Demo\n<!-- test -->\n");
+    }
+
+    #[test]
+    fn mcp_client_disconnect_and_cancelled_notification_withdraw_pending_ui_action() {
+        let tmp = Tmp::new();
+        let hub = Arc::new(PresentHub::with_action_timeout(std::time::Duration::from_secs(30)));
+        let token = hub.register("waiter", tmp.0.clone(), tmp.0.clone(), "agent/waiter".into());
+        hub.sync(
+            "waiter",
+            0,
+            Some(crate::present::UiSnapshot {
+                ui_control: crate::present::UiControlMode::Ask,
+                ..crate::present::UiSnapshot::default()
+            }),
+        )
+        .unwrap();
+        let server = PresentMcpServer::start(hub.clone()).unwrap();
+        let port = server.port();
+
+        // 1. Open raw TCP connection, send a blocking `taco_run_command`, then close the socket.
+        let body = json!({
+            "jsonrpc": "2.0",
+            "id": 10,
+            "method": "tools/call",
+            "params": {"name": "taco_run_command", "arguments": {"id": "theme.set", "args": {"theme": "dark"}}}
+        })
+        .to_string();
+        let mut sock = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        write!(
+            sock,
+            "POST /mcp/{token} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+        .unwrap();
+        sock.flush().unwrap();
+
+        let mut action_id = None;
+        let mut cursor = 0;
+        for _ in 0..80 {
+            let (cmds, next) = hub.sync("waiter", cursor, None).unwrap();
+            cursor = next;
+            for env in cmds {
+                if let PresentCommand::UiAction { id, .. } = env.command {
+                    action_id = Some(id);
+                }
+            }
+            if action_id.is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(15));
+        }
+        let action_id = action_id.expect("expected UiAction to be queued");
+
+        // Simulate client timing out and closing its HTTP connection.
+        drop(sock);
+
+        let mut withdrawn = false;
+        for _ in 0..80 {
+            let (cmds, next) = hub.sync("waiter", cursor, None).unwrap();
+            cursor = next;
+            if cmds.iter().any(|e| matches!(&e.command, PresentCommand::WithdrawUiAction { id } if id == &action_id)) {
+                withdrawn = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        assert!(withdrawn, "closing the HTTP socket must enqueue WithdrawUiAction for `{action_id}`");
+
+        // 2. Send a second request and cancel it via MCP `notifications/cancelled`.
+        let body2 = json!({
+            "jsonrpc": "2.0",
+            "id": 42,
+            "method": "tools/call",
+            "params": {"name": "taco_run_command", "arguments": {"id": "theme.set", "args": {"theme": "light"}}}
+        })
+        .to_string();
+        let token_bg = token.clone();
+        let req2 = std::thread::spawn(move || {
+            let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+            write!(
+                s,
+                "POST /mcp/{token_bg} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body2}",
+                body2.len()
+            )
+            .unwrap();
+            s.flush().unwrap();
+            let mut resp = String::new();
+            let _ = s.read_to_string(&mut resp);
+            resp
+        });
+
+        let mut action_id2 = None;
+        for _ in 0..80 {
+            let (cmds, next) = hub.sync("waiter", cursor, None).unwrap();
+            cursor = next;
+            for env in cmds {
+                if let PresentCommand::UiAction { id, .. } = env.command {
+                    action_id2 = Some(id);
+                }
+            }
+            if action_id2.is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(15));
+        }
+        let action_id2 = action_id2.expect("expected second UiAction");
+
+        let cancel_body = json!({
+            "jsonrpc": "2.0",
+            "method": "notifications/cancelled",
+            "params": {"requestId": 42, "reason": "client cancelled"}
+        })
+        .to_string();
+        let mut cancel_sock = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        write!(
+            cancel_sock,
+            "POST /mcp/{token} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{cancel_body}",
+            cancel_body.len()
+        )
+        .unwrap();
+        cancel_sock.flush().unwrap();
+
+        let resp2 = req2.join().unwrap();
+        assert!(resp2.contains("withdrawn"), "expected withdrawal error in reply: {resp2}");
+        let (cmds, _) = hub.sync("waiter", cursor, None).unwrap();
+        assert!(
+            cmds.iter().any(|e| matches!(&e.command, PresentCommand::WithdrawUiAction { id } if id == &action_id2)),
+            "notifications/cancelled must enqueue WithdrawUiAction"
+        );
     }
 }

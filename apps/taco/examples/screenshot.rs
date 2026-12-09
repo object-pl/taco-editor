@@ -437,6 +437,7 @@ impl AgentsConnector for DemoAgents {
                     version: 3,
                     present_connected: false,
                     title: None,
+                    kind: Some("claude".into()),
                 },
                 AgentSnapshot {
                     name: "bench-parser".into(),
@@ -452,6 +453,7 @@ impl AgentsConnector for DemoAgents {
                     version: 1,
                     present_connected: false,
                     title: None,
+                    kind: Some("codex".into()),
                 },
             ]),
             AgentRequest::List => AgentResponse::Agents(vec![
@@ -469,6 +471,7 @@ impl AgentsConnector for DemoAgents {
                     version: 2,
                     present_connected: false,
                     title: Some("Zażółć gęślą jaźń".into()),
+                    kind: Some("claude".into()),
                 },
                 AgentSnapshot {
                     name: "restore-parser-cache".into(),
@@ -484,6 +487,7 @@ impl AgentsConnector for DemoAgents {
                     version: 2,
                     present_connected: false,
                     title: Some("Restore parser cache".into()),
+                    kind: Some("claude".into()),
                 },
             ]),
             AgentRequest::Approvals if node == "beta" => {
@@ -523,23 +527,54 @@ impl AgentsConnector for DemoAgents {
                         text: "error: Session s-demo starts without MCP server taco-present: Your organization's managed settings (disableSideloadFlags) let Claude Code use MCP servers only from sources that your administrator approved.".into(),
                     });
                 }
-                entries.extend([
-                    ActivityEntry {
-                        at: yesterday,
-                        text: "you: Fix off-by-one in line totals and add regression test".into(),
-                    },
-                    ActivityEntry { at: today, text: "Read src/main.rs (lines 1..42)".into() },
-                    ActivityEntry { at: today + 25, text: "Edit src/main.rs (+4 -2)".into() },
-                    ActivityEntry {
-                        at: today + 60,
-                        text: "agent: Fixed the loop bound in line_total() and added a regression test:".into(),
-                    },
-                    ActivityEntry { at: today + 60, text: "```rust".into() },
-                    ActivityEntry { at: today + 60, text: "pub fn line_total(limit: u64) -> u64 {".into() },
-                    ActivityEntry { at: today + 60, text: "    (1..=limit).sum()".into() },
-                    ActivityEntry { at: today + 60, text: "}".into() },
-                    ActivityEntry { at: today + 60, text: "```".into() },
-                ]);
+                if self.present.as_deref() == Some("ui-actions") {
+                    // Demo clock is 1_796_826_645; UI actions run at that clock and interleave
+                    // chronologically between the tool calls (14:02) and the Markdown reply (15:31).
+                    let after_ui = 1_796_826_645_u64 + 15;
+                    entries.extend([
+                        ActivityEntry {
+                            at: yesterday,
+                            text: "you: Fix off-by-one in line totals and update README".into(),
+                        },
+                        ActivityEntry { at: today, text: "Read src/main.rs (lines 1..42)".into() },
+                        ActivityEntry { at: today + 25, text: "Edit src/main.rs (+4 -2)".into() },
+                        ActivityEntry {
+                            at: after_ui,
+                            text: "agent: **Done** — updated `README.md` with *undoable* changes:".into(),
+                        },
+                        ActivityEntry {
+                            at: after_ui,
+                            text: "agent: - Closed `Terminal` panel and pinned `README.md`".into(),
+                        },
+                        ActivityEntry {
+                            at: after_ui,
+                            text: "agent: - Buffer stays **unsaved** (exempt from `auto_save`) for review".into(),
+                        },
+                        ActivityEntry { at: after_ui, text: "```rust".into() },
+                        ActivityEntry { at: after_ui, text: "pub fn line_total(limit: u64) -> u64 {".into() },
+                        ActivityEntry { at: after_ui, text: "    (1..=limit).sum()".into() },
+                        ActivityEntry { at: after_ui, text: "}".into() },
+                        ActivityEntry { at: after_ui, text: "```".into() },
+                    ]);
+                } else {
+                    entries.extend([
+                        ActivityEntry {
+                            at: yesterday,
+                            text: "you: Fix off-by-one in line totals and add regression test".into(),
+                        },
+                        ActivityEntry { at: today, text: "Read src/main.rs (lines 1..42)".into() },
+                        ActivityEntry { at: today + 25, text: "Edit src/main.rs (+4 -2)".into() },
+                        ActivityEntry {
+                            at: today + 60,
+                            text: "agent: Fixed the loop bound in `line_total()` and added a regression test:".into(),
+                        },
+                        ActivityEntry { at: today + 60, text: "```rust".into() },
+                        ActivityEntry { at: today + 60, text: "pub fn line_total(limit: u64) -> u64 {".into() },
+                        ActivityEntry { at: today + 60, text: "    (1..=limit).sum()".into() },
+                        ActivityEntry { at: today + 60, text: "}".into() },
+                        ActivityEntry { at: today + 60, text: "```".into() },
+                    ]);
+                }
                 let total = entries.len() as u64;
                 AgentResponse::ActivityLog { entries: if *since >= total { Vec::new() } else { entries }, next: total }
             }

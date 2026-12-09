@@ -319,8 +319,31 @@ pub struct Buffer {
     /// A hash of the text the disk held when the app last read or wrote it. The file watcher's
     /// echo of our own write carries this text, and is not an outside change.
     pub(crate) disk: u64,
+    /// Last document version compared against `disk` in `sync_clean_buffers` (avoids re-hashing
+    /// unchanged frames while still clearing dirty immediately when undo/editing restores saved text).
+    pub(crate) checked_version: u64,
     pub(crate) syntax: Option<FileSyntax>,
     pub language: Option<&'static str>,
+}
+
+impl Buffer {
+    /// True when the buffer differs from its saved text on disk (accounting for undo/edits that
+    /// restore the exact saved content even though `doc.model().version()` is monotonic).
+    pub(crate) fn is_dirty(&self, cx: &Cx) -> bool {
+        cx.read(&self.editor, |e| {
+            let version = e.doc.model().version();
+            if version == self.saved {
+                return false;
+            }
+            if self.saved == u64::MAX || self.conflict || self.deleted {
+                return true;
+            }
+            if version == self.checked_version {
+                return true;
+            }
+            crate::autosave::text_hash(&e.doc.text()) != self.disk
+        })
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -819,9 +842,7 @@ impl App {
     }
 
     pub fn dirty_count(&self, cx: &Cx) -> usize {
-        self.live().map_or(0, |l| {
-            l.buffers.iter().filter(|b| cx.read(&b.editor, |e| e.doc.model().version()) != b.saved).count()
-        })
+        self.live().map_or(0, |l| l.buffers.iter().filter(|b| b.is_dirty(cx)).count())
     }
 
     pub(crate) fn switch_workspace(&mut self, cx: &mut Cx, index: usize) {
@@ -1024,6 +1045,7 @@ impl App {
             deleted: false,
             changed_by_agent: None,
             disk: crate::autosave::text_hash(text),
+            checked_version: saved,
             syntax: language.and_then(FileSyntax::new),
             language,
         }
@@ -1135,7 +1157,7 @@ impl App {
         if shown_elsewhere {
             self.remove_tab(cx, pane, id);
         } else {
-            let dirty = cx.read(&buffer.editor, |e| e.doc.model().version()) != buffer.saved;
+            let dirty = buffer.is_dirty(cx);
             if dirty && self.close_armed.as_deref() != Some(id) {
                 self.close_armed = Some(id.to_owned());
                 self.say(format!("{id} has unsaved changes: save with Ctrl+S, or close it again to discard them"));
@@ -1200,6 +1222,7 @@ impl App {
                     b.deleted = false;
                     b.changed_by_agent = None;
                     b.disk = crate::autosave::text_hash(&text);
+                    b.checked_version = version;
                 }
                 if !quiet {
                     self.say(format!("Saved {id}"));
@@ -1230,10 +1253,7 @@ impl App {
             self.live().map(|l| l.buffers.iter().map(|b| b.id.clone()).collect()).unwrap_or_default();
         let mut saved = 0;
         for id in ids {
-            let dirty = self
-                .live()
-                .and_then(|l| l.buffer(&id))
-                .is_some_and(|b| cx.read(&b.editor, |e| e.doc.model().version()) != b.saved);
+            let dirty = self.live().and_then(|l| l.buffer(&id)).is_some_and(|b| b.is_dirty(cx));
             if dirty {
                 self.save_buffer(cx, &id);
                 saved += 1;
@@ -1896,10 +1916,42 @@ impl App {
         }
     }
 
+    /// Synchronizes `saved` and `changed_by_agent` on any buffer whose current text matches its
+    /// saved disk hash (e.g. after Ctrl+Z / undo restores the exact saved text for agent or human
+    /// edits). Runs once per document version change, so idle frames do zero hashing.
+    pub(crate) fn sync_clean_buffers(&mut self, cx: &Cx) {
+        let Some(live) = self.slots.get_mut(self.active).and_then(|s| s.live.as_mut()) else { return };
+        let mut cleaned_ids = Vec::new();
+        for b in &mut live.buffers {
+            let version = cx.read(&b.editor, |e| e.doc.model().version());
+            if version == b.saved {
+                b.checked_version = version;
+                if b.changed_by_agent.is_some() {
+                    b.changed_by_agent = None;
+                }
+                continue;
+            }
+            if b.saved == u64::MAX || b.conflict || b.deleted || version == b.checked_version {
+                continue;
+            }
+            b.checked_version = version;
+            let matches_disk = cx.read(&b.editor, |e| crate::autosave::text_hash(&e.doc.text()) == b.disk);
+            if matches_disk {
+                b.saved = version;
+                b.changed_by_agent = None;
+                cleaned_ids.push(b.id.clone());
+            }
+        }
+        for id in cleaned_ids {
+            self.autosave.forget(&id);
+        }
+    }
+
     /// The per-frame upkeep that is not a reaction to a message: terminal output, syntax
     /// colours, language server answers. Changes the context only when something changed, so a
     /// quiet application draws no frames.
     pub(crate) fn upkeep(&mut self, cx: &mut Cx) {
+        self.sync_clean_buffers(cx);
         self.auto_save_tick(cx);
         // What the dock did (a panel maximized or restored) is announced; the layout is kept on disk.
         if let Some(event) = cx.update(&self.dock, |d, _| d.event.take()) {

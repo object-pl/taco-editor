@@ -216,11 +216,7 @@ impl App {
                         b.label.clone()
                     };
                     let t = Tab::new(&b.id, &label);
-                    return Some(if cx.read(&b.editor, |e| e.doc.model().version()) != b.saved {
-                        t.modified()
-                    } else {
-                        t
-                    });
+                    return Some(if b.is_dirty(cx) { t.modified() } else { t });
                 }
                 if let Some(m) = live.media(id) {
                     let label = if m.deleted { format!("{} (deleted)", m.label) } else { m.label.clone() };

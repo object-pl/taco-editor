@@ -40,12 +40,15 @@ use taco_ui::widgets::{
 use taco_ui::{Access, Button, Cx, Element, Entity, Id, Live, PointerPhase, Role, Side, TouchPhase, div, text};
 
 use crate::app::{App, Msg, send};
-use crate::chat_text::{ChatSelection, MessageSegment, SelectableHooks, parse_message_segments, selectable_text};
+use crate::chat_text::{
+    ChatSelection, MessageSegment, SelectableHooks, parse_message_segments, selectable_markdown, selectable_text,
+};
 use crate::chat_time::ChatClock;
 use crate::diff_widget::{DiffHandles, DiffModel, diff_view};
 use crate::features::spans_of;
 use crate::icons::{ExtraIcon, Icon, SIZE_SMALL, extra_icon_sized, icon_sized};
 use crate::panels::Panel;
+use crate::ui_control::UiActionLogEntry;
 use crate::view::modal_width;
 
 /// Touch hold duration before a session row opens its context menu.
@@ -532,6 +535,7 @@ enum ChatItem {
     Plan(Vec<String>),
     PresentMcpBlocked(String),
     System { text: String, error: bool },
+    UiAction { agent: String, summary: String, ok: bool, seq: u64 },
 }
 
 fn split_blocked_present_mcp_line(line: &str) -> Option<(String, Option<String>)> {
@@ -618,10 +622,12 @@ fn is_tool_line(line: &str) -> Option<(String, bool, bool)> {
     None
 }
 
-/// A structured chat item paired with its Unix timestamp in seconds.
+/// A structured chat item paired with its Unix timestamp in seconds and 1-based activity cursor
+/// so UI action lines interleave chronologically even within the same second.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct TimedChatItem {
     at: u64,
+    activity_pos: usize,
     item: ChatItem,
 }
 
@@ -648,39 +654,93 @@ fn chat_a11y_summary(items: &[TimedChatItem]) -> String {
                 "Editor tools (taco-present) blocked by organization policy (disableSideloadFlags).".to_owned()
             }
             ChatItem::System { text, .. } => text.clone(),
+            ChatItem::UiAction { agent, summary, .. } => format!("UI action by {agent}: {summary}"),
         })
         .collect::<Vec<_>>()
         .join(" | ")
 }
 
+/// Merges device-side UI action log entries into the chat transcript in chronological order
+/// (using `(at, activity_pos, is_ui, seq)` so actions land right between the tool/message lines
+/// they occurred between, even when sharing the same second).
+fn merge_ui_actions_into_chat(items: Vec<TimedChatItem>, ui_logs: &[&UiActionLogEntry]) -> Vec<TimedChatItem> {
+    if ui_logs.is_empty() {
+        return items;
+    }
+    let mut combined: Vec<((u64, usize, u8, u64), TimedChatItem)> = Vec::with_capacity(items.len() + ui_logs.len());
+    for (idx, item) in items.into_iter().enumerate() {
+        let key = (item.at, item.activity_pos, 0u8, idx as u64);
+        combined.push((key, item));
+    }
+    for entry in ui_logs {
+        let key = (entry.at, entry.after_activity, 1u8, entry.seq);
+        combined.push((
+            key,
+            TimedChatItem {
+                at: entry.at,
+                activity_pos: entry.after_activity,
+                item: ChatItem::UiAction {
+                    agent: entry.agent.clone(),
+                    summary: entry.summary.clone(),
+                    ok: entry.ok,
+                    seq: entry.seq,
+                },
+            },
+        ));
+    }
+    combined.sort_by_key(|(k, _)| *k);
+    combined.into_iter().map(|(_, item)| item).collect()
+}
+
+#[cfg(test)]
 fn build_chat_items(
     task: Option<&str>,
     log: &[ActivityEntry],
     has_pending: bool,
     fallback_at: u64,
 ) -> Vec<TimedChatItem> {
+    build_chat_items_with_ui_splits(task, log, has_pending, fallback_at, &[])
+}
+
+fn build_chat_items_with_ui_splits(
+    task: Option<&str>,
+    log: &[ActivityEntry],
+    has_pending: bool,
+    fallback_at: u64,
+    ui_splits: &[(u64, usize)],
+) -> Vec<TimedChatItem> {
     let mut items: Vec<TimedChatItem> = Vec::new();
     let has_user_line = log.iter().any(|e| e.text.starts_with("you: "));
     if !has_user_line && let Some(first) = task.map(str::trim).filter(|s| !s.is_empty()) {
         let at = log.first().map(|e| e.at).filter(|&t| t > 0).unwrap_or(fallback_at);
-        items.push(TimedChatItem { at, item: ChatItem::User(first.to_owned()) });
+        items.push(TimedChatItem { at, activity_pos: 0, item: ChatItem::User(first.to_owned()) });
     }
     let mut in_code_fence = false;
-    let push_assistant = |items: &mut Vec<TimedChatItem>, at: u64, text: &str| {
-        if let Some(TimedChatItem { item: ChatItem::Assistant(prev), .. }) = items.last_mut() {
+    let push_assistant = |items: &mut Vec<TimedChatItem>, at: u64, pos: usize, text: &str| {
+        let can_merge = items.last().is_some_and(|prev| {
+            matches!(prev.item, ChatItem::Assistant(_))
+                && !ui_splits.iter().any(|&(u_at, u_pos)| {
+                    (prev.at < u_at && u_at <= at)
+                        || (prev.at == u_at && u_at == at && prev.activity_pos <= u_pos && u_pos < pos)
+                })
+        });
+        if can_merge && let Some(TimedChatItem { item: ChatItem::Assistant(prev), activity_pos, .. }) = items.last_mut()
+        {
             prev.push('\n');
             prev.push_str(text);
+            *activity_pos = pos;
         } else {
-            items.push(TimedChatItem { at, item: ChatItem::Assistant(text.to_owned()) });
+            items.push(TimedChatItem { at, activity_pos: pos, item: ChatItem::Assistant(text.to_owned()) });
         }
     };
-    for entry in log {
+    for (idx, entry) in log.iter().enumerate() {
+        let pos = idx + 1;
         let raw = entry.text.as_str();
         let at = if entry.at > 0 { entry.at } else { fallback_at };
         if in_code_fence {
             let body = raw.strip_prefix("agent: ").unwrap_or(raw);
             let kept = body.trim_end_matches(['\r', '\n']);
-            push_assistant(&mut items, at, kept);
+            push_assistant(&mut items, at, pos, kept);
             if kept.trim_start().starts_with("```") {
                 in_code_fence = false;
             }
@@ -697,55 +757,64 @@ fn build_chat_items(
             }
             if trimmed.starts_with("```") {
                 in_code_fence = true;
-                push_assistant(&mut items, at, trimmed);
+                push_assistant(&mut items, at, pos, trimmed);
                 continue;
             }
             if let Some((detail, trailing)) = split_blocked_present_mcp_line(trimmed) {
-                items.push(TimedChatItem { at, item: ChatItem::PresentMcpBlocked(detail) });
+                items.push(TimedChatItem { at, activity_pos: pos, item: ChatItem::PresentMcpBlocked(detail) });
                 if let Some(rest) = trailing {
-                    push_assistant(&mut items, at, &rest);
+                    push_assistant(&mut items, at, pos, &rest);
                 }
                 continue;
             }
-            push_assistant(&mut items, at, body.trim_end());
+            push_assistant(&mut items, at, pos, body.trim_end());
             continue;
         }
         if line.starts_with("```") {
             in_code_fence = true;
-            push_assistant(&mut items, at, line);
+            push_assistant(&mut items, at, pos, line);
             continue;
         }
         if let Some(prompt) = line.strip_prefix("you: ") {
-            items.push(TimedChatItem { at, item: ChatItem::User(prompt.to_owned()) });
+            items.push(TimedChatItem { at, activity_pos: pos, item: ChatItem::User(prompt.to_owned()) });
             continue;
         }
         if let Some(plan_line) = is_plan_line(line) {
-            if let Some(TimedChatItem { item: ChatItem::Plan(entries), .. }) = items.last_mut() {
+            if let Some(TimedChatItem { item: ChatItem::Plan(entries), activity_pos, .. }) = items.last_mut() {
                 entries.push(plan_line);
+                *activity_pos = pos;
             } else {
-                items.push(TimedChatItem { at, item: ChatItem::Plan(vec![plan_line]) });
+                items.push(TimedChatItem { at, activity_pos: pos, item: ChatItem::Plan(vec![plan_line]) });
             }
             continue;
         }
         if let Some((summary, done, failed)) = is_tool_line(line) {
-            items.push(TimedChatItem { at, item: ChatItem::Tool { summary, done, failed } });
+            items.push(TimedChatItem { at, activity_pos: pos, item: ChatItem::Tool { summary, done, failed } });
             continue;
         }
         if line.starts_with("waiting for approval") || line.starts_with("Waiting for approval") {
             if !has_pending {
-                items.push(TimedChatItem { at, item: ChatItem::System { text: line.to_owned(), error: false } });
+                items.push(TimedChatItem {
+                    at,
+                    activity_pos: pos,
+                    item: ChatItem::System { text: line.to_owned(), error: false },
+                });
             }
             continue;
         }
         if let Some((detail, trailing)) = split_blocked_present_mcp_line(line) {
-            items.push(TimedChatItem { at, item: ChatItem::PresentMcpBlocked(detail) });
+            items.push(TimedChatItem { at, activity_pos: pos, item: ChatItem::PresentMcpBlocked(detail) });
             if let Some(rest) = trailing {
-                push_assistant(&mut items, at, &rest);
+                push_assistant(&mut items, at, pos, &rest);
             }
             continue;
         }
         if let Some(err) = line.strip_prefix("error: ") {
-            items.push(TimedChatItem { at, item: ChatItem::System { text: format!("Error: {err}"), error: true } });
+            items.push(TimedChatItem {
+                at,
+                activity_pos: pos,
+                item: ChatItem::System { text: format!("Error: {err}"), error: true },
+            });
             continue;
         }
         if line.starts_with("started on ")
@@ -756,12 +825,32 @@ fn build_chat_items(
             || line.starts_with("accepted into ")
             || line == "stopped"
         {
-            items.push(TimedChatItem { at, item: ChatItem::System { text: line.to_owned(), error: false } });
+            items.push(TimedChatItem {
+                at,
+                activity_pos: pos,
+                item: ChatItem::System { text: line.to_owned(), error: false },
+            });
             continue;
         }
-        push_assistant(&mut items, at, line);
+        push_assistant(&mut items, at, pos, line);
     }
     items
+}
+
+/// Concise human-readable description of an approval request kind for the Agents panel header
+/// status (keeps raw shell commands out of the header while the full command stays in chat).
+fn approval_kind_summary(kind: &str) -> &'static str {
+    match kind {
+        "execute" => "run a shell command",
+        "edit" => "edit files",
+        "delete" => "delete files",
+        "read" => "read files",
+        "fetch" => "fetch a URL",
+        "search" => "search files",
+        "move" => "move files",
+        "think" => "think",
+        _ => "run a tool",
+    }
 }
 
 impl AgentsPanel {
@@ -977,6 +1066,14 @@ impl App {
         self.agents.message = Some((text, error));
     }
 
+    pub(crate) fn agents_now_unix(&self) -> u64 {
+        self.agents.clock.now_unix()
+    }
+
+    pub(crate) fn agents_activity_count(&self, node: &str, agent: &str) -> usize {
+        self.agents.activity_cache.get(&(node.to_owned(), agent.to_owned())).map_or(0, |(_, entries)| entries.len())
+    }
+
     fn ensure_agent_widgets(&mut self, cx: &mut Cx) {
         if self.agents.widgets.is_none() {
             self.agents.widgets = Some(Widgets {
@@ -1093,6 +1190,9 @@ impl App {
                     }
                     for a in &n.agents {
                         let key = (n.name.clone(), a.name.clone());
+                        if a.status == AgentStatus::Stopped {
+                            self.withdraw_all_ui_actions_for(cx, &n.name, &a.name);
+                        }
                         if a.status == AgentStatus::Stopped && a.version == 0 && prev_live.contains(&key) {
                             self.agents.activity_cache.remove(&key);
                             resync_activity = true;
@@ -1175,6 +1275,7 @@ impl App {
                     snap.status = AgentStatus::Stopped;
                     snap.version = 0;
                 }
+                self.withdraw_all_ui_actions_for(cx, &node, &agent);
                 self.agents.activity_cache.remove(&(node, agent));
                 self.agents_say(error, true);
                 self.force_agents_poll_now();
@@ -1688,7 +1789,7 @@ impl App {
         };
         let node = node.to_owned();
         let what = if allow { "allowed" } else { "rejected" };
-        let (agent, title) = (view.agent.clone(), view.title.clone());
+        let action_summary = approval_kind_summary(&view.kind);
         self.agents.known_requests.insert((node.clone(), id));
         // The inline approval goes away at once; the next poll confirms.
         if let Some(n) = self.agents.nodes.iter_mut().find(|n| n.name == node) {
@@ -1696,7 +1797,7 @@ impl App {
         }
         self.agents.spawn(move |conn| Event::Done {
             said: said(conn.call(&node, &AgentRequest::Decide { signed }), |_| {
-                Some(format!("{what}: {agent} {title}"))
+                Some(format!("{what}: {action_summary}"))
             }),
             close_review: false,
         });
@@ -2897,12 +2998,16 @@ impl App {
             || self.present.cursors.get(&key).copied().unwrap_or(0) > 0
             || log.iter().any(|e| line_uses_present_tool(&e.text));
         let now_unix = self.agents.clock.now_unix();
-        let mut items = build_chat_items(snap.task.as_deref(), log, !pending.is_empty(), now_unix);
+        let ui_logs = self.ui_action_log_for(node, &snap.name);
+        let ui_splits: Vec<(u64, usize)> = ui_logs.iter().map(|e| (e.at, e.after_activity)).collect();
+        let mut items =
+            build_chat_items_with_ui_splits(snap.task.as_deref(), log, !pending.is_empty(), now_unix, &ui_splits);
         if present_available {
             items.retain(|entry| !matches!(entry.item, ChatItem::PresentMcpBlocked(_)));
         }
+        let items = merge_ui_actions_into_chat(items, &ui_logs);
+        let author = snap.kind.as_deref().filter(|s| !s.is_empty()).unwrap_or("agent");
         let web_cards = self.web_proposal_cards(cx, node, &snap.name);
-        let ui_log_rows = self.ui_action_log_rows(cx, node, &snap.name);
         let ui_approval_cards = self.ui_control_approval_cards(cx, node, &snap.name);
         let hovered_time = cx.read(&w.hovered_time, |h| *h);
         let hover_entity = w.hovered_time;
@@ -2983,12 +3088,7 @@ impl App {
         };
 
         let mut stream_children: Vec<Element> = Vec::new();
-        if items.is_empty()
-            && pending.is_empty()
-            && web_cards.is_empty()
-            && ui_log_rows.is_empty()
-            && ui_approval_cards.is_empty()
-        {
+        if items.is_empty() && pending.is_empty() && web_cards.is_empty() && ui_approval_cards.is_empty() {
             stream_children.push(text("No messages yet. Send a prompt below.", t.ui_text(), t.text_muted).wrapped());
         } else {
             for (item_idx, timed) in items.iter().enumerate() {
@@ -3052,10 +3152,10 @@ impl App {
                         for (seg_idx, seg) in segments.into_iter().enumerate() {
                             match seg {
                                 MessageSegment::Prose(prose) => {
-                                    seg_els.push(selectable_text(
+                                    seg_els.push(selectable_markdown(
                                         cx,
                                         Id::new("chat-msg").with(item_idx).with(seg_idx),
-                                        format!("Message from {display}, {full_t}"),
+                                        format!("Message from {author}, {full_t}"),
                                         prose,
                                         body.clone(),
                                         t.ui_text(),
@@ -3133,7 +3233,7 @@ impl App {
                                             .items_center()
                                             .gap(6.0)
                                             .child(icon_sized(Icon::Agents, t.text_muted, SIZE_SMALL))
-                                            .child(text(display, t.small_mono().weight(600), t.text_muted))
+                                            .child(text(author, t.small_mono().weight(600), t.text_muted))
                                             .child(stamp),
                                     )
                                     .child(copy_btn(
@@ -3339,6 +3439,18 @@ impl App {
                             .child(div().col().grow(1.0).child(sys_el))
                             .child(stamp)
                     }
+                    ChatItem::UiAction { agent, summary, ok, seq } => {
+                        let entry = UiActionLogEntry {
+                            node: node.to_owned(),
+                            agent: agent.clone(),
+                            summary: summary.clone(),
+                            ok: *ok,
+                            at: timed.at,
+                            after_activity: timed.activity_pos,
+                            seq: *seq,
+                        };
+                        self.ui_action_log_row(cx, item_idx, &entry, Some(stamp))
+                    }
                 };
                 stream_children.push(el);
             }
@@ -3409,9 +3521,6 @@ impl App {
                 .access(Access::new(Role::Group).label(label));
             stream_children.push(card);
         }
-
-        // Short visible UI action lines for every UI action taken by this agent.
-        stream_children.extend(ui_log_rows);
 
         // Inline UI-control approval cards (`agents.ui_control = "ask"` or destructive actions).
         stream_children.extend(ui_approval_cards);
@@ -3548,7 +3657,7 @@ impl App {
                     cx,
                     Id::new("agent-prompt"),
                     "Prompt for the selected agent",
-                    &format!("Message {display}..."),
+                    "Message the agent",
                     &w.prompt,
                     on_prompt,
                 )))

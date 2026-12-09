@@ -527,6 +527,9 @@ impl App {
             PresentCommand::UiAction { id, action } => {
                 self.on_ui_action(cx, node, agent, id, action);
             }
+            PresentCommand::WithdrawUiAction { id } => {
+                self.withdraw_ui_action(cx, node, agent, &id);
+            }
         }
         cx.notify();
     }

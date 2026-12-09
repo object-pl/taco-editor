@@ -109,9 +109,7 @@ impl App {
 
     /// Whether `id` is a buffer with unsaved changes.
     pub(crate) fn is_tab_dirty(&self, cx: &Cx, id: &str) -> bool {
-        self.live()
-            .and_then(|l| l.buffer(id))
-            .is_some_and(|b| cx.read(&b.editor, |e| e.doc.model().version()) != b.saved)
+        self.live().and_then(|l| l.buffer(id)).is_some_and(|b| b.is_dirty(cx))
     }
 
     // ---- upkeep (touch long-press) ----
@@ -988,7 +986,7 @@ impl App {
         for pane in &live.panes {
             let Some(tab_id) = cx.read(&pane.hover, Clone::clone) else { continue };
             let Some(buf) = live.buffer(&tab_id) else { continue };
-            let dirty = cx.read(&buf.editor, |e| e.doc.model().version()) != buf.saved;
+            let dirty = buf.is_dirty(cx);
             let Some(agent) = buf.changed_by_agent.as_deref().filter(|_| dirty) else { continue };
             let tab_el_id = ids::tabs_in(&pane.id).with("strip").with(&tab_id);
             let rect = cx.rect_of(tab_el_id).filter(|r| !r.is_empty())?;

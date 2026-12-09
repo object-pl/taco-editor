@@ -34,6 +34,10 @@ use crate::workspace_files::clean_relative_name;
 const MAX_ACTION_LOG: usize = 120;
 /// Maximum recent user UI events retained for `taco_ui_events`.
 const MAX_EVENTS: usize = 200;
+/// Maximum withdrawn / handled action IDs retained to prevent duplicate or post-timeout execution.
+const MAX_ACTION_IDS: usize = 512;
+/// Default maximum lines returned by `taco_read_buffer` when `start_line`/`end_line` are omitted.
+const DEFAULT_READ_BUFFER_MAX_LINES: usize = 200;
 /// Maximum bytes returned by a single `taco_read_buffer` call.
 const MAX_READ_BUFFER_BYTES: usize = 256 * 1024;
 /// Standard scope note reminding agents that editor file tools act on the editor's workspace.
@@ -60,13 +64,20 @@ pub struct PendingUiAction {
     pub destructive: bool,
 }
 
-/// One short action line rendered in the agent chat recording what the agent did (or tried).
+/// One short action line rendered inline in the agent chat recording what the agent did (or tried).
 #[derive(Clone, Debug)]
 pub struct UiActionLogEntry {
     pub node: String,
     pub agent: String,
     pub summary: String,
     pub ok: bool,
+    /// Unix timestamp in seconds when the UI action completed/failed (used for chronological placement).
+    pub at: u64,
+    /// Number of activity entries already observed for `(node, agent)` when this UI action occurred,
+    /// used to break ties when an activity entry and a UI action share the same second.
+    pub after_activity: usize,
+    /// Monotonic sequence number preserving exact ordering among UI actions.
+    pub seq: u64,
 }
 
 /// Per-application state for agent UI control (`agents.ui_control`).
@@ -76,10 +87,16 @@ pub(crate) struct UiControlState {
     pub session_allowed: BTreeSet<(String, String)>,
     /// Actions waiting for the user's decision in the chat.
     pub pending: Vec<PendingUiAction>,
+    /// Actions withdrawn by the node (timeout, client disconnect, turn cancel, session stop) so
+    /// they disappear from chat and can never execute later.
+    pub withdrawn: BTreeSet<(String, String, String)>,
+    /// Action IDs already executed or rejected so no action can ever execute twice.
+    pub handled: BTreeSet<(String, String, String)>,
     /// Replies queued to be delivered back to the node on the next `PresentSync`.
     pub outbox_replies: BTreeMap<(String, String), Vec<UiActionReply>>,
-    /// Short visible action lines shown in each agent's chat.
+    /// Short visible action lines shown inline in each agent's chat.
     pub action_log: Vec<UiActionLogEntry>,
+    pub next_log_seq: u64,
     /// Recent user UI events (`taco_ui_events`).
     pub events: VecDeque<UiEvent>,
     pub next_event_seq: u64,
@@ -165,8 +182,67 @@ impl App {
         true
     }
 
+    /// Withdraws a pending UI action whose tool call ended (timed out, client closed, turn
+    /// cancelled, or session stopped) so its approval card disappears and can never run later.
+    pub(crate) fn withdraw_ui_action(&mut self, cx: &mut Cx, node: &str, agent: &str, id: &str) {
+        let key = (node.to_owned(), agent.to_owned(), id.to_owned());
+        self.record_withdrawn_id(key);
+        let before = self.ui_control.pending.len();
+        self.ui_control.pending.retain(|p| !(p.node == node && p.agent == agent && p.id == id));
+        if self.ui_control.pending.len() != before {
+            cx.notify();
+        }
+    }
+
+    /// Withdraws all pending UI actions for `(node, agent)` (e.g. when the session stops or disconnects).
+    pub(crate) fn withdraw_all_ui_actions_for(&mut self, cx: &mut Cx, node: &str, agent: &str) {
+        let mut removed = Vec::new();
+        self.ui_control.pending.retain(|p| {
+            if p.node == node && p.agent == agent {
+                removed.push((p.node.clone(), p.agent.clone(), p.id.clone()));
+                false
+            } else {
+                true
+            }
+        });
+        for key in removed {
+            self.record_withdrawn_id(key);
+        }
+        cx.notify();
+    }
+
+    fn record_withdrawn_id(&mut self, key: (String, String, String)) {
+        if self.ui_control.withdrawn.len() >= MAX_ACTION_IDS
+            && let Some(first) = self.ui_control.withdrawn.iter().next().cloned()
+        {
+            self.ui_control.withdrawn.remove(&first);
+        }
+        self.ui_control.withdrawn.insert(key);
+    }
+
+    fn record_handled_id(&mut self, key: (String, String, String)) -> bool {
+        if self.ui_control.withdrawn.contains(&key) || self.ui_control.handled.contains(&key) {
+            return false;
+        }
+        if self.ui_control.handled.len() >= MAX_ACTION_IDS
+            && let Some(first) = self.ui_control.handled.iter().next().cloned()
+        {
+            self.ui_control.handled.remove(&first);
+        }
+        self.ui_control.handled.insert(key);
+        true
+    }
+
     /// Handles an incoming `PresentCommand::UiAction` from a followed agent.
     pub(crate) fn on_ui_action(&mut self, cx: &mut Cx, node: &str, agent: &str, id: String, action: UiAction) {
+        let key = (node.to_owned(), agent.to_owned(), id.clone());
+        if self.ui_control.withdrawn.contains(&key)
+            || self.ui_control.handled.contains(&key)
+            || self.ui_control.pending.iter().any(|p| p.node == node && p.agent == agent && p.id == id)
+        {
+            return;
+        }
+
         // Read-only queries (e.g. `taco_read_buffer`, DisplayOnly) run immediately without
         // prompting, without `agents.ui_control = never` refusal, and without chat action logs.
         if action.is_read_only() {
@@ -183,6 +259,7 @@ impl App {
         let (label, destructive) = self.describe_ui_action(&action);
 
         if mode == AgentUiControl::Never {
+            self.record_handled_id(key);
             let err = format!(
                 "UI control by agents is disabled on this device (agents.ui_control = \"never\"); refused: {label}"
             );
@@ -194,6 +271,7 @@ impl App {
 
         // Validate schema/paths before prompting the user so invalid calls fail fast with an error.
         if let Err(err) = self.prevalidate_ui_action(&action) {
+            self.record_handled_id(key);
             self.push_ui_reply(node, agent, UiActionReply { id, ok: false, summary: err, data_json: None });
             self.request_agents_poll_now();
             return;
@@ -206,7 +284,6 @@ impl App {
         }
 
         // Queue a compact approval card in the agent's chat.
-        self.ui_control.pending.retain(|p| !(p.node == node && p.agent == agent && p.id == id));
         self.ui_control.pending.push(PendingUiAction {
             id,
             node: node.to_owned(),
@@ -260,6 +337,10 @@ impl App {
                     self.ui_control.pending.iter().position(|p| p.node == node && p.agent == agent && p.id == id)
                 {
                     let item = self.ui_control.pending.remove(pos);
+                    if !self.record_handled_id((item.node.clone(), item.agent.clone(), item.id.clone())) {
+                        cx.notify();
+                        return;
+                    }
                     self.log_ui_action(&item.node, &item.agent, format!("Rejected: {}", item.label), false);
                     self.push_ui_reply(
                         &item.node,
@@ -334,11 +415,30 @@ impl App {
     }
 
     pub(crate) fn log_ui_action(&mut self, node: &str, agent: &str, summary: String, ok: bool) {
+        let at = self.agents_now_unix();
+        let after_activity = self.agents_activity_count(node, agent);
+        self.log_ui_action_at(node, agent, summary, ok, at, after_activity);
+    }
+
+    pub fn log_ui_action_at(
+        &mut self,
+        node: &str,
+        agent: &str,
+        summary: String,
+        ok: bool,
+        at: u64,
+        after_activity: usize,
+    ) {
+        self.ui_control.next_log_seq += 1;
+        let seq = self.ui_control.next_log_seq;
         self.ui_control.action_log.push(UiActionLogEntry {
             node: node.to_owned(),
             agent: agent.to_owned(),
             summary,
             ok,
+            at,
+            after_activity,
+            seq,
         });
         while self.ui_control.action_log.len() > MAX_ACTION_LOG {
             self.ui_control.action_log.remove(0);
@@ -480,6 +580,9 @@ impl App {
     }
 
     fn execute_ui_action(&mut self, cx: &mut Cx, node: &str, agent: &str, id: String, action: UiAction) {
+        if !self.record_handled_id((node.to_owned(), agent.to_owned(), id.clone())) {
+            return;
+        }
         let (label, _) = self.describe_ui_action(&action);
         match action {
             UiAction::RunCommand { id: cmd_id, args_json } => {
@@ -905,6 +1008,7 @@ impl App {
                     cx.update(&editor, |e, _| {
                         e.doc.undo();
                     });
+                    self.sync_clean_buffers(cx);
                 }
             }
             "editor.redo" => {
@@ -914,6 +1018,7 @@ impl App {
                     cx.update(&editor, |e, _| {
                         e.doc.redo();
                     });
+                    self.sync_clean_buffers(cx);
                 }
             }
             "theme.light" => self.set_setting(cx, Layer::Machine, "theme", toml::Value::String("light".into())),
@@ -961,8 +1066,8 @@ impl App {
 
         let (full_text, open_in_editor, dirty, changed_by_agent) =
             if let Some(buf) = self.live().and_then(|l| l.buffer(&path)) {
-                let (text, version) = cx.read(&buf.editor, |e| (e.doc.text(), e.doc.model().version()));
-                let dirty = version != buf.saved;
+                let text = cx.read(&buf.editor, |e| e.doc.text());
+                let dirty = buf.is_dirty(cx);
                 let changed_by = if dirty { buf.changed_by_agent.clone() } else { None };
                 (text, true, dirty, changed_by)
             } else {
@@ -976,23 +1081,29 @@ impl App {
 
         let rope = rustaco_core::Rope::from_str(&full_text);
         let total_lines = logical_line_count(&rope);
-        let (slice_start_1, slice_end_1, sliced_text) = if total_lines == 0 {
-            (1usize, 0usize, String::new())
+        let (slice_start_1, slice_end_1, sliced_text, line_capped) = if total_lines == 0 {
+            (1usize, 0usize, String::new(), false)
         } else {
             let s1 = start_line.map_or(1, |n| n as usize);
             if s1 == 0 || s1 > total_lines {
                 return Err(format!("`start_line` ({s1}) is out of bounds for `{path}` ({total_lines} lines)"));
             }
-            let e1 = end_line.map_or(total_lines, |n| (n as usize).min(total_lines));
+            let (e1, capped) = match end_line {
+                Some(n) => ((n as usize).min(total_lines), false),
+                None => {
+                    let cap_end = s1.saturating_add(DEFAULT_READ_BUFFER_MAX_LINES - 1);
+                    if total_lines > cap_end { (cap_end, true) } else { (total_lines, false) }
+                }
+            };
             if e1 < s1 {
                 return Err(format!("`end_line` ({e1}) must be >= `start_line` ({s1})"));
             }
             let char_start = rope.line_to_char(s1 - 1);
             let char_end = if e1 >= total_lines { rope.len_chars() } else { rope.line_to_char(e1) };
-            (s1, e1, rope.slice(char_start..char_end).to_string())
+            (s1, e1, rope.slice(char_start..char_end).to_string(), capped)
         };
 
-        let (text, truncated) = if sliced_text.len() > MAX_READ_BUFFER_BYTES {
+        let (text, byte_truncated) = if sliced_text.len() > MAX_READ_BUFFER_BYTES {
             let mut cut = MAX_READ_BUFFER_BYTES;
             while cut > 0 && !sliced_text.is_char_boundary(cut) {
                 cut -= 1;
@@ -1001,13 +1112,31 @@ impl App {
         } else {
             (sliced_text, false)
         };
+        let truncated = line_capped || byte_truncated;
+        let truncation_note = if line_capped {
+            let next_start = slice_end_1 + 1;
+            let next_end = (slice_end_1 + DEFAULT_READ_BUFFER_MAX_LINES).min(total_lines);
+            Some(format!(
+                "Showing lines {slice_start_1}..={slice_end_1} of {total_lines} (capped at {DEFAULT_READ_BUFFER_MAX_LINES} lines when end_line is omitted). Call taco_read_buffer with start_line={next_start} and end_line={next_end} to read more."
+            ))
+        } else if byte_truncated {
+            Some(format!(
+                "Output truncated at {MAX_READ_BUFFER_BYTES} bytes; pass a narrower start_line/end_line range to read the rest."
+            ))
+        } else {
+            None
+        };
 
-        let summary = format!(
+        let mut summary = format!(
             "Read {abs_path} lines {slice_start_1}..={slice_end_1} of {total_lines} from the editor's open workspace ({}{})",
             if open_in_editor { "open buffer" } else { "disk" },
             if dirty { ", unsaved" } else { "" }
         );
-        let data = json!({
+        if let Some(note) = &truncation_note {
+            summary.push_str(". ");
+            summary.push_str(note);
+        }
+        let mut data = json!({
             "path": path,
             "absolute_path": abs_path,
             "target": "editor_workspace",
@@ -1021,6 +1150,9 @@ impl App {
             "truncated": truncated,
             "text": text,
         });
+        if let Some(note) = truncation_note {
+            data["note"] = Value::String(note);
+        }
         Ok((summary, data))
     }
 
@@ -1116,10 +1248,8 @@ impl App {
             e.doc.checkpoint();
             logical_line_count(e.doc.rope())
         });
-        let dirty = self
-            .live()
-            .and_then(|l| l.buffer(&path))
-            .is_some_and(|b| cx.read(&b.editor, |e| e.doc.model().version()) != b.saved);
+        self.sync_clean_buffers(cx);
+        let dirty = self.live().and_then(|l| l.buffer(&path)).is_some_and(|b| b.is_dirty(cx));
         if dirty {
             if let Some(b) = self.buffer_mut(&path) {
                 b.changed_by_agent = Some(agent.to_owned());
@@ -1305,9 +1435,8 @@ impl App {
                     .iter()
                     .map(|fid| {
                         let (title, kind, dirty, changed_by_agent, line_count) = if let Some(b) = live.buffer(fid) {
-                            let (version, lines) =
-                                cx.read(&b.editor, |e| (e.doc.model().version(), logical_line_count(e.doc.rope())));
-                            let dirty = version != b.saved;
+                            let lines = cx.read(&b.editor, |e| logical_line_count(e.doc.rope()));
+                            let dirty = b.is_dirty(cx);
                             let changed_by = if dirty { b.changed_by_agent.clone() } else { None };
                             (b.label.clone(), "file".to_owned(), dirty, changed_by, Some(lines as u32))
                         } else if let Some(m) = live.media(fid) {
@@ -1567,45 +1696,48 @@ impl App {
         cards
     }
 
-    /// Compact action lines in the chat showing every UI action taken by `(node, agent)`.
-    pub(crate) fn ui_action_log_rows(&self, cx: &Cx, node: &str, agent: &str) -> Vec<Element> {
+    /// Compact action row rendered inline in the chat stream for one `UiActionLogEntry`.
+    pub(crate) fn ui_action_log_row(
+        &self,
+        cx: &Cx,
+        idx: usize,
+        entry: &UiActionLogEntry,
+        stamp: Option<Element>,
+    ) -> Element {
         let t = &cx.theme;
-        self.ui_action_log_for(node, agent)
-            .into_iter()
-            .enumerate()
-            .map(|(i, entry)| {
-                let (glyph, color) = if entry.ok {
-                    (icon_sized(Icon::Check, t.cue, SIZE_SMALL), t.text)
-                } else {
-                    (extra_icon_sized(ExtraIcon::XCircle, t.note, SIZE_SMALL), t.note)
-                };
-                let pill = div()
-                    .row()
-                    .items_center()
-                    .h(16.0)
-                    .px(4.0)
-                    .no_shrink()
-                    .bg(if entry.ok { t.paper } else { Color::TRANSPARENT })
-                    .border(t.line)
-                    .child(text("UI", t.small_mono().weight(600), t.text_muted));
-                div()
-                    .id(Id::new("ui-action-line").with(i))
-                    .row()
-                    .items_center()
-                    .gap(6.0)
-                    .w_full()
-                    .h(22.0)
-                    .px(8.0)
-                    .bg(t.raised)
-                    .border(t.line)
-                    .no_shrink()
-                    .clip()
-                    .child(glyph)
-                    .child(pill)
-                    .child(text(&entry.summary, t.small_mono(), color).grow(1.0))
-                    .access(Access::new(Role::Note).label(format!("UI action by {}: {}", entry.agent, entry.summary)))
-            })
-            .collect()
+        let (glyph, color) = if entry.ok {
+            (icon_sized(Icon::Check, t.cue, SIZE_SMALL), t.text)
+        } else {
+            (extra_icon_sized(ExtraIcon::XCircle, t.note, SIZE_SMALL), t.note)
+        };
+        let pill = div()
+            .row()
+            .items_center()
+            .h(16.0)
+            .px(4.0)
+            .no_shrink()
+            .bg(if entry.ok { t.paper } else { Color::TRANSPARENT })
+            .border(t.line)
+            .child(text("UI", t.small_mono().weight(600), t.text_muted));
+        let mut row = div()
+            .id(Id::new("ui-action-line").with(idx))
+            .row()
+            .items_center()
+            .gap(6.0)
+            .w_full()
+            .h(22.0)
+            .px(8.0)
+            .bg(t.raised)
+            .border(t.line)
+            .no_shrink()
+            .clip()
+            .child(glyph)
+            .child(pill)
+            .child(text(&entry.summary, t.small_mono(), color).grow(1.0));
+        if let Some(s) = stamp {
+            row = row.child(s);
+        }
+        row.access(Access::new(Role::Note).label(format!("UI action by {}: {}", entry.agent, entry.summary)))
     }
 }
 

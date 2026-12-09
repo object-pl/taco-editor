@@ -461,6 +461,7 @@ impl App {
                     b.deleted = false;
                     b.changed_by_agent = None;
                     b.disk = crate::autosave::text_hash(&t);
+                    b.checked_version = version;
                 }
             }
             Some(t) if crate::autosave::text_hash(&t) == known_disk => {
@@ -510,6 +511,7 @@ impl App {
             b.conflict = false;
             b.changed_by_agent = None;
             b.disk = crate::autosave::text_hash(text);
+            b.checked_version = version;
         }
     }
 
