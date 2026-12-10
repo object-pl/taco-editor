@@ -495,6 +495,7 @@ fn describe(event: &AgentEvent, activity: &mut Activity, now: u64) {
             }
         }
         AgentEvent::TurnEnded(stop) => activity.push(now, format!("turn ended: {stop:?}")),
+        AgentEvent::AgentTurnStarted => activity.push(now, "the agent started a turn on its own".to_owned()),
         AgentEvent::ModeChanged(Some(mode)) => activity.push(now, format!("mode: {}", mode.label())),
         AgentEvent::Status(AgentStatus::Idle) => activity.flush_message(),
         AgentEvent::Status(AgentStatus::Error(e)) => activity.push(now, format!("error: {e}")),

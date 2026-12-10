@@ -105,4 +105,7 @@ pub enum AgentEvent {
     TurnEnded(StopReason),
     /// The session's mode changed, by a device or by the agent itself.
     ModeChanged(Option<SessionMode>),
+    /// The agent started a turn without a prompt, for example after a background task of its own
+    /// ended. It ends with `TurnEnded` like a prompted turn.
+    AgentTurnStarted,
 }

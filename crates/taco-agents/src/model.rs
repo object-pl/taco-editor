@@ -232,6 +232,14 @@ pub enum Update {
     Mode(String),
 }
 
+impl Update {
+    /// Whether the update is work of the agent (text, thoughts, tool calls, a plan), as opposed
+    /// to bookkeeping such as usage or a mode change.
+    pub fn is_activity(&self) -> bool {
+        !matches!(self, Update::Usage(_) | Update::Mode(_))
+    }
+}
+
 /// One file edit an agent proposes, as the permission request shows it (ACP `diff` content).
 /// `old` is `None` for a file that does not exist yet. Text over [`EditPreview::LIMIT`] bytes
 /// is cut at a character boundary and `truncated` is set, so a request never carries a whole

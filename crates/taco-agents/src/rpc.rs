@@ -180,6 +180,11 @@ impl Connection {
 
     /// The next message, waiting up to `timeout`. After [`Message::Closed`] it keeps answering
     /// with `Closed`.
+    /// The notifications with `method` that arrived during a [`Connection::call`] and wait for `recv`.
+    pub fn stashed_notifications(&self, method: &str) -> usize {
+        self.stash.iter().filter(|m| matches!(m, Message::Notification { method: got, .. } if got == method)).count()
+    }
+
     pub fn recv(&mut self, timeout: Duration) -> Option<Message> {
         match self.stash.pop_front() {
             Some(m) => Some(m),

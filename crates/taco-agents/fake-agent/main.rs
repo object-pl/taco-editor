@@ -12,6 +12,8 @@
 //! - `present <tool> <json>`: calls the presentation MCP server (`TACO_PRESENT_MCP_URL`) and echoes its reply.
 //! - `mode`: says the session mode (`TACO_FAKE_MODES=1` offers `auto` and `default`;
 //!   `TACO_FAKE_MODES=claude` offers the modes of the Claude adapter, starting in `auto`).
+//! - `background <ms> <text>`: ends the turn, then after `ms` milliseconds sends `text` as a
+//!   message with no prompt open, as Claude Code does when a background task of its own ends.
 //! - `session`: says `loaded:<id>` when started via `session/load`, or `new:<id>` otherwise.
 //!
 //! `edit <file> [text]` writes the text (a fixed line by default).
@@ -117,6 +119,16 @@ impl Fake {
     fn turn(&mut self, session: &str, text: &str) -> &'static str {
         let (command, argument) = text.split_once(' ').unwrap_or((text, ""));
         match command {
+            "background" => {
+                let (delay, text) = argument.split_once(' ').unwrap_or((argument, "background task finished"));
+                let delay = std::time::Duration::from_millis(delay.parse().unwrap_or(200));
+                let (session, text) = (session.to_owned(), text.to_owned());
+                std::thread::spawn(move || {
+                    std::thread::sleep(delay);
+                    send(json!({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": session,
+                        "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}}}}));
+                });
+            }
             "say" => {
                 self.update(
                     session,

@@ -1179,3 +1179,27 @@ fn an_agent_without_modes_refuses_a_switch() {
     let answer = fx.call(AgentRequest::SetMode { agent: "plain".into(), mode: SessionMode::Plan });
     assert!(matches!(answer, AgentResponse::Error(ref e) if e.contains("does not offer")), "{answer:?}");
 }
+
+#[test]
+fn a_turn_the_agent_starts_after_a_background_task_is_shown_and_ends() {
+    if !have_git() {
+        return;
+    }
+    let fx = Fixture::new();
+    fx.start("bg", "background 300 the background build finished");
+    // The prompted turn ends at once; the agent's own turn starts later, with no prompt.
+    fx.wait("the session works on its own", |fx| {
+        activity_lines(fx, "bg").contains(&"the agent started a turn on its own".to_owned()).then_some(())
+    });
+    fx.wait("the session works", |fx| (fx.snapshot("bg").status == AgentStatus::Working).then_some(()));
+    let lines = fx.wait("the agent's turn ends", |fx| {
+        let lines = activity_lines(fx, "bg");
+        (fx.snapshot("bg").status == AgentStatus::Idle).then_some(lines)
+    });
+    let at = |line: &str| lines.iter().rposition(|l| l == line).unwrap_or_else(|| panic!("{line} in {lines:?}"));
+    assert!(at("the agent started a turn on its own") < at("agent: the background build finished"), "{lines:?}");
+    assert!(at("agent: the background build finished") < at("turn ended: EndTurn"), "{lines:?}");
+    // A prompt after it is a normal turn.
+    assert_eq!(fx.call(AgentRequest::Prompt { agent: "bg".into(), text: "say next".into() }), AgentResponse::Done);
+    fx.wait("the reply", |fx| activity_lines(fx, "bg").contains(&"agent: next".to_owned()).then_some(()));
+}

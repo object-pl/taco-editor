@@ -42,7 +42,7 @@ The Taco Installer (`object-pl/taco-installer`) installs Taco's own agent as the
 
 | | |
 |---|---|
-| Adapter | `@agentclientprotocol/claude-agent-acp` 0.113.0, Apache-2.0 (session modes checked in 0.115.1) |
+| Adapter | `@agentclientprotocol/claude-agent-acp` 0.113.0, Apache-2.0 (session modes and background tasks checked in 0.115.1) |
 | Agent | Claude Code, proprietary (Anthropic's commercial terms); the adapter depends on the Claude Agent SDK, also proprietary |
 | Model | Anthropic's service; Claude Code has to be signed in on the node already, Taco never signs in |
 | Checked | Claude Code 2.1.311 on a Linux node, requests answered on a Galaxy Tab and in a Windows 11 VM (`agent_devices.feature`) |
@@ -75,6 +75,27 @@ modes, and the menu lists only the ones it offers, so Kilo and `taco-agent` show
 
 The node keeps the mode in `sessions.json`, and a resumed session starts in it. A stopped session shows no button.
 A device older than protocol 5 cannot read the session list of a newer node and says that the node runs a newer Taco.
+
+### Background tasks
+
+Checked in the adapter 0.115.1 (`dist/v1/acp-agent.js`, `dist/async-tasks.js`). When a command started with
+`run_in_background` or a `Monitor` ends, Claude Code gets a task notification and starts a turn of its own, with no
+prompt. The adapter reports the task's start and end (`task_started`, `task_notification`) only to JetBrains AIR,
+in `_meta.jetbrains.air` after the client declares the capability `asyncTasks`; any other client, Taco included,
+gets nothing about the task itself. What every client does get is that turn's output: `session/update`
+notifications (text, tool calls) and permission requests while no `session/prompt` is open. No notification says
+that such a turn started or ended.
+
+Taco therefore shows the turn from its output. The first update outside a prompted turn marks the session as
+working and adds the line "the agent started a turn on its own" to the chat. The turn counts as ended after three
+seconds without output, once no tool call runs and no request waits (after two minutes a tool call whose end never
+came no longer holds it). Then the chat gets "turn ended: EndTurn" and the session is idle again. Taco does not send a
+prompt to wake the agent, because Claude Code wakes itself. Cancel turn sends `session/cancel` for such a turn too. A
+message written during it goes to the agent at once, and the adapter adds it to the running turn.
+
+The limits that follow from this: the end of the turn is a guess, so a model that pauses longer than three seconds
+between two messages shows two turns. A background task does not outlive its session: stopping the session or the
+node ends the adapter and the tasks with it.
 
 A Rust agent that starts the `claude` already installed on the machine, without Node.js, is an experiment and is
 not packaged or installed by anything: `docs/claude-adapter-spike.md`. As an agent kind it is `program = ".../taco-agent-claude"`.

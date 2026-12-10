@@ -545,3 +545,36 @@ fn a_session_that_starts_in_an_auto_mode_is_put_where_the_agent_asks() {
     let events = pump_until(&mut plain, &mut inbox, idle);
     assert!(events.contains(&AgentEvent::Message("mode:auto".into())), "{events:?}");
 }
+
+#[test]
+fn the_replay_of_a_loaded_session_is_not_a_turn_of_the_agent() {
+    if !have_git() {
+        return;
+    }
+    let fx = Fixture::new();
+    let worktree = fx.manager.create("replay", "main").unwrap();
+    let mut command = taco_exec::Command::new(FAKE, &[]);
+    command.env = vec![("TACO_FAKE_LOAD_SESSION".into(), "1".into()), ("TACO_FAKE_REPLAY".into(), "1".into())];
+    let spec = AgentSpec { name: "replay".into(), command, node: "desk".into(), repo: "demo".into(), title: None };
+    let (mut agent, mode) = Agent::resume_with_mcp(
+        spec,
+        worktree,
+        AgentPolicy::default(),
+        Duration::from_secs(20),
+        None,
+        Some("earlier-session"),
+        false,
+        taco_agents::model::SessionMode::Default,
+    )
+    .unwrap();
+    assert_eq!(mode, taco_agents::ResumeMode::Loaded);
+    let mut inbox = Inbox::new();
+    let mut events = Vec::new();
+    let until = Instant::now() + Duration::from_millis(500);
+    while Instant::now() < until {
+        events.extend(agent.pump(&mut inbox, NOW, Duration::from_millis(50)).unwrap());
+    }
+    assert!(events.contains(&AgentEvent::Message("replayed history".into())), "{events:?}");
+    assert!(!events.contains(&AgentEvent::AgentTurnStarted), "{events:?}");
+    assert_eq!(*agent.status(), AgentStatus::Idle);
+}

@@ -515,6 +515,7 @@ mod tests {
         let update =
             json!({"sessionId": "s", "update": {"sessionUpdate": "current_mode_update", "currentModeId": "plan"}});
         assert_eq!(V1.decode_update(&update), Some(Update::Mode("plan".into())));
+        assert!(!Update::Mode("plan".into()).is_activity() && Update::Message("x".into()).is_activity());
     }
 
     #[test]

@@ -74,6 +74,12 @@ pub struct Agent {
     mode_id: Option<String>,
     /// The `session/set_mode` in flight and the mode id to go back to when the agent refuses it.
     mode_request: Option<(u64, Option<String>)>,
+    /// When the turn the agent started without a prompt last showed activity; `None` outside
+    /// such a turn.
+    agent_turn: Option<Instant>,
+    /// Notifications stashed during the handshake (the replay of `session/load`), which never
+    /// start a turn of the agent.
+    replayed: usize,
 }
 
 /// Splits a path into components with `.` and `..` resolved, without touching the disk.
@@ -322,6 +328,7 @@ impl Agent {
                 });
             }
         };
+        let replayed = conn.stashed_notifications(dialect.methods().update);
         let mut agent = Self {
             spec,
             worktree,
@@ -347,6 +354,8 @@ impl Agent {
             modes,
             mode_id,
             mode_request: None,
+            agent_turn: None,
+            replayed,
         };
         agent.set_status(AgentStatus::Idle);
         Ok((agent, resume_mode))
@@ -474,6 +483,8 @@ impl Agent {
         let methods = self.dialect.methods();
         let params = self.dialect.prompt_params(&self.session, text);
         self.prompt = Some(self.conn.request(methods.prompt, params)?);
+        // A prompt written during a turn the agent started itself joins that turn.
+        self.agent_turn = None;
         self.task = Some(first_line(text));
         self.set_status(AgentStatus::Working);
         Ok(())
@@ -481,14 +492,20 @@ impl Agent {
 
     /// Asks the agent to stop the turn. Requests still waiting for a person are answered as
     /// cancelled, as the protocol requires.
+    /// A turn the agent started on its own is cancelled the same way and ends at once.
     pub fn cancel(&mut self, inbox: &mut Inbox, now: u64) -> Result<()> {
-        if !self.alive || self.prompt.is_none() {
+        if !self.alive || (self.prompt.is_none() && self.agent_turn.is_none()) {
             return Ok(());
         }
         let methods = self.dialect.methods();
         let params = self.dialect.cancel_params(&self.session);
         self.conn.notify(methods.cancel, params)?;
-        self.answer_all_cancelled(inbox, now)
+        self.answer_all_cancelled(inbox, now)?;
+        if self.prompt.is_none() && self.agent_turn.take().is_some() {
+            self.emit(AgentEvent::TurnEnded(StopReason::Cancelled));
+            self.set_status(AgentStatus::Idle);
+        }
+        Ok(())
     }
 
     fn answer_all_cancelled(&mut self, inbox: &mut Inbox, now: u64) -> Result<()> {
@@ -529,6 +546,7 @@ impl Agent {
             received = true;
             self.handle(message, inbox, now)?;
         }
+        self.end_quiet_agent_turn();
         Ok((self.changes_since(before).into_iter().map(|(_, e)| e).collect(), received))
     }
 
@@ -550,12 +568,18 @@ impl Agent {
         let methods = self.dialect.methods();
         match message {
             Message::Notification { method, params } if method == methods.update => {
+                let replay = self.replayed > 0;
+                self.replayed = self.replayed.saturating_sub(1);
                 if let Some(update) = self.dialect.decode_update(&params) {
+                    if !replay && update.is_activity() {
+                        self.note_agent_activity();
+                    }
                     self.apply(update);
                 }
             }
             Message::Notification { .. } => {}
             Message::Request { id, method, params } if method == methods.request_permission => {
+                self.note_agent_activity();
                 self.permission(id, &params, inbox, now)?;
             }
             Message::Request { id, method, .. } => {
@@ -590,6 +614,7 @@ impl Agent {
             }
             Message::Closed(why) => {
                 self.alive = false;
+                self.agent_turn = None;
                 self.prompt = None;
                 self.task = None;
                 self.answer_all_cancelled(inbox, now).ok();
@@ -692,6 +717,39 @@ impl Agent {
         }
     }
 
+    /// Output or a request from the agent. Outside a prompted turn it is a turn the agent started
+    /// on its own: Claude Code does that when a background command or a monitor it started ends,
+    /// and the adapter sends that turn's updates with no prompt open and no signal of its start
+    /// or end. The panel shows such a turn as working until the agent has been quiet a while.
+    fn note_agent_activity(&mut self) {
+        if !self.alive || self.stopping || self.prompt.is_some() {
+            return;
+        }
+        if self.agent_turn.is_none() {
+            self.emit(AgentEvent::AgentTurnStarted);
+            self.set_status(AgentStatus::Working);
+        }
+        self.agent_turn = Some(Instant::now());
+    }
+
+    /// Ends the agent's own turn after [`AGENT_TURN_QUIET`] without output, once no tool call
+    /// runs and no request waits.
+    fn end_quiet_agent_turn(&mut self) {
+        let Some(last) = self.agent_turn else { return };
+        let quiet = last.elapsed();
+        let running =
+            self.calls.values().any(|(_, status, _)| matches!(status, ToolStatus::Pending | ToolStatus::InProgress));
+        // A tool call whose end never came must not keep the session working for ever.
+        if quiet < AGENT_TURN_QUIET || (running && quiet < AGENT_TURN_STALE) || !self.awaiting.is_empty() {
+            return;
+        }
+        self.agent_turn = None;
+        self.emit(AgentEvent::TurnEnded(StopReason::EndTurn));
+        if self.status == AgentStatus::Working {
+            self.set_status(AgentStatus::Idle);
+        }
+    }
+
     fn add_usage(&mut self, report: UsageReport) {
         if report == UsageReport::default() {
             return;
@@ -726,6 +784,7 @@ impl Agent {
             thread::sleep(Duration::from_millis(20));
         }
         self.alive = false;
+        self.agent_turn = None;
         self.prompt = None;
         self.task = None;
         self.set_status(AgentStatus::Stopped);
@@ -739,6 +798,12 @@ impl Drop for Agent {
         let _ = self.child.wait();
     }
 }
+
+/// How long a turn the agent started without a prompt may stay quiet before the panel shows the
+/// session idle again. The adapter does not say when such a turn ends.
+const AGENT_TURN_QUIET: Duration = Duration::from_secs(3);
+/// The same with a tool call that has not ended.
+const AGENT_TURN_STALE: Duration = Duration::from_secs(120);
 
 /// How long to wait for the rest of a finished process's stderr; a grandchild that keeps
 /// the pipe open must not hang the agent.
