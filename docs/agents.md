@@ -62,6 +62,10 @@ not packaged or installed by anything: `docs/claude-adapter-spike.md`. As an age
 
 The setup for working on this repository from Taco with a Claude Code session, including the editor tools under an organization's managed settings, is in `docs/develop-in-taco.md`.
 
+## Publishing a session's branch
+
+Review offers "Push branch" (`git push -u <remote> agent/<name>`) and, on a node with `gh` in `PATH`, "Open pull request" (`gh pr create`). Both run on the node that hosts the session, under the node's own git credentials and `gh` login, and both wait for a confirmation in a dialog that names the remote, its URL and the branches. Details: `docs/develop-in-taco.md`, section "Working with the session". A node finds `gh` in `PATH`; `HostConfig::gh` sets another program, which the tests use for a stand-in.
+
 ## Editor tools when the organization blocks client MCP servers
 
 Every session gets a loopback presentation MCP server named `taco-present` (see `docs/agent-present.md`), passed both in the ACP `session/new` `mcpServers` list and in the `TACO_PRESENT_MCP_URL` environment variable.

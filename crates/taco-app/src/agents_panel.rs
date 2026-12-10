@@ -19,6 +19,7 @@
 //!   changes" asks for a second press and then merges the branch into the branch checked out in
 //!   the node's repository; closing the review keeps the branch.
 //! - A proposed edit of a waiting request opens in the same view, without the accept button.
+//! - Push branch and Open pull request in the review: see [`publish`].
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
@@ -50,6 +51,10 @@ use crate::icons::{ExtraIcon, Icon, SIZE_SMALL, extra_icon_sized, icon_sized};
 use crate::panels::Panel;
 use crate::ui_control::UiActionLogEntry;
 use crate::view::modal_width;
+
+mod publish;
+pub use publish::PublishAction;
+use publish::PublishDialog;
 
 /// Touch hold duration before a session row opens its context menu.
 const ROW_LONG_PRESS_SECS: f64 = 0.45;
@@ -167,6 +172,11 @@ pub enum AgentsMsg {
     ToggleDeleteBranch,
     ConfirmDelete,
     CancelDelete,
+    /// Opens the confirmation dialog of a push or a pull request for the open review.
+    RequestPublish(PublishAction),
+    PickPublishRemote(String),
+    ConfirmPublish,
+    CancelPublish,
 }
 
 /// What one node told at the last poll.
@@ -220,6 +230,17 @@ enum Event {
         node: String,
         agent: String,
         info: DeleteInfo,
+    },
+    PublishInfoLoaded {
+        node: String,
+        agent: String,
+        result: Result<taco_agents::publish::PublishInfo, String>,
+    },
+    Published {
+        node: String,
+        agent: String,
+        said: Result<String, String>,
+        pull_request: Option<taco_agents::publish::PullRequest>,
     },
 }
 
@@ -332,6 +353,8 @@ struct Review {
     armed: bool,
     files: Vec<ReviewItem>,
     list: Entity<ListState>,
+    /// What the node said about pushing the branch; `None` until it answered, and for a proposal.
+    publish: Option<taco_agents::publish::PublishInfo>,
 }
 
 /// The choices of the new-session form.
@@ -386,6 +409,9 @@ pub(crate) struct AgentsPanel {
     /// Open delete confirmation dialog (single session or all finished sessions).
     delete_dialog: Option<DeleteDialog>,
     delete_restore_focus: Option<Id>,
+    /// Open push / pull request confirmation dialog.
+    publish_dialog: Option<PublishDialog>,
+    publish_restore_focus: Option<Id>,
     message: Option<(String, bool)>,
     /// Wall clock for arrival timestamps and local date/time formatting (injectable in tests).
     clock: ChatClock,
@@ -435,6 +461,8 @@ impl Default for AgentsPanel {
             action_menu: None,
             delete_dialog: None,
             delete_restore_focus: None,
+            publish_dialog: None,
+            publish_restore_focus: None,
             message: None,
             clock: ChatClock::default(),
             activity_cache: BTreeMap::new(),
@@ -1170,6 +1198,7 @@ impl App {
             || self.agents.chat_menu.is_some()
             || self.agents.action_menu.is_some()
             || self.agents.delete_dialog.is_some()
+            || self.agents.publish_dialog.is_some()
     }
 
     pub(crate) fn request_agents_poll_now(&mut self) {
@@ -1489,7 +1518,9 @@ impl App {
                     armed: false,
                     files,
                     list,
+                    publish: None,
                 });
+                self.request_publish_info(node.clone(), agent.clone(), None);
                 for (index, path) in paths.into_iter().enumerate() {
                     let (node, agent) = (node.clone(), agent.clone());
                     self.agents.spawn(move |conn| match conn.call(&node, &AgentRequest::ReviewFile { agent, path }) {
@@ -1521,6 +1552,14 @@ impl App {
                     *running = info.running;
                     *branch_info = Some((info.base, info.unmerged_commits));
                 }
+                cx.notify();
+            }
+            Event::PublishInfoLoaded { node, agent, result } => {
+                self.on_publish_info(node, agent, result);
+                cx.notify();
+            }
+            Event::Published { node, agent, said, pull_request } => {
+                self.on_published(node, agent, said, pull_request);
                 cx.notify();
             }
         }
@@ -1733,6 +1772,10 @@ impl App {
                     cx.request_focus(id);
                 }
             }
+            AgentsMsg::RequestPublish(action) => self.open_publish_dialog(cx, action),
+            AgentsMsg::PickPublishRemote(remote) => self.pick_publish_remote(remote),
+            AgentsMsg::ConfirmPublish => self.confirm_publish(cx),
+            AgentsMsg::CancelPublish => self.cancel_publish(cx),
         }
         cx.notify();
     }
@@ -2057,6 +2100,7 @@ impl App {
             armed: false,
             files,
             list,
+            publish: None,
         });
     }
 
@@ -4155,7 +4199,7 @@ impl App {
             }
             _ => div().col().p(12.0).child(text("Loading the file...", t.ui_text(), t.text_muted)),
         };
-        let mut actions = Vec::new();
+        let mut actions = self.review_publish_buttons(cx, r);
         if let Some(into) = &r.into {
             let label = if r.armed { format!("Confirm merge into {into}") } else { "Accept changes".to_owned() };
             actions.push(button(cx, Id::new("review-accept"), &label, ButtonKind::Primary, move |cx| {

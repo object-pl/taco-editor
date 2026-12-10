@@ -174,6 +174,24 @@ impl App {
         }
     }
 
+    /// Offers `url` in `agent`'s chat as a page card that the person opens with a click, whatever
+    /// `agents.open_pages` says: the editor's own result (a pull request), not an agent's request.
+    pub(crate) fn propose_local_url(&mut self, mut proposal: UrlProposal) -> bool {
+        let Ok(url) = validate_http_url(&proposal.url) else {
+            self.say(format!("Ignored an unsafe URL for {}", proposal.agent));
+            return false;
+        };
+        proposal.url = url;
+        proposal.dismissed = false;
+        proposal.opened = false;
+        self.web.proposals.retain(|p| !(p.node == proposal.node && p.agent == proposal.agent && p.id == proposal.id));
+        self.web.proposals.push(proposal);
+        while self.web.proposals.len() > MAX_PROPOSALS {
+            self.web.proposals.remove(0);
+        }
+        true
+    }
+
     /// Removes proposals (and closes an agent's active web page) on `taco_clear` / Dismiss marks.
     pub(crate) fn clear_agent_web_proposals(&mut self, cx: &mut Cx, node: &str, agent: &str, id: Option<&str>) {
         match id {
