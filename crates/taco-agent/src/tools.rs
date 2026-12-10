@@ -58,6 +58,9 @@ pub struct Ask<'a> {
     pub paths: Vec<String>,
     /// ACP content blocks (`diff`, or text for a command).
     pub content: Vec<Value>,
+    /// ACP `rawInput` of the call: `{"command": ...}` for a command, so that the client can
+    /// read the command itself rather than the title.
+    pub raw_input: Option<Value>,
 }
 
 pub trait Approver: Sync {
@@ -547,6 +550,7 @@ fn gate_read(call_id: &str, full: &Path, ctx: &ToolCtx<'_>) -> Result<(), ToolRe
         title: format!("Read {} ({why})", show(full)),
         paths: vec![show(full)],
         content: Vec::new(),
+        raw_input: None,
     };
     match ctx.approver.ask(ask) {
         Approval::Allowed => Ok(()),
@@ -720,6 +724,7 @@ fn ask_edit(
         title,
         paths: vec![show(full)],
         content: vec![json!({"type": "diff", "path": show(full), "oldText": old_text, "newText": new_text})],
+        raw_input: None,
     };
     match ctx.approver.ask(ask) {
         Approval::Allowed => Ok(()),
@@ -833,6 +838,7 @@ fn run_command(call_id: &str, args: &Value, ctx: &ToolCtx<'_>) -> ToolResult {
         title: format!("Run {}", clip(command, 200)),
         paths: Vec::new(),
         content: vec![json!({"type": "content", "content": {"type": "text", "text": command}})],
+        raw_input: Some(json!({"command": command})),
     };
     match ctx.approver.ask(ask) {
         Approval::Allowed => {}

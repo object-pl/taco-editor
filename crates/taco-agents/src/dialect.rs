@@ -309,7 +309,8 @@ impl Dialect for V1 {
             .and_then(|c| c.get("toolName"))
             .and_then(Value::as_str)
             .map(str::to_owned);
-        Ok(RawPermission { session, tool, options, edits: edits_of(call), meta_tool_name })
+        let command = call.get("rawInput").and_then(|r| r.get("command")).and_then(Value::as_str).map(str::to_owned);
+        Ok(RawPermission { session, tool, options, edits: edits_of(call), meta_tool_name, command })
     }
 
     fn encode_outcome(&self, outcome: &Outcome) -> Value {
@@ -406,6 +407,16 @@ mod tests {
         assert_eq!(raw.tool.paths, vec!["/w/src/lib.rs"]);
         assert_eq!(raw.options.iter().map(|o| o.id.as_str()).collect::<Vec<_>>(), ["once", "always", "reject"]);
         assert_eq!(raw.edits, vec![EditPreview::new("/w/src/lib.rs", Some("a\n"), "a\nb\n")]);
+        assert_eq!(raw.command, None);
+        let bash = V1
+            .decode_permission(&json!({
+                "sessionId": "s",
+                "toolCall": {"toolCallId": "t", "title": "git status", "kind": "execute",
+                             "rawInput": {"command": "git status", "description": "Show status"}},
+                "options": [{"optionId": "once", "kind": "allow_once", "name": "Allow once"}]
+            }))
+            .unwrap();
+        assert_eq!(bash.command.as_deref(), Some("git status"));
 
         // A tool call starts with empty raw input and no path, the path comes with the next update.
         let Some(Update::ToolCall(call)) = update(json!({

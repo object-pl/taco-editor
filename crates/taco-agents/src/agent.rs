@@ -451,9 +451,16 @@ impl Agent {
         Ok(())
     }
 
+    /// The version of the newest event; it grows with every event the agent reports.
+    pub fn version(&self) -> u64 {
+        self.version
+    }
+
     /// Events after `version`, oldest first. Compare with `snapshot().version`.
     pub fn changes_since(&self, version: u64) -> Vec<(u64, AgentEvent)> {
-        self.log.iter().filter(|(v, _)| *v > version).cloned().collect()
+        // The log is in version order: read only the newest entries, which is none for a quiet agent.
+        let newer = self.log.iter().rev().take_while(|(v, _)| *v > version).count();
+        self.log.iter().skip(self.log.len() - newer).cloned().collect()
     }
 
     fn emit(&mut self, event: AgentEvent) {
@@ -668,6 +675,7 @@ impl Agent {
             outside_worktree: outside,
             edits: raw.edits,
             meta_tool_name: raw.meta_tool_name,
+            command: raw.command,
         };
         match inbox.submit_in_mode(&self.policy, request, now, self.mode().unwrap_or_default()) {
             Submitted::Decided(outcome, by) => {

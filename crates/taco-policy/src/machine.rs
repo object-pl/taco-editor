@@ -104,6 +104,11 @@ pub struct AgentSettings {
     /// unset; `false` leaves each worktree its own `target`.
     #[serde(default)]
     pub shared_cargo_target: Option<bool>,
+    /// Whether the node allows once, without a person, a command that only reads inside the
+    /// worktree (`crate::readonly`). Off when unset; the project's `[agents]` policy may switch it
+    /// on or off as well, and a `false` on either side wins.
+    #[serde(default)]
+    pub auto_allow_read_only: Option<bool>,
 }
 
 /// The name of this device in the group (`[device]` in `machine.toml`). Unset means the name the
@@ -282,5 +287,8 @@ project = "taco"
         assert_eq!(m.agents.shared_cargo_target, None);
         let off = MachineSettings::from_toml("[agents]\nshared_cargo_target = false\n").unwrap();
         assert_eq!(off.agents.shared_cargo_target, Some(false));
+        assert_eq!(m.agents.auto_allow_read_only, None);
+        let read_only = MachineSettings::from_toml("[agents]\nauto_allow_read_only = true\n").unwrap();
+        assert_eq!(read_only.agents.auto_allow_read_only, Some(true));
     }
 }

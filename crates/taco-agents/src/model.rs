@@ -289,6 +289,8 @@ pub struct RawPermission {
     /// Optional raw MCP/adapter tool name from `_meta.claudeCode.toolName` (used to classify
     /// `taco-present` MCP server calls without relying solely on display title).
     pub meta_tool_name: Option<String>,
+    /// The shell command of an `execute` call, from `rawInput.command`, when the agent sent it.
+    pub command: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]

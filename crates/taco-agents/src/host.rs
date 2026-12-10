@@ -42,7 +42,12 @@ use crate::worktree::{self, Worktree, WorktreeManager, validate_name};
 const HANDSHAKE: Duration = Duration::from_secs(60);
 const STOP_GRACE: Duration = Duration::from_secs(3);
 const PUMP: Duration = Duration::from_millis(5);
+/// How often a `List` reads the changed files of a session whose agent reported something since
+/// the last read.
 const FILES_EVERY: Duration = Duration::from_secs(1);
+/// How often it reads them for a session that is stopped or whose agent has been quiet: a person
+/// may still change the worktree by hand. Each read is a `git status` of the whole worktree.
+const FILES_IDLE_EVERY: Duration = Duration::from_secs(30);
 const ACTIVITY_LINES: usize = 400;
 const LINE_CHARS: usize = 2000;
 const STORE_FILE: &str = "sessions.json";
@@ -69,6 +74,9 @@ pub struct HostConfig {
     /// Whether the agents of one repository share a Cargo target directory,
     /// `<worktrees>/.cargo-target/<repo>`, through `CARGO_TARGET_DIR` (see [`cargo_target_dir`]).
     pub shared_cargo_target: bool,
+    /// `auto_allow_read_only` of `machine.toml`, merged with the project's own setting for every
+    /// session (see [`AgentPolicy::with_machine_read_only`]).
+    pub auto_allow_read_only: Option<bool>,
 }
 
 impl HostConfig {
@@ -85,6 +93,7 @@ impl HostConfig {
             gh: None,
             publish_timeout: publish::DEFAULT_TIMEOUT,
             shared_cargo_target: true,
+            auto_allow_read_only: None,
         }
     }
 
@@ -313,7 +322,9 @@ struct Slot {
     task: Option<String>,
     changed_files: Vec<String>,
     activity: Activity,
+    /// When the changed files were last read from git, and the agent's event version then.
     refreshed: Instant,
+    refreshed_version: u64,
     /// Prompts that arrived while a turn was running, oldest first. The driving thread sends
     /// the first one when the turn ends; a stop or a failed agent drops them with a line in
     /// the activity. Kept in memory only: a node restart stops the session anyway.
@@ -356,6 +367,17 @@ impl Slot {
                 modes: Vec::new(),
             },
         }
+    }
+
+    /// The agent's event version, or 0 without a running agent.
+    fn version(&self) -> u64 {
+        self.agent.as_ref().map_or(0, Agent::version)
+    }
+
+    /// Records that the changed files were just read.
+    fn mark_refreshed(&mut self) {
+        self.refreshed = Instant::now();
+        self.refreshed_version = self.version();
     }
 
     fn refresh_changed_files(&mut self) -> Result<()> {
@@ -434,6 +456,7 @@ fn restore_slots(config: &HostConfig) -> BTreeMap<String, Slot> {
                     changed_files,
                     activity,
                     refreshed: Instant::now(),
+                    refreshed_version: 0,
                     queued: VecDeque::new(),
                 },
             );
@@ -513,6 +536,7 @@ fn describe(event: &AgentEvent, activity: &mut Activity, now: u64) {
                 ResolvedBy::Device(id) => format!("approval answered by device {}", id.short()),
                 ResolvedBy::Cancelled => "approval cancelled".to_owned(),
                 ResolvedBy::SessionMode => "edit allowed by the session mode Accept edits".to_owned(),
+                ResolvedBy::ReadOnly => "read-only command allowed by agents.auto_allow_read_only".to_owned(),
             },
         ),
         AgentEvent::Plan(entries) => {
@@ -623,9 +647,9 @@ impl AgentHost {
                 }
                 let mut out = Vec::new();
                 for slot in state.slots.values_mut() {
-                    if slot.refreshed.elapsed() >= FILES_EVERY {
+                    if files_due(slot.refreshed.elapsed(), slot.version() != slot.refreshed_version) {
                         let _ = slot.refresh_changed_files();
-                        slot.refreshed = Instant::now();
+                        slot.mark_refreshed();
                     }
                     let present_connected = self.shared.present.is_mcp_connected(&slot.name);
                     out.push(slot.snapshot(&config.node, present_connected));
@@ -935,7 +959,7 @@ impl AgentHost {
         );
         let manager = WorktreeManager::new(&repo, config.worktrees.join(&repo_name));
         let worktree = if worktree.path.is_dir() { worktree } else { manager.create(name, &base)? };
-        let policy = read_policy(&repo);
+        let policy = read_policy(&repo).with_machine_read_only(config.auto_allow_read_only);
         let agent_spec =
             AgentSpec { name: name.to_owned(), command, node: config.node.clone(), repo: repo_name, title };
         let token = self.shared.present.register(name, repo.clone(), worktree.path.clone(), worktree.branch.clone());
@@ -971,7 +995,7 @@ impl AgentHost {
         slot.worktree = agent.worktree().clone();
         slot.agent = Some(agent);
         let _ = slot.refresh_changed_files();
-        slot.refreshed = Instant::now();
+        slot.mark_refreshed();
         let notice = match mode {
             ResumeMode::Loaded => format!("resumed session on {}", slot.worktree.branch),
             ResumeMode::UnsupportedNewConversation => format!(
@@ -1016,7 +1040,7 @@ impl AgentHost {
         let base = if spec.base.is_empty() { review::current_branch(&repo)? } else { spec.base.clone() };
         let manager = WorktreeManager::new(&repo, config.worktrees.join(&spec.repo));
         let worktree = manager.create(&spec.name, &base)?;
-        let policy = read_policy(&repo);
+        let policy = read_policy(&repo).with_machine_read_only(config.auto_allow_read_only);
         let title = spec.title.as_deref().and_then(derive_session_title).or_else(|| derive_session_title(&spec.task));
         let agent_spec = AgentSpec {
             name: spec.name.clone(),
@@ -1070,6 +1094,7 @@ impl AgentHost {
                 changed_files: Vec::new(),
                 activity,
                 refreshed: Instant::now(),
+                refreshed_version: 0,
                 queued: VecDeque::new(),
             },
         );
@@ -1184,10 +1209,18 @@ fn read_policy(repo: &std::path::Path) -> AgentPolicy {
         .unwrap_or_default()
 }
 
+/// Whether a `List` reads the changed files of a session again: after [`FILES_EVERY`] when its agent
+/// reported something since the last read, after [`FILES_IDLE_EVERY`] otherwise.
+fn files_due(elapsed: Duration, agent_reported: bool) -> bool {
+    elapsed >= if agent_reported { FILES_EVERY } else { FILES_IDLE_EVERY }
+}
+
 /// The thread of the host: pumps every agent in turn and sleeps when nothing happened.
 fn drive(shared: &Shared, stop: &AtomicBool) {
+    let mut last_busy = Instant::now();
     while !stop.load(Ordering::Relaxed) {
         let mut busy = false;
+        let mut live_agents = 0;
         {
             let now = (shared.config.clock)();
             let mut state = lock(&shared.state);
@@ -1195,6 +1228,7 @@ fn drive(shared: &Shared, stop: &AtomicBool) {
             let State { slots, inbox } = &mut *state;
             for slot in slots.values_mut() {
                 let Some(live) = slot.agent.as_mut() else { continue };
+                live_agents += 1;
                 // Drain already-buffered protocol messages in one tick (bounded so one chatty
                 // adapter never starves other slots), even when intermediate notifications such as
                 // `available_commands_update` or auth status produce zero `AgentEvent`s.
@@ -1213,6 +1247,7 @@ fn drive(shared: &Shared, stop: &AtomicBool) {
                                         let _ = live.refresh_changed_files();
                                         slot.changed_files = live.snapshot().changed_files;
                                         slot.refreshed = Instant::now();
+                                        slot.refreshed_version = live.version();
                                         dirty = true;
                                     }
                                     AgentEvent::ModeChanged(Some(mode)) => {
@@ -1251,15 +1286,50 @@ fn drive(shared: &Shared, stop: &AtomicBool) {
                 save_store(&shared.config.worktrees, slots);
             }
         }
-        if !busy {
-            std::thread::sleep(Duration::from_millis(10));
+        if busy {
+            last_busy = Instant::now();
+        } else {
+            std::thread::sleep(idle_pause(live_agents, last_busy.elapsed()));
         }
+    }
+}
+
+/// How long the driving thread sleeps after a round in which nothing happened: 10 ms while an
+/// agent was active in the last two seconds, 50 ms once all agents are quiet, 200 ms when no agent
+/// runs. A message from a quiet agent waits at most that long; one that runs keeps it at 10 ms.
+fn idle_pause(live_agents: usize, since_busy: Duration) -> Duration {
+    if live_agents == 0 {
+        Duration::from_millis(200)
+    } else if since_busy < Duration::from_secs(2) {
+        Duration::from_millis(10)
+    } else {
+        Duration::from_millis(50)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_quiet_or_stopped_session_reads_its_changed_files_every_thirty_seconds() {
+        let s = Duration::from_secs;
+        // An agent that reported something: once a second, as before.
+        assert!(!files_due(Duration::from_millis(900), true));
+        assert!(files_due(s(1), true));
+        // Nothing reported (an idle agent, or a stopped session): no `git status` for 30 s.
+        assert!(!files_due(s(1), false));
+        assert!(!files_due(s(29), false));
+        assert!(files_due(s(30), false));
+    }
+
+    #[test]
+    fn the_driving_thread_sleeps_longer_when_the_agents_are_quiet_or_gone() {
+        let ms = Duration::from_millis;
+        assert_eq!(idle_pause(0, ms(0)), ms(200));
+        assert_eq!(idle_pause(1, ms(500)), ms(10));
+        assert_eq!(idle_pause(3, ms(2500)), ms(50));
+    }
 
     #[test]
     fn agents_of_a_repository_share_one_cargo_target_unless_the_kind_or_the_machine_says_otherwise() {

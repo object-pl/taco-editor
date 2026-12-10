@@ -22,8 +22,10 @@ use crate::app::{App, BufferKind, SCAN_LIMIT};
 use crate::fs::{excluded, scan_folders};
 use crate::terminal::{TerminalSession, shell_spec};
 
-/// How soon to look at the file watcher again; its events come from another thread.
-const WATCH_POLL: f64 = 0.5;
+/// How soon to look at the file watcher again; its events come from another thread. Every look is
+/// a whole frame, so an idle window looks once a second, on the same beat as the themes folder and
+/// the agents poll, and a change on disk shows within a second.
+const WATCH_POLL: f64 = 1.0;
 
 /// The beat that the background looks of an idle window keep (file watcher, terminal, agents).
 const IDLE_BEAT: f64 = 0.25;

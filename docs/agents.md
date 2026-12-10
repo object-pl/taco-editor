@@ -9,6 +9,7 @@ the model behind it, is the licence of whoever installs it on a machine.
 [agents]
 worktrees = "/home/me/taco-agents"   # optional; default is a folder `agents` next to the group directory
 shared_cargo_target = true           # optional; false gives every worktree its own `target`
+auto_allow_read_only = false         # optional; see "Read-only commands without asking"
 
 [agents.repos]
 demo = "/home/me/demo"               # repositories agents may work in
@@ -38,6 +39,64 @@ the tablet and in the Windows VM (`scripts/agents-devices.sh setup`, `AGENT=kilo
 The Taco Installer (`object-pl/taco-installer`) installs Taco's own agent as the package `taco-agent` (workload "Agents") and writes the
 `[agents.kinds.taco]` entry of `machine.toml` that points at it. Kilo CLI was replaced by `taco-agent` on 2026-12-03; the installer and the feed carry neither Kilo nor Node.js. Claude Code is not a package: its adapter is proprietary in part and the user installs it from npm (see "Claude Code"). What the archives hold and how they are made:
 `docs/release.md`, section "Upstream packages". The installer's tests (Linux, Windows VM, tablet) found that the node reads these entries from the `machine.toml` in its group directory without any change on the Taco side.
+
+## Read-only commands without asking
+
+`auto_allow_read_only = true` lets the node answer a command request itself with "allow once" when the command
+only reads files inside the worktree. It is off by default. It can be set in `[agents]` of `machine.toml` and in
+`[agents]` of the project's `.taco/policy.toml` (read from the repository checkout, not from the agent's worktree).
+It is on when one of the two says `true` and neither says `false`, so the machine owner and the project can each
+switch it off. A project rule that denies `execute` still wins, and the chat gets the line "read-only command allowed
+by agents.auto_allow_read_only".
+
+```toml
+[agents]
+auto_allow_read_only = true
+```
+
+The node reads the command from `rawInput.command` of the request. Claude Code's `Bash` tool and `taco-agent` send it;
+a request without it, and Claude Code's `PowerShell` tool, always go to the inbox. The check
+(`crates/taco-policy/src/readonly.rs`) is an allow list, and anything it does not recognise goes to the inbox:
+
+- The command is one program or a pipeline joined by `|`. `;`, `&`, `&&`, `||`, a newline, `>` and `<`, `$` (variables,
+  `$(...)`), backticks, parentheses, braces, unquoted glob characters (`*`, `?`, `[`) and a leading `~` or `#` send it
+  to the inbox. Glob patterns therefore need quotes: `find . -name '*.rs'`.
+- The programs are `ls`, `cat`, `head`, `tail`, `wc`, `pwd`, `stat`, `du`, `grep`, `rg`, `find`, `sed` and `git`, called
+  by their bare name. `VAR=value ls`, `/bin/ls`, `env`, `xargs` and `sh -c` go to the inbox.
+- `grep` and `rg` accept only the options on their lists. `rg --pre`, `--pre-glob`, `-z`/`--search-zip` and
+  `--hostname-bin` start other programs and are not on the list.
+- `find` accepts tests such as `-name`, `-path`, `-type`, `-maxdepth`, `-newer` and the actions `-print`, `-print0`,
+  `-printf`, `-ls`, `-prune` and `-quit`. `-exec`, `-execdir`, `-ok`, `-okdir`, `-delete`, `-fprint*` and `-fls` go to
+  the inbox.
+- `sed` accepts `-n`, `-E`, `-r`, `-s`, `-z`, `-u` and scripts given with `-e` or as the first argument, built from
+  addresses and the commands `p`, `=`, `d`, `q`, `l`, `n`, `y` and `s` with the flags `g`, `p`, `i`, `m` and a number.
+  `-i`, `-f`, the commands `w`, `W`, `r`, `R`, `e`, `a`, `i`, `c`, labels and the `s` flags `w` and `e` go to the inbox.
+- `git` accepts `status`, `log`, `show`, `diff`, `ls-files`, `rev-parse`, `blame` and `branch` in its listing form
+  (without a name, or with `--list`, `--contains`, `--merged` and the like). Nothing may stand between `git` and the
+  subcommand except `--no-pager`, so `git -c`, `-C`, `--git-dir` and `--work-tree` go to the inbox, and so do `--output`
+  and `--ext-diff` (in any abbreviation git accepts).
+- No argument may point outside the worktree: an absolute path, a drive (`C:`), `~` or a `..` component goes to the
+  inbox. Neither may a file that is secret by name: `.env*`, `*.pem`, `*.key`, `*.p12`, `*.pfx`, `id_rsa*` and the other
+  SSH key names, `.netrc`, `.git-credentials`.
+- On Windows the command may reach `cmd.exe`, which quotes differently, so a quote, a backslash, `%` or `^` sends it to
+  the inbox there. Most commands with a pattern in quotes therefore still ask on Windows.
+
+What the check cannot see: a recursive `grep -r` or `rg` inside the worktree reads every file there, including a
+`.env` it finds on the way. A symbolic link inside the worktree that points outside is followed. Claude Code keeps the
+working directory between commands, so after an approved `cd` elsewhere a relative path reads from there. Git runs
+with the repository's own configuration, and a `diff` or `log -p` uses the textconv drivers it names. A `tail -f`
+or a large `find` is still read-only, but it can run until the agent's command timeout ends it.
+
+## What an idle node does
+
+The list of changed files of a session comes from `git status` of its worktree. The node runs it at most once a
+second for a session whose agent reported something since the last run, and once every 30 seconds for a session that
+is stopped or whose agent is quiet, so a file changed by hand in such a worktree shows in the list up to 30 seconds
+later. A turn's end, a stop, an accept and a push read the list at once. The thread that drives the agents sleeps
+10 ms between rounds while an agent is active, 50 ms once all are quiet for two seconds and 200 ms when no agent runs.
+The editor asks the nodes once a second, and every two seconds while the Agents panel is closed and no session
+works, starts or waits for an approval. `apps/taco-node/tests/idle_cpu.rs` measures the node
+(`cargo test --release -p taco-node-runner --test idle_cpu -- --ignored --nocapture`).
 
 ## Shared Cargo target
 
@@ -85,7 +144,8 @@ agents service, protocol 5). Taco does not offer `auto` or `bypassPermissions`, 
 asking. A session starts in Default. The button appears only for an agent that offers at least one of the three
 modes, and the menu lists only the ones it offers, so Kilo and `taco-agent` show none.
 
-- Default: every edit and command goes to the approvals inbox.
+- Default: every edit and command goes to the approvals inbox, except a read-only command when
+  `auto_allow_read_only` is on (see "Read-only commands without asking").
 - Accept edits: Claude Code edits files without asking. If the agent sends a request for an edit anyway, the node
   allows it once when every path lies inside the worktree and no project rule denies it; the chat line says
   "edit allowed by the session mode Accept edits". Commands, reads and edits outside the worktree still go to the

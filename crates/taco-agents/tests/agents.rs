@@ -320,6 +320,7 @@ fn the_policy_answers_before_the_user_sees_anything() {
     let policy = AgentPolicy {
         default: Verdict::Ask,
         rules: vec![rule(Verdict::Allow, &["read"], &[]), rule(Verdict::Deny, &[], &[".env"])],
+        ..Default::default()
     };
     let mut agent = fx.start("one", policy);
 
@@ -350,7 +351,8 @@ fn an_allow_all_policy_does_not_cover_a_file_outside_the_worktree() {
     let fx = Fixture::new();
     let d = devices();
     let mut inbox = Inbox::new();
-    let policy = AgentPolicy { default: Verdict::Ask, rules: vec![rule(Verdict::Allow, &[], &[])] };
+    let policy =
+        AgentPolicy { default: Verdict::Ask, rules: vec![rule(Verdict::Allow, &[], &[])], ..Default::default() };
     let mut agent = fx.start("one", policy);
     agent.prompt("escape").unwrap();
     pump_until(&mut agent, &mut inbox, waiting);
@@ -523,6 +525,7 @@ fn submit_decides_by_policy_without_an_agent() {
         outside_worktree: false,
         edits: vec![],
         meta_tool_name: None,
+        command: None,
     };
     assert!(matches!(inbox.submit(&AgentPolicy::default(), request, NOW), Submitted::Pending(_)));
 }

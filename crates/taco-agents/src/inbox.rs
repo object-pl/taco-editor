@@ -15,7 +15,7 @@ use std::collections::{BTreeMap, VecDeque};
 
 use serde::{Deserialize, Serialize};
 use taco_identity::{DeviceId, DeviceKey, Document, GroupState, IdentityError, Signed};
-use taco_policy::{AgentPolicy, Verdict};
+use taco_policy::{AgentPolicy, Verdict, is_read_only_command};
 
 use crate::model::{EditPreview, OptionKind, Outcome, PermissionOption, SessionMode, ToolCall, ToolKind};
 use crate::present::classify_present_mcp_tool;
@@ -45,6 +45,8 @@ pub struct PermissionRequest {
     pub edits: Vec<EditPreview>,
     /// Optional raw MCP/adapter tool name (e.g. `_meta.claudeCode.toolName`).
     pub meta_tool_name: Option<String>,
+    /// The shell command of an `execute` call (`rawInput.command`), when the agent sent it.
+    pub command: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -84,6 +86,8 @@ pub enum ResolvedBy {
     Cancelled,
     /// The session's mode Accept edits allowed an edit inside the worktree.
     SessionMode,
+    /// `agents.auto_allow_read_only` allowed a command that only reads.
+    ReadOnly,
 }
 
 /// A request that has been answered, for the agent that waits for it.
@@ -142,6 +146,17 @@ pub struct Inbox {
     history: VecDeque<Record>,
     log: VecDeque<(u64, Change)>,
     version: u64,
+}
+
+/// A shell command (`execute`, Claude Code's `Bash` or an agent that names no tool) that touches
+/// no path outside the worktree and that `is_read_only_command` accepts. Claude Code's
+/// `PowerShell` and any other named tool are not shell commands of this kind.
+fn read_only_command(request: &PermissionRequest) -> bool {
+    request.tool.kind == ToolKind::Execute
+        && !request.outside_worktree
+        && request.edits.is_empty()
+        && request.meta_tool_name.as_deref().is_none_or(|name| name == "Bash")
+        && request.command.as_deref().is_some_and(is_read_only_command)
 }
 
 fn pick(options: &[PermissionOption], kinds: &[OptionKind]) -> Option<Outcome> {
@@ -210,6 +225,15 @@ impl Inbox {
             && let Some(outcome) = pick(&request.options, &[OptionKind::AllowOnce])
         {
             let by = ResolvedBy::SessionMode;
+            self.record(&request, &outcome, &by, now);
+            return Submitted::Decided(outcome, by);
+        }
+        if decision.verdict == Verdict::Ask
+            && policy.allows_read_only_commands()
+            && read_only_command(&request)
+            && let Some(outcome) = pick(&request.options, &[OptionKind::AllowOnce])
+        {
+            let by = ResolvedBy::ReadOnly;
             self.record(&request, &outcome, &by, now);
             return Submitted::Decided(outcome, by);
         }
@@ -336,6 +360,7 @@ mod tests {
             outside_worktree: outside,
             edits: vec![],
             meta_tool_name: None,
+            command: None,
         }
     }
 
@@ -362,6 +387,7 @@ mod tests {
         let policy = AgentPolicy {
             default: Verdict::Ask,
             rules: vec![rule(Verdict::Allow, &["read"], &[]), rule(Verdict::Deny, &[], &[".env"])],
+            ..Default::default()
         };
         let allowed = inbox.submit(&policy, request(ToolKind::Read, &["src/a.rs"], false), 10);
         assert_eq!(allowed, Submitted::Decided(Outcome::Selected("yes".into()), ResolvedBy::Policy(Some(0))));
@@ -375,7 +401,11 @@ mod tests {
     #[test]
     fn what_the_policy_does_not_settle_waits_for_a_person() {
         let mut inbox = Inbox::new();
-        let policy = AgentPolicy { default: Verdict::Ask, rules: vec![rule(Verdict::Allow, &["read"], &[])] };
+        let policy = AgentPolicy {
+            default: Verdict::Ask,
+            rules: vec![rule(Verdict::Allow, &["read"], &[])],
+            ..Default::default()
+        };
         let s = inbox.submit(&policy, request(ToolKind::Execute, &[], false), 10);
         assert_eq!(s, Submitted::Pending(RequestId(0)));
         assert_eq!(inbox.pending().len(), 1);
@@ -385,7 +415,8 @@ mod tests {
     #[test]
     fn an_allow_rule_does_not_cover_paths_outside_the_worktree_or_allow_always() {
         let mut inbox = Inbox::new();
-        let policy = AgentPolicy { default: Verdict::Ask, rules: vec![rule(Verdict::Allow, &[], &[])] };
+        let policy =
+            AgentPolicy { default: Verdict::Ask, rules: vec![rule(Verdict::Allow, &[], &[])], ..Default::default() };
         assert!(matches!(inbox.submit(&policy, request(ToolKind::Read, &["x"], true), 1), Submitted::Pending(_)));
         let mut only_always = request(ToolKind::Read, &["x"], false);
         only_always.options.retain(|o| o.kind == OptionKind::AllowAlways);
@@ -395,8 +426,11 @@ mod tests {
     #[test]
     fn accept_edits_allows_edits_inside_the_worktree_and_nothing_else() {
         let mut inbox = Inbox::new();
-        let policy =
-            AgentPolicy { default: Verdict::Ask, rules: vec![rule(Verdict::Deny, &["edit"], &["Cargo.lock"])] };
+        let policy = AgentPolicy {
+            default: Verdict::Ask,
+            rules: vec![rule(Verdict::Deny, &["edit"], &["Cargo.lock"])],
+            ..Default::default()
+        };
         let mode = SessionMode::AcceptEdits;
         let edit = inbox.submit_in_mode(&policy, request(ToolKind::Edit, &["src/a.rs"], false), 1, mode);
         assert_eq!(edit, Submitted::Decided(Outcome::Selected("yes".into()), ResolvedBy::SessionMode));
@@ -418,10 +452,71 @@ mod tests {
         assert_eq!(inbox.pending().len(), 5);
     }
 
+    fn command(text: &str) -> PermissionRequest {
+        let mut r = request(ToolKind::Execute, &[], false);
+        r.tool.title = text.into();
+        r.command = Some(text.into());
+        r
+    }
+
+    #[test]
+    fn auto_allow_read_only_allows_reading_commands_once_and_asks_about_the_rest() {
+        let on = AgentPolicy::default().with_machine_read_only(Some(true));
+        let mut inbox = Inbox::new();
+        let read = inbox.submit(&on, command("git log --oneline -5"), 1);
+        assert_eq!(read, Submitted::Decided(Outcome::Selected("yes".into()), ResolvedBy::ReadOnly));
+        let mut bash = command("grep -rn foo src | head");
+        bash.meta_tool_name = Some("Bash".into());
+        assert!(matches!(inbox.submit(&on, bash, 1), Submitted::Decided(_, ResolvedBy::ReadOnly)));
+        assert!(inbox.pending().is_empty());
+
+        let mut powershell = command("ls");
+        powershell.meta_tool_name = Some("PowerShell".into());
+        let mut no_command = command("ls");
+        no_command.command = None;
+        let mut outside = command("ls");
+        outside.outside_worktree = true;
+        let mut only_always = command("ls");
+        only_always.options.retain(|o| o.kind != OptionKind::AllowOnce);
+        let mut not_execute = command("ls");
+        not_execute.tool.kind = ToolKind::Other;
+        for asked in [
+            command("ls; rm -rf ."),
+            command("find . -delete"),
+            command("cargo test"),
+            powershell,
+            no_command,
+            outside,
+            only_always,
+            not_execute,
+        ] {
+            assert!(matches!(inbox.submit(&on, asked, 2), Submitted::Pending(_)));
+        }
+        // Off by default, and off when either side says false.
+        for off in [
+            AgentPolicy::default(),
+            AgentPolicy::default().with_machine_read_only(None),
+            AgentPolicy { auto_allow_read_only: Some(false), ..Default::default() }.with_machine_read_only(Some(true)),
+            AgentPolicy { auto_allow_read_only: Some(true), ..Default::default() }.with_machine_read_only(Some(false)),
+        ] {
+            assert!(matches!(inbox.submit(&off, command("ls"), 3), Submitted::Pending(_)));
+        }
+        // A project rule that denies commands still wins.
+        let deny = AgentPolicy {
+            rules: vec![rule(Verdict::Deny, &["execute"], &[])],
+            auto_allow_read_only: Some(true),
+            ..Default::default()
+        };
+        assert_eq!(
+            inbox.submit(&deny, command("ls"), 4),
+            Submitted::Decided(Outcome::Selected("no".into()), ResolvedBy::Policy(Some(0)))
+        );
+    }
+
     #[test]
     fn a_deny_without_a_reject_option_cancels() {
         let mut inbox = Inbox::new();
-        let policy = AgentPolicy { default: Verdict::Deny, rules: vec![] };
+        let policy = AgentPolicy { default: Verdict::Deny, rules: vec![], ..Default::default() };
         let mut r = request(ToolKind::Edit, &["a"], false);
         r.options.retain(|o| o.kind == OptionKind::AllowOnce);
         assert_eq!(inbox.submit(&policy, r, 1), Submitted::Decided(Outcome::Cancelled, ResolvedBy::Policy(None)));
@@ -583,7 +678,11 @@ mod tests {
         assert!(matches!(inbox.submit(&policy, spoof_path, 12), Submitted::Pending(_)));
 
         // Explicit project-level deny rule overrides auto-allow.
-        let deny_policy = AgentPolicy { default: Verdict::Ask, rules: vec![rule(Verdict::Deny, &["other"], &[])] };
+        let deny_policy = AgentPolicy {
+            default: Verdict::Ask,
+            rules: vec![rule(Verdict::Deny, &["other"], &[])],
+            ..Default::default()
+        };
         let mut denied = request(ToolKind::Other, &[], false);
         denied.tool.title = "mcp__taco-present__taco_ui_state".into();
         denied.meta_tool_name = Some("mcp__taco-present__taco_ui_state".into());
