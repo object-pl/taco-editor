@@ -493,6 +493,7 @@ impl App {
             PresentCommand::Highlight { id, path, ranges, style, tone, label, scope } => {
                 let path = present_buffer_id(node, agent, scope, path);
                 self.present.highlights.retain(|h| !(h.node == node && h.agent == agent && h.id == id));
+                self.show_range_from_caret(cx, &path, ranges.first());
                 self.present.highlights.push(ActiveHighlight {
                     id,
                     node: node.to_owned(),
@@ -692,15 +693,36 @@ impl App {
         }
     }
 
+    /// An agent opens a file at a line and then highlights a range from that line: the range is
+    /// shown whole when it fits. A highlight elsewhere does not move the view; its off-screen chip
+    /// leads to it.
+    fn show_range_from_caret(&mut self, cx: &mut Cx, path: &str, range: Option<&TextRange>) {
+        let Some(range) = range else { return };
+        if self.active_buffer_id(cx).as_deref() != Some(path) {
+            return;
+        }
+        let Some(editor) = self.live().and_then(|l| l.buffer(path)).map(|b| b.editor) else { return };
+        let first = range.start_line.saturating_sub(1) as usize;
+        let last = (range.end_line.saturating_sub(1) as usize).max(first);
+        let caret = cx.read(&editor, |e| {
+            let caret = e.doc.selections().primary().head;
+            (e.doc.rope().char_to_line(caret) == first).then_some(caret)
+        });
+        if let Some(caret) = caret {
+            self.reveal_in(cx, path, crate::reveal::Target { first, last, caret }, None);
+        }
+    }
+
     fn reveal_present_item(&mut self, cx: &mut Cx, node: &str, agent: &str, id: &str) {
         if let Some(h) =
             self.present.highlights.iter().find(|h| h.node == node && h.agent == agent && h.id == id).cloned()
         {
             let line0 = h.ranges.first().map_or(0, |r| r.start_line.saturating_sub(1) as usize);
+            let last0 = h.ranges.first().map_or(0, |r| r.end_line.saturating_sub(1) as usize);
             let col0 = h.ranges.first().and_then(|r| r.start_column).map_or(0, |c| c.saturating_sub(1) as usize);
             self.close_present_diff(cx);
             self.show_panel(cx, Panel::Editor);
-            self.open_at(cx, &h.path, line0, col0);
+            self.open_range(cx, &h.path, line0, col0, last0);
             self.attach_pending_present_decorations(cx);
             return;
         }
@@ -709,11 +731,12 @@ impl App {
                 MarkTarget::Range { path, range, .. } => {
                     self.close_present_diff(cx);
                     self.show_panel(cx, Panel::Editor);
-                    self.open_at(
+                    self.open_range(
                         cx,
                         &path,
                         range.start_line.saturating_sub(1) as usize,
                         range.start_column.map_or(0, |c| c.saturating_sub(1) as usize),
+                        range.end_line.saturating_sub(1) as usize,
                     );
                     self.attach_pending_present_decorations(cx);
                 }

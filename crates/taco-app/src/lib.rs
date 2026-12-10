@@ -40,6 +40,7 @@ mod phone;
 pub(crate) mod present;
 pub mod recent;
 mod remote_terminal;
+mod reveal;
 pub mod search;
 mod services;
 pub mod session;
