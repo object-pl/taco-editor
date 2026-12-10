@@ -207,7 +207,7 @@ fn present_definitions() -> Vec<ToolDef> {
         },
         ToolDef {
             name: "taco_open_file",
-            description: "Open a file of this repository in the editor and move the cursor to a 1-based line and column. Display only.",
+            description: "Show the person a file and move the cursor to a 1-based line and column. A path relative to your worktree opens your version in a read-only tab marked as this session's; an absolute path inside the editor's open workspace opens the workspace's file. Display only.",
             parameters: schema(
                 json!({
                     "path": {"type": "string"},
@@ -379,7 +379,7 @@ fn present_definitions() -> Vec<ToolDef> {
         },
         ToolDef {
             name: "taco_read_buffer",
-            description: "Read the current in-memory buffer text from the editor's open workspace (NOT the agent's git worktree), including unsaved edits. Without start_line/end_line, returns at most 200 lines plus total_lines. Read-only (DisplayOnly).",
+            description: "Read a file. A path relative to your worktree reads your worktree's file; an absolute path inside the editor's open workspace reads the editor's in-memory buffer, including unsaved edits. Without start_line/end_line, returns at most 200 lines plus total_lines. Read-only (DisplayOnly).",
             parameters: schema(
                 json!({
                     "path": {"type": "string"},

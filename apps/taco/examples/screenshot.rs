@@ -31,8 +31,8 @@ use std::time::Duration;
 
 use taco_agents::{
     ActivityEntry, AgentRequest, AgentResponse, AgentSnapshot, AgentStatus, AgentsConnector, DeleteInfo, ElementKind,
-    FileEditSpec, HighlightStyle, MarkTarget, NodeInfo, PRESENT_PROTOCOL_VERSION, PendingView, PresentCommand,
-    PresentEnvelope, TextRange, Tokens, Tone, UiAction,
+    FileEditSpec, HighlightStyle, MarkTarget, NodeInfo, PRESENT_PROTOCOL_VERSION, PathScope, PendingView,
+    PresentCommand, PresentEnvelope, TextRange, Tokens, Tone, UiAction,
 };
 use taco_app::{
     AgentPicker, AgentsMsg, FileMsg, HostPaths, MenuKind, Msg, PaletteMode, Panel, TabMsg, TaskMsg, UiControlMsg,
@@ -238,6 +238,7 @@ fn demo_present_envelopes(mode: &str) -> Vec<PresentEnvelope> {
                     style: HighlightStyle::Background,
                     tone: Tone::Cue,
                     label: Some("accumulator loop".into()),
+                    scope: PathScope::Workspace,
                 },
             ),
             env(
@@ -249,6 +250,7 @@ fn demo_present_envelopes(mode: &str) -> Vec<PresentEnvelope> {
                     style: HighlightStyle::Underline,
                     tone: Tone::Warning,
                     label: Some("off-by-one bound".into()),
+                    scope: PathScope::Workspace,
                 },
             ),
             env(
@@ -260,6 +262,7 @@ fn demo_present_envelopes(mode: &str) -> Vec<PresentEnvelope> {
                     style: HighlightStyle::Box,
                     tone: Tone::Note,
                     label: Some("returned total".into()),
+                    scope: PathScope::Workspace,
                 },
             ),
         ],
@@ -268,7 +271,11 @@ fn demo_present_envelopes(mode: &str) -> Vec<PresentEnvelope> {
                 1,
                 PresentCommand::Mark {
                     id: "mk-1".into(),
-                    target: MarkTarget::Range { path: "src/main.rs".into(), range: TextRange::lines(7, 10) },
+                    target: MarkTarget::Range {
+                        path: "src/main.rs".into(),
+                        range: TextRange::lines(7, 10),
+                        scope: PathScope::Workspace,
+                    },
                     tone: Tone::Warning,
                     label: Some("inclusive bound needed".into()),
                 },

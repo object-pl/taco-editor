@@ -43,13 +43,21 @@ The Taco Installer (`object-pl/taco-installer`) installs Taco's own agent as the
 ## Read-only commands without asking
 
 `auto_allow_read_only = true` lets the node answer a command request itself with "allow once" when the command
-only reads files inside the worktree. It is off by default. It can be set in `[agents]` of `machine.toml` and in
-`[agents]` of the project's `.taco/policy.toml` (read from the repository checkout, not from the agent's worktree).
-It is on when one of the two says `true` and neither says `false`, so the machine owner and the project can each
-switch it off. A project rule that denies `execute` still wins, and the chat gets the line "read-only command allowed
-by agents.auto_allow_read_only".
+only reads files inside the worktree. It is off by default, and only `[agents]` of `machine.toml` switches it on.
+The project's `.taco/policy.toml` (read from the repository checkout, not from the agent's worktree) can only switch
+it off with `false`. A repository may come from outside, so `true` there is ignored, and the node writes one line to
+its log when it starts or resumes a session of that repository: "agents: auto_allow_read_only = true in
+.taco/policy.toml of `<repo>` is ignored; only machine.toml can switch it on". A project rule that denies `execute`
+still wins, and the chat gets the line "read-only command allowed by agents.auto_allow_read_only".
+
+| `machine.toml` | `.taco/policy.toml` | Result |
+|---|---|---|
+| `true` | unset or `true` | on |
+| `true` | `false` | off |
+| unset or `false` | anything | off |
 
 ```toml
+# machine.toml
 [agents]
 auto_allow_read_only = true
 ```
@@ -181,6 +189,33 @@ A Rust agent that starts the `claude` already installed on the machine, without 
 not packaged or installed by anything: `docs/claude-adapter-spike.md`. As an agent kind it is `program = ".../taco-agent-claude"`.
 
 The setup for working on this repository from Taco with a Claude Code session, including the editor tools under an organization's managed settings, is in `docs/develop-in-taco.md`.
+
+## Editor tools and the session's worktree
+
+The `taco-present` server of a session knows the session from the token in its URL (`/mcp/<token>`, one token per
+session), so every path an agent passes to a tool is resolved against that session's worktree first. The display and
+read tools (`taco_open_file`, `taco_highlight`, a range in `taco_mark`, `taco_show_diff`, `taco_read_buffer`) take:
+
+- a path relative to the worktree, or an absolute path inside it: the session's version of the file;
+- an absolute path inside the folder open in the editor of the following device (`ui.workspace_root` of
+  `taco_ui_state`): the workspace's file, as before;
+- anything else is refused with both roots in the message, and so is a path into `.git`.
+
+`taco_open_file` on a worktree path makes the node read the file (1 MB at most, UTF-8 text only) and send its text
+to the device. The editor shows it in a read-only tab named `main.rs (session <agent>)`, so the person can read the
+agent's version before accepting the review without taking it for the workspace's file. The tab cannot be typed in
+or saved; opening the file again replaces its text with the worktree's current one. A highlight or a range mark on a
+worktree path is drawn in that tab, so the agent opens the file first. `taco_read_buffer` on a worktree path reads
+the file on the node and answers without asking the device. A worktree file whose symbolic link leads out of the
+worktree is refused.
+
+The editing tools (`taco_edit_file`, `taco_save_file`, `taco_create_file`, `taco_rename_path`, `taco_delete_path`)
+still change the editor's workspace: their paths are relative to it or absolute inside it. A path in the worktree is
+refused with the reason, because the agent changes its worktree with its own file tools and the change reaches the
+workspace through the review.
+
+The presentation protocol is version 2 since this change. A device and a node of different versions exchange no
+presentation commands, because an older editor would open a worktree path in its own workspace.
 
 ## Publishing a session's branch
 

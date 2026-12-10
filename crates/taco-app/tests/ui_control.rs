@@ -161,7 +161,11 @@ impl Harness {
 
         let hub = Arc::new(PresentHub::with_action_timeout(action_timeout));
         let activity = Arc::new(Mutex::new(Vec::new()));
-        let token = hub.register("helper", dir.0.clone(), dir.0.clone(), "agent/helper".into());
+        // The session's worktree is elsewhere: these tests drive the editor's workspace, which
+        // the agent names by absolute paths (`Harness::ws`).
+        let worktree = host_dir.0.join("worktree");
+        std::fs::create_dir_all(&worktree).unwrap();
+        let token = hub.register("helper", dir.0.clone(), worktree, "agent/helper".into());
         let connector = Arc::new(FakeConnector {
             node: "desktop".into(),
             agent: "helper".into(),
@@ -218,6 +222,12 @@ impl Harness {
 
     fn call_read(&self, tool: &str, args: Value) -> Result<Value, String> {
         self.hub.call_tool(&self.token, tool, &args)
+    }
+
+    /// The absolute path of `rel` in the editor's workspace, as the device reports its root.
+    fn ws(&self, rel: &str) -> String {
+        let root = self.app.ui_snapshot(&self.ui.cx).workspace_root.expect("a workspace is open");
+        format!("{root}/{rel}")
     }
 
     /// Spawns a blocking state-changing MCP tool call on a background thread (just like the HTTP
@@ -606,7 +616,7 @@ fn three_open_files_autosave_isolation_agent_marker_tooltip_read_buffer_and_line
     assert_eq!(h.finish_tool(call).unwrap()["ok"], true);
     let call = h.spawn_tool("taco_run_command", json!({"id": "theme.set", "args": {"theme": "light"}}));
     assert_eq!(h.finish_tool(call).unwrap()["ok"], true);
-    h.call_read("taco_open_file", json!({"path": "README.md"})).unwrap();
+    h.call_read("taco_open_file", json!({"path": h.ws("README.md")})).unwrap();
     h.pump_polls(3);
 
     // Append `<!-- test agenta -->` at the end of README.md (line 603..=603) without saving.
@@ -718,7 +728,7 @@ fn three_open_files_autosave_isolation_agent_marker_tooltip_read_buffer_and_line
     // returns the live unsaved buffer text plus absolute path and workspace metadata.
     h.app.run_command(&mut h.ui.cx, "agents.ui_control_never");
     h.pump_polls(3);
-    let call = h.spawn_tool("taco_read_buffer", json!({"path": "README.md", "start_line": 601, "end_line": 603}));
+    let call = h.spawn_tool("taco_read_buffer", json!({"path": h.ws("README.md"), "start_line": 601, "end_line": 603}));
     let read_res = h.finish_tool(call).unwrap();
     assert!(h.app.pending_ui_actions_for("desktop", "helper").is_empty(), "read_buffer must never ask");
     assert_eq!(read_res["ok"], true);
@@ -733,7 +743,7 @@ fn three_open_files_autosave_isolation_agent_marker_tooltip_read_buffer_and_line
     assert_eq!(read_res["text"], "Documentation line 601.\nDocumentation line 602.\n<!-- test agenta -->\n");
 
     // Reading a non-open workspace file returns disk contents (`open_in_editor: false`).
-    let call = h.spawn_tool("taco_read_buffer", json!({"path": "notes.txt"}));
+    let call = h.spawn_tool("taco_read_buffer", json!({"path": h.ws("notes.txt")}));
     let closed_res = h.finish_tool(call).unwrap();
     assert_eq!(closed_res["open_in_editor"], false);
     assert_eq!(closed_res["dirty"], false);
@@ -961,7 +971,7 @@ fn read_buffer_caps_default_to_200_lines_and_honors_explicit_ranges() {
     h.pump_polls(3);
 
     // 1. Omitting start_line and end_line caps output at 200 lines with total_lines + continuation note.
-    let call = h.spawn_tool("taco_read_buffer", json!({"path": "README.md"}));
+    let call = h.spawn_tool("taco_read_buffer", json!({"path": h.ws("README.md")}));
     let res = h.finish_tool(call).unwrap();
     assert_eq!(res["ok"], true);
     assert_eq!(res["total_lines"], 603);
@@ -973,7 +983,7 @@ fn read_buffer_caps_default_to_200_lines_and_honors_explicit_ranges() {
     assert!(note.contains("start_line=201") && note.contains("end_line=400"), "{note}");
 
     // 2. Providing start_line without end_line returns the next 200-line window (201..=400).
-    let call = h.spawn_tool("taco_read_buffer", json!({"path": "README.md", "start_line": 201}));
+    let call = h.spawn_tool("taco_read_buffer", json!({"path": h.ws("README.md"), "start_line": 201}));
     let res2 = h.finish_tool(call).unwrap();
     assert_eq!(res2["start_line"], 201);
     assert_eq!(res2["end_line"], 400);
@@ -981,7 +991,7 @@ fn read_buffer_caps_default_to_200_lines_and_honors_explicit_ranges() {
     assert_eq!(res2["text"].as_str().unwrap().lines().count(), 200);
 
     // 3. Explicit range returns exact requested lines with truncated == false.
-    let call = h.spawn_tool("taco_read_buffer", json!({"path": "README.md", "start_line": 600, "end_line": 603}));
+    let call = h.spawn_tool("taco_read_buffer", json!({"path": h.ws("README.md"), "start_line": 600, "end_line": 603}));
     let res3 = h.finish_tool(call).unwrap();
     assert_eq!(res3["start_line"], 600);
     assert_eq!(res3["end_line"], 603);

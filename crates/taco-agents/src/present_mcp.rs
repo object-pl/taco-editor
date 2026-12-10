@@ -86,6 +86,12 @@ impl Drop for PresentMcpServer {
     }
 }
 
+/// The `path` of the display and read tools.
+const PATH_IN_SESSION: &str = "Path relative to this session's git worktree, or an absolute path inside it; an absolute path inside the editor's open workspace targets the workspace's file";
+
+/// The `path` of the editing tools, which change the editor's workspace.
+const PATH_IN_WORKSPACE: &str = "Path relative to the editor's open workspace, or an absolute path inside it; a path in this session's git worktree is refused";
+
 /// JSON Schema definitions for all `taco-present` MCP tools (Phases 1–3).
 pub fn tool_definitions() -> Value {
     let range_schema = json!({
@@ -119,11 +125,11 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": "taco_open_file",
-            "description": "Open a file from the agent's repository/worktree in the active editor and reveal a 1-based line and column, moving the cursor there. Display only.",
+            "description": "Show the person a file and reveal a 1-based line and column. A path in this session's git worktree (relative, or absolute inside it) opens the session's version of the file in a read-only tab marked as the session's, so the person sees it before accepting the changes; opening it again shows the current text. An absolute path inside the editor's open workspace (ui.workspace_root of taco_ui_state) opens the workspace's file. Other paths are refused. Display only.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "path": {"type": "string", "description": "Path relative to the repository/worktree"},
+                    "path": {"type": "string", "description": PATH_IN_SESSION},
                     "line": {"type": "integer", "minimum": 1, "description": "1-based line number (default 1)"},
                     "column": {"type": "integer", "minimum": 1, "description": "1-based column number (default 1)"}
                 },
@@ -132,11 +138,11 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": "taco_highlight",
-            "description": "Highlight text ranges in an editor file using anchored decorations that move with edits. Display only.",
+            "description": "Highlight text ranges in a file using anchored decorations that move with edits. A path in this session's git worktree highlights the session's tab (open it with taco_open_file); an absolute path inside the editor's open workspace highlights the workspace's file. Display only.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "path": {"type": "string", "description": "Path relative to the repository/worktree"},
+                    "path": {"type": "string", "description": PATH_IN_SESSION},
                     "ranges": {
                         "type": "array",
                         "minItems": 1,
@@ -156,7 +162,7 @@ pub fn tool_definitions() -> Value {
                 "type": "object",
                 "properties": {
                     "target": {
-                        "description": "Either {type:'range', path, start_line, end_line, start_column?, end_column?}, {type:'element', kind?:'panel'|'tab'|'tree_item'|'button', name}, or a shorthand string like 'panel:Explorer' or 'button:Review changes'."
+                        "description": "Either {type:'range', path, start_line, end_line, start_column?, end_column?} (path as in taco_highlight: the session's worktree, or an absolute path in the editor's workspace), {type:'element', kind?:'panel'|'tab'|'tree_item'|'button', name}, or a shorthand string like 'panel:Explorer' or 'button:Review changes'."
                     },
                     "tone": {"type": "string", "enum": ["note", "cue", "warning"], "description": "Theme tone (default cue)"},
                     "label": {"type": "string", "description": "Optional short label shown on the mark and read by screen readers"}
@@ -166,11 +172,11 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": "taco_show_diff",
-            "description": "Open Taco's read-only diff view for a file of the agent's branch (compared against base, HEAD, or explicit old_text/new_text). Display only.",
+            "description": "Open Taco's read-only diff view for a file of this session's worktree (compared against base, HEAD, or explicit old_text/new_text). A path in the editor's workspace needs old_text/new_text. Display only.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "path": {"type": "string", "description": "Path relative to the repository/worktree"},
+                    "path": {"type": "string", "description": PATH_IN_SESSION},
                     "base": {"type": "string", "description": "Optional git base ref such as 'HEAD' or a branch name"},
                     "old_text": {"type": "string", "description": "Optional explicit old side text"},
                     "new_text": {"type": "string", "description": "Optional explicit new side text"}
@@ -256,7 +262,7 @@ pub fn tool_definitions() -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "path": {"type": "string", "description": "File path relative to the editor's open workspace"},
+                    "path": {"type": "string", "description": PATH_IN_WORKSPACE},
                     "edits": {
                         "type": "array",
                         "minItems": 1,
@@ -273,7 +279,7 @@ pub fn tool_definitions() -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "path": {"type": "string", "description": "Optional path relative to the editor's open workspace"}
+                    "path": {"type": "string", "description": PATH_IN_WORKSPACE}
                 },
                 "required": []
             }
@@ -284,7 +290,7 @@ pub fn tool_definitions() -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "path": {"type": "string", "description": "New file path relative to the editor's open workspace"},
+                    "path": {"type": "string", "description": PATH_IN_WORKSPACE},
                     "content": {"type": "string", "description": "Initial file content (default empty)"}
                 },
                 "required": ["path"]
@@ -296,8 +302,8 @@ pub fn tool_definitions() -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "from": {"type": "string", "description": "Existing path relative to the editor's open workspace"},
-                    "to": {"type": "string", "description": "Destination path relative to the editor's open workspace"}
+                    "from": {"type": "string", "description": PATH_IN_WORKSPACE},
+                    "to": {"type": "string", "description": PATH_IN_WORKSPACE}
                 },
                 "required": ["from", "to"]
             }
@@ -308,7 +314,7 @@ pub fn tool_definitions() -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "path": {"type": "string", "description": "Path relative to the editor's open workspace to delete"}
+                    "path": {"type": "string", "description": PATH_IN_WORKSPACE}
                 },
                 "required": ["path"]
             }
@@ -327,11 +333,11 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": "taco_read_buffer",
-            "description": "Read the current in-memory buffer text from the editor's open workspace (NOT the agent's git worktree), including unsaved edits, or read the file from the editor's workspace if not currently open in a tab. Without start_line/end_line, returns at most 200 lines plus total_lines and instructions to request further ranges. Read-only (DisplayOnly class).",
+            "description": "Read a file. A path in this session's git worktree (relative, or absolute inside it) is read from the worktree on the node, as your own tools see it; no device has to follow the session. An absolute path inside the editor's open workspace (ui.workspace_root of taco_ui_state) reads the editor's in-memory buffer, including unsaved edits, or the workspace file if no tab has it open. Other paths are refused. Without start_line/end_line, returns at most 200 lines plus total_lines and instructions to request further ranges. Read-only (DisplayOnly class).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "path": {"type": "string", "description": "File path relative to the editor's open workspace"},
+                    "path": {"type": "string", "description": PATH_IN_SESSION},
                     "start_line": {"type": "integer", "minimum": 1, "description": "Optional 1-based inclusive start line (omit for lines 1..=200)"},
                     "end_line": {"type": "integer", "minimum": 1, "description": "Optional 1-based inclusive end line"}
                 },
@@ -887,6 +893,7 @@ mod tests {
             0,
             Some(crate::present::UiSnapshot {
                 ui_control: crate::present::UiControlMode::Never,
+                workspace_root: Some("/workspace".into()),
                 ..crate::present::UiSnapshot::default()
             }),
         )
@@ -926,7 +933,14 @@ mod tests {
                 .unwrap();
         assert!(is_err, "{err}");
 
-        // 3. Valid call round-trips over HTTP MCP even when ui_control == Never.
+        // 3. A relative path reads the session's worktree on the node, without the device.
+        let (text, is_err) = call_local_mcp(&url, "taco_read_buffer", &json!({"path": "src/lib.rs"})).unwrap();
+        assert!(!is_err, "{text}");
+        let res: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(res["target"], "session_worktree");
+        assert_eq!(res["text"], "pub fn answer() -> u32 {\n    42\n}\n");
+
+        // 4. A path in the editor's workspace round-trips over HTTP MCP even when ui_control == Never.
         let hub_bg = hub.clone();
         let bg = std::thread::spawn(move || {
             for _ in 0..80 {
@@ -975,9 +989,12 @@ mod tests {
             panic!("never observed ReadBuffer action");
         });
 
-        let (text, is_err) =
-            call_local_mcp(&url, "taco_read_buffer", &json!({"path": "README.md", "start_line": 1, "end_line": 2}))
-                .unwrap();
+        let (text, is_err) = call_local_mcp(
+            &url,
+            "taco_read_buffer",
+            &json!({"path": "/workspace/README.md", "start_line": 1, "end_line": 2}),
+        )
+        .unwrap();
         bg.join().unwrap();
         assert!(!is_err, "{text}");
         let res: Value = serde_json::from_str(&text).unwrap();

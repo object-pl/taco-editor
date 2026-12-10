@@ -2,7 +2,8 @@
 //! device (`docs/agent-present.md`).
 //!
 //! Agents never supply pixel coordinates or mutate files through these tools. Every file path is
-//! checked against the agent's worktree, git refs are validated, diff texts and labels are
+//! resolved against the session's worktree first and the editor's workspace second (see
+//! [`PathScope`]); anything else is refused. Git refs are validated, diff texts and labels are
 //! bounded, and UI targets are named symbolically and validated against the latest UI snapshot
 //! reported by the following device.
 
@@ -14,13 +15,35 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::agent::relative_to_worktree;
+use crate::agent::{is_absolute, relative_to_worktree};
 use crate::model::EditPreview;
 use crate::review;
 use crate::worktree::git;
 
 /// Wire version for presentation sync messages. Unknown versions are ignored cleanly by devices.
-pub const PRESENT_PROTOCOL_VERSION: u16 = 1;
+/// Version 2: paths of the display and read tools belong to the session's worktree
+/// ([`PathScope`], [`PresentCommand::OpenSessionFile`]). A device of version 1 would open such a
+/// path in its own workspace, so the two versions exchange no commands.
+pub const PRESENT_PROTOCOL_VERSION: u16 = 2;
+
+/// The largest worktree file `taco_open_file` sends to the device.
+pub const MAX_SESSION_FILE_BYTES: usize = 1024 * 1024;
+/// Lines `taco_read_buffer` returns from a worktree file when `end_line` is omitted.
+const SESSION_READ_MAX_LINES: usize = 200;
+/// Bytes `taco_read_buffer` returns from a worktree file at most.
+const SESSION_READ_MAX_BYTES: usize = 256 * 1024;
+
+/// Which tree a path in a presentation command belongs to.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PathScope {
+    /// The folder open in the editor on the device; the path is relative to it.
+    #[default]
+    Workspace,
+    /// The git worktree of the agent's session on the node; the path is relative to it. The
+    /// device shows such a file as a read-only tab marked as the session's.
+    Session,
+}
 
 /// Maximum presentation commands retained in one agent's ring buffer.
 const MAX_QUEUE: usize = 256;
@@ -500,13 +523,14 @@ impl ElementKind {
 /// What a `taco_mark` rectangle attaches to. Never accepts pixel coordinates.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum MarkTarget {
-    Range { path: String, range: TextRange },
+    Range { path: String, range: TextRange, scope: PathScope },
     Element { kind: Option<ElementKind>, name: String },
 }
 
 /// One display-only presentation command queued by an agent for devices following it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PresentCommand {
+    /// Opens a file of the editor's workspace (`path` relative to it).
     OpenFile {
         path: String,
         line: u32,
@@ -519,6 +543,7 @@ pub enum PresentCommand {
         style: HighlightStyle,
         tone: Tone,
         label: Option<String>,
+        scope: PathScope,
     },
     Mark {
         id: String,
@@ -555,6 +580,14 @@ pub enum PresentCommand {
     /// Appended at the end of `PresentCommand` to preserve postcard discriminant order.
     WithdrawUiAction {
         id: String,
+    },
+    /// Opens a file of the session's worktree (`path` relative to it) with the text the node
+    /// read, in a read-only tab marked as the session's. Opening it again replaces the text.
+    OpenSessionFile {
+        path: String,
+        line: u32,
+        column: u32,
+        text: String,
     },
 }
 
@@ -886,24 +919,173 @@ fn clip_text(text: &str) -> String {
     text[..end].to_owned()
 }
 
-fn validate_worktree_path(worktree: &Path, raw: &str, must_exist: bool) -> Result<String, String> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return Err("path is empty".into());
+/// The two roots a path of a presentation tool may lie in: the session's worktree on the node and
+/// the folder open in the editor of the following device (`None` while no device follows).
+#[derive(Clone, Copy)]
+struct Roots<'a> {
+    worktree: &'a Path,
+    workspace: Option<&'a str>,
+}
+
+impl Roots<'_> {
+    fn outside(&self, raw: &str) -> String {
+        let workspace = self
+            .workspace
+            .map_or_else(|| "unknown, because no Taco device follows this session".to_owned(), |w| format!("`{w}`"));
+        format!(
+            "`{raw}` is outside the session's worktree (`{}`) and the editor's workspace ({workspace})",
+            self.worktree.display()
+        )
     }
-    let Some(rel) = relative_to_worktree(worktree, trimmed) else {
-        return Err(format!("`{raw}` is outside the agent's repository/worktree"));
-    };
+
+    /// The path of a display or read tool: relative to the worktree, or absolute inside the
+    /// worktree or the workspace. With `must_exist`, a worktree path has to be a file.
+    fn resolve(&self, raw: &str, must_exist: bool) -> Result<(PathScope, String), String> {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return Err("path is empty".into());
+        }
+        let resolved = if let Some(rel) = relative_to_worktree(self.worktree, trimmed) {
+            (PathScope::Session, rel)
+        } else if let Some(rel) = self.in_workspace(trimmed) {
+            (PathScope::Workspace, rel)
+        } else {
+            return Err(self.outside(raw));
+        };
+        not_git_internals(raw, &resolved.1)?;
+        if must_exist && resolved.0 == PathScope::Session {
+            self.session_file(&resolved.1)?;
+        }
+        Ok(resolved)
+    }
+
+    /// The path of an editing tool, which changes the editor's workspace: relative to the
+    /// workspace, or absolute inside it. A path in the worktree is refused with the reason.
+    fn resolve_workspace(&self, tool: &str, raw: &str) -> Result<String, String> {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return Err("path is empty".into());
+        }
+        let rel = if is_absolute(trimmed) {
+            if relative_to_worktree(self.worktree, trimmed).is_some() {
+                return Err(format!(
+                    "`{raw}` is in the session's worktree; {tool} changes the editor's workspace. Change worktree files with your own file tools (they reach the workspace through the review) and show them with taco_open_file"
+                ));
+            }
+            self.in_workspace(trimmed).ok_or_else(|| self.outside(raw))?
+        } else {
+            // Lexically inside the workspace: `..` may not climb out of it.
+            relative_to_worktree(Path::new("/workspace"), &format!("/workspace/{trimmed}"))
+                .ok_or_else(|| format!("`{raw}` is outside the editor's workspace"))?
+        };
+        not_git_internals(raw, &rel)?;
+        Ok(rel)
+    }
+
+    fn in_workspace(&self, raw: &str) -> Option<String> {
+        let root = self.workspace?;
+        if !is_absolute(raw) {
+            return None;
+        }
+        relative_to_worktree(Path::new(root), raw)
+    }
+
+    /// The full path of a worktree file, checked after symbolic links are followed, so that a
+    /// link inside the worktree cannot hand out a file from elsewhere on the node.
+    fn session_file(&self, rel: &str) -> Result<PathBuf, String> {
+        let full = self.worktree.join(rel);
+        if !full.is_file() {
+            return Err(format!("file `{rel}` was not found in the session's worktree"));
+        }
+        let real = full.canonicalize().map_err(|e| format!("`{rel}`: {e}"))?;
+        let root = self.worktree.canonicalize().map_err(|e| format!("the session's worktree: {e}"))?;
+        if !real.starts_with(&root) {
+            return Err(format!("`{rel}` is a link that leads out of the session's worktree"));
+        }
+        Ok(real)
+    }
+
+    /// The text of a worktree file, for the device or for the agent.
+    fn session_text(&self, rel: &str) -> Result<String, String> {
+        let full = self.session_file(rel)?;
+        let bytes = std::fs::read(&full).map_err(|e| format!("`{rel}`: {e}"))?;
+        if bytes.len() > MAX_SESSION_FILE_BYTES {
+            return Err(format!(
+                "`{rel}` has {} bytes; taco_open_file shows worktree files up to {MAX_SESSION_FILE_BYTES} bytes",
+                bytes.len()
+            ));
+        }
+        String::from_utf8(bytes).map_err(|_| format!("`{rel}` is not UTF-8 text"))
+    }
+}
+
+fn not_git_internals(raw: &str, rel: &str) -> Result<(), String> {
     if rel == "." || rel == ".git" || rel.starts_with(".git/") {
         return Err(format!("`{raw}` is not a repository file"));
     }
-    if must_exist {
-        let full = worktree.join(&rel);
-        if !full.is_file() {
-            return Err(format!("file `{rel}` was not found in the repository"));
+    Ok(())
+}
+
+/// `taco_read_buffer` for a worktree file: the lines the agent asked for, read from the node's disk.
+fn read_session_lines(
+    roots: Roots<'_>,
+    rel: &str,
+    start_line: Option<u32>,
+    end_line: Option<u32>,
+) -> Result<Value, String> {
+    let text = roots.session_text(rel)?;
+    let lines: Vec<&str> = text.split_inclusive('\n').collect();
+    let total = lines.len();
+    let (first, last, capped) = if total == 0 {
+        (1, 0, false)
+    } else {
+        let first = start_line.map_or(1, |n| n as usize);
+        if first > total {
+            return Err(format!("`start_line` ({first}) is out of bounds for `{rel}` ({total} lines)"));
         }
+        match end_line {
+            Some(n) => (first, (n as usize).min(total), false),
+            None => {
+                let cap = first + SESSION_READ_MAX_LINES - 1;
+                if total > cap { (first, cap, true) } else { (first, total, false) }
+            }
+        }
+    };
+    let mut slice = if total == 0 { String::new() } else { lines[first - 1..last].concat() };
+    let cut = slice.len() > SESSION_READ_MAX_BYTES;
+    if cut {
+        let mut end = SESSION_READ_MAX_BYTES;
+        while !slice.is_char_boundary(end) {
+            end -= 1;
+        }
+        slice.truncate(end);
     }
-    Ok(rel)
+    let note = if capped {
+        Some(format!(
+            "Showing lines {first}..={last} of {total} (capped at {SESSION_READ_MAX_LINES} lines when end_line is omitted). Call taco_read_buffer with start_line={} to read more.",
+            last + 1
+        ))
+    } else if cut {
+        Some(format!("Output truncated at {SESSION_READ_MAX_BYTES} bytes; pass a narrower start_line/end_line range."))
+    } else {
+        None
+    };
+    let mut out = json!({
+        "ok": true,
+        "path": rel,
+        "target": "session_worktree",
+        "scope_note": "Read from the session's worktree on the node, as the agent's tools see it.",
+        "total_lines": total,
+        "start_line": first,
+        "end_line": last,
+        "truncated": capped || cut,
+        "text": slice,
+        "summary": format!("Read `{rel}` lines {first}..={last} of {total} from the session's worktree"),
+    });
+    if let Some(note) = note {
+        out["note"] = Value::String(note);
+    }
+    Ok(out)
 }
 
 fn validate_git_ref(base: &str) -> Result<&str, String> {
@@ -955,7 +1137,7 @@ fn reject_pixel_fields(v: &Value) -> Result<(), String> {
     Ok(())
 }
 
-fn parse_mark_target(worktree: &Path, target: &Value) -> Result<MarkTarget, String> {
+fn parse_mark_target(roots: Roots<'_>, target: &Value) -> Result<MarkTarget, String> {
     reject_pixel_fields(target)?;
     if let Some(s) = target.as_str() {
         let s = s.trim();
@@ -983,9 +1165,9 @@ fn parse_mark_target(worktree: &Path, target: &Value) -> Result<MarkTarget, Stri
             .get("path")
             .and_then(Value::as_str)
             .ok_or_else(|| "text range mark target requires `path`".to_owned())?;
-        let path = validate_worktree_path(worktree, raw_path, true)?;
+        let (scope, path) = roots.resolve(raw_path, true)?;
         let range = parse_range(target)?;
-        return Ok(MarkTarget::Range { path, range });
+        return Ok(MarkTarget::Range { path, range, scope });
     }
     let kind = match obj.get("kind").and_then(Value::as_str) {
         Some(k) => Some(ElementKind::parse(k)?),
@@ -1224,12 +1406,14 @@ impl PresentHub {
         args: &Value,
         is_cancelled: &dyn Fn() -> bool,
     ) -> Result<Value, String> {
-        let (agent, repo, worktree, branch) = {
+        let (agent, repo, worktree, branch, workspace) = {
             let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             let agent = inner.tokens.get(token).ok_or_else(|| "unknown session token".to_owned())?.clone();
             let s = inner.agents.get(&agent).ok_or_else(|| "session is no longer active".to_owned())?;
-            (agent, s.repo.clone(), s.worktree.clone(), s.branch.clone())
+            let workspace = s.ui.as_ref().and_then(|ui| ui.workspace_root.clone());
+            (agent, s.repo.clone(), s.worktree.clone(), s.branch.clone(), workspace)
         };
+        let roots = Roots { worktree: &worktree, workspace: workspace.as_deref() };
 
         match name {
             "taco_ui_state" => {
@@ -1242,12 +1426,14 @@ impl PresentHub {
                         "summary": ui.describe(),
                         "connected": true,
                         "ui_control": ui.ui_control,
+                        "session_worktree": worktree.display().to_string(),
                         "ui": ui.to_state_json(),
                     })),
                     None => Ok(json!({
                         "ids": active_ids,
                         "summary": "no device is currently following this agent",
                         "connected": false,
+                        "session_worktree": worktree.display().to_string(),
                         "known_panels": KNOWN_PANELS,
                     })),
                 }
@@ -1255,7 +1441,11 @@ impl PresentHub {
             "taco_open_file" => {
                 let raw_path =
                     args.get("path").and_then(Value::as_str).ok_or_else(|| "missing `path` string".to_owned())?;
-                let path = validate_worktree_path(&worktree, raw_path, true)?;
+                let (scope, path) = roots.resolve(raw_path, true)?;
+                let text = match scope {
+                    PathScope::Session => Some(roots.session_text(&path)?),
+                    PathScope::Workspace => None,
+                };
                 let line = match args.get("line") {
                     None | Some(Value::Null) => 1u32,
                     Some(v) => v
@@ -1274,17 +1464,36 @@ impl PresentHub {
                 };
                 let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
                 let s = inner.agents.get_mut(&agent).ok_or_else(|| "session is no longer active".to_owned())?;
-                s.push(&agent, PresentCommand::OpenFile { path: path.clone(), line, column });
+                let (command, from) = match text {
+                    Some(text) => (
+                        PresentCommand::OpenSessionFile { path: path.clone(), line, column, text },
+                        "the session's worktree, read-only",
+                    ),
+                    None => (PresentCommand::OpenFile { path: path.clone(), line, column }, "the editor's workspace"),
+                };
+                s.push(&agent, command);
                 let screen = s.ui.as_ref().map_or_else(
-                    || format!("queued opening `{path}` at line {line}, column {column}"),
-                    |ui| format!("opening `{path}` at line {line}, column {column} (previous view: {})", ui.describe()),
+                    || format!("queued opening `{path}` from {from} at line {line}, column {column}"),
+                    |ui| {
+                        format!(
+                            "opening `{path}` from {from} at line {line}, column {column} (previous view: {})",
+                            ui.describe()
+                        )
+                    },
                 );
-                Ok(json!({ "ids": [], "path": path, "line": line, "column": column, "summary": screen }))
+                Ok(json!({
+                    "ids": [],
+                    "path": path,
+                    "scope": scope,
+                    "line": line,
+                    "column": column,
+                    "summary": screen,
+                }))
             }
             "taco_highlight" => {
                 let raw_path =
                     args.get("path").and_then(Value::as_str).ok_or_else(|| "missing `path` string".to_owned())?;
-                let path = validate_worktree_path(&worktree, raw_path, true)?;
+                let (scope, path) = roots.resolve(raw_path, true)?;
                 let raw_ranges = args
                     .get("ranges")
                     .and_then(Value::as_array)
@@ -1316,6 +1525,7 @@ impl PresentHub {
                         style,
                         tone,
                         label: label.clone(),
+                        scope,
                     },
                 );
                 let desc = format!(
@@ -1328,7 +1538,7 @@ impl PresentHub {
             }
             "taco_mark" => {
                 let raw_target = args.get("target").ok_or_else(|| "missing `target`".to_owned())?;
-                let mut target = parse_mark_target(&worktree, raw_target)?;
+                let mut target = parse_mark_target(roots, raw_target)?;
                 let tone = Tone::parse(args.get("tone").and_then(Value::as_str).unwrap_or("cue"))?;
                 let label = clean_label(args.get("label").and_then(Value::as_str));
 
@@ -1371,7 +1581,7 @@ impl PresentHub {
                 let id = s.alloc_id("m");
                 s.active_ids.insert(id.clone());
                 let summary = match &target {
-                    MarkTarget::Range { path, range } => {
+                    MarkTarget::Range { path, range, .. } => {
                         format!("marked `{path}` lines {}-{}", range.start_line, range.end_line)
                     }
                     MarkTarget::Element { kind, name } => {
@@ -1385,12 +1595,18 @@ impl PresentHub {
             "taco_show_diff" => {
                 let raw_path =
                     args.get("path").and_then(Value::as_str).ok_or_else(|| "missing `path` string".to_owned())?;
-                let path = validate_worktree_path(&worktree, raw_path, false)?;
+                let (scope, path) = roots.resolve(raw_path, false)?;
                 let explicit_old = args.get("old_text").and_then(Value::as_str);
                 let explicit_new = args.get("new_text").and_then(Value::as_str);
                 let base = args.get("base").and_then(Value::as_str).filter(|s| !s.trim().is_empty());
+                let explicit = explicit_old.is_some() || explicit_new.is_some();
+                if scope == PathScope::Workspace && !explicit {
+                    return Err(format!(
+                        "`{raw_path}` is in the editor's workspace; taco_show_diff computes a diff only for a file of the session's worktree. Pass old_text/new_text to show other texts"
+                    ));
+                }
 
-                let (old_text, new_text, title) = if explicit_old.is_some() || explicit_new.is_some() {
+                let (old_text, new_text, title) = if explicit {
                     let old = explicit_old.map(clip_text);
                     let new = explicit_new.map(clip_text);
                     (old, new, format!("Diff by {agent}: {path}"))
@@ -1614,7 +1830,7 @@ impl PresentHub {
             "taco_edit_file" => {
                 let raw_path =
                     args.get("path").and_then(Value::as_str).ok_or_else(|| "missing `path` string".to_owned())?;
-                let path = validate_worktree_path(&worktree, raw_path, false)?;
+                let path = roots.resolve_workspace(name, raw_path)?;
                 let raw_edits = args
                     .get("edits")
                     .and_then(Value::as_array)
@@ -1659,7 +1875,7 @@ impl PresentHub {
             }
             "taco_save_file" => {
                 let path = match args.get("path").and_then(Value::as_str) {
-                    Some(raw) if !raw.trim().is_empty() => Some(validate_worktree_path(&worktree, raw, false)?),
+                    Some(raw) if !raw.trim().is_empty() => Some(roots.resolve_workspace(name, raw)?),
                     _ => None,
                 };
                 self.run_ui_action(&agent, UiAction::SaveFile { path }, is_cancelled)
@@ -1667,7 +1883,7 @@ impl PresentHub {
             "taco_create_file" => {
                 let raw_path =
                     args.get("path").and_then(Value::as_str).ok_or_else(|| "missing `path` string".to_owned())?;
-                let path = validate_worktree_path(&worktree, raw_path, false)?;
+                let path = roots.resolve_workspace(name, raw_path)?;
                 let content = args.get("content").and_then(Value::as_str).unwrap_or("").to_owned();
                 self.run_ui_action(&agent, UiAction::CreateFile { path, content }, is_cancelled)
             }
@@ -1675,8 +1891,8 @@ impl PresentHub {
                 let raw_from =
                     args.get("from").and_then(Value::as_str).ok_or_else(|| "missing `from` string".to_owned())?;
                 let raw_to = args.get("to").and_then(Value::as_str).ok_or_else(|| "missing `to` string".to_owned())?;
-                let from = validate_worktree_path(&worktree, raw_from, false)?;
-                let to = validate_worktree_path(&worktree, raw_to, false)?;
+                let from = roots.resolve_workspace(name, raw_from)?;
+                let to = roots.resolve_workspace(name, raw_to)?;
                 if from == to {
                     return Err("`from` and `to` are the same path".into());
                 }
@@ -1685,7 +1901,7 @@ impl PresentHub {
             "taco_delete_path" => {
                 let raw_path =
                     args.get("path").and_then(Value::as_str).ok_or_else(|| "missing `path` string".to_owned())?;
-                let path = validate_worktree_path(&worktree, raw_path, false)?;
+                let path = roots.resolve_workspace(name, raw_path)?;
                 self.run_ui_action(&agent, UiAction::DeletePath { path }, is_cancelled)
             }
             "taco_ui_events" => {
@@ -1706,7 +1922,7 @@ impl PresentHub {
             "taco_read_buffer" => {
                 let raw_path =
                     args.get("path").and_then(Value::as_str).ok_or_else(|| "missing `path` string".to_owned())?;
-                let path = validate_worktree_path(&worktree, raw_path, false)?;
+                let (scope, path) = roots.resolve(raw_path, false)?;
                 let start_line = match args.get("start_line") {
                     None | Some(Value::Null) => None,
                     Some(v) => Some(
@@ -1730,7 +1946,12 @@ impl PresentHub {
                 {
                     return Err(format!("`end_line` ({e}) must be >= `start_line` ({s})"));
                 }
-                self.run_ui_action(&agent, UiAction::ReadBuffer { path, start_line, end_line }, is_cancelled)
+                match scope {
+                    PathScope::Session => read_session_lines(roots, &path, start_line, end_line),
+                    PathScope::Workspace => {
+                        self.run_ui_action(&agent, UiAction::ReadBuffer { path, start_line, end_line }, is_cancelled)
+                    }
+                }
             }
             other => Err(format!("unknown tool `{other}`; available tools: {}", PRESENT_TOOL_NAMES.join(", "))),
         }
@@ -1782,18 +2003,116 @@ mod tests {
     #[test]
     fn mark_target_rejects_pixel_coordinates_and_accepts_symbolic_targets() {
         let tmp = Tmp::new();
-        assert!(parse_mark_target(&tmp.0, &json!({"x": 10, "y": 20, "width": 50, "height": 30})).is_err());
-        assert!(parse_mark_target(&tmp.0, &json!({"rect": [0, 0, 100, 100]})).is_err());
+        let roots = Roots { worktree: &tmp.0, workspace: None };
+        assert!(parse_mark_target(roots, &json!({"x": 10, "y": 20, "width": 50, "height": 30})).is_err());
+        assert!(parse_mark_target(roots, &json!({"rect": [0, 0, 100, 100]})).is_err());
 
         assert_eq!(
-            parse_mark_target(&tmp.0, &json!("panel:Explorer")).unwrap(),
+            parse_mark_target(roots, &json!("panel:Explorer")).unwrap(),
             MarkTarget::Element { kind: Some(ElementKind::Panel), name: "Explorer".into() }
         );
         assert_eq!(
-            parse_mark_target(&tmp.0, &json!({"type": "range", "path": "src/main.rs", "start_line": 1, "end_line": 2}))
+            parse_mark_target(roots, &json!({"type": "range", "path": "src/main.rs", "start_line": 1, "end_line": 2}))
                 .unwrap(),
-            MarkTarget::Range { path: "src/main.rs".into(), range: TextRange::lines(1, 2) }
+            MarkTarget::Range { path: "src/main.rs".into(), range: TextRange::lines(1, 2), scope: PathScope::Session }
         );
+    }
+
+    #[test]
+    fn a_path_belongs_to_the_session_worktree_first_then_to_the_workspace_and_nothing_else() {
+        let tmp = Tmp::new();
+        let worktree = tmp.0.join("wt");
+        std::fs::create_dir_all(worktree.join("src")).unwrap();
+        std::fs::write(worktree.join("src/main.rs"), "fn main() {}\n").unwrap();
+        let in_tree = worktree.join("src/main.rs").display().to_string();
+        let roots = Roots { worktree: &worktree, workspace: Some("/home/me/demo") };
+
+        // Relative paths and absolute paths inside the worktree are the session's.
+        assert_eq!(roots.resolve("src/main.rs", true), Ok((PathScope::Session, "src/main.rs".into())));
+        assert_eq!(roots.resolve(&in_tree, true), Ok((PathScope::Session, "src/main.rs".into())));
+        assert!(roots.resolve("src/missing.rs", true).is_err());
+        assert_eq!(roots.resolve("src/missing.rs", false), Ok((PathScope::Session, "src/missing.rs".into())));
+        // An absolute path inside the editor's workspace is the workspace's.
+        assert_eq!(roots.resolve("/home/me/demo/src/main.rs", true), Ok((PathScope::Workspace, "src/main.rs".into())));
+        // Anything else is refused, and so are the git internals.
+        for outside in ["../secret.txt", "/etc/passwd", "/home/me/other/a.rs", "/home/me/demo/../x"] {
+            let err = roots.resolve(outside, false).unwrap_err();
+            assert!(err.contains("outside the session's worktree"), "{outside}: {err}");
+        }
+        assert!(roots.resolve(".git/config", false).unwrap_err().contains("not a repository file"));
+        assert!(roots.resolve("/home/me/demo/.git/HEAD", false).is_err());
+        // Without a following device the workspace is unknown, and the message says so.
+        let alone = Roots { worktree: &worktree, workspace: None };
+        assert!(alone.resolve("/home/me/demo/src/main.rs", false).unwrap_err().contains("no Taco device follows"));
+
+        // The editing tools change the workspace: relative paths are the workspace's, and a
+        // worktree path is refused with the reason.
+        assert_eq!(roots.resolve_workspace("taco_edit_file", "README.md"), Ok("README.md".into()));
+        assert_eq!(roots.resolve_workspace("taco_edit_file", "/home/me/demo/src/a.rs"), Ok("src/a.rs".into()));
+        assert!(roots.resolve_workspace("taco_edit_file", "../x").is_err());
+        assert!(roots.resolve_workspace("taco_edit_file", "/etc/passwd").is_err());
+        let err = roots.resolve_workspace("taco_edit_file", &in_tree).unwrap_err();
+        assert!(err.contains("session's worktree") && err.contains("own file tools"), "{err}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_out_of_the_worktree_is_not_opened() {
+        let tmp = Tmp::new();
+        let worktree = tmp.0.join("wt");
+        std::fs::create_dir_all(&worktree).unwrap();
+        std::fs::write(tmp.0.join("secret.txt"), "secret\n").unwrap();
+        std::os::unix::fs::symlink(tmp.0.join("secret.txt"), worktree.join("link.txt")).unwrap();
+        let hub = PresentHub::new();
+        let tok = hub.register("scout", worktree.clone(), worktree.clone(), "agent/scout".into());
+        for tool in ["taco_open_file", "taco_read_buffer"] {
+            let err = hub.call_tool(&tok, tool, &json!({"path": "link.txt"})).unwrap_err();
+            assert!(err.contains("leads out of the session's worktree"), "{tool}: {err}");
+        }
+    }
+
+    #[test]
+    fn worktree_files_open_with_their_text_and_read_without_a_device() {
+        let tmp = Tmp::new();
+        let hub = PresentHub::new();
+        let tok = hub.register("scout", tmp.0.clone(), tmp.0.clone(), "agent/scout".into());
+
+        let open = hub.call_tool(&tok, "taco_open_file", &json!({"path": "src/main.rs", "line": 2})).unwrap();
+        assert_eq!(open["scope"], "session");
+        let read = hub.call_tool(&tok, "taco_read_buffer", &json!({"path": "src/main.rs", "start_line": 2})).unwrap();
+        assert_eq!(read["target"], "session_worktree");
+        assert_eq!(read["text"], "    println!(\"hi\");\n}\n");
+        assert_eq!(
+            (read["start_line"].as_u64(), read["end_line"].as_u64(), read["total_lines"].as_u64()),
+            (Some(2), Some(3), Some(3))
+        );
+        let (cmds, _) = hub.sync("scout", 0, None).unwrap();
+        assert_eq!(
+            cmds[0].command,
+            PresentCommand::OpenSessionFile {
+                path: "src/main.rs".into(),
+                line: 2,
+                column: 1,
+                text: "fn main() {\n    println!(\"hi\");\n}\n".into(),
+            }
+        );
+
+        // With a device that has a workspace open, an absolute path there opens the workspace's file.
+        let ui = UiSnapshot { workspace_root: Some("/home/me/demo".into()), ..UiSnapshot::default() };
+        hub.sync("scout", 1, Some(ui)).unwrap();
+        hub.call_tool(&tok, "taco_open_file", &json!({"path": "/home/me/demo/src/main.rs"})).unwrap();
+        hub.call_tool(
+            &tok,
+            "taco_highlight",
+            &json!({"path": "/home/me/demo/src/main.rs", "ranges": [{"start_line": 1}], "style": "box", "tone": "note"}),
+        )
+        .unwrap();
+        let (cmds, _) = hub.sync("scout", 1, None).unwrap();
+        assert_eq!(cmds[0].command, PresentCommand::OpenFile { path: "src/main.rs".into(), line: 1, column: 1 });
+        assert!(matches!(&cmds[1].command, PresentCommand::Highlight { scope: PathScope::Workspace, .. }));
+        // A computed diff needs the worktree.
+        let err = hub.call_tool(&tok, "taco_show_diff", &json!({"path": "/home/me/demo/src/main.rs"})).unwrap_err();
+        assert!(err.contains("old_text/new_text"), "{err}");
     }
 
     #[test]

@@ -299,6 +299,9 @@ pub enum BufferKind {
     Host(Layer),
     /// A read-only copy of a file as it is on this device, next to the session's version of it.
     Compare,
+    /// A read-only copy of a file of an agent session's worktree, sent by `taco_open_file`; the
+    /// id comes from [`crate::present::session_tab_id`].
+    AgentSession,
 }
 
 pub struct Buffer {
@@ -1064,6 +1067,11 @@ impl App {
     pub(crate) fn open_file(&mut self, cx: &mut Cx, path: &str) {
         let Some(live) = self.live() else { return };
         if live.buffer(path).is_none() && live.media(path).is_none() {
+            if crate::present::is_session_tab_id(path) {
+                // The text came from the node; a closed tab has nothing to read here.
+                self.say(format!("{} was closed; the agent can open it again", crate::present::tab_display(path)));
+                return;
+            }
             let bytes = match self.slots[self.active].ws.read(Path::new(path)) {
                 Ok(b) => b,
                 Err(e) if e.kind() == io::ErrorKind::NotFound && self.is_project_settings_path(path) => Vec::new(),
@@ -1208,6 +1216,10 @@ impl App {
                 self.slots[self.active].ws.write(Path::new(id), text.as_bytes()).map_err(|e| e.to_string())
             }
             BufferKind::Compare => Err("this is a copy for comparing; it cannot be saved".to_owned()),
+            BufferKind::AgentSession => Err(
+                "this is an agent session's version of the file; it reaches the workspace when the review is accepted"
+                    .to_owned(),
+            ),
             BufferKind::Host(layer) => {
                 // Check that it parses before it replaces the file.
                 let mut probe = self.layers.clone();
@@ -1241,7 +1253,7 @@ impl App {
                         self.lsp_did_save(id);
                         self.session_saved(id, !quiet, cx.now());
                     }
-                    BufferKind::Compare => {}
+                    BufferKind::Compare | BufferKind::AgentSession => {}
                 }
             }
             Err(e) => self.say(format!("Could not {}save {id}: {e}", if quiet { "auto " } else { "" })),

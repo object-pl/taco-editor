@@ -51,8 +51,9 @@ pub struct AgentPolicy {
     #[serde(default)]
     pub rules: Vec<AgentRule>,
     /// `auto_allow_read_only`: allow a command once without a person when
-    /// [`crate::readonly::is_read_only_command`] says it only reads inside the worktree. Unset
-    /// leaves it to `machine.toml`; see [`AgentPolicy::with_machine_read_only`].
+    /// [`crate::readonly::is_read_only_command`] says it only reads inside the worktree. Only
+    /// `machine.toml` switches it on; a project can only switch it off with `false`. See
+    /// [`AgentPolicy::with_machine_read_only`].
     #[serde(default)]
     pub auto_allow_read_only: Option<bool>,
 }
@@ -75,13 +76,19 @@ pub struct Decision {
 }
 
 impl AgentPolicy {
-    /// The policy with `auto_allow_read_only` decided for one machine: on when the project or
-    /// `machine` says `true` and neither says `false`, so either side can switch it off.
+    /// The policy with `auto_allow_read_only` decided for one machine: on only when `machine`
+    /// says `true` and the project does not say `false`. A project's `true` counts for nothing,
+    /// because the repository may come from outside; see [`AgentPolicy::ignores_project_read_only`].
     pub fn with_machine_read_only(mut self, machine: Option<bool>) -> Self {
-        let project = self.auto_allow_read_only;
-        let on = project != Some(false) && machine != Some(false) && (project == Some(true) || machine == Some(true));
+        let on = machine == Some(true) && self.auto_allow_read_only != Some(false);
         self.auto_allow_read_only = Some(on);
         self
+    }
+
+    /// Whether the project's own policy asks for `auto_allow_read_only = true`, which only
+    /// `machine.toml` may switch on. Read before [`AgentPolicy::with_machine_read_only`].
+    pub fn ignores_project_read_only(&self) -> bool {
+        self.auto_allow_read_only == Some(true)
     }
 
     /// Whether read-only commands are allowed without a person (after
@@ -151,18 +158,21 @@ mod tests {
     }
 
     #[test]
-    fn auto_allow_read_only_is_off_unless_one_side_says_true_and_none_says_false() {
+    fn auto_allow_read_only_is_on_only_when_the_machine_says_true_and_the_project_does_not_say_false() {
         let project = |text: &str| ProjectPolicy::from_toml(text).unwrap().agents;
         assert_eq!(project("").auto_allow_read_only, None);
         let on = project("[agents]\nauto_allow_read_only = true\n");
         let off = project("[agents]\nauto_allow_read_only = false\n");
         let unset = project("[agents]\n");
         assert_eq!(on.auto_allow_read_only, Some(true));
+        assert!(on.ignores_project_read_only());
+        assert!(!off.ignores_project_read_only() && !unset.ignores_project_read_only());
         for (policy, machine, expected) in [
             (&unset, None, false),
             (&unset, Some(true), true),
             (&unset, Some(false), false),
-            (&on, None, true),
+            // The project cannot switch it on: the repository may come from outside.
+            (&on, None, false),
             (&on, Some(true), true),
             (&on, Some(false), false),
             (&off, None, false),

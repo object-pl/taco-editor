@@ -477,8 +477,12 @@ pub async fn run_with(
     let shell_host = ShellHost::new(agent.clone(), worktrees.clone(), log.clone());
     let agent_host: Option<Arc<AgentHost>> = {
         let group = membership.clone();
+        let agents_log = log.clone();
         host_config(&config.name, &config.machine, &config.group_dir.work_dir(), Arc::new(move || group.snapshot()))
-            .map(AgentHost::start)
+            .map(|mut host| {
+                host.log = Arc::new(move |line| agents_log.say(line));
+                AgentHost::start(host)
+            })
     };
     // Where the other nodes are: peers.txt and the peer list on the remote fill `peers` (below);
     // addresses learned from the pairing (peers.known) and from the hello of other nodes are kept

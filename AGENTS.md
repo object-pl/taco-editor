@@ -22,6 +22,16 @@ Read the project rules and the test suite on the wiki before starting work, and 
 
 Run every tool through `cargo` or a script in `scripts/`, not through `npx` or a one-off global install. Pushing, posting to GitHub and changing agent configuration ask the owner first.
 
+## Working in a Taco session
+
+A Claude Code session started from Taco runs in its own worktree, and the person usually keeps it in the session mode Accept edits (`docs/agents.md`, "Session mode"). That mode lets file edits through without asking only when they come from the Edit and Write tools.
+
+- Change files with Edit and Write. A file changed by `python3`, `sed -i`, a heredoc or any other shell command is a command, and a command waits in the approvals inbox (only a read-only one may pass, when `machine.toml` allows it).
+- Run `cargo` as a command of its own. A shell line that edits a file and then builds sends both to the inbox as one command, and the person cannot tell from the request what the edit was.
+- `cargo fmt --all` may rewrite files. It is a cargo command and its change is mechanical, so formatting is not redone by hand with Edit.
+- Start a build or a test run that takes minutes with `run_in_background`, or wait for it in the foreground. Do not end the turn while it runs. The session would show as idle with the run still going, and its result would come back in a turn the agent starts on its own, which Taco can only guess the end of (`docs/agents.md`, "Background tasks").
+- On Linux, when the system has no development headers and libraries come from Homebrew (linuxbrew), the build needs four variables: `LIBRARY_PATH` and `LD_LIBRARY_PATH` pointing at the `lib` directory of the Homebrew prefix, `PKG_CONFIG_PATH` pointing at its `lib/pkgconfig`, and `CCACHE_DISABLE=1`. `brew --prefix` prints the prefix. Set them in the same command as `cargo`, and use `nice` and `-j4` when other sessions build on the same machine, because the sessions of one repository share a Cargo target directory (`docs/agents.md`, "Shared Cargo target").
+
 ## Evidence
 
 Mark a task as done only with pasted output: the test run for the task, and `cargo fmt --all --check`, `cargo clippy --workspace --all-targets` and `cargo test --workspace` for the whole workspace. Add a screenshot, an AccessKit tree dump or a run log where the result can be shown.
