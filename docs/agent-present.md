@@ -57,7 +57,7 @@ Errors return MCP `isError: true` with an actionable message:
 ```
 
 1. **Agent → Node**: The agent calls one of the `taco_*` MCP tools over loopback HTTP (`127.0.0.1`). The node verifies the session token, maps it to the owning agent slot, validates paths/refs/targets, computes git diff sides when needed, allocates a monotonic item ID and sequence number, and appends a `PresentCommand` to that agent's bounded queue in `PresentStore`.
-2. **Device → Node → Device (versioned poll)**: `taco-app` already polls each agent node once a second (`agents_panel.rs`). A small hook in that poll issues a versioned wire request appended to `AgentRequest`:
+2. **Device → Node → Device (versioned poll)**: `taco-app` already polls each agent node once a second, every two seconds while the Agents panel is closed and no session works (`agents_panel.rs`). A small hook in that poll issues a versioned wire request appended to `AgentRequest`:
    - `AgentRequest::PresentSync { version: u16, agent: String, since: u64, ui: Option<UiSnapshot> }`
    - `AgentResponse::PresentSync { version: u16, commands: Vec<PresentEnvelope>, next: u64 }`
    Because `postcard` encodes enum variants by discriminant order and the new variant is appended at the end of `AgentRequest` and `AgentResponse`:

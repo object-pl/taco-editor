@@ -1559,7 +1559,7 @@ impl App {
 
     /// Asks for the terminal of the active workspace; the platform starts it at the next
     /// frame (`services`), because starting a program needs the platform.
-    pub(crate) fn ensure_terminal(&mut self, _cx: &mut Cx) {
+    pub(crate) fn ensure_terminal(&mut self, cx: &mut Cx) {
         let Some(slot) = self.slots.get(self.active) else { return };
         if slot.root.is_none() {
             self.say("The terminal runs on this device only; this workspace is remote");
@@ -1567,6 +1567,8 @@ impl App {
         }
         if self.live().is_some_and(|l| l.terminal.is_none()) {
             self.services.want_terminal = true;
+            // The next frame starts it; an idle window would otherwise draw it on its next beat.
+            cx.request_frame_at(cx.now());
         }
     }
 

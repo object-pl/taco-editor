@@ -62,6 +62,9 @@ const ROW_HOLD_SLOP: f32 = 10.0;
 
 /// How often the nodes are asked when idle.
 const POLL: f64 = 1.0;
+/// How often the nodes are asked while the Agents panel is closed and no session works or asks.
+/// The answer is read when the next poll is due, so a new request shows within two intervals.
+const HIDDEN_POLL: f64 = 2.0;
 /// Faster poll interval while an agent is active or waiting on a UI action reply.
 const FAST_POLL: f64 = 0.15;
 
@@ -394,6 +397,8 @@ pub(crate) struct AgentsPanel {
     /// Monotonic generation of the latest requested poll; older in-flight polls are ignored when superseded.
     poll_gen: u64,
     next_poll: f64,
+    /// Whether the Agents panel was open at the last pump, to poll at once when it opens.
+    panel_was_open: bool,
     /// When the poll in flight started; its answer is read one interval later, in the frame that
     /// starts the next poll, so an idle panel costs one frame per interval.
     poll_started: f64,
@@ -454,6 +459,7 @@ impl Default for AgentsPanel {
             polled_once: false,
             poll_gen: 0,
             next_poll: 0.0,
+            panel_was_open: false,
             poll_started: 0.0,
             in_flight: std::cell::Cell::new(0),
             nodes: Vec::new(),
@@ -1275,7 +1281,7 @@ impl App {
 
     // ---- every frame ----
 
-    fn next_poll_interval(&self) -> f64 {
+    fn next_poll_interval(&self, cx: &Cx) -> f64 {
         // Only the session whose chat is followed streams; any other session that works or asks
         // shows its new state within the idle interval.
         let active_watched = self.agents.watched.as_ref().is_some_and(|(node, agent)| {
@@ -1291,9 +1297,20 @@ impl App {
             RECONNECT_POLL.min(FAST_POLL)
         } else if active_watched || self.pending_ui_actions_count() > 0 {
             FAST_POLL
-        } else {
+        } else if self.panel_open(cx, Panel::Agents) || self.any_session_active() {
             POLL
+        } else {
+            HIDDEN_POLL
         }
+    }
+
+    /// Whether a session of any node works, starts or waits for an approval.
+    fn any_session_active(&self) -> bool {
+        self.agents
+            .nodes
+            .iter()
+            .flat_map(|n| n.agents.iter())
+            .any(|a| matches!(a.status, AgentStatus::Working | AgentStatus::Starting | AgentStatus::WaitingForApproval))
     }
 
     /// Reads what the workers sent and starts the next poll. Called with the platform's services,
@@ -1324,10 +1341,15 @@ impl App {
         if self.has_pending_ui_replies() {
             self.agents.next_poll = 0.0;
         }
+        // A panel that was just opened does not wait for the slower poll of a closed one.
+        let panel_open = self.panel_open(cx, Panel::Agents);
+        if panel_open && !std::mem::replace(&mut self.agents.panel_was_open, panel_open) {
+            self.force_agents_poll_now();
+        }
         if !self.agents.polling && now >= self.agents.next_poll {
             self.agents.polling = true;
             self.agents.poll_started = now;
-            self.agents.next_poll = now + self.next_poll_interval();
+            self.agents.next_poll = now + self.next_poll_interval(cx);
             let poll_gen = self.agents.poll_gen;
             let watch_key = self.agents.watched.clone().or_else(|| self.agents.selected(cx).map(|(n, a)| (n, a.name)));
             let watch = watch_key.map(|(n, a)| {
@@ -1346,7 +1368,7 @@ impl App {
         let wake = if self.has_pending_ui_replies() || actions_waiting {
             now + 0.05
         } else if self.agents.polling {
-            let interval = self.next_poll_interval();
+            let interval = self.next_poll_interval(cx);
             let due = self.agents.poll_started + interval;
             let due = if interval >= POLL { crate::services::on_beat(due) } else { due };
             if due > now { due } else { now + 0.1 }
@@ -1469,7 +1491,7 @@ impl App {
                 } else {
                     // One interval after this poll started: the frame that reads the answer
                     // starts the next poll as well.
-                    self.agents.next_poll = self.agents.poll_started + self.next_poll_interval();
+                    self.agents.next_poll = self.agents.poll_started + self.next_poll_interval(cx);
                 }
                 cx.notify();
             }
@@ -2399,6 +2421,10 @@ impl App {
     }
 
     pub(crate) fn agents_parts(&self, cx: &mut Cx) -> (PanelHeader, Element) {
+        if !self.agents.panel_was_open {
+            // The panel was just opened in this frame: the next one asks the nodes at once.
+            cx.request_frame_at(cx.now());
+        }
         let t = cx.theme.clone();
         let mut header = PanelHeader::new("Agents").icon(icon_sized(Icon::Agents, t.text, SIZE_SMALL));
         if let Some(c) = self.agents_counter() {

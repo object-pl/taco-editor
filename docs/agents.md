@@ -87,6 +87,17 @@ working directory between commands, so after an approved `cd` elsewhere a relati
 with the repository's own configuration, and a `diff` or `log -p` uses the textconv drivers it names. A `tail -f`
 or a large `find` is still read-only, but it can run until the agent's command timeout ends it.
 
+## What an idle node does
+
+The list of changed files of a session comes from `git status` of its worktree. The node runs it at most once a
+second for a session whose agent reported something since the last run, and once every 30 seconds for a session that
+is stopped or whose agent is quiet, so a file changed by hand in such a worktree shows in the list up to 30 seconds
+later. A turn's end, a stop, an accept and a push read the list at once. The thread that drives the agents sleeps
+10 ms between rounds while an agent is active, 50 ms once all are quiet for two seconds and 200 ms when no agent runs.
+The editor asks the nodes once a second, and every two seconds while the Agents panel is closed and no session
+works, starts or waits for an approval. `apps/taco-node/tests/idle_cpu.rs` measures the node
+(`cargo test --release -p taco-node-runner --test idle_cpu -- --ignored --nocapture`).
+
 ## Shared Cargo target
 
 Every session builds in its own worktree, and with its own `target` a Rust workspace like this one takes tens of

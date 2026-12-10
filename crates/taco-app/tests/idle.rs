@@ -140,6 +140,10 @@ impl Spent {
 
 impl Window {
     fn new() -> Window {
+        Window::with(Arc::new(LongChat { log: long_chat() }), true)
+    }
+
+    fn with(connector: Arc<dyn AgentsConnector>, open_agents: bool) -> Window {
         let project = TempDir::new("project");
         std::fs::write(project.0.join("README.md"), "# Demo\n").unwrap();
         let config = TempDir::new("config");
@@ -147,7 +151,7 @@ impl Window {
         let host = HostPaths { group: None, machine: Some(config.0.join("machine.toml")), identity: None };
         let (mut ui, mut app) = new_app(false, vec![WorkspaceSpec::local(&project.0).unwrap()], host);
         ui.set_viewport(1280.0, 800.0, 1.0);
-        app.set_agents_connector(Arc::new(LongChat { log: long_chat() }));
+        app.set_agents_connector(connector);
         let mut w = Window {
             ui,
             app,
@@ -156,7 +160,9 @@ impl Window {
             _dirs: (project, config),
         };
         w.frame();
-        w.ui.key_down(&Keystroke::parse("ctrl-shift-a").unwrap(), None);
+        if open_agents {
+            w.ui.key_down(&Keystroke::parse("ctrl-shift-a").unwrap(), None);
+        }
         w
     }
 
@@ -250,7 +256,8 @@ fn an_idle_window_with_a_long_chat_draws_a_few_frames_a_second() {
     w.idle(1.0);
     let spent = w.idle(3.0);
     report("idle", &spent);
-    assert!(spent.per_second() < 3.0, "{spent:?}");
+    // The file watcher, the themes folder and the agents poll share one look a second.
+    assert!(spent.per_second() < 2.0, "{spent:?}");
 }
 
 #[test]
@@ -283,4 +290,65 @@ fn measure_an_idle_window_with_a_long_agent_chat() {
     let spent = w.idle(5.0);
     eprintln!("prompt focused: {focus}, terminal: {terminal}");
     report("idle 5 s", &spent);
+}
+
+/// A node with two idle sessions that counts how often it is asked for the list.
+#[derive(Default)]
+struct QuietNode {
+    lists: std::sync::atomic::AtomicUsize,
+}
+
+impl AgentsConnector for QuietNode {
+    fn nodes(&self) -> Vec<String> {
+        vec!["alpha".into()]
+    }
+
+    fn call(&self, _node: &str, request: &AgentRequest) -> Result<AgentResponse, String> {
+        Ok(match request {
+            AgentRequest::Info => AgentResponse::Info(NodeInfo {
+                node: "alpha".into(),
+                repos: vec!["demo".into()],
+                kinds: vec!["claude".into()],
+            }),
+            AgentRequest::List => {
+                self.lists.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                AgentResponse::Agents(vec![snapshot("one", AgentStatus::Idle), snapshot("two", AgentStatus::Stopped)])
+            }
+            AgentRequest::Approvals => AgentResponse::Approvals(Vec::new()),
+            AgentRequest::ActivityLog { since, .. } => AgentResponse::ActivityLog { entries: Vec::new(), next: *since },
+            AgentRequest::PresentSync { version, since, .. } => {
+                AgentResponse::PresentSync { version: *version, commands: Vec::new(), next: *since }
+            }
+            _ => AgentResponse::Done,
+        })
+    }
+
+    fn place(&self, _repo: &str) -> Result<String, String> {
+        Ok("alpha".into())
+    }
+}
+
+/// With the Agents panel closed and no session at work the nodes are asked every two seconds,
+/// not every second: each poll is a frame here and a `List` (a `git status` per session) there.
+/// Opening the panel asks at once and goes back to once a second.
+#[test]
+fn a_closed_agents_panel_with_quiet_sessions_polls_every_two_seconds() {
+    let node = Arc::new(QuietNode::default());
+    let mut w = Window::with(node.clone(), false);
+    w.idle(1.0);
+    let lists = || node.lists.load(std::sync::atomic::Ordering::Relaxed);
+    let before = lists();
+    let spent = w.idle(6.0);
+    let closed = lists() - before;
+    report("agents panel closed", &spent);
+    assert!((2..=4).contains(&closed), "{closed} lists in 6 s with the panel closed");
+
+    w.ui.key_down(&Keystroke::parse("ctrl-shift-a").unwrap(), None);
+    let before = lists();
+    w.idle(0.3);
+    assert!(lists() > before, "opening the panel asks the node at once");
+    let before = lists();
+    w.idle(4.0);
+    let open = lists() - before;
+    assert!(open >= 3, "{open} lists in 4 s with the panel open");
 }

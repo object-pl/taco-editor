@@ -38,7 +38,6 @@ pub struct PresentMcpServer {
 impl PresentMcpServer {
     pub fn start(hub: Arc<PresentHub>) -> std::io::Result<Self> {
         let listener = TcpListener::bind(("127.0.0.1", 0))?;
-        listener.set_nonblocking(true)?;
         let port = listener.local_addr()?.port();
         let stop = Arc::new(AtomicBool::new(false));
         let stop_flag = stop.clone();
@@ -46,6 +45,8 @@ impl PresentMcpServer {
         let thread = thread::Builder::new().name("taco-present-mcp".into()).spawn(move || {
             while !stop_flag.load(Ordering::Relaxed) {
                 match listener.accept() {
+                    // The connection `Drop` makes to wake the wait.
+                    Ok(_) if stop_flag.load(Ordering::Relaxed) => break,
                     Ok((stream, _)) => {
                         let _ = stream.set_nonblocking(false);
                         let _ = stream.set_read_timeout(Some(Duration::from_secs(660)));
@@ -55,9 +56,6 @@ impl PresentMcpServer {
                         thread::spawn(move || {
                             let _ = serve(stream, &hub, &inflight);
                         });
-                    }
-                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                        thread::sleep(Duration::from_millis(15));
                     }
                     Err(_) => break,
                 }
@@ -79,7 +77,11 @@ impl Drop for PresentMcpServer {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
         if let Some(t) = self.thread.take() {
-            let _ = t.join();
+            // The listener waits in `accept`: one connection wakes it to see the stop.
+            let addr = std::net::SocketAddr::from(([127, 0, 0, 1], self.port));
+            if std::net::TcpStream::connect_timeout(&addr, Duration::from_secs(2)).is_ok() {
+                let _ = t.join();
+            }
         }
     }
 }

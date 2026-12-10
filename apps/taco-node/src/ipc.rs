@@ -512,6 +512,7 @@ pub struct IpcServer {
     file: PathBuf,
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
+    ticker: Option<JoinHandle<()>>,
 }
 
 impl IpcServer {
@@ -533,7 +534,6 @@ impl IpcServer {
         hub.set_editor_owned(editor_owned);
         std::fs::create_dir_all(dir)?;
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
-        listener.set_nonblocking(true)?;
         let mut secret = [0u8; 32];
         rand::rngs::OsRng.fill_bytes(&mut secret);
         let endpoint = Endpoint {
@@ -548,12 +548,26 @@ impl IpcServer {
         write_private(&file, &serde_json::to_vec(&endpoint).map_err(|e| bad(e.to_string()))?)?;
         let stop = Arc::new(AtomicBool::new(false));
         let live = Arc::new(AtomicUsize::new(0));
+        // The editors' attention is applied once a second on a thread of its own, so that the
+        // listener can wait in `accept` instead of waking up to poll.
+        let ticker = {
+            let (stop, hub) = (stop.clone(), hub.clone());
+            std::thread::Builder::new().name("taco-ipc-attention".into()).spawn(move || {
+                while !stop.load(Ordering::Relaxed) {
+                    std::thread::park_timeout(Duration::from_secs(1));
+                    if !stop.load(Ordering::Relaxed) {
+                        hub.apply_attention();
+                    }
+                }
+            })?
+        };
         let thread = {
             let (stop, secret) = (stop.clone(), endpoint.secret.clone());
             std::thread::Builder::new().name("taco-ipc".into()).spawn(move || {
-                let mut last_tick = Instant::now();
                 while !stop.load(Ordering::Relaxed) {
                     match listener.accept() {
+                        // The connection `Drop` makes to wake the wait.
+                        Ok(_) if stop.load(Ordering::Relaxed) => break,
                         Ok((stream, _)) => {
                             if live.fetch_add(1, Ordering::SeqCst) >= MAX_CONNECTIONS {
                                 live.fetch_sub(1, Ordering::SeqCst);
@@ -567,19 +581,12 @@ impl IpcServer {
                                 let _ = serve_connection(stream, &hub, &secret, protocol, &version);
                             });
                         }
-                        Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                            if last_tick.elapsed() >= Duration::from_secs(1) {
-                                last_tick = Instant::now();
-                                hub.apply_attention();
-                            }
-                            std::thread::sleep(Duration::from_millis(20))
-                        }
                         Err(_) => std::thread::sleep(Duration::from_millis(200)),
                     }
                 }
             })?
         };
-        Ok(IpcServer { endpoint, file, stop, thread: Some(thread) })
+        Ok(IpcServer { endpoint, file, stop, thread: Some(thread), ticker: Some(ticker) })
     }
 
     pub fn endpoint(&self) -> &Endpoint {
@@ -590,8 +597,16 @@ impl IpcServer {
 impl Drop for IpcServer {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
-        if let Some(t) = self.thread.take() {
+        if let Some(t) = self.ticker.take() {
+            t.thread().unpark();
             let _ = t.join();
+        }
+        if let Some(t) = self.thread.take() {
+            // The listener waits in `accept`: one connection wakes it to see the stop.
+            let addr = std::net::SocketAddr::from((Ipv4Addr::LOCALHOST, self.endpoint.port));
+            if TcpStream::connect_timeout(&addr, Duration::from_secs(2)).is_ok() {
+                let _ = t.join();
+            }
         }
         // Only a file that is still ours: a newer process may have written its own.
         if Endpoint::read(self.file.parent().unwrap_or(Path::new("."))).is_ok_and(|e| e == self.endpoint) {
