@@ -95,8 +95,26 @@ pub enum AgentsMsg {
     Select(usize),
     Highlight(usize),
     OpenPending,
-    Decide { node: String, id: u64, allow: bool },
-    Proposal { node: String, id: u64 },
+    Decide {
+        node: String,
+        id: u64,
+        allow: bool,
+    },
+    /// Opens the reason field of a request's card; Reject then sends the reason to the agent.
+    AskRejectReason {
+        node: String,
+        id: u64,
+    },
+    /// Rejects the request with the text of the reason field.
+    RejectWithReason {
+        node: String,
+        id: u64,
+    },
+    CancelRejectReason,
+    Proposal {
+        node: String,
+        id: u64,
+    },
     ToggleCreate,
     StartNew,
     CancelCreate,
@@ -107,23 +125,44 @@ pub enum AgentsMsg {
     PickKind(String),
     PickRepo(String),
     Start,
-    Resume { node: String, agent: String },
+    Resume {
+        node: String,
+        agent: String,
+    },
     Prompt,
     Cancel,
     Stop,
     Review,
     CloseReview,
     Accept,
-    CopyText { text: String, notice: &'static str },
-    OpenChatMenu { anchor: Rect, selected_text: Option<String>, full_message: String, target_id: Id, text_len: usize },
+    CopyText {
+        text: String,
+        notice: &'static str,
+    },
+    OpenChatMenu {
+        anchor: Rect,
+        selected_text: Option<String>,
+        full_message: String,
+        target_id: Id,
+        text_len: usize,
+    },
     CloseChatMenu,
-    SelectAllChat { target_id: Id, text_len: usize },
+    SelectAllChat {
+        target_id: Id,
+        text_len: usize,
+    },
     OpenPresentMcpDocs,
-    OpenRowMenu { index: usize, anchor: Rect },
+    OpenRowMenu {
+        index: usize,
+        anchor: Rect,
+    },
     OpenSessionsMenu(Rect),
     OpenChatHeaderMenu(Rect),
     CloseActionMenu,
-    RequestDelete { node: String, agent: String },
+    RequestDelete {
+        node: String,
+        agent: String,
+    },
     RequestDeleteAllFinished,
     ToggleDeleteBranch,
     ConfirmDelete,
@@ -254,6 +293,8 @@ struct Widgets {
     name: Entity<InputState>,
     task: Entity<InputState>,
     prompt: Entity<InputState>,
+    /// The reason field of the request card whose "Reject with reason" is open.
+    reject_reason: Entity<InputState>,
     list: Entity<ListState>,
     chat_scroll: Entity<ChatScroll>,
     chat_selection: Entity<ChatSelection>,
@@ -355,6 +396,8 @@ pub(crate) struct AgentsPanel {
     creating: bool,
     /// Newly started session name to auto-select once it appears in the polled list.
     pending_select: Option<String>,
+    /// The request `(node, id)` whose card shows the reason field for a rejection.
+    reject_reason_for: Option<(String, u64)>,
     /// The session the person chose, `(node, agent)`. The list index follows it after every
     /// poll, so a session that appears above it, or a node that misses one poll, never moves
     /// the selection to another session.
@@ -393,6 +436,7 @@ impl Default for AgentsPanel {
             reopen: false,
             creating: false,
             pending_select: None,
+            reject_reason_for: None,
             chosen: None,
             pending_start: None,
         }
@@ -1151,6 +1195,7 @@ impl App {
                 name: cx.new_entity(InputState::new("")),
                 task: cx.new_entity(InputState::new("")),
                 prompt: cx.new_entity(InputState::new("")),
+                reject_reason: cx.new_entity(InputState::new("")),
                 list: cx.new_entity(ListState { selected: Some(0), ..ListState::default() }),
                 chat_scroll: cx.new_entity(ChatScroll::default()),
                 chat_selection: cx.new_entity(ChatSelection::default()),
@@ -1483,7 +1528,32 @@ impl App {
                     self.select_agent_index(cx, idx);
                 }
             }
-            AgentsMsg::Decide { node, id, allow } => self.decide(&node, id, allow),
+            AgentsMsg::Decide { node, id, allow } => {
+                if self.agents.reject_reason_for.as_ref().is_some_and(|(n, i)| *n == node && *i == id) {
+                    self.agents.reject_reason_for = None;
+                }
+                self.decide(&node, id, allow, None);
+            }
+            AgentsMsg::AskRejectReason { node, id } => {
+                if let Some(state) = self.agents.widgets.as_ref().map(|w| w.reject_reason) {
+                    cx.update(&state, |s, _| *s = InputState::new(""));
+                }
+                self.agents.reject_reason_for = Some((node, id));
+                cx.request_focus(Id::new("req-reason").with(id));
+            }
+            AgentsMsg::RejectWithReason { node, id } => {
+                let reason = self.agents.widgets.as_ref().map(|w| w.reject_reason).map(|state| text_of(cx, &state));
+                if let Some(state) = self.agents.widgets.as_ref().map(|w| w.reject_reason) {
+                    cx.update(&state, |s, _| *s = InputState::new(""));
+                }
+                self.agents.reject_reason_for = None;
+                self.decide(&node, id, false, reason);
+            }
+            AgentsMsg::CancelRejectReason => {
+                if let Some((_, id)) = self.agents.reject_reason_for.take() {
+                    cx.request_focus(Id::new("req-reject-why").with(id));
+                }
+            }
             AgentsMsg::Proposal { node, id } => self.open_proposal(cx, &node, id),
             AgentsMsg::ToggleCreate => {
                 self.agents.close_picker();
@@ -1850,7 +1920,10 @@ impl App {
         Ok(self.identity.as_ref().expect("loaded above").device_key())
     }
 
-    fn decide(&mut self, node: &str, id: u64, allow: bool) {
+    /// Allows or rejects a waiting request. A rejection with a `reason` also sends the reason to
+    /// the agent as a message: ACP's answer to a permission request has no field for it. The node
+    /// hands the message to the agent when the rejected turn ends, or at once when it has ended.
+    fn decide(&mut self, node: &str, id: u64, allow: bool, reason: Option<String>) {
         let Some(view) = self
             .agents
             .nodes
@@ -1885,11 +1958,22 @@ impl App {
         if let Some(n) = self.agents.nodes.iter_mut().find(|n| n.name == node) {
             n.pending.retain(|p| p.id != id);
         }
-        self.agents.spawn(move |conn| Event::Done {
-            said: said(conn.call(&node, &AgentRequest::Decide { signed }), |_| {
-                Some(format!("{what}: {action_summary}"))
-            }),
-            close_review: false,
+        let reason = reason.map(|r| r.trim().to_owned()).filter(|r| !r.is_empty()).filter(|_| !allow);
+        let (agent, title) = (view.agent.clone(), view.title.clone());
+        self.agents.spawn(move |conn| {
+            let decided =
+                said(conn.call(&node, &AgentRequest::Decide { signed }), |_| Some(format!("{what}: {action_summary}")));
+            let Some(reason) = reason else { return Event::Done { said: decided, close_review: false } };
+            let decided = match decided {
+                Ok(m) => m,
+                Err(e) => return Event::Done { said: Err(e), close_review: false },
+            };
+            let text = format!("I rejected your request \"{title}\". Reason: {reason}");
+            let sent = said(conn.call(&node, &AgentRequest::Prompt { agent, text }), |_| {
+                Some(format!("{decided}; the reason goes to the agent"))
+            })
+            .map_err(|e| format!("{decided}; the reason did not reach the agent: {e}"));
+            Event::Done { said: sent, close_review: false }
         });
     }
 
@@ -3576,13 +3660,60 @@ impl App {
                         send(cx, q, Msg::Agents(AgentsMsg::Proposal { node: n3.clone(), id }))
                     }));
             }
-            btns = btns
-                .child(button(cx, Id::new("req-allow").with(id), "Allow once", ButtonKind::Primary, move |cx| {
+            let asking_reason = self.agents.reject_reason_for.as_ref().is_some_and(|(n, i)| n == node && *i == id);
+            btns =
+                btns.child(button(cx, Id::new("req-allow").with(id), "Allow once", ButtonKind::Primary, move |cx| {
                     send(cx, q, Msg::Agents(AgentsMsg::Decide { node: n1.clone(), id, allow: true }))
-                }))
-                .child(button(cx, Id::new("req-reject").with(id), "Reject", ButtonKind::Secondary, move |cx| {
-                    send(cx, q, Msg::Agents(AgentsMsg::Decide { node: n2.clone(), id, allow: false }))
                 }));
+            let reason_row = if asking_reason {
+                let (n4, n5) = (node.to_owned(), node.to_owned());
+                let hooks = InputHooks {
+                    on_submit: Some(Rc::new(move |cx, _| {
+                        send(cx, q, Msg::Agents(AgentsMsg::RejectWithReason { node: n4.clone(), id }))
+                    })),
+                    on_escape: Some(Rc::new(move |cx| send(cx, q, Msg::Agents(AgentsMsg::CancelRejectReason)))),
+                    ..InputHooks::default()
+                };
+                Some(
+                    div()
+                        .row()
+                        .items_center()
+                        .gap(6.0)
+                        .w_full()
+                        .child(div().grow(1.0).child(input(
+                            cx,
+                            Id::new("req-reason").with(id),
+                            "Reason for rejecting, sent to the agent",
+                            "Why not (optional)",
+                            &w.reject_reason,
+                            hooks,
+                        )))
+                        .child(button(cx, Id::new("req-reject").with(id), "Reject", ButtonKind::Secondary, move |cx| {
+                            send(cx, q, Msg::Agents(AgentsMsg::RejectWithReason { node: n5.clone(), id }))
+                        }))
+                        .child(button(
+                            cx,
+                            Id::new("req-reason-cancel").with(id),
+                            "Back",
+                            ButtonKind::Ghost,
+                            move |cx| send(cx, q, Msg::Agents(AgentsMsg::CancelRejectReason)),
+                        )),
+                )
+            } else {
+                let n4 = node.to_owned();
+                btns = btns
+                    .child(button(cx, Id::new("req-reject").with(id), "Reject", ButtonKind::Secondary, move |cx| {
+                        send(cx, q, Msg::Agents(AgentsMsg::Decide { node: n2.clone(), id, allow: false }))
+                    }))
+                    .child(button(
+                        cx,
+                        Id::new("req-reject-why").with(id),
+                        "Reject with reason...",
+                        ButtonKind::Ghost,
+                        move |cx| send(cx, q, Msg::Agents(AgentsMsg::AskRejectReason { node: n4.clone(), id })),
+                    ));
+                None
+            };
 
             let badge = div()
                 .row()
@@ -3621,7 +3752,8 @@ impl App {
                             )
                             .wrapped(),
                         )
-                        .child(btns),
+                        .child(btns)
+                        .children(reason_row),
                 )
                 .access(Access::new(Role::Group).label(label));
             stream_children.push(card);

@@ -977,7 +977,8 @@ fn six_requests_in_the_chat_scroll_and_follow_the_tab_key() {
     h.ui.set_focus(Some(Id::new("agent-stop")));
     h.frames(2);
     let mut reached = Vec::new();
-    for _ in 0..16 {
+    // Each card has three buttons (Allow once, Reject, Reject with reason) after the header's.
+    for _ in 0..24 {
         h.key("tab");
         h.frames(2);
         for n in 1..=6u64 {

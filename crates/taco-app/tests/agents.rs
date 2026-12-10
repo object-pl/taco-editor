@@ -2139,3 +2139,45 @@ fn a_prompt_written_during_a_turn_waits_in_the_chat_and_is_sent_after_the_turn()
     });
     host.shutdown();
 }
+
+#[test]
+fn reject_with_reason_sends_the_reason_to_the_agent() {
+    if !have_git() {
+        return;
+    }
+    let dir = project("reject-reason");
+    let mut h = Harness::desktop(&dir);
+    let root = TempDir::new("reject-reason-node");
+    let host = live_host(&h, &root, "run cargo test --workspace");
+    h.app.set_agents_connector(Arc::new(taco_agents::InProcess::new(vec![host.clone()])));
+    h.key("ctrl-shift-a");
+    h.until("the request card", |h| h.tree().find(Role::Button, "Reject with reason...").is_some());
+    let AgentResponse::Approvals(pending) = host.handle(AgentRequest::Approvals) else { panic!("not approvals") };
+    let id = pending[0].id;
+
+    // The field opens in the card with the focus in it; Back closes it again.
+    h.click(Id::new("req-reject-why").with(id));
+    assert!(h.tree().find(Role::TextInput, "Reason for rejecting, sent to the agent").is_some(), "{}", h.tree().dump());
+    assert_eq!(h.ui.focused(), Some(Id::new("req-reason").with(id)));
+    h.key("escape");
+    assert!(h.tree().find(Role::TextInput, "Reason for rejecting, sent to the agent").is_none());
+    assert_eq!(h.ui.focused(), Some(Id::new("req-reject-why").with(id)));
+
+    h.click(Id::new("req-reject-why").with(id));
+    h.type_text("the full suite takes an hour; run cargo test -p demo");
+    h.key("enter");
+    h.until("the reason in the chat as a message to the agent", |h| {
+        chat_has(h, "I rejected your request \"run cargo test --workspace\". Reason: the full suite takes an hour")
+    });
+    assert!(h.tree().find(Role::Button, "Allow once").is_none(), "the request is answered");
+    let AgentResponse::ActivityLog { entries, .. } =
+        host.handle(AgentRequest::ActivityLog { agent: "live".into(), since: 0 })
+    else {
+        panic!("not an activity log")
+    };
+    let lines: Vec<&str> = entries.iter().map(|e| e.text.as_str()).collect();
+    let answered = lines.iter().position(|l| l.starts_with("approval answered by device")).expect("answered");
+    let reason = lines.iter().position(|l| l.starts_with("you: I rejected your request")).expect("reason sent");
+    assert!(answered < reason, "{lines:?}");
+    host.shutdown();
+}
