@@ -76,10 +76,17 @@ impl Run {
 fn agent_command(args: &[&str], env: &[(&str, &str)]) -> Command {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_taco-agent"));
     cmd.args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    // The test machine's own settings must not reach the agent.
-    for name in
-        ["TACO_AGENT_KEY", "TACO_AGENT_ENDPOINT", "TACO_AGENT_MODEL", "TACO_AGENT_PROVIDER", "ANTHROPIC_API_KEY"]
-    {
+    // The test machine's own settings must not reach the agent. A test run inside a Taco agent
+    // session inherits that session's `TACO_PRESENT_MCP_URL`, which would give every session
+    // here the editor tools of the outer one.
+    for name in [
+        "TACO_AGENT_KEY",
+        "TACO_AGENT_ENDPOINT",
+        "TACO_AGENT_MODEL",
+        "TACO_AGENT_PROVIDER",
+        "ANTHROPIC_API_KEY",
+        taco_agents::present_mcp::ENV_VAR,
+    ] {
         cmd.env_remove(name);
     }
     cmd.envs(env.iter().copied());
