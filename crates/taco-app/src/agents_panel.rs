@@ -1103,12 +1103,19 @@ fn poll(
             Ok(_) => view.error = Some("the node answered something else".into()),
         }
         if view.error.is_none() {
-            if let Ok(AgentResponse::Agents(a)) = conn.call(&name, &AgentRequest::List) {
-                view.agents = a;
+            // A list that did not come (a timeout on a busy machine) is a node that did not
+            // answer, not a node without sessions: an empty list would read as "the chosen
+            // session was deleted" and move the selection to another session.
+            match conn.call(&name, &AgentRequest::List) {
+                Ok(AgentResponse::Agents(a)) => view.agents = a,
+                Ok(AgentResponse::Error(e)) | Err(e) => view.error = Some(e),
+                Ok(_) => view.error = Some("the node answered something else to List".into()),
             }
-            if let Ok(AgentResponse::Approvals(p)) = conn.call(&name, &AgentRequest::Approvals) {
-                view.pending = p;
-            }
+        }
+        if view.error.is_none()
+            && let Ok(AgentResponse::Approvals(p)) = conn.call(&name, &AgentRequest::Approvals)
+        {
+            view.pending = p;
         }
         view
     };

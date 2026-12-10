@@ -1902,10 +1902,12 @@ fn restarting_node_skips_redundant_calls_and_shows_resume_promptly() {
 }
 
 /// Two nodes whose session lists change while a session is selected: `beta` gains a session
-/// that sorts above the selected one, and `alpha` misses polls for a while.
+/// that sorts above the selected one, and `alpha` misses polls for a while: all of them, or only
+/// the session list (on a busy machine `Info` can come back and `List` time out).
 struct ShiftingCluster {
     extra_on_beta: Arc<std::sync::atomic::AtomicBool>,
     alpha_down: Arc<std::sync::atomic::AtomicBool>,
+    alpha_list_fails: Arc<std::sync::atomic::AtomicBool>,
 }
 
 fn snapshot(name: &str, node: &str, status: AgentStatus) -> AgentSnapshot {
@@ -1936,6 +1938,9 @@ impl AgentsConnector for ShiftingCluster {
         use std::sync::atomic::Ordering;
         if node == "alpha" && self.alpha_down.load(Ordering::SeqCst) {
             return Err("the link to the node was lost: timed out".into());
+        }
+        if node == "alpha" && matches!(request, AgentRequest::List) && self.alpha_list_fails.load(Ordering::SeqCst) {
+            return Err("the node did not answer in time".into());
         }
         Ok(match request {
             AgentRequest::Info => AgentResponse::Info(NodeInfo {
@@ -1977,6 +1982,7 @@ fn the_selected_session_stays_selected_when_the_list_changes_or_a_node_misses_po
     h.app.set_agents_connector(Arc::new(ShiftingCluster {
         extra_on_beta: extra_on_beta.clone(),
         alpha_down: alpha_down.clone(),
+        alpha_list_fails: Arc::new(AtomicBool::new(false)),
     }));
     h.click(Id::new("rail").with("agent-sessions"));
     h.key("ctrl-shift-a");
@@ -2016,6 +2022,46 @@ fn the_selected_session_stays_selected_when_the_list_changes_or_a_node_misses_po
     h.assert_a11y_clean();
 }
 
+/// The second way the selection jumped: on a loaded machine the node answered `Info` and timed
+/// out on `List`. The poll took that for a node without sessions, forgot the chosen session as
+/// deleted and chose the first row.
+#[test]
+fn the_selected_session_stays_selected_when_only_the_session_list_times_out() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let dir = project("sticky-selection-list-timeout");
+    let mut h = Harness::desktop(&dir);
+    let alpha_list_fails = Arc::new(AtomicBool::new(false));
+    h.app.set_agents_connector(Arc::new(ShiftingCluster {
+        extra_on_beta: Arc::new(AtomicBool::new(false)),
+        alpha_down: Arc::new(AtomicBool::new(false)),
+        alpha_list_fails: alpha_list_fails.clone(),
+    }));
+    h.click(Id::new("rail").with("agent-sessions"));
+    h.key("ctrl-shift-a");
+    h.until("three sessions listed", |h| h.tree().by_role(Role::ListBoxOption).len() == 3);
+    h.click(Id::new("agents-list").with(1usize));
+    h.until("long-test chat open", |h| h.tree().find(Role::Group, "Chat with long-test").is_some());
+
+    alpha_list_fails.store(true, Ordering::SeqCst);
+    h.until("alpha's sessions gone from the list", |h| h.tree().by_role(Role::ListBoxOption).len() == 1);
+    // A few more polls while the list keeps timing out.
+    h.until("long-test shown as out of reach", |h| {
+        h.tree()
+            .by_role(Role::Label)
+            .iter()
+            .any(|n| n.label().is_some_and(|l| l.contains("long-test on alpha is out of reach")))
+    });
+    h.frames(8);
+    let tree = h.tree();
+    assert!(tree.find(Role::Group, "Chat with bench-parser").is_none(), "{}", tree.dump());
+    assert_eq!(tree.by_role(Role::ListBoxOption)[0].is_selected(), Some(false), "{}", tree.dump());
+
+    alpha_list_fails.store(false, Ordering::SeqCst);
+    h.until("long-test chat back", |h| h.tree().find(Role::Group, "Chat with long-test").is_some());
+    assert_eq!(h.tree().by_role(Role::ListBoxOption)[1].is_selected(), Some(true));
+    h.assert_a11y_clean();
+}
+
 #[test]
 fn a_prompt_refused_by_an_older_node_goes_back_into_the_field() {
     use std::sync::atomic::AtomicBool;
@@ -2024,6 +2070,7 @@ fn a_prompt_refused_by_an_older_node_goes_back_into_the_field() {
     h.app.set_agents_connector(Arc::new(ShiftingCluster {
         extra_on_beta: Arc::new(AtomicBool::new(false)),
         alpha_down: Arc::new(AtomicBool::new(false)),
+        alpha_list_fails: Arc::new(AtomicBool::new(false)),
     }));
     h.key("ctrl-shift-a");
     h.until("bench-parser chat open", |h| h.tree().find(Role::Group, "Chat with bench-parser").is_some());
