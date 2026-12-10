@@ -252,6 +252,77 @@ fn open_file_reveals_position_and_moves_cursor() {
     assert_eq!(state["ui"]["editors"][0]["cursor"], json!([7, 5]));
 }
 
+/// The editor's view of `path`: scroll top, height, and the top and bottom of a 1-based line.
+fn view_of(h: &Harness, path: &str, line: usize) -> (f64, f64, f64, f64) {
+    let editor = h.app.live().unwrap().buffer(path).expect("open buffer").editor;
+    h.ui.cx.read(&editor, |e| {
+        let top = e.view.line_top(line - 1);
+        (e.view.scroll_top(), e.view.height as f64, top, top + e.view.line_height(line - 1) as f64)
+    })
+}
+
+#[test]
+fn an_opened_line_lands_in_the_top_third_and_a_highlighted_range_from_it_is_shown_whole() {
+    let mut h = Harness::new("reveal-third");
+    let long: String = (1..=400).map(|i| format!("// line {i}\n")).collect();
+    h._dir.write("src/long.rs", &long);
+    let path = h.ws("src/long.rs");
+
+    // A line far below the window goes to its top third, not to its bottom edge.
+    h.call_tool("taco_open_file", json!({"path": path, "line": 200})).unwrap();
+    h.pump_polls();
+    assert_eq!(h.app.active_buffer_id(&h.ui.cx).as_deref(), Some("src/long.rs"));
+    let (scroll, height, top, _) = view_of(&h, "src/long.rs", 200);
+    let editor_rect = h.ui.rect_of(taco_app::ids::editor("src/long.rs")).expect("the tab's text area is laid out");
+    assert_eq!(height, editor_rect.h as f64, "the view has the tab's own size");
+    let y = top - scroll;
+    assert!(y > 0.0 && y <= height / 3.0, "line 200 at {y} px of a {height} px window");
+    let rows = (height / (top / 199.0)) as usize;
+
+    // A highlight from that line down, longer than the two thirds under it, is shown whole.
+    let end = 200 + rows * 4 / 5;
+    h.call_tool(
+        "taco_highlight",
+        json!({"path": path, "ranges": [{"start_line": 200, "end_line": end}], "style": "box", "tone": "note"}),
+    )
+    .unwrap();
+    h.pump_polls();
+    let (scroll, height, top, _) = view_of(&h, "src/long.rs", 200);
+    let (_, _, _, bottom) = view_of(&h, "src/long.rs", end);
+    assert!(top >= scroll && bottom <= scroll + height, "lines 200..={end} in {scroll}..{}", scroll + height);
+
+    // A line on screen already does not move the view.
+    h.call_tool("taco_open_file", json!({"path": path, "line": 205})).unwrap();
+    h.pump_polls();
+    assert_eq!(view_of(&h, "src/long.rs", 205).0, scroll);
+
+    // A line above the window goes to the top third as well.
+    h.call_tool("taco_open_file", json!({"path": path, "line": 40})).unwrap();
+    h.pump_polls();
+    let (scroll, height, top, _) = view_of(&h, "src/long.rs", 40);
+    let y = top - scroll;
+    assert!(y > 0.0 && y <= height / 3.0, "line 40 at {y} px of a {height} px window");
+
+    // A range taller than the window starts at its top.
+    h.call_tool(
+        "taco_highlight",
+        json!({"path": path, "ranges": [{"start_line": 40, "end_line": 40 + rows * 2}], "style": "box", "tone": "note"}),
+    )
+    .unwrap();
+    h.pump_polls();
+    let (scroll, _, top, _) = view_of(&h, "src/long.rs", 40);
+    assert_eq!(scroll, top);
+
+    // A highlight that does not start on the caret's line leaves the view where it is.
+    h.call_tool(
+        "taco_highlight",
+        json!({"path": path, "ranges": [{"start_line": 300, "end_line": 310}], "style": "box", "tone": "note"}),
+    )
+    .unwrap();
+    h.pump_polls();
+    assert_eq!(view_of(&h, "src/long.rs", 40).0, scroll);
+}
+
 #[test]
 fn a_worktree_path_opens_the_sessions_version_in_a_marked_read_only_tab() {
     let mut h = Harness::new("session-file");

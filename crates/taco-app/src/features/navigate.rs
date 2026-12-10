@@ -95,13 +95,15 @@ impl App {
 
     /// Opens `path` with the caret at a char offset.
     fn open_offset(&mut self, cx: &mut Cx, path: &str, offset: usize) {
+        let shown_before = self.active_editor_element(cx).and_then(|id| cx.rect_of(id));
         self.open_file(cx, path);
         let Some(buffer) = self.live().and_then(|l| l.buffer(path)) else { return };
-        cx.update(&buffer.editor, |e, _| {
-            let at = offset.min(e.doc.len_chars());
-            e.doc.set_selections(rustaco_core::Selections::single(rustaco_core::Selection::cursor(at)));
-            e.view.reveal(e.doc.rope(), at);
+        let target = cx.read(&buffer.editor, |e| {
+            let caret = offset.min(e.doc.len_chars());
+            let line = e.doc.rope().char_to_line(caret);
+            crate::reveal::Target { first: line, last: line, caret }
         });
+        self.reveal_in(cx, path, target, shown_before);
     }
 
     pub(crate) fn go_back(&mut self, cx: &mut Cx) {

@@ -679,6 +679,8 @@ pub struct App {
     pub(crate) files: crate::workspace_files::WorkspaceFilesState,
     /// Editor tab context menu, touch long-press, and bulk-close confirmation (`tab_menu`).
     pub(crate) tab_menu: crate::tab_menu::TabMenuState,
+    /// A line shown before its tab had a size, placed again once it has one (`reveal`).
+    pub(crate) pending_reveal: Option<crate::reveal::PendingReveal>,
 }
 
 /// Height of a terminal row and the font size behind it.
@@ -754,6 +756,7 @@ impl App {
             updates: Default::default(),
             files: crate::workspace_files::WorkspaceFilesState::new(cx),
             tab_menu: crate::tab_menu::TabMenuState::new(cx),
+            pending_reveal: None,
         };
         app.load_host_settings();
         app.read_user_themes();
@@ -1487,17 +1490,24 @@ impl App {
     }
 
     pub(crate) fn open_at(&mut self, cx: &mut Cx, path: &str, line: usize, column: usize) {
+        self.open_range(cx, path, line, column, line);
+    }
+
+    /// Opens `path` with the caret at `line`, `column` (zero-based) and shows the lines from
+    /// `line` to `last_line` the way `reveal` places them.
+    pub(crate) fn open_range(&mut self, cx: &mut Cx, path: &str, line: usize, column: usize, last_line: usize) {
+        let shown_before = self.active_editor_element(cx).and_then(|id| cx.rect_of(id));
         self.open_file(cx, path);
         let Some(buffer) = self.live().and_then(|l| l.buffer(path)) else { return };
-        cx.update(&buffer.editor, |e, _| {
+        let target = cx.read(&buffer.editor, |e| {
             let rope = e.doc.rope();
             let line = line.min(rope.len_lines().saturating_sub(1));
             let start = rope.line_to_char(line);
             let line_len = rope.line(line).len_chars();
-            let pos = start + column.min(line_len.saturating_sub(1));
-            e.doc.set_selections(rustaco_core::Selections::single(rustaco_core::Selection::cursor(pos)));
-            e.view.reveal(e.doc.rope(), pos);
+            let caret = start + column.min(line_len.saturating_sub(1));
+            crate::reveal::Target { first: line, last: last_line.max(line), caret }
         });
+        self.reveal_in(cx, path, target, shown_before);
     }
 
     // ---- panels ----
@@ -1965,6 +1975,7 @@ impl App {
     /// colours, language server answers. Changes the context only when something changed, so a
     /// quiet application draws no frames.
     pub(crate) fn upkeep(&mut self, cx: &mut Cx) {
+        self.finish_pending_reveal(cx);
         self.sync_clean_buffers(cx);
         self.auto_save_tick(cx);
         // What the dock did (a panel maximized or restored) is announced; the layout is kept on disk.
