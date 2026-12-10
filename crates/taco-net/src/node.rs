@@ -320,10 +320,8 @@ impl<S: PathStrategy> IrohTransport<S> {
         }
         // While the dial is going on the peer shows as "connecting" (after a moment, see `Dials`).
         let _dialing = self.dials.begin(peer.device);
+        let timeout = connect_timeout(&addr);
         let connecting = self.endpoint.connect(addr, self.alpn);
-        let loopback_only =
-            peer.relay.is_none() && !peer.direct.is_empty() && peer.direct.iter().all(|a| a.ip().is_loopback());
-        let timeout = if loopback_only { LOOPBACK_CONNECT_TIMEOUT } else { CONNECT_TIMEOUT };
         let conn = n0_future::time::timeout(timeout, connecting)
             .await
             .map_err(|_| NetError::Connect { peer: peer.device.short(), reason: "timed out".into() })?
@@ -542,3 +540,36 @@ fn watch_paths(conn: Connection, peer: DeviceId, direction: &'static str) {
 
 #[cfg(target_arch = "wasm32")]
 fn watch_paths(_: Connection, _: DeviceId, _: &'static str) {}
+
+/// How long a dial to `addr` may take. Only a dial whose every address is a loopback IP gets the
+/// short deadline: a node restarting on the same machine either answers at once or is not there.
+/// A dial that also goes through a relay (the peer's or this node's, added for a peer known by a
+/// loopback address only) waits for the relay as long as any other dial.
+fn connect_timeout(addr: &iroh::EndpointAddr) -> Duration {
+    let mut addrs = addr.addrs.iter().peekable();
+    let loopback_only =
+        addrs.peek().is_some() && addrs.all(|a| matches!(a, iroh::TransportAddr::Ip(ip) if ip.ip().is_loopback()));
+    if loopback_only { LOOPBACK_CONNECT_TIMEOUT } else { CONNECT_TIMEOUT }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use iroh::{EndpointAddr, TransportAddr};
+
+    #[test]
+    fn only_a_dial_to_loopback_addresses_alone_gets_the_short_deadline() {
+        let id = SecretKey::from_bytes(&[7; 32]).public();
+        let loopback = TransportAddr::Ip("127.0.0.1:9".parse().unwrap());
+        let lan = TransportAddr::Ip("192.168.1.5:9".parse().unwrap());
+        let relay = TransportAddr::Relay("https://relay.example./".parse().unwrap());
+        let at = |addrs: Vec<TransportAddr>| connect_timeout(&EndpointAddr::from_parts(id, addrs));
+        assert_eq!(at(vec![loopback.clone()]), LOOPBACK_CONNECT_TIMEOUT);
+        // A peer known by a dead loopback address only, dialed through the relay of this node:
+        // the relay needs the full deadline (the flaky relay test on Windows).
+        assert_eq!(at(vec![loopback.clone(), relay.clone()]), CONNECT_TIMEOUT);
+        assert_eq!(at(vec![loopback, lan]), CONNECT_TIMEOUT);
+        assert_eq!(at(vec![relay]), CONNECT_TIMEOUT);
+        assert_eq!(at(vec![]), CONNECT_TIMEOUT);
+    }
+}
