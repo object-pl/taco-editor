@@ -104,6 +104,12 @@ impl AgentPicker {
 #[derive(Clone, Debug)]
 pub enum AgentsMsg {
     Select(usize),
+    /// Selects a session by its node and name. A menu sends this rather than a row index, because
+    /// the list can change between the frame that built the menu and the click.
+    SelectSession {
+        node: String,
+        agent: String,
+    },
     Highlight(usize),
     OpenPending,
     Decide {
@@ -533,6 +539,13 @@ fn short(text: &str, chars: usize) -> String {
 /// when present, falling back to the ASCII slug `snap.name`.
 fn session_title(snap: &AgentSnapshot) -> &str {
     snap.title.as_deref().map(str::trim).filter(|s| !s.is_empty()).unwrap_or(&snap.name)
+}
+
+/// The name a person and an automation tell a session by: its title with the branch, or its
+/// name, and the node. A name is unique on its node, and so is the branch made from it.
+fn session_label(snap: &AgentSnapshot, node: &str) -> String {
+    let display = session_title(snap);
+    if display != snap.name { format!("{display} ({}) on {node}", snap.branch) } else { format!("{display} on {node}") }
 }
 
 /// Transliterates common Latin-1 and Latin Extended-A letters (including Polish, German, Czech,
@@ -1619,6 +1632,16 @@ impl App {
     pub(crate) fn agents_action(&mut self, cx: &mut Cx, msg: AgentsMsg) {
         self.ensure_agent_widgets(cx);
         match msg {
+            AgentsMsg::SelectSession { node, agent } => {
+                let row = self.agents.rows().iter().position(|(n, a)| *n == node && a.name == agent);
+                match row {
+                    Some(i) => self.agents_action(cx, AgentsMsg::Select(i)),
+                    None => {
+                        self.agents.close_picker();
+                        self.agents.message = Some((format!("Session {agent} on {node} is gone"), true));
+                    }
+                }
+            }
             AgentsMsg::Select(i) => {
                 let restore = self.agents.picker_restore_focus.take();
                 self.agents.open_picker = None;
@@ -2454,20 +2477,20 @@ impl App {
                         .iter()
                         .enumerate()
                         .map(|(i, (node, a))| {
-                            let display = session_title(a);
                             let status = status_word(&a.status);
                             let pending_n = self.agents.pending_for(node, &a.name).len().max(a.pending_approvals);
-                            let hint = if pending_n > 0 {
-                                format!("{pending_n}! · {status}")
-                            } else if display != a.name {
-                                format!("{} · {status}", a.branch)
-                            } else {
-                                status.to_owned()
-                            };
-                            let label = format!("{display} ({node})");
+                            let hint =
+                                if pending_n > 0 { format!("{pending_n}! · {status}") } else { status.to_owned() };
+                            // The same words as the session button. A title is cut to about 60
+                            // chars, so two sessions can share it; the branch tells them apart.
+                            let label = session_label(a, node);
                             let chosen = selected == Some(i) && !self.agents.creating;
-                            MenuItem::new(&label, Some(&hint), move |cx| send(cx, q, Msg::Agents(AgentsMsg::Select(i))))
-                                .checked(chosen)
+                            let (node, agent) = (node.clone(), a.name.clone());
+                            MenuItem::new(&label, Some(&hint), move |cx| {
+                                let pick = AgentsMsg::SelectSession { node: node.clone(), agent: agent.clone() };
+                                send(cx, q, Msg::Agents(pick))
+                            })
+                            .checked(chosen)
                         })
                         .collect();
                     if !list.is_empty() {
@@ -2566,8 +2589,10 @@ impl App {
                     let stopped = matches!(snap.status, AgentStatus::Stopped | AgentStatus::Error(_));
                     let del_label = if running { "Stop and delete..." } else { "Delete session..." };
                     let (n_del, a_del) = (node.clone(), snap.name.clone());
+                    let (n_open, a_open) = (node.clone(), snap.name.clone());
                     let mut items = vec![MenuItem::new("Open chat", None, move |cx| {
-                        send(cx, q, Msg::Agents(AgentsMsg::Select(idx)))
+                        let pick = AgentsMsg::SelectSession { node: n_open.clone(), agent: a_open.clone() };
+                        send(cx, q, Msg::Agents(pick))
                     })];
                     if stopped {
                         let (n_res, a_res) = (node.clone(), snap.name.clone());
@@ -2670,10 +2695,23 @@ impl App {
         let cancel = move |cx: &mut Cx| send(cx, q, Msg::Agents(AgentsMsg::CancelDelete));
         let mut body = div().col().gap(10.0).p(16.0);
         let (title, confirm_label): (&str, String) = match dlg {
-            DeleteDialog::Single { node, display, branch, running, branch_info, delete_branch, .. } => {
+            DeleteDialog::Single { node, agent, display, branch, running, branch_info, delete_branch } => {
                 let heading = if *running { "Stop and delete session" } else { "Delete session" };
                 let btn_label = if *running { "Stop and delete" } else { "Delete session" };
-                body = body.child(text(format!("{display} ({branch}) on {node}"), t.small_mono(), t.text).wrapped());
+                // Which session this is, in words that tell it from the others: a title can be
+                // shared, the name and the branch cannot.
+                if display != agent {
+                    body = body.child(text(display, t.ui_text().weight(600), t.text).wrapped());
+                }
+                body = body.child(
+                    text(format!("Session {agent} on {node}, branch {branch}"), t.small_mono(), t.text)
+                        .wrapped()
+                        .access(
+                            Access::new(Role::Label)
+                                .label("Session to delete")
+                                .value(format!("{display}: session {agent} on {node}, branch {branch}")),
+                        ),
+                );
                 if *running {
                     body = body.child(
                         text(
@@ -2936,6 +2974,9 @@ impl App {
             let anchor = cx.rect_of(id).unwrap_or_default();
             send(cx, q, Msg::Agents(AgentsMsg::OpenPicker(AgentPicker::Session, anchor)));
         };
+        // The button shrinks to the header and cuts its title, so its rectangle is what is on
+        // screen: a click in its middle (a person's, or an automation's on its bounds) lands on it
+        // and not on the buttons next to it or outside the clipped header.
         let mut btn = div()
             .id(id)
             .focusable()
@@ -2945,12 +2986,12 @@ impl App {
             .gap(6.0)
             .h(h)
             .px(8.0)
-            .no_shrink()
+            .min_w(0.0)
             .bg(if is_open { t.selection } else { t.paper })
             .hover_bg(if is_open { t.selection } else { t.hover })
             .border(if is_open { t.line_strong } else { t.line })
             .focus_ring(t.focus)
-            .child(text(title, t.ui_text().weight(600), t.text).no_shrink());
+            .child(div().row().min_w(0.0).clip().child(text(title, t.ui_text().weight(600), t.text).no_shrink()));
         if let Some(node) = machine {
             btn = btn.child(
                 div().row().items_center().h(16.0).px(4.0).no_shrink().bg(t.raised).border(t.line).child(text(
@@ -2960,7 +3001,7 @@ impl App {
                 )),
             );
         }
-        btn.child(icon_sized(Icon::CaretDown, t.text_muted, SIZE_SMALL))
+        btn.child(icon_sized(Icon::CaretDown, t.text_muted, SIZE_SMALL).no_shrink())
             .on_click(move |cx, _| press(cx))
             .on_action("button::press", move |cx| press(cx))
             .access(Access::new(Role::Button).label(a11y_label).has_popup().expanded(is_open))
@@ -3272,17 +3313,16 @@ impl App {
         // Chat header: session dropdown, status, branch (when distinct), and compact actions.
         let display = session_title(snap);
         let header_status = if !wide && snap.status == AgentStatus::WaitingForApproval { "waiting" } else { status };
-        let picker_label = if display != snap.name {
-            format!("Session: {display} ({}) on {node}", snap.branch)
-        } else {
-            format!("Session: {} on {node}", snap.name)
-        };
+        let picker_label = format!("Session: {}", session_label(snap, node));
         let picker = self.session_picker_button(cx, display, Some(node), picker_label);
-        let mut header_left = div().row().items_center().gap(6.0).grow(1.0).clip().child(picker).child(text(
-            header_status,
-            t.small_mono(),
-            status_color,
-        ));
+        let mut header_left = div()
+            .row()
+            .items_center()
+            .gap(6.0)
+            .grow(1.0)
+            .clip()
+            .child(picker)
+            .child(text(header_status, t.small_mono(), status_color).no_shrink());
         if wide && display != snap.name {
             header_left = header_left.child(text(&snap.branch, t.small_mono(), t.text_muted).no_shrink());
         }

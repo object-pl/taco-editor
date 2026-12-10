@@ -379,7 +379,7 @@ fn selecting_an_agent_opens_its_chat_and_sends_prompts() {
     assert!(h.tree().find(Role::Menu, "Session").is_some(), "{}", h.tree().dump());
     let menu_sessions: Vec<String> =
         h.tree().by_role(Role::MenuItemCheckBox).iter().filter_map(|i| i.label().map(str::to_owned)).collect();
-    assert_eq!(menu_sessions, ["fix-totals (beta)", "bench-parser (beta)", "write-docs (alpha)"]);
+    assert_eq!(menu_sessions, ["fix-totals on beta", "bench-parser on beta", "write-docs on alpha"]);
     assert!(h.tree().find(Role::MenuItem, "New session...").is_some());
     h.key("down");
     h.key("enter");
@@ -1143,7 +1143,11 @@ fn polish_prompt_transliterates_slug_keeps_polish_title_strips_agent_prefix_and_
 
     // Dropdown also shows the Polish title.
     h.click(Id::new("agent-session-picker"));
-    assert!(h.tree().find(Role::MenuItemCheckBox, "cześć, krótko w Rust (mz1)").is_some(), "{}", h.tree().dump());
+    assert!(
+        h.tree().find(Role::MenuItemCheckBox, "cześć, krótko w Rust (agent/czesc-krotko-w-rust) on mz1").is_some(),
+        "{}",
+        h.tree().dump()
+    );
     h.assert_a11y_clean();
 }
 
@@ -2521,4 +2525,130 @@ fn review_pushes_and_opens_a_pull_request_only_after_the_dialog_confirms() {
     assert_eq!(h.app.web_current_url(), None);
     h.click(Id::new("review-view-pr"));
     assert_eq!(h.app.web_current_url(), Some("https://git.example/demo/pull/7"));
+}
+
+/// Clicks the middle of a node's accessibility bounds, the way `taco-automation` does.
+fn click_a11y(h: &mut Harness, role: Role, label: &str) {
+    let tree = h.tree();
+    let node = tree.find(role, label).unwrap_or_else(|| panic!("no {role:?} {label:?}\n{}", tree.dump()));
+    let b = node.bounds().unwrap_or_else(|| panic!("{role:?} {label:?} has no bounds"));
+    let (x, y) = (((b.x0 + b.x1) / 2.0) as f32, ((b.y0 + b.y1) / 2.0) as f32);
+    drop(tree);
+    h.ui.pointer_move(x, y, Modifiers::NONE, false);
+    h.ui.pointer_down(x, y, Button::Primary, Modifiers::NONE, false);
+    h.ui.pointer_up(x, y, Button::Primary, Modifiers::NONE, false);
+    h.frames(4);
+}
+
+/// One node with sessions whose titles are cut to the same "..." text.
+struct TwinTitles;
+
+const TWIN_TITLE: &str = "Second round of fixes for the report generator, read the notes and...";
+
+impl AgentsConnector for TwinTitles {
+    fn nodes(&self) -> Vec<String> {
+        vec!["beta".into()]
+    }
+
+    fn call(&self, _node: &str, request: &AgentRequest) -> Result<AgentResponse, String> {
+        let session = |name: &str, title: Option<&str>| AgentSnapshot {
+            name: name.into(),
+            node: "beta".into(),
+            repo: "demo".into(),
+            branch: format!("agent/{name}"),
+            status: AgentStatus::Idle,
+            task: Some("Fix the report".into()),
+            changed_files: Vec::new(),
+            tokens: None,
+            cost: None,
+            pending_approvals: 0,
+            version: 1,
+            present_connected: false,
+            title: title.map(str::to_owned),
+            kind: Some("claude".into()),
+            mode: None,
+            modes: Vec::new(),
+        };
+        Ok(match request {
+            AgentRequest::Info => AgentResponse::Info(NodeInfo {
+                node: "beta".into(),
+                repos: vec!["demo".into()],
+                kinds: vec!["claude".into()],
+            }),
+            AgentRequest::List => AgentResponse::Agents(vec![
+                session("round-one", Some(TWIN_TITLE)),
+                session("round-two", Some(TWIN_TITLE)),
+                session("docs", None),
+            ]),
+            AgentRequest::Approvals => AgentResponse::Approvals(Vec::new()),
+            AgentRequest::Activity { since, .. } => AgentResponse::Activity { lines: Vec::new(), next: *since },
+            _ => AgentResponse::Done,
+        })
+    }
+
+    fn place(&self, _repo: &str) -> Result<String, String> {
+        Ok("beta".into())
+    }
+}
+
+/// What an automation does: find the session button and the menu items by role and label, click
+/// the middle of their bounds, then delete the session it picked. The Agents panel is docked, not
+/// maximized, and two sessions share a title cut to "...".
+#[test]
+fn an_automation_picks_a_session_from_the_menu_and_the_delete_dialog_names_it() {
+    let dir = project("twin-titles");
+    let mut h = Harness::new(&dir.0, (700.0, 700.0), false, true);
+    h.app.set_agents_connector(Arc::new(TwinTitles));
+    h.key("ctrl-shift-a");
+    let one = format!("Session: {TWIN_TITLE} (agent/round-one) on beta");
+    let two = format!("Session: {TWIN_TITLE} (agent/round-two) on beta");
+    h.until("the first session's chat", |h| h.tree().find(Role::Button, &one).is_some());
+
+    // The button stays inside the header: it does not run under the buttons next to it, so the
+    // middle of its bounds is on it.
+    let tree = h.tree();
+    let bounds = |role: Role, label: &str| tree.find(role, label).and_then(|n| n.bounds()).expect(label);
+    let picker = bounds(Role::Button, &one);
+    for next in ["Review changes", "Stop agent", "Session actions"] {
+        assert!(picker.x1 <= bounds(Role::Button, next).x0, "{one} {picker:?} runs under {next}");
+    }
+    drop(tree);
+
+    // Every session has its own label in the menu, the same words as on the button.
+    click_a11y(&mut h, Role::Button, &one);
+    let items: Vec<String> =
+        h.tree().by_role(Role::MenuItemCheckBox).iter().filter_map(|i| i.label().map(str::to_owned)).collect();
+    assert_eq!(
+        items,
+        [
+            format!("{TWIN_TITLE} (agent/round-one) on beta"),
+            format!("{TWIN_TITLE} (agent/round-two) on beta"),
+            "docs on beta".to_owned()
+        ]
+    );
+    click_a11y(&mut h, Role::MenuItemCheckBox, &items[1]);
+    assert!(h.tree().find(Role::Menu, "Session").is_none(), "{}", h.tree().dump());
+    assert!(h.tree().find(Role::Button, &two).is_some(), "{}", h.tree().dump());
+
+    // Delete session acts on the session picked, and its dialog says which one that is.
+    click_a11y(&mut h, Role::Button, "Session actions");
+    click_a11y(&mut h, Role::MenuItem, "Delete session...");
+    let tree = h.tree();
+    assert!(tree.find(Role::Dialog, "Delete session").is_some(), "{}", tree.dump());
+    let which = tree.find(Role::Label, "Session to delete").expect("the session in the dialog");
+    assert_eq!(
+        which.value(),
+        Some(format!("{TWIN_TITLE}: session round-two on beta, branch agent/round-two").as_str())
+    );
+    drop(tree);
+    click_a11y(&mut h, Role::Button, "Cancel");
+
+    // A session that left the list in the meantime is not stood in for by another row.
+    h.app.handle(
+        &mut h.ui.cx,
+        Msg::Agents(taco_app::AgentsMsg::SelectSession { node: "beta".into(), agent: "gone".into() }),
+    );
+    h.frames(2);
+    assert!(h.tree().find(Role::Button, &two).is_some(), "{}", h.tree().dump());
+    h.assert_a11y_clean();
 }
