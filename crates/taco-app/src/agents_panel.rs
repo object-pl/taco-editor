@@ -366,6 +366,11 @@ pub(crate) struct AgentsPanel {
     /// Monotonic generation of the latest requested poll; older in-flight polls are ignored when superseded.
     poll_gen: u64,
     next_poll: f64,
+    /// When the poll in flight started; its answer is read one interval later, in the frame that
+    /// starts the next poll, so an idle panel costs one frame per interval.
+    poll_started: f64,
+    /// Worker threads that have not answered yet (polls and actions).
+    in_flight: std::cell::Cell<usize>,
     nodes: Vec<NodeView>,
     /// Nodes that previously errored or disappeared and whose cached session transcripts should resync on reconnect.
     disconnected_nodes: BTreeSet<String>,
@@ -418,6 +423,8 @@ impl Default for AgentsPanel {
             polled_once: false,
             poll_gen: 0,
             next_poll: 0.0,
+            poll_started: 0.0,
+            in_flight: std::cell::Cell::new(0),
             nodes: Vec::new(),
             disconnected_nodes: BTreeSet::new(),
             known_requests: BTreeSet::new(),
@@ -991,6 +998,7 @@ impl AgentsPanel {
     fn spawn(&self, work: impl FnOnce(&dyn AgentsConnector) -> Event + Send + 'static) {
         let Some(connector) = self.connector.clone() else { return };
         let tx = self.tx.clone();
+        self.in_flight.set(self.in_flight.get() + 1);
         std::thread::spawn(move || {
             let _ = tx.send(work(connector.as_ref()));
         });
@@ -1212,14 +1220,20 @@ impl App {
     // ---- every frame ----
 
     fn next_poll_interval(&self) -> f64 {
-        let active_agent = self.agents.nodes.iter().any(|n| {
-            n.agents.iter().any(|a| {
-                matches!(a.status, AgentStatus::Working | AgentStatus::Starting | AgentStatus::WaitingForApproval)
+        // Only the session whose chat is followed streams; any other session that works or asks
+        // shows its new state within the idle interval.
+        let active_watched = self.agents.watched.as_ref().is_some_and(|(node, agent)| {
+            self.agents.nodes.iter().filter(|n| &n.name == node).flat_map(|n| n.agents.iter()).any(|a| {
+                &a.name == agent
+                    && matches!(
+                        a.status,
+                        AgentStatus::Working | AgentStatus::Starting | AgentStatus::WaitingForApproval
+                    )
             })
         });
         if !self.agents.disconnected_nodes.is_empty() {
             RECONNECT_POLL.min(FAST_POLL)
-        } else if active_agent || self.pending_ui_actions_count() > 0 {
+        } else if active_watched || self.pending_ui_actions_count() > 0 {
             FAST_POLL
         } else {
             POLL
@@ -1256,6 +1270,7 @@ impl App {
         }
         if !self.agents.polling && now >= self.agents.next_poll {
             self.agents.polling = true;
+            self.agents.poll_started = now;
             self.agents.next_poll = now + self.next_poll_interval();
             let poll_gen = self.agents.poll_gen;
             let watch_key = self.agents.watched.clone().or_else(|| self.agents.selected(cx).map(|(n, a)| (n, a.name)));
@@ -1267,10 +1282,26 @@ impl App {
             let clock = self.agents.clock.clone();
             self.agents.spawn(move |conn| poll(poll_gen, conn, watch, present_req, &clock));
         }
-        cx.request_frame_at(now + if self.has_pending_ui_replies() { 0.05 } else { 0.25 });
+        // Every wake-up is a whole frame, and a frame with a long chat is not cheap: wake for
+        // what is awaited and not on a fixed beat. An action's answer is read soon, a poll's
+        // answer when the next poll is due (later again when the node is slow), and an idle
+        // panel only when the next poll is due.
+        let actions_waiting = self.agents.in_flight.get() > usize::from(self.agents.polling);
+        let wake = if self.has_pending_ui_replies() || actions_waiting {
+            now + 0.05
+        } else if self.agents.polling {
+            let interval = self.next_poll_interval();
+            let due = self.agents.poll_started + interval;
+            let due = if interval >= POLL { crate::services::on_beat(due) } else { due };
+            if due > now { due } else { now + 0.1 }
+        } else {
+            crate::services::on_beat(self.agents.next_poll.max(now + 0.01))
+        };
+        cx.request_frame_at(wake);
     }
 
     fn on_agents_event(&mut self, cx: &mut Cx, event: Event) {
+        self.agents.in_flight.set(self.agents.in_flight.get().saturating_sub(1));
         match event {
             Event::Polled { poll_gen, nodes, activity, present } => {
                 if poll_gen < self.agents.poll_gen {
@@ -1380,7 +1411,9 @@ impl App {
                 if resync_activity || self.needs_initial_present_poll(cx) || self.has_pending_ui_replies() {
                     self.agents.next_poll = 0.0;
                 } else {
-                    self.agents.next_poll = cx.now() + self.next_poll_interval();
+                    // One interval after this poll started: the frame that reads the answer
+                    // starts the next poll as well.
+                    self.agents.next_poll = self.agents.poll_started + self.next_poll_interval();
                 }
                 cx.notify();
             }
@@ -3250,6 +3283,7 @@ impl App {
             on_scroll: Rc::new(move |cx, dy| {
                 cx.update(&scroll_for_touch, |s, _| s.scroll_by(dy));
             }),
+            viewport: Some(Id::new("agent-chat-viewport")),
         };
         let copy_btn = |id: Id, visible: &'static str, a11y: &'static str, payload: String, notice: &'static str| {
             let p1 = payload.clone();

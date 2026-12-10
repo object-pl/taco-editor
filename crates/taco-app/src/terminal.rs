@@ -1,7 +1,7 @@
 //! The terminal panel's session: a program on the platform's PTY whose output feeds the
 //! terminal model (`taco-term`), and the translation of keys into the bytes a terminal sends.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use taco_platform::{Platform, PlatformError, Pty, PtyEvent, PtySpec};
 use taco_term::Terminal;
@@ -14,6 +14,8 @@ pub struct TerminalSession {
     pub exit: Option<i32>,
     /// The device the shell runs on when it is not this one.
     pub machine: Option<String>,
+    /// The last output or input: while it is recent the terminal is looked at often.
+    active_at: Instant,
 }
 
 impl TerminalSession {
@@ -32,7 +34,13 @@ impl TerminalSession {
 
     /// A session on a PTY that is already running with `cols` by `rows` cells.
     pub fn on(pty: Box<dyn Pty>, cols: u16, rows: u16) -> TerminalSession {
-        TerminalSession { term: Terminal::new(cols as usize, rows as usize), pty, exit: None, machine: None }
+        TerminalSession {
+            term: Terminal::new(cols as usize, rows as usize),
+            pty,
+            exit: None,
+            machine: None,
+            active_at: Instant::now(),
+        }
     }
 
     /// Takes the output that has arrived and feeds it to the model. True when anything changed.
@@ -42,6 +50,7 @@ impl TerminalSession {
             match self.pty.poll(Duration::ZERO) {
                 Some(PtyEvent::Output(bytes)) => {
                     self.term.feed(&bytes);
+                    self.active_at = Instant::now();
                     let reply = self.term.take_replies();
                     if !reply.is_empty() {
                         let _ = self.pty.write(&reply);
@@ -60,8 +69,26 @@ impl TerminalSession {
 
     pub fn write(&mut self, bytes: &[u8]) {
         if self.exit.is_none() {
+            self.active_at = Instant::now();
             let _ = self.pty.write(bytes);
         }
+    }
+
+    /// How soon to look for output again: often while the terminal is busy or was just typed
+    /// in, rarely when it has been quiet, never after the program ended. Every look is a whole
+    /// frame of the window.
+    pub fn next_look(&self) -> Option<f64> {
+        if self.exit.is_some() {
+            return None;
+        }
+        let quiet = self.active_at.elapsed();
+        Some(if quiet < Duration::from_secs(1) {
+            0.03
+        } else if quiet < Duration::from_secs(10) {
+            0.25
+        } else {
+            0.5
+        })
     }
 
     /// Fits the model and the PTY to a new size in cells.
