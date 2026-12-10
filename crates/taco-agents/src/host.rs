@@ -77,6 +77,8 @@ pub struct HostConfig {
     /// `auto_allow_read_only` of `machine.toml`, merged with the project's own setting for every
     /// session (see [`AgentPolicy::with_machine_read_only`]).
     pub auto_allow_read_only: Option<bool>,
+    /// A line for the node's log; the node passes its logger, a host without one drops the line.
+    pub log: Arc<dyn Fn(&str) + Send + Sync>,
 }
 
 impl HostConfig {
@@ -94,7 +96,21 @@ impl HostConfig {
             publish_timeout: publish::DEFAULT_TIMEOUT,
             shared_cargo_target: true,
             auto_allow_read_only: None,
+            log: Arc::new(|_| {}),
         }
+    }
+
+    /// The project's `[agents]` policy of `repo` with `auto_allow_read_only` decided by this
+    /// machine. A project that asks for `true` gets a line in the node's log, because only
+    /// `machine.toml` may switch it on.
+    fn session_policy(&self, repo_name: &str, repo: &Path) -> AgentPolicy {
+        let policy = read_policy(repo);
+        if policy.ignores_project_read_only() {
+            (self.log)(&format!(
+                "agents: auto_allow_read_only = true in .taco/policy.toml of `{repo_name}` is ignored; only machine.toml can switch it on"
+            ));
+        }
+        policy.with_machine_read_only(self.auto_allow_read_only)
     }
 
     /// The command that starts an agent of `kind` in a worktree of `repo`: the kind's command,
@@ -959,7 +975,7 @@ impl AgentHost {
         );
         let manager = WorktreeManager::new(&repo, config.worktrees.join(&repo_name));
         let worktree = if worktree.path.is_dir() { worktree } else { manager.create(name, &base)? };
-        let policy = read_policy(&repo).with_machine_read_only(config.auto_allow_read_only);
+        let policy = config.session_policy(&repo_name, &repo);
         let agent_spec =
             AgentSpec { name: name.to_owned(), command, node: config.node.clone(), repo: repo_name, title };
         let token = self.shared.present.register(name, repo.clone(), worktree.path.clone(), worktree.branch.clone());
@@ -1040,7 +1056,7 @@ impl AgentHost {
         let base = if spec.base.is_empty() { review::current_branch(&repo)? } else { spec.base.clone() };
         let manager = WorktreeManager::new(&repo, config.worktrees.join(&spec.repo));
         let worktree = manager.create(&spec.name, &base)?;
-        let policy = read_policy(&repo).with_machine_read_only(config.auto_allow_read_only);
+        let policy = config.session_policy(&spec.repo, &repo);
         let title = spec.title.as_deref().and_then(derive_session_title).or_else(|| derive_session_title(&spec.task));
         let agent_spec = AgentSpec {
             name: spec.name.clone(),
@@ -1352,6 +1368,44 @@ mod tests {
 
         config.shared_cargo_target = false;
         assert_eq!(target(&config.agent_command(&plain, "demo")), None);
+    }
+
+    #[test]
+    fn only_the_machine_switches_on_read_only_commands_and_a_project_that_asks_is_logged() {
+        let repo = std::env::temp_dir().join(format!("taco-read-only-policy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&repo);
+        std::fs::create_dir_all(repo.join(".taco")).unwrap();
+        let state =
+            GroupState::create(&taco_identity::GroupKey::generate(), &taco_identity::DeviceKey::generate(), "n", 1)
+                .unwrap();
+        let mut config = HostConfig::new("n", "/srv/agents", Arc::new(move || state.clone()));
+        let lines = Arc::new(Mutex::new(Vec::<String>::new()));
+        config.log = {
+            let lines = lines.clone();
+            Arc::new(move |line| lines.lock().unwrap().push(line.to_owned()))
+        };
+        let write = |text: &str| std::fs::write(repo.join(".taco/policy.toml"), text).unwrap();
+
+        // The project says true, the machine says nothing: off, and the node's log says why.
+        write("[agents]\nauto_allow_read_only = true\n");
+        assert!(!config.session_policy("demo", &repo).allows_read_only_commands());
+        assert_eq!(
+            *lines.lock().unwrap(),
+            [
+                "agents: auto_allow_read_only = true in .taco/policy.toml of `demo` is ignored; only machine.toml can switch it on"
+            ]
+        );
+        // The machine says true: on.
+        config.auto_allow_read_only = Some(true);
+        assert!(config.session_policy("demo", &repo).allows_read_only_commands());
+        // The project can still switch it off, and that is not logged.
+        lines.lock().unwrap().clear();
+        write("[agents]\nauto_allow_read_only = false\n");
+        assert!(!config.session_policy("demo", &repo).allows_read_only_commands());
+        write("");
+        assert!(config.session_policy("demo", &repo).allows_read_only_commands());
+        assert!(lines.lock().unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&repo);
     }
 
     #[test]

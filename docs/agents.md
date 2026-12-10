@@ -43,13 +43,21 @@ The Taco Installer (`object-pl/taco-installer`) installs Taco's own agent as the
 ## Read-only commands without asking
 
 `auto_allow_read_only = true` lets the node answer a command request itself with "allow once" when the command
-only reads files inside the worktree. It is off by default. It can be set in `[agents]` of `machine.toml` and in
-`[agents]` of the project's `.taco/policy.toml` (read from the repository checkout, not from the agent's worktree).
-It is on when one of the two says `true` and neither says `false`, so the machine owner and the project can each
-switch it off. A project rule that denies `execute` still wins, and the chat gets the line "read-only command allowed
-by agents.auto_allow_read_only".
+only reads files inside the worktree. It is off by default, and only `[agents]` of `machine.toml` switches it on.
+The project's `.taco/policy.toml` (read from the repository checkout, not from the agent's worktree) can only switch
+it off with `false`. A repository may come from outside, so `true` there is ignored, and the node writes one line to
+its log when it starts or resumes a session of that repository: "agents: auto_allow_read_only = true in
+.taco/policy.toml of `<repo>` is ignored; only machine.toml can switch it on". A project rule that denies `execute`
+still wins, and the chat gets the line "read-only command allowed by agents.auto_allow_read_only".
+
+| `machine.toml` | `.taco/policy.toml` | Result |
+|---|---|---|
+| `true` | unset or `true` | on |
+| `true` | `false` | off |
+| unset or `false` | anything | off |
 
 ```toml
+# machine.toml
 [agents]
 auto_allow_read_only = true
 ```

@@ -492,10 +492,11 @@ mod tests {
         ] {
             assert!(matches!(inbox.submit(&on, asked, 2), Submitted::Pending(_)));
         }
-        // Off by default, and off when either side says false.
+        // Off by default, off when either side says false, and off when only the project says true.
         for off in [
             AgentPolicy::default(),
             AgentPolicy::default().with_machine_read_only(None),
+            AgentPolicy { auto_allow_read_only: Some(true), ..Default::default() }.with_machine_read_only(None),
             AgentPolicy { auto_allow_read_only: Some(false), ..Default::default() }.with_machine_read_only(Some(true)),
             AgentPolicy { auto_allow_read_only: Some(true), ..Default::default() }.with_machine_read_only(Some(false)),
         ] {
