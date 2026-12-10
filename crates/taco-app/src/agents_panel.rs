@@ -944,6 +944,11 @@ fn build_chat_items_with_ui_splits(
             || line.starts_with("approval answered")
             || line.starts_with("approval cancelled")
             || line.starts_with("turn ended:")
+            || line.starts_with("mode: ")
+            || line == "the agent started a turn on its own"
+            || line == "edit allowed by the session mode Accept edits"
+            || (line.starts_with("pushed ") && line.contains(" to "))
+            || line.starts_with("opened pull request ")
             || line.starts_with("accepted into ")
             || line == "stopped"
         {
@@ -4352,6 +4357,36 @@ mod tests {
                 ChatItem::User("Also check the rounding".into()),
                 ChatItem::System { text: "Waits for the turn to end: one more".into(), error: false },
                 ChatItem::System { text: "queued message dropped: the session ended".into(), error: true },
+            ]
+        );
+    }
+
+    #[test]
+    fn node_notices_about_modes_turns_and_publishing_are_not_agent_messages() {
+        let log = vec![
+            entry("mode: Accept edits"),
+            entry("edit allowed by the session mode Accept edits"),
+            entry("turn ended: EndTurn"),
+            entry("the agent started a turn on its own"),
+            entry("agent: the background build finished"),
+            entry("turn ended: EndTurn"),
+            entry("pushed agent/x to origin at 0123abcd"),
+            entry("opened pull request https://git.example/demo/pull/1 into main"),
+        ];
+        let items: Vec<ChatItem> =
+            build_chat_items(None, &log, false, 1_700_000_000).into_iter().map(|t| t.item).collect();
+        let notice = |text: &str| ChatItem::System { text: text.into(), error: false };
+        assert_eq!(
+            items,
+            vec![
+                notice("mode: Accept edits"),
+                notice("edit allowed by the session mode Accept edits"),
+                notice("turn ended: EndTurn"),
+                notice("the agent started a turn on its own"),
+                ChatItem::Assistant("the background build finished".into()),
+                notice("turn ended: EndTurn"),
+                notice("pushed agent/x to origin at 0123abcd"),
+                notice("opened pull request https://git.example/demo/pull/1 into main"),
             ]
         );
     }
