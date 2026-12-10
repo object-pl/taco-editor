@@ -603,7 +603,8 @@ impl App {
             return match b.kind {
                 BufferKind::File => Some(b.id.clone()),
                 BufferKind::Compare => b.id.strip_prefix("compare:").map(str::to_owned),
-                BufferKind::Host(_) => None,
+                // Not a workspace file: copying or revealing it would point at the wrong one.
+                BufferKind::Host(_) | BufferKind::AgentSession => None,
             };
         }
         if live.media(tab).is_some() {

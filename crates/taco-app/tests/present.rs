@@ -142,6 +142,8 @@ struct Harness {
     hub: Arc<PresentHub>,
     token: String,
     _dir: TempDir,
+    /// The session's worktree: a copy of the project whose `src/main.rs` the agent changed.
+    worktree: TempDir,
 }
 
 impl Harness {
@@ -155,16 +157,27 @@ impl Harness {
 
     fn with_viewport(tag: &str, size: (f32, f32), touch: bool) -> Self {
         let dir = demo_project(tag);
+        let worktree = demo_project(&format!("{tag}-worktree"));
+        let session_main = std::fs::read_to_string(worktree.0.join("src/main.rs")).unwrap();
+        worktree.write("src/main.rs", &format!("// changed in the session\n{session_main}"));
         let hub = Arc::new(PresentHub::new());
-        let token = hub.register("guide", dir.0.clone(), dir.0.clone(), "agent/guide".into());
+        let token = hub.register("guide", dir.0.clone(), worktree.0.clone(), "agent/guide".into());
         let connector =
             Arc::new(FakePresentConnector { node: "desktop".into(), agent: "guide".into(), hub: hub.clone() });
         let specs = vec![WorkspaceSpec::local(&dir.0).unwrap()];
         let (mut ui, mut app) = new_app(touch, specs, quiet_host());
         app.set_agents_connector(connector);
         ui.set_viewport(size.0, size.1, 1.0);
-        let mut h =
-            Harness { ui, app, now: 0.0, platform: Box::new(HeadlessPlatform::default()), hub, token, _dir: dir };
+        let mut h = Harness {
+            ui,
+            app,
+            now: 0.0,
+            platform: Box::new(HeadlessPlatform::default()),
+            hub,
+            token,
+            _dir: dir,
+            worktree,
+        };
         h.frames(2);
         if touch && size.0 < 600.0 {
             h.app.handle(&mut h.ui.cx, taco_app::Msg::PhonePanel(Panel::Agents.id().to_owned()));
@@ -201,6 +214,13 @@ impl Harness {
         self.hub.call_tool(&self.token, name, &args)
     }
 
+    /// The absolute path of `rel` in the editor's workspace, as the device reports its root: the
+    /// way an agent names a workspace file rather than its own worktree's.
+    fn ws(&self, rel: &str) -> String {
+        let root = self.app.ui_snapshot(&self.ui.cx).workspace_root.expect("a workspace is open");
+        format!("{root}/{rel}")
+    }
+
     fn tree(&self) -> A11yTree {
         self.ui.accessibility()
     }
@@ -216,7 +236,7 @@ impl Harness {
 #[test]
 fn open_file_reveals_position_and_moves_cursor() {
     let mut h = Harness::new("open-cursor");
-    let res = h.call_tool("taco_open_file", json!({"path": "src/main.rs", "line": 7, "column": 5})).unwrap();
+    let res = h.call_tool("taco_open_file", json!({"path": h.ws("src/main.rs"), "line": 7, "column": 5})).unwrap();
     assert_eq!(res["path"], "src/main.rs");
     h.pump_polls();
 
@@ -233,14 +253,74 @@ fn open_file_reveals_position_and_moves_cursor() {
 }
 
 #[test]
+fn a_worktree_path_opens_the_sessions_version_in_a_marked_read_only_tab() {
+    let mut h = Harness::new("session-file");
+    let res = h.call_tool("taco_open_file", json!({"path": "src/main.rs", "line": 2, "column": 5})).unwrap();
+    assert_eq!(res["scope"], "session");
+    h.pump_polls();
+
+    // The tab holds the session's text, not the workspace's, and its name says whose it is.
+    let id = taco_app::session_tab_id("desktop", "guide", "src/main.rs");
+    assert_eq!(h.app.active_buffer_id(&h.ui.cx).as_deref(), Some(id.as_str()));
+    let editor = h.app.live().unwrap().buffer(&id).expect("the session's tab").editor;
+    let text = h.ui.cx.read(&editor, |e| e.doc.text());
+    assert!(text.starts_with("// changed in the session\n"), "{text}");
+    assert!(h.app.live().unwrap().buffer("src/main.rs").is_none(), "the workspace's file stays closed");
+    let tree = h.tree();
+    assert!(
+        tree.by_role(Role::Tab).iter().any(|n| n.label().is_some_and(|l| l.starts_with("main.rs (session guide)"))),
+        "{}",
+        tree.dump()
+    );
+    assert!(tree.audit().is_empty(), "{:?}", tree.audit());
+    let ui = h.app.ui_snapshot(&h.ui.cx);
+    let tab = ui.editor_groups.iter().flat_map(|g| &g.tabs).find(|t| t.path == id).expect("tab in the UI state");
+    assert_eq!(tab.kind, "session_file");
+    let editor_view = ui.editors.iter().find(|e| e.active_file.as_deref() == Some(id.as_str())).unwrap();
+    assert_eq!(editor_view.cursor, Some((2, 5)));
+
+    // A highlight on the worktree path lands in that tab.
+    let hl = h
+        .call_tool(
+            "taco_highlight",
+            json!({"path": "src/main.rs", "ranges": [{"start_line": 1}], "style": "box", "tone": "note", "label": "new line"}),
+        )
+        .unwrap();
+    h.pump_polls();
+    assert_eq!(h.app.present_highlight_char_ranges(&h.ui.cx, hl["ids"][0].as_str().unwrap()).len(), 1);
+
+    // The person cannot change or save it: the change reaches the workspace through the review.
+    h.ui.set_focus(Some(taco_app::ids::editor(&id)));
+    h.frames(1);
+    h.ui.text_input(&TextInput::Insert("typed ".into()));
+    h.frames(2);
+    assert_eq!(h.ui.cx.read(&editor, |e| e.doc.text()), text);
+    h.app.run_command(&mut h.ui.cx, "file.save");
+    h.frames(2);
+    assert!(!h.worktree.0.join("session:guide@desktop").exists() && !h._dir.0.join("session:guide@desktop").exists());
+
+    // Opening it again after the agent changed the file shows the new text in the same tab.
+    h.worktree.write("src/main.rs", "fn main() {}\n");
+    h.call_tool("taco_open_file", json!({"path": "src/main.rs"})).unwrap();
+    h.pump_polls();
+    assert_eq!(h.ui.cx.read(&editor, |e| e.doc.text()), "fn main() {}\n");
+
+    // Paths outside the worktree and the workspace are refused.
+    for outside in ["../other/src/main.rs", "/etc/hostname"] {
+        let err = h.call_tool("taco_open_file", json!({"path": outside})).unwrap_err();
+        assert!(err.contains("outside the session's worktree"), "{outside}: {err}");
+    }
+}
+
+#[test]
 fn highlight_anchors_as_decoration_moves_with_edits_and_clears() {
     let mut h = Harness::new("highlight");
-    h.call_tool("taco_open_file", json!({"path": "src/main.rs", "line": 1, "column": 1})).unwrap();
+    h.call_tool("taco_open_file", json!({"path": h.ws("src/main.rs"), "line": 1, "column": 1})).unwrap();
     let res = h
         .call_tool(
             "taco_highlight",
             json!({
-                "path": "src/main.rs",
+                "path": h.ws("src/main.rs"),
                 "ranges": [{"start_line": 2, "end_line": 2, "start_column": 5, "end_column": 14}],
                 "style": "underline",
                 "tone": "warning",
@@ -290,7 +370,7 @@ fn highlight_anchors_as_decoration_moves_with_edits_and_clears() {
 #[test]
 fn mark_on_element_and_text_range_and_element_not_found() {
     let mut h = Harness::new("marks");
-    h.call_tool("taco_open_file", json!({"path": "src/main.rs", "line": 6, "column": 1})).unwrap();
+    h.call_tool("taco_open_file", json!({"path": h.ws("src/main.rs"), "line": 6, "column": 1})).unwrap();
     h.pump_polls();
 
     // Unknown element name returns an error listing valid element names.
@@ -313,7 +393,7 @@ fn mark_on_element_and_text_range_and_element_not_found() {
         .call_tool(
             "taco_mark",
             json!({
-                "target": {"type": "range", "path": "src/main.rs", "start_line": 6, "end_line": 9},
+                "target": {"type": "range", "path": h.ws("src/main.rs"), "start_line": 6, "end_line": 9},
                 "tone": "note",
                 "label": "loop range"
             }),
@@ -443,7 +523,7 @@ fn show_diff_opens_read_only_diff_and_follow_toggle_gates_delivery() {
     let follow_btn = tree.find(Role::Button, "Follow agent").expect("Follow agent toggle");
     assert_eq!(follow_btn.toggled(), Some(Toggled::False));
 
-    h.call_tool("taco_open_file", json!({"path": "src/helper.rs", "line": 1, "column": 1})).unwrap();
+    h.call_tool("taco_open_file", json!({"path": h.ws("src/helper.rs"), "line": 1, "column": 1})).unwrap();
     h.pump_polls();
     assert_ne!(h.app.active_buffer_id(&h.ui.cx).as_deref(), Some("src/helper.rs"));
 }

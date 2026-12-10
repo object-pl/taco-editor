@@ -190,6 +190,33 @@ not packaged or installed by anything: `docs/claude-adapter-spike.md`. As an age
 
 The setup for working on this repository from Taco with a Claude Code session, including the editor tools under an organization's managed settings, is in `docs/develop-in-taco.md`.
 
+## Editor tools and the session's worktree
+
+The `taco-present` server of a session knows the session from the token in its URL (`/mcp/<token>`, one token per
+session), so every path an agent passes to a tool is resolved against that session's worktree first. The display and
+read tools (`taco_open_file`, `taco_highlight`, a range in `taco_mark`, `taco_show_diff`, `taco_read_buffer`) take:
+
+- a path relative to the worktree, or an absolute path inside it: the session's version of the file;
+- an absolute path inside the folder open in the editor of the following device (`ui.workspace_root` of
+  `taco_ui_state`): the workspace's file, as before;
+- anything else is refused with both roots in the message, and so is a path into `.git`.
+
+`taco_open_file` on a worktree path makes the node read the file (1 MB at most, UTF-8 text only) and send its text
+to the device. The editor shows it in a read-only tab named `main.rs (session <agent>)`, so the person can read the
+agent's version before accepting the review without taking it for the workspace's file. The tab cannot be typed in
+or saved; opening the file again replaces its text with the worktree's current one. A highlight or a range mark on a
+worktree path is drawn in that tab, so the agent opens the file first. `taco_read_buffer` on a worktree path reads
+the file on the node and answers without asking the device. A worktree file whose symbolic link leads out of the
+worktree is refused.
+
+The editing tools (`taco_edit_file`, `taco_save_file`, `taco_create_file`, `taco_rename_path`, `taco_delete_path`)
+still change the editor's workspace: their paths are relative to it or absolute inside it. A path in the worktree is
+refused with the reason, because the agent changes its worktree with its own file tools and the change reaches the
+workspace through the review.
+
+The presentation protocol is version 2 since this change. A device and a node of different versions exchange no
+presentation commands, because an older editor would open a worktree path in its own workspace.
+
 ## Publishing a session's branch
 
 Review offers "Push branch" (`git push -u <remote> agent/<name>`) and, on a node with `gh` in `PATH`, "Open pull request" (`gh pr create`). Both run on the node that hosts the session, under the node's own git credentials and `gh` login, and both wait for a confirmation in a dialog that names the remote, its URL and the branches. Details: `docs/develop-in-taco.md`, section "Working with the session". A node finds `gh` in `PATH`; `HostConfig::gh` sets another program, which the tests use for a stand-in.

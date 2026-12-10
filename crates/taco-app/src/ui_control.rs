@@ -21,7 +21,7 @@ use taco_render::Color;
 use taco_ui::widgets::{ButtonKind, button};
 use taco_ui::{Access, Cx, Element, Id, Role, div, text};
 
-use crate::app::{App, Msg, send};
+use crate::app::{App, BufferKind, Msg, send};
 use crate::commands;
 use crate::editors::{pane_title, side_from};
 use crate::icons::{ExtraIcon, Icon, SIZE_SMALL, extra_icon_sized, icon_sized};
@@ -1454,7 +1454,8 @@ impl App {
                             let lines = cx.read(&b.editor, |e| logical_line_count(e.doc.rope()));
                             let dirty = b.is_dirty(cx);
                             let changed_by = if dirty { b.changed_by_agent.clone() } else { None };
-                            (b.label.clone(), "file".to_owned(), dirty, changed_by, Some(lines as u32))
+                            let kind = if b.kind == BufferKind::AgentSession { "session_file" } else { "file" };
+                            (b.label.clone(), kind.to_owned(), dirty, changed_by, Some(lines as u32))
                         } else if let Some(m) = live.media(fid) {
                             (m.label.clone(), "media".to_owned(), false, None, None)
                         } else {

@@ -11,14 +11,14 @@ use std::rc::Rc;
 use rustaco_core::{DecorationId, Rope, Stickiness, char_to_position, line_len};
 use taco_agents::{
     AgentRequest, AgentResponse, AgentsConnector, EditorViewInfo, ElementKind, HighlightStyle, MarkTarget,
-    NamedElement, PRESENT_PROTOCOL_VERSION, PresentCommand, PresentEnvelope, TextRange, Tone, UiActionReply,
+    NamedElement, PRESENT_PROTOCOL_VERSION, PathScope, PresentCommand, PresentEnvelope, TextRange, Tone, UiActionReply,
     UiSnapshot,
 };
 use taco_render::{Color, Rect, Scene, TextStyle};
 use taco_ui::widgets::{ButtonKind, PanelHeader, button, dock_panel_id};
 use taco_ui::{Access, Cx, Element, Id, Role, Theme, canvas, div, text};
 
-use crate::app::{App, Msg, ids, send};
+use crate::app::{App, BufferKind, Msg, ids, send};
 use crate::diff_widget::{DiffHandles, DiffModel, diff_view};
 use crate::editors::pane_title;
 use crate::features::spans_of;
@@ -28,6 +28,36 @@ use crate::panels::{MOST_EDITORS, Panel, editor_panel_id};
 /// Dedicated `rustaco_core::Decorations` owner id for agent presentation ranges (separate from
 /// `object_kit_apps`'s diagnostic owner `0x7AC0_0000`).
 pub const AGENT_PRESENT_OWNER: u32 = 0x7AC0_1000;
+
+/// The prefix of the tab id of a file from an agent session's worktree.
+const SESSION_TAB: &str = "session:";
+
+/// The tab id of `path` (relative to the worktree) of session `agent` on `node`:
+/// `session:<agent>@<node>/<path>`. It is not a workspace path, so nothing reads or writes it
+/// through the workspace.
+pub fn session_tab_id(node: &str, agent: &str, path: &str) -> String {
+    format!("{SESSION_TAB}{agent}@{node}/{path}")
+}
+
+pub fn is_session_tab_id(id: &str) -> bool {
+    id.starts_with(SESSION_TAB)
+}
+
+/// How a tab id reads for a person: a session tab as `<path> (session <agent>)`, any other id as it is.
+pub fn tab_display(id: &str) -> String {
+    let Some(rest) = id.strip_prefix(SESSION_TAB) else { return id.to_owned() };
+    let Some((who, path)) = rest.split_once('/') else { return id.to_owned() };
+    let agent = who.split_once('@').map_or(who, |(agent, _)| agent);
+    format!("{path} (session {agent})")
+}
+
+/// The id of the buffer a path of a presentation command refers to on this device.
+fn present_buffer_id(node: &str, agent: &str, scope: PathScope, path: String) -> String {
+    match scope {
+        PathScope::Workspace => path,
+        PathScope::Session => session_tab_id(node, agent, &path),
+    }
+}
 
 /// Messages handled by the presentation module.
 #[derive(Clone, Debug)]
@@ -450,7 +480,18 @@ impl App {
                 // An id that is never laid out leaves nothing focused, as before the command.
                 cx.request_focus(before.unwrap_or_else(|| Id::new("present-keeps-no-focus")));
             }
-            PresentCommand::Highlight { id, path, ranges, style, tone, label } => {
+            PresentCommand::OpenSessionFile { path, line, column, text } => {
+                let before = cx.focused_id();
+                self.close_present_diff(cx);
+                self.show_panel(cx, Panel::Editor);
+                self.open_session_file(cx, node, agent, &path, &text);
+                let id = session_tab_id(node, agent, &path);
+                self.open_at(cx, &id, line.saturating_sub(1) as usize, column.saturating_sub(1) as usize);
+                self.attach_pending_present_decorations(cx);
+                cx.request_focus(before.unwrap_or_else(|| Id::new("present-keeps-no-focus")));
+            }
+            PresentCommand::Highlight { id, path, ranges, style, tone, label, scope } => {
+                let path = present_buffer_id(node, agent, scope, path);
                 self.present.highlights.retain(|h| !(h.node == node && h.agent == agent && h.id == id));
                 self.present.highlights.push(ActiveHighlight {
                     id,
@@ -467,6 +508,15 @@ impl App {
                 self.sync_present_decorations(cx, &path);
             }
             PresentCommand::Mark { id, target, tone, label } => {
+                // On this device a range mark names the buffer it is drawn on.
+                let target = match target {
+                    MarkTarget::Range { path, range, scope } => MarkTarget::Range {
+                        path: present_buffer_id(node, agent, scope, path),
+                        range,
+                        scope: PathScope::Workspace,
+                    },
+                    element => element,
+                };
                 self.present.marks.retain(|m| !(m.node == node && m.agent == agent && m.id == id));
                 let range_path = match &target {
                     MarkTarget::Range { path, .. } => Some(path.clone()),
@@ -589,6 +639,27 @@ impl App {
         cx.notify();
     }
 
+    /// Puts the text the node read from the session's worktree into the session's read-only tab
+    /// of `path`, making the tab when it is not open. The tab's label names the session, so it is
+    /// not taken for the workspace's file.
+    pub(crate) fn open_session_file(&mut self, cx: &mut Cx, node: &str, agent: &str, path: &str, text: &str) {
+        let Some(live) = self.live() else { return };
+        let id = session_tab_id(node, agent, path);
+        if live.buffer(&id).is_some() {
+            cx.update(&live.buffer(&id).expect("open").editor, |e, _| e.read_only = false);
+            self.load_into(cx, &id, text);
+        } else {
+            let name = path.rsplit('/').next().unwrap_or(path);
+            let label = format!("{name} (session {agent})");
+            let buffer = self.make_buffer(cx, &id, &label, BufferKind::AgentSession, text);
+            self.live_mut().expect("live").buffers.push(buffer);
+        }
+        if let Some(b) = self.live().and_then(|l| l.buffer(&id)) {
+            cx.update(&b.editor, |e, _| e.read_only = true);
+        }
+        self.say(format!("Opened {path} from the worktree of session {agent} (read-only)"));
+    }
+
     /// Removes every local highlight, mark, and agent-opened diff belonging to `(node, agent)`.
     pub fn dismiss_agent_present(&mut self, cx: &mut Cx, node: &str, agent: &str) {
         let mut touched = BTreeSet::new();
@@ -635,7 +706,7 @@ impl App {
         }
         if let Some(m) = self.present.marks.iter().find(|m| m.node == node && m.agent == agent && m.id == id).cloned() {
             match m.target {
-                MarkTarget::Range { path, range } => {
+                MarkTarget::Range { path, range, .. } => {
                     self.close_present_diff(cx);
                     self.show_panel(cx, Panel::Editor);
                     self.open_at(
@@ -714,7 +785,7 @@ impl App {
                 hl_slots.push((idx, start_at));
             }
             for (idx, m) in self.present.marks.iter().enumerate() {
-                if let MarkTarget::Range { path: mp, range } = &m.target
+                if let MarkTarget::Range { path: mp, range, .. } = &m.target
                     && mp == path
                 {
                     let slot = ranges_out.len();
@@ -1007,17 +1078,16 @@ impl App {
                     let k = kind.map_or("element", ElementKind::as_str);
                     (self.resolve_element_rect(cx, *kind, name), None, format!("{k} {name}"), false)
                 }
-                MarkTarget::Range { path, range } => {
+                MarkTarget::Range { path, range, .. } => {
                     let char_range = self.current_mark_range(cx, m, path, range);
                     let resolved =
                         char_range.and_then(|r| self.resolve_range_rects(cx, path, r)).and_then(|(clip, rects)| {
                             union_rects(&rects).map(|u| u.intersect(&clip)).filter(|r| !r.is_empty()).map(|r| (r, clip))
                         });
+                    let desc = format!("{} lines {}-{}", tab_display(path), range.start_line, range.end_line);
                     match resolved {
-                        Some((r, clip)) => {
-                            (Some(r), Some(clip), format!("{path} lines {}-{}", range.start_line, range.end_line), true)
-                        }
-                        None => (None, None, format!("{path} lines {}-{}", range.start_line, range.end_line), true),
+                        Some((r, clip)) => (Some(r), Some(clip), desc, true),
+                        None => (None, None, desc, true),
                     }
                 }
             };
@@ -1305,7 +1375,7 @@ impl App {
                 agent,
                 &h.id,
                 tone_color(&t, h.tone),
-                &format!("{} · {} {}", h.agent, h.path, range_txt),
+                &format!("{} · {} {}", h.agent, tab_display(&h.path), range_txt),
                 what,
                 off,
                 wide,
@@ -1315,7 +1385,9 @@ impl App {
             let off = self.present.off_screen.contains(&m.id);
             let target_txt = match &m.target {
                 MarkTarget::Element { name, .. } => name.clone(),
-                MarkTarget::Range { path, range } => format!("{path} L{}-{}", range.start_line, range.end_line),
+                MarkTarget::Range { path, range, .. } => {
+                    format!("{} L{}-{}", tab_display(path), range.start_line, range.end_line)
+                }
             };
             let what = m.label.as_deref().unwrap_or("mark");
             chips.push(mark_chip(
