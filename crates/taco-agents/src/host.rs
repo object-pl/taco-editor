@@ -63,6 +63,9 @@ pub struct HostConfig {
     /// The GitHub CLI for pull requests; `None` looks for `gh` in `PATH`. A path that does not
     /// exist means the node has no `gh`.
     pub gh: Option<PathBuf>,
+    /// How long `git push` and `gh pr create` may run; past it they are killed and the review
+    /// lock is released.
+    pub publish_timeout: Duration,
 }
 
 impl HostConfig {
@@ -77,6 +80,7 @@ impl HostConfig {
                 std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
             }),
             gh: None,
+            publish_timeout: publish::DEFAULT_TIMEOUT,
         }
     }
 
@@ -708,7 +712,8 @@ impl AgentHost {
             AgentRequest::Push { agent, remote } => {
                 let s = self.publish_session(&agent, true)?;
                 let _one = self.shared.review.lock().unwrap_or_else(|e| e.into_inner());
-                let pushed = publish::push(&s.borrow(), &remote, &format!("Work of agent {agent}"))?;
+                let pushed =
+                    publish::push(&s.borrow(), &remote, &format!("Work of agent {agent}"), config.publish_timeout)?;
                 let mut state = lock(&self.shared.state);
                 if let Some(slot) = state.slots.get_mut(&agent) {
                     let _ = slot.refresh_changed_files();
@@ -721,7 +726,8 @@ impl AgentHost {
             AgentRequest::OpenPullRequest { agent, remote } => {
                 let s = self.publish_session(&agent, true)?;
                 let _one = self.shared.review.lock().unwrap_or_else(|e| e.into_inner());
-                let pr = publish::open_pull_request(&s.borrow(), &remote, config.gh.as_deref())?;
+                let pr =
+                    publish::open_pull_request(&s.borrow(), &remote, config.gh.as_deref(), config.publish_timeout)?;
                 let mut state = lock(&self.shared.state);
                 if let Some(slot) = state.slots.get_mut(&agent) {
                     slot.activity.push(now, format!("opened pull request {} into {}", pr.url, pr.base));

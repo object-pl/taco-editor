@@ -57,6 +57,11 @@ impl Fixture {
 
     /// `gh` is the GitHub CLI the host uses; `None` leaves the host's default (`gh` in `PATH`).
     fn with_gh(gh: Option<PathBuf>) -> Self {
+        Self::with_publish(gh, taco_agents::publish::DEFAULT_TIMEOUT)
+    }
+
+    /// Also sets how long a push or `gh` may run.
+    fn with_publish(gh: Option<PathBuf>, publish_timeout: Duration) -> Self {
         static N: AtomicU32 = AtomicU32::new(0);
         let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
             "host-{}-{}",
@@ -83,10 +88,11 @@ impl Fixture {
         let config = HostConfig::new("node-a", root.join("worktrees"), Arc::new(move || group.clone()))
             .repo("demo", &repo)
             .kind("fake", taco_exec::Command::new(FAKE, &[]));
-        let config = match gh {
+        let mut config = match gh {
             Some(gh) => config.gh(gh),
             None => config,
         };
+        config.publish_timeout = publish_timeout;
         let host = AgentHost::start(config);
         let connector = InProcess::new(vec![host.clone()]);
         Self { root, repo, desktop, tablet, outsider, host, connector }
@@ -997,4 +1003,55 @@ fn publishing_refuses_unknown_remotes_option_like_names_a_working_agent_and_a_no
 
 fn fx_missing() -> PathBuf {
     Path::new(env!("CARGO_TARGET_TMPDIR")).join("no-such-gh")
+}
+
+#[test]
+fn a_hanging_gh_or_push_is_stopped_after_the_timeout_and_the_review_lock_is_released() {
+    if !have_git() {
+        return;
+    }
+    let fx = Fixture::with_publish(Some(FAKE_GH.into()), Duration::from_secs(1));
+    let bare = bare_origin(&fx);
+    edited_and_idle(&fx, "slow");
+    let AgentResponse::Pushed(_) = fx.call(AgentRequest::Push { agent: "slow".into(), remote: "origin".into() }) else {
+        panic!("not pushed")
+    };
+
+    // gh never answers: stopped, with a readable error, and the node answers again at once.
+    std::fs::write(fx.root.join("worktrees/demo/fake-gh.hang"), "").unwrap();
+    let started = Instant::now();
+    let AgentResponse::Error(e) =
+        fx.call(AgentRequest::OpenPullRequest { agent: "slow".into(), remote: "origin".into() })
+    else {
+        panic!("a hanging gh answered")
+    };
+    assert!(e.contains("gh pr create did not finish in 1 s and was stopped"), "{e}");
+    assert!(started.elapsed() < Duration::from_secs(20), "{:?}", started.elapsed());
+    let AgentResponse::Review(_) = fx.call(AgentRequest::Review { agent: "slow".into() }) else {
+        panic!("the review lock was kept")
+    };
+
+    // A remote whose hook never ends: the push is stopped the same way.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let hook = bare.join("hooks/pre-receive");
+        std::fs::write(&hook, "#!/bin/sh\nsleep 60\n").unwrap();
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(fx.root.join("worktrees/demo/slow/src/lib.rs"), "pub fn one() -> u32 { 12 }\n").unwrap();
+        let before = git(&bare, &["rev-parse", "refs/heads/agent/slow"]);
+        let started = Instant::now();
+        let AgentResponse::Error(e) = fx.call(AgentRequest::Push { agent: "slow".into(), remote: "origin".into() })
+        else {
+            panic!("a hanging push answered")
+        };
+        assert!(e.contains("git push to origin did not finish in 1 s and was stopped"), "{e}");
+        assert!(started.elapsed() < Duration::from_secs(20), "{:?}", started.elapsed());
+        assert_eq!(git(&bare, &["rev-parse", "refs/heads/agent/slow"]), before);
+        let AgentResponse::Review(_) = fx.call(AgentRequest::Review { agent: "slow".into() }) else {
+            panic!("the review lock was kept")
+        };
+    }
+    #[cfg(not(unix))]
+    let _ = bare;
 }

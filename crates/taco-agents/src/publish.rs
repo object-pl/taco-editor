@@ -8,14 +8,20 @@
 //!
 //! `gh` signs in on its own (`gh auth login` on the node); Taco never passes it a token.
 
+use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
 use crate::error::{AgentError, Result};
 use crate::review::{self, git_as, identity_args};
 use crate::worktree::git;
+
+/// How long `git push` and `gh pr create` may run before they are stopped.
+pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// The remote a session publishes to when the device names none and the repository has it.
 pub const DEFAULT_REMOTE: &str = "origin";
@@ -207,21 +213,107 @@ pub fn info(s: &Session, remote: Option<&str>, gh: Option<&Path>) -> Result<Publ
     })
 }
 
+/// What a process said and whether it succeeded.
+struct Ran {
+    ok: bool,
+    stdout: String,
+    stderr: String,
+}
+
+/// Kills `child` and everything it started (on Unix it leads its own process group).
+fn kill_tree(child: &mut Child) {
+    #[cfg(unix)]
+    {
+        let _ = Command::new("kill").args(["-KILL", &format!("-{}", child.id())]).stderr(Stdio::null()).status();
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let _ = Command::new("taskkill")
+            .args(["/PID", &child.id().to_string(), "/T", "/F"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(0x0800_0000)
+            .status();
+    }
+    let _ = child.kill();
+}
+
+fn collect(mut pipe: impl Read + Send + 'static) -> (Arc<Mutex<Vec<u8>>>, std::thread::JoinHandle<()>) {
+    let sink = Arc::new(Mutex::new(Vec::new()));
+    let out = sink.clone();
+    let handle = std::thread::spawn(move || {
+        let mut buf = [0u8; 8192];
+        while let Ok(n) = pipe.read(&mut buf) {
+            if n == 0 {
+                break;
+            }
+            if let Ok(mut v) = out.lock()
+                && v.len() < 1 << 20
+            {
+                v.extend_from_slice(&buf[..n]);
+            }
+        }
+    });
+    (sink, handle)
+}
+
+/// Runs `command` with stdin closed for at most `timeout`. Past it the process and its children
+/// are killed and the error says `what` did not finish, so the caller's locks are released.
+fn run_limited(mut command: Command, what: &str, timeout: Duration) -> Result<Ran> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = command.spawn()?;
+    let (stdout, out_thread) = collect(child.stdout.take().expect("piped stdout"));
+    let (stderr, err_thread) = collect(child.stderr.take().expect("piped stderr"));
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        if Instant::now() >= deadline {
+            kill_tree(&mut child);
+            let _ = child.wait();
+            // The reader threads end when the killed processes close their pipes; they are
+            // not waited for, so a grandchild that escaped cannot hold the caller.
+            return Err(AgentError::Protocol(format!(
+                "{what} did not finish in {} s and was stopped; check the network and the credentials on the node",
+                timeout.as_secs()
+            )));
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let _ = out_thread.join();
+    let _ = err_thread.join();
+    let text =
+        |v: &Arc<Mutex<Vec<u8>>>| String::from_utf8_lossy(&v.lock().unwrap_or_else(|e| e.into_inner())).into_owned();
+    Ok(Ran { ok: status.success(), stdout: text(&stdout), stderr: text(&stderr) })
+}
+
 /// Commits the agent's uncommitted work with `message` and pushes its branch to `remote`,
-/// setting the upstream.
-pub fn push(s: &Session, remote: &str, message: &str) -> Result<Pushed> {
+/// setting the upstream. The push is stopped after `timeout`.
+pub fn push(s: &Session, remote: &str, message: &str, timeout: Duration) -> Result<Pushed> {
     remote_url(s.repo, remote)?;
     let committed_files = uncommitted(s.worktree)?;
     if committed_files > 0 {
         git_as(s.worktree, &identity_args(s.repo), &["commit", "-q", "-m", message])?;
     }
     let refspec = format!("refs/heads/{0}:refs/heads/{0}", s.branch);
-    git(s.repo, &["push", "-u", "--", remote, &refspec]).map_err(|e| match e {
-        AgentError::Git { stderr, .. } => {
-            AgentError::Protocol(format!("pushing {} to {remote} failed: {stderr}", s.branch))
-        }
-        other => other,
-    })?;
+    let mut command = Command::new("git");
+    command.arg("-C").arg(s.repo).args(["push", "-u", "--", remote, &refspec]).env("GIT_TERMINAL_PROMPT", "0");
+    let ran = run_limited(command, &format!("git push to {remote}"), timeout)?;
+    if !ran.ok {
+        return Err(AgentError::Protocol(format!("pushing {} to {remote} failed: {}", s.branch, ran.stderr.trim())));
+    }
     let commit = git(s.repo, &["rev-parse", "--short=8", &format!("refs/heads/{}", s.branch)])?.trim().to_owned();
     Ok(Pushed { remote: remote.to_owned(), branch: s.branch.to_owned(), commit, committed_files })
 }
@@ -265,8 +357,8 @@ pub fn url_of(stdout: &str) -> Option<String> {
 }
 
 /// `gh pr create --base <base> --head <branch>` in the worktree, after checking that `remote`
-/// has the branch at its current tip.
-pub fn open_pull_request(s: &Session, remote: &str, gh: Option<&Path>) -> Result<PullRequest> {
+/// has the branch at its current tip. `gh` is stopped after `timeout`.
+pub fn open_pull_request(s: &Session, remote: &str, gh: Option<&Path>, timeout: Duration) -> Result<PullRequest> {
     let program =
         find_gh(gh).ok_or_else(|| AgentError::Protocol("the GitHub CLI `gh` is not installed on this node".into()))?;
     remote_url(s.repo, remote)?;
@@ -289,21 +381,13 @@ pub fn open_pull_request(s: &Session, remote: &str, gh: Option<&Path>) -> Result
         .env("GH_PROMPT_DISABLED", "1")
         .env("GH_NO_UPDATE_NOTIFIER", "1")
         .env("GIT_TERMINAL_PROMPT", "0")
-        .env("NO_COLOR", "1")
-        .stdin(Stdio::null());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        .env("NO_COLOR", "1");
+    let ran = run_limited(command, "gh pr create", timeout)?;
+    if !ran.ok {
+        return Err(AgentError::Protocol(format!("gh pr create failed: {}", ran.stderr.trim())));
     }
-    let out = command.output()?;
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    if !out.status.success() {
-        return Err(AgentError::Protocol(format!("gh pr create failed: {}", stderr.trim())));
-    }
-    let url = url_of(&stdout)
-        .ok_or_else(|| AgentError::Protocol(format!("gh pr create printed no URL: {}", stdout.trim())))?;
+    let url = url_of(&ran.stdout)
+        .ok_or_else(|| AgentError::Protocol(format!("gh pr create printed no URL: {}", ran.stdout.trim())))?;
     Ok(PullRequest { url, base, branch: s.branch.to_owned() })
 }
 
