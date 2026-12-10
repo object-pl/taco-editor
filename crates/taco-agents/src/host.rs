@@ -268,6 +268,10 @@ struct Slot {
     changed_files: Vec<String>,
     activity: Activity,
     refreshed: Instant,
+    /// Prompts that arrived while a turn was running, oldest first. The driving thread sends
+    /// the first one when the turn ends; a stop or a failed agent drops them with a line in
+    /// the activity. Kept in memory only: a node restart stops the session anyway.
+    queued: VecDeque<String>,
 }
 
 impl Slot {
@@ -379,6 +383,7 @@ fn restore_slots(config: &HostConfig) -> BTreeMap<String, Slot> {
                     changed_files,
                     activity,
                     refreshed: Instant::now(),
+                    queued: VecDeque::new(),
                 },
             );
         }
@@ -514,6 +519,7 @@ impl AgentHost {
         let State { slots, inbox } = &mut *state;
         for slot in slots.values_mut() {
             slot.activity.flush_message();
+            drop_queued(slot, now);
             if let Some(mut agent) = slot.agent.take() {
                 let _ = agent.stop(inbox, now, Duration::from_millis(500));
                 let _ = agent.refresh_changed_files();
@@ -599,6 +605,7 @@ impl AgentHost {
                     slot.changed_files = live.snapshot().changed_files;
                 }
                 slot.activity.flush_message();
+                drop_queued(slot, now);
                 slot.status = AgentStatus::Stopped;
                 let _ = slot.refresh_changed_files();
                 self.shared.present.unregister(&agent);
@@ -612,10 +619,21 @@ impl AgentHost {
                     .agent
                     .as_mut()
                     .ok_or_else(|| AgentError::Protocol(format!("{agent} is stopped; resume it first")))?;
-                live.prompt(&text)?;
-                slot.task = live.snapshot().task;
-                slot.status = live.status().clone();
-                slot.activity.push(now, format!("you: {}", text.lines().next().unwrap_or("")));
+                // A prompt during a turn waits for the turn to end; one that arrives while
+                // others wait goes behind them, so the agent reads them in the order written.
+                let result = if slot.queued.is_empty() { live.prompt(&text) } else { Err(AgentError::Busy) };
+                match result {
+                    Ok(()) => {
+                        slot.task = live.snapshot().task;
+                        slot.status = live.status().clone();
+                        slot.activity.push(now, format!("you: {}", first_line(&text)));
+                    }
+                    Err(AgentError::Busy) => {
+                        slot.activity.push(now, format!("queued: {}", first_line(&text)));
+                        slot.queued.push_back(text);
+                    }
+                    Err(e) => return Err(e),
+                }
                 save_store(&config.worktrees, &state.slots);
                 Ok(AgentResponse::Done)
             }
@@ -730,6 +748,9 @@ impl AgentHost {
             {
                 let _ = live.stop(inbox, now, STOP_GRACE);
                 slot.status = AgentStatus::Stopped;
+            }
+            if let Some(slot) = slots.get_mut(agent) {
+                drop_queued(slot, now);
             }
             inbox.cancel_agent(agent, now);
             self.shared.present.unregister(agent);
@@ -917,6 +938,7 @@ impl AgentHost {
                 changed_files: Vec::new(),
                 activity,
                 refreshed: Instant::now(),
+                queued: VecDeque::new(),
             },
         );
         save_store(&config.worktrees, &state.slots);
@@ -935,6 +957,53 @@ impl Drop for AgentHost {
             save_store(&self.shared.config.worktrees, &state.slots);
         }
         // The slots go with the shared state; every agent kills its process when dropped.
+    }
+}
+
+/// The first line of a prompt, for the activity log.
+fn first_line(text: &str) -> &str {
+    text.lines().next().unwrap_or("")
+}
+
+/// Forgets the prompts that waited for a turn that will not end normally, and says so.
+fn drop_queued(slot: &mut Slot, now: u64) {
+    match slot.queued.len() {
+        0 => {}
+        1 => slot.activity.push(now, "queued message dropped: the session ended".to_owned()),
+        n => slot.activity.push(now, format!("{n} queued messages dropped: the session ended")),
+    }
+    slot.queued.clear();
+}
+
+/// Sends the oldest waiting prompt once the agent's turn has ended. `true` when one was sent.
+fn send_queued(slot: &mut Slot, now: u64) -> bool {
+    let Some(status) = slot.agent.as_ref().map(|a| a.status().clone()) else { return false };
+    match status {
+        AgentStatus::Idle => {}
+        AgentStatus::Stopped | AgentStatus::Error(_) => {
+            drop_queued(slot, now);
+            return true;
+        }
+        _ => return false,
+    }
+    let Some(text) = slot.queued.pop_front() else { return false };
+    let Some(live) = slot.agent.as_mut() else { return false };
+    match live.prompt(&text) {
+        Ok(()) => {
+            slot.task = live.snapshot().task;
+            slot.status = live.status().clone();
+            slot.activity.push(now, format!("you: {}", first_line(&text)));
+            true
+        }
+        Err(AgentError::Busy) => {
+            slot.queued.push_front(text);
+            false
+        }
+        Err(e) => {
+            slot.activity.push(now, format!("error: the queued message was not sent: {e}"));
+            drop_queued(slot, now);
+            true
+        }
     }
 }
 
@@ -1013,6 +1082,10 @@ fn drive(shared: &Shared, stop: &AtomicBool) {
                             break;
                         }
                     }
+                }
+                if !slot.queued.is_empty() && send_queued(slot, now) {
+                    busy = true;
+                    dirty = true;
                 }
             }
             if dirty {

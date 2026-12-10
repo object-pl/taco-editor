@@ -154,6 +154,14 @@ enum Event {
         agent: String,
         error: String,
     },
+    /// A node that does not queue prompts refused one because a turn was running; the text
+    /// goes back into the prompt field so it is not lost.
+    PromptRefused {
+        node: String,
+        agent: String,
+        text: String,
+        error: String,
+    },
     /// The outcome of an action, in words; the next frame polls again.
     Done {
         said: Result<String, String>,
@@ -784,6 +792,22 @@ fn build_chat_items_with_ui_splits(
             items.push(TimedChatItem { at, activity_pos: pos, item: ChatItem::User(prompt.to_owned()) });
             continue;
         }
+        if let Some(prompt) = line.strip_prefix("queued: ") {
+            items.push(TimedChatItem {
+                at,
+                activity_pos: pos,
+                item: ChatItem::System { text: format!("Waits for the turn to end: {prompt}"), error: false },
+            });
+            continue;
+        }
+        if line.contains("queued message") && line.ends_with("dropped: the session ended") {
+            items.push(TimedChatItem {
+                at,
+                activity_pos: pos,
+                item: ChatItem::System { text: line.to_owned(), error: true },
+            });
+            continue;
+        }
         if let Some(plan_line) = is_plan_line(line) {
             if let Some(TimedChatItem { item: ChatItem::Plan(entries), activity_pos, .. }) = items.last_mut() {
                 entries.push(plan_line);
@@ -1329,6 +1353,20 @@ impl App {
                 self.withdraw_all_ui_actions_for(cx, &node, &agent);
                 self.agents.activity_cache.remove(&(node, agent));
                 self.agents_say(error, true);
+                self.force_agents_poll_now();
+                cx.notify();
+            }
+            Event::PromptRefused { node, agent, text, error } => {
+                // Only into an empty field of the same session: never over what was typed since.
+                let same = self.agents.selected(cx).is_some_and(|(n, a)| n == node && a.name == agent);
+                if same && let Some(state) = self.agents.widgets.as_ref().map(|w| w.prompt) {
+                    if text_of(cx, &state).is_empty() {
+                        cx.update(&state, |s, _| *s = InputState::new(&text));
+                    }
+                    self.agents_say(format!("{error}; the message stays in the field until the turn ends"), true);
+                } else {
+                    self.agents_say(format!("{error}; the message was not sent: {text}"), true);
+                }
                 self.force_agents_poll_now();
                 cx.notify();
             }
@@ -2015,16 +2053,20 @@ impl App {
             return;
         }
         clear(cx, &state);
+        let sent = prompt.clone();
         cx.update(&scroll, |s, _| s.pinned_bottom = true);
         let name = snap.name.clone();
         let display = session_title(&snap).to_owned();
         self.agents.spawn(move |conn| {
-            let res = said(conn.call(&node, &AgentRequest::Prompt { agent: name.clone(), text: prompt }), |_| {
+            let res = said(conn.call(&node, &AgentRequest::Prompt { agent: name.clone(), text: sent }), |_| {
                 Some(format!("sent a prompt to {display}"))
             });
             match res {
                 Err(error) if error.contains("is stopped; resume it first") => {
                     Event::SessionStopped { node, agent: name, error }
+                }
+                Err(error) if error.contains("a prompt is already running") => {
+                    Event::PromptRefused { node, agent: name, text: prompt, error }
                 }
                 said => Event::Done { said, close_review: false },
             }
@@ -3983,6 +4025,31 @@ mod tests {
 
     fn entry(text: &str) -> ActivityEntry {
         ActivityEntry { at: 1_700_000_000, text: text.to_owned() }
+    }
+
+    #[test]
+    fn queued_prompts_are_notices_until_the_node_sends_them() {
+        let log = vec![
+            entry("you: Check totals"),
+            entry("queued: Also check the rounding"),
+            entry("turn ended: EndTurn"),
+            entry("you: Also check the rounding"),
+            entry("queued: one more"),
+            entry("queued message dropped: the session ended"),
+        ];
+        let items: Vec<ChatItem> =
+            build_chat_items(None, &log, false, 1_700_000_000).into_iter().map(|t| t.item).collect();
+        assert_eq!(
+            items,
+            vec![
+                ChatItem::User("Check totals".into()),
+                ChatItem::System { text: "Waits for the turn to end: Also check the rounding".into(), error: false },
+                ChatItem::System { text: "turn ended: EndTurn".into(), error: false },
+                ChatItem::User("Also check the rounding".into()),
+                ChatItem::System { text: "Waits for the turn to end: one more".into(), error: false },
+                ChatItem::System { text: "queued message dropped: the session ended".into(), error: true },
+            ]
+        );
     }
 
     #[test]

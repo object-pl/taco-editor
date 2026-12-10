@@ -1956,6 +1956,8 @@ impl AgentsConnector for ShiftingCluster {
             ]),
             AgentRequest::Approvals => AgentResponse::Approvals(Vec::new()),
             AgentRequest::ActivityLog { since, .. } => AgentResponse::ActivityLog { entries: Vec::new(), next: *since },
+            // A node from before prompt queueing refuses a prompt during a turn.
+            AgentRequest::Prompt { .. } => AgentResponse::Error("a prompt is already running".into()),
             _ => AgentResponse::Done,
         })
     }
@@ -2012,4 +2014,128 @@ fn the_selected_session_stays_selected_when_the_list_changes_or_a_node_misses_po
     h.until("long-test chat back", |h| h.tree().find(Role::Group, "Chat with long-test").is_some());
     assert_eq!(h.tree().by_role(Role::ListBoxOption)[2].is_selected(), Some(true));
     h.assert_a11y_clean();
+}
+
+#[test]
+fn a_prompt_refused_by_an_older_node_goes_back_into_the_field() {
+    use std::sync::atomic::AtomicBool;
+    let dir = project("refused-prompt");
+    let mut h = Harness::desktop(&dir);
+    h.app.set_agents_connector(Arc::new(ShiftingCluster {
+        extra_on_beta: Arc::new(AtomicBool::new(false)),
+        alpha_down: Arc::new(AtomicBool::new(false)),
+    }));
+    h.key("ctrl-shift-a");
+    h.until("bench-parser chat open", |h| h.tree().find(Role::Group, "Chat with bench-parser").is_some());
+    h.click(Id::new("agent-prompt"));
+    h.type_text("Run the benchmarks again");
+    h.key("enter");
+    h.until("the refused text is back in the field", |h| {
+        h.tree()
+            .find(Role::TextInput, "Prompt for the selected agent")
+            .and_then(|n| n.text())
+            .is_some_and(|t| t == "Run the benchmarks again")
+    });
+    let error = h.tree().find(Role::TextInput, "Agent error").and_then(|n| n.text());
+    assert!(error.as_deref().is_some_and(|e| e.contains("stays in the field")), "{error:?}");
+}
+
+/// `taco-fake-acp-agent` from the same target directory, built when missing.
+fn fake_acp_agent() -> PathBuf {
+    let bin_name = if cfg!(windows) { "taco-fake-acp-agent.exe" } else { "taco-fake-acp-agent" };
+    let exe = std::env::current_exe().unwrap();
+    let profile_dir = exe
+        .ancestors()
+        .find(|p| p.join(".fingerprint").is_dir() || p.file_name().is_some_and(|n| n == "debug" || n == "release"))
+        .expect("target profile directory")
+        .to_owned();
+    let fake_bin = profile_dir.join(bin_name);
+    if !fake_bin.is_file() {
+        let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+        let status = std::process::Command::new(cargo)
+            .args(["build", "-q", "-p", "taco-agents", "--bin", "taco-fake-acp-agent"])
+            .env("CARGO_TARGET_DIR", profile_dir.parent().unwrap())
+            .status()
+            .expect("build taco-fake-acp-agent");
+        assert!(status.success(), "building taco-fake-acp-agent failed");
+    }
+    fake_bin
+}
+
+fn have_git() -> bool {
+    std::process::Command::new("git").arg("--version").output().is_ok_and(|o| o.status.success())
+}
+
+/// A node in this process that runs the scripted agent in a fresh repository, in the group of
+/// the harness's own device, so the device's signed decisions count. The session `live` starts
+/// with `task`.
+fn live_host(h: &Harness, root: &TempDir, task: &str) -> Arc<taco_agents::AgentHost> {
+    use taco_agents::{AgentHost, HostConfig};
+    let repo = root.0.join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    for args in [&["init", "-q", "-b", "main"][..], &["add", "."], &["commit", "-q", "-m", "initial"]] {
+        if args[0] == "add" {
+            std::fs::write(repo.join("README.md"), "# Demo\n").unwrap();
+        }
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&repo)
+            .args(args)
+            .env("GIT_AUTHOR_NAME", "Test")
+            .env("GIT_AUTHOR_EMAIL", "test@example.com")
+            .env("GIT_COMMITTER_NAME", "Test")
+            .env("GIT_COMMITTER_EMAIL", "test@example.com")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    }
+    let identity = GroupDir::new(h._config.0.join("identity")).load().expect("the harness device has a group");
+    let state = identity.state();
+    let group = Arc::new(move || state.read().unwrap().clone());
+    let fake = taco_exec::Command::new(fake_acp_agent().to_string_lossy().as_ref(), &[]);
+    let config = HostConfig::new("node-a", root.0.join("worktrees"), group).repo("demo", &repo).kind("fake", fake);
+    let host = AgentHost::start(config);
+    let answer = host.handle(AgentRequest::Start(StartSpec {
+        name: "live".into(),
+        kind: "fake".into(),
+        repo: "demo".into(),
+        base: String::new(),
+        task: task.into(),
+        title: None,
+    }));
+    assert_eq!(answer, AgentResponse::Done);
+    host
+}
+
+fn chat_has(h: &Harness, text: &str) -> bool {
+    h.tree().by_role(Role::TextInput).iter().any(|n| n.text().is_some_and(|t| t.contains(text)))
+}
+
+#[test]
+fn a_prompt_written_during_a_turn_waits_in_the_chat_and_is_sent_after_the_turn() {
+    if !have_git() {
+        return;
+    }
+    let dir = project("queued-prompt");
+    let mut h = Harness::desktop(&dir);
+    let root = TempDir::new("queued-prompt-node");
+    let host = live_host(&h, &root, "wait");
+    h.app.set_agents_connector(Arc::new(taco_agents::InProcess::new(vec![host.clone()])));
+    h.key("ctrl-shift-a");
+    h.until("the running session's chat", |h| h.tree().find(Role::Button, "Cancel turn").is_some());
+
+    h.click(Id::new("agent-prompt"));
+    h.type_text("say po kolei");
+    h.key("enter");
+    h.until("the message waits in the chat", |h| chat_has(h, "Waits for the turn to end: say po kolei"));
+    let field = h.tree().find(Role::TextInput, "Prompt for the selected agent").and_then(|n| n.text());
+    assert_eq!(field.as_deref(), Some(""), "the field is free for the next message");
+    assert!(h.tree().find(Role::TextInput, "Agent error").is_none(), "{}", h.tree().dump());
+
+    // The turn ends; the waiting message goes to the agent and the agent answers it.
+    h.click(Id::new("agent-cancel"));
+    h.until("the agent's reply", |h| {
+        h.tree().by_role(Role::TextInput).iter().any(|n| n.text().as_deref() == Some("po kolei"))
+    });
+    host.shutdown();
 }

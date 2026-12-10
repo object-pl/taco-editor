@@ -841,3 +841,53 @@ fn claude_resume_capture_delivers_mcp_warning_and_multi_chunk_reply() {
         );
     }
 }
+
+fn activity_lines(fx: &Fixture, agent: &str) -> Vec<String> {
+    let AgentResponse::ActivityLog { entries, .. } =
+        fx.call(AgentRequest::ActivityLog { agent: agent.into(), since: 0 })
+    else {
+        panic!("not an activity log")
+    };
+    entries.into_iter().map(|e| e.text).collect()
+}
+
+#[test]
+fn a_prompt_during_a_turn_waits_and_is_sent_when_the_turn_ends() {
+    if !have_git() {
+        return;
+    }
+    let fx = Fixture::new();
+    fx.start("queue", "run cargo test");
+    fx.wait("the command waits for a person", |fx| fx.pending().into_iter().next());
+
+    // Two prompts while the turn runs: both are taken, neither is lost.
+    for text in ["say first", "say second"] {
+        let answer = fx.call(AgentRequest::Prompt { agent: "queue".into(), text: text.into() });
+        assert_eq!(answer, AgentResponse::Done, "{text}");
+    }
+    let lines = activity_lines(&fx, "queue");
+    assert!(lines.contains(&"queued: say first".to_owned()), "{lines:?}");
+    assert!(lines.contains(&"queued: say second".to_owned()), "{lines:?}");
+    assert!(!lines.contains(&"you: say first".to_owned()), "{lines:?}");
+
+    // The turn ends with the rejection; the waiting prompts go to the agent one turn each, in order.
+    let view = fx.pending().remove(0);
+    assert_eq!(fx.decide(&view, &fx.desktop, OptionKind::RejectOnce), AgentResponse::Decided(view.id));
+    let lines = fx.wait("both queued prompts answered", |fx| {
+        let lines = activity_lines(fx, "queue");
+        lines.contains(&"agent: second".to_owned()).then_some(lines)
+    });
+    let at = |line: &str| lines.iter().position(|l| l == line).unwrap_or_else(|| panic!("{line} in {lines:?}"));
+    assert!(at("you: say first") < at("agent: first"), "{lines:?}");
+    assert!(at("agent: first") < at("you: say second"), "{lines:?}");
+    assert!(at("you: say second") < at("agent: second"), "{lines:?}");
+    fx.wait("idle after the queue", |fx| (fx.snapshot("queue").status == AgentStatus::Idle).then_some(()));
+
+    // A stop drops what still waits, and says so.
+    assert_eq!(fx.call(AgentRequest::Prompt { agent: "queue".into(), text: "wait".into() }), AgentResponse::Done);
+    assert_eq!(fx.call(AgentRequest::Prompt { agent: "queue".into(), text: "say never".into() }), AgentResponse::Done);
+    assert_eq!(fx.call(AgentRequest::Stop { agent: "queue".into() }), AgentResponse::Done);
+    let lines = activity_lines(&fx, "queue");
+    assert!(lines.contains(&"queued message dropped: the session ended".to_owned()), "{lines:?}");
+    assert!(!lines.contains(&"you: say never".to_owned()), "{lines:?}");
+}
