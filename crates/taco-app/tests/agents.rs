@@ -2652,3 +2652,100 @@ fn an_automation_picks_a_session_from_the_menu_and_the_delete_dialog_names_it() 
     assert!(h.tree().find(Role::Button, &two).is_some(), "{}", h.tree().dump());
     h.assert_a11y_clean();
 }
+
+/// One working Claude session with a long title, a long branch, the session modes and the
+/// presentation tools: every part of the chat header that takes room.
+struct LongSession;
+
+const LONG_TITLE: &str = "Fifth round of fixes in the editor. Read the notes, the agent rules a...";
+const LONG_NAME: &str = "fifth-round-of-fixes-in-the-editor";
+
+impl AgentsConnector for LongSession {
+    fn nodes(&self) -> Vec<String> {
+        vec!["laptop2".into()]
+    }
+
+    fn call(&self, _node: &str, request: &AgentRequest) -> Result<AgentResponse, String> {
+        Ok(match request {
+            AgentRequest::Info => AgentResponse::Info(NodeInfo {
+                node: "laptop2".into(),
+                repos: vec!["demo".into()],
+                kinds: vec!["claude".into()],
+            }),
+            AgentRequest::List => AgentResponse::Agents(vec![AgentSnapshot {
+                name: LONG_NAME.into(),
+                node: "laptop2".into(),
+                repo: "demo".into(),
+                branch: format!("agent/{LONG_NAME}"),
+                status: AgentStatus::Working,
+                task: Some("Fix the editor".into()),
+                changed_files: vec!["src/lib.rs".into()],
+                tokens: None,
+                cost: None,
+                pending_approvals: 0,
+                version: 1,
+                present_connected: true,
+                title: Some(LONG_TITLE.into()),
+                kind: Some("claude".into()),
+                mode: Some(taco_agents::model::SessionMode::AcceptEdits),
+                modes: vec![
+                    taco_agents::model::SessionMode::Default,
+                    taco_agents::model::SessionMode::AcceptEdits,
+                    taco_agents::model::SessionMode::Plan,
+                ],
+            }]),
+            AgentRequest::Approvals => AgentResponse::Approvals(Vec::new()),
+            AgentRequest::Activity { since, .. } => AgentResponse::Activity { lines: Vec::new(), next: *since },
+            _ => AgentResponse::Done,
+        })
+    }
+
+    fn place(&self, _repo: &str) -> Result<String, String> {
+        Ok("laptop2".into())
+    }
+}
+
+/// A session with a long title and branch in a docked Agents panel from about 430 px wide (the
+/// header's short form) to over 1000 px (its long form): the session button keeps a usable width,
+/// ends before the buttons on its right and inside the panel, and a click in the middle of its
+/// bounds, as an automation clicks, opens the session menu.
+#[test]
+fn a_long_session_title_in_a_narrow_panel_keeps_the_session_button_clickable() {
+    for width in [600.0, 680.0, 760.0, 900.0, 1280.0] {
+        let dir = project("long-title");
+        let mut h = Harness::new(&dir.0, (width, 700.0), false, true);
+        h.app.set_agents_connector(Arc::new(LongSession));
+        h.key("ctrl-shift-a");
+        let label = format!("Session: {LONG_TITLE} (agent/{LONG_NAME}) on laptop2");
+        h.until("the session's chat", |h| h.tree().find(Role::Button, &label).is_some());
+
+        let tree = h.tree();
+        let picker = tree.find(Role::Button, &label).and_then(|n| n.bounds()).expect("the button's bounds");
+        let next = tree
+            .by_role(Role::Button)
+            .iter()
+            .filter_map(|n| n.bounds().filter(|r| r.y0 == picker.y0 && r.x0 > picker.x0).map(|r| (r.x0, n.label())))
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|(x, l)| (x, l.unwrap_or_default().to_owned()))
+            .expect("the header's buttons");
+        let panel = h.ui.rect_of(Panel::Agents.element()).expect("the Agents panel");
+        assert!(picker.x1 - picker.x0 >= 160.0, "{width}: the button is {:.0} px wide", picker.x1 - picker.x0);
+        assert!(
+            picker.x1 <= next.0,
+            "{width}: the button ends at {:.0}, under {:?} at {:.0}",
+            picker.x1,
+            next.1,
+            next.0
+        );
+        assert!(picker.x1 <= (panel.x + panel.w) as f64, "{width}: the button runs out of the panel");
+        drop(tree);
+
+        click_a11y(&mut h, Role::Button, &label);
+        let tree = h.tree();
+        assert!(tree.find(Role::Menu, "Session").is_some(), "{width}: no menu\n{}", tree.dump());
+        assert!(tree.find(Role::MenuItem, "New session...").is_some(), "{width}\n{}", tree.dump());
+        drop(tree);
+        h.key("escape");
+        h.assert_a11y_clean();
+    }
+}
