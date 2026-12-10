@@ -1830,13 +1830,21 @@ fn restarting_node_skips_redundant_calls_and_shows_resume_promptly() {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use taco_agents::ActivityEntry;
 
+    use std::sync::atomic::AtomicBool;
+
     // 0 = live Idle, 1 = offline (Info fails), 2 = restarted Stopped (version 0).
     let phase = Arc::new(AtomicUsize::new(0));
     let offline_extra_calls = Arc::new(AtomicUsize::new(0));
+    let restarted_polls = Arc::new(AtomicUsize::new(0));
 
+    /// The phase is read per call, so a poll that was already past its `Info` when the node went
+    /// offline makes its next calls in phase 1. Only the calls after a failed `Info` are the ones
+    /// a poll must skip; counting by the phase alone made the test depend on the scheduler.
     struct FlappingNode {
         phase: Arc<AtomicUsize>,
         offline_extra_calls: Arc<AtomicUsize>,
+        restarted_polls: Arc<AtomicUsize>,
+        info_failed: AtomicBool,
     }
 
     impl AgentsConnector for FlappingNode {
@@ -1845,8 +1853,15 @@ fn restarting_node_skips_redundant_calls_and_shows_resume_promptly() {
         }
         fn call(&self, _node: &str, request: &AgentRequest) -> Result<AgentResponse, String> {
             let p = self.phase.load(Ordering::SeqCst);
+            let info = matches!(request, AgentRequest::Info);
+            if info {
+                self.info_failed.store(p == 1, Ordering::SeqCst);
+                if p == 2 {
+                    self.restarted_polls.fetch_add(1, Ordering::SeqCst);
+                }
+            }
             if p == 1 {
-                if !matches!(request, AgentRequest::Info) {
+                if !info && self.info_failed.load(Ordering::SeqCst) {
                     self.offline_extra_calls.fetch_add(1, Ordering::SeqCst);
                 }
                 return Err("the link to the node was lost: connection refused".into());
@@ -1897,6 +1912,8 @@ fn restarting_node_skips_redundant_calls_and_shows_resume_promptly() {
     h.app.set_agents_connector(Arc::new(FlappingNode {
         phase: phase.clone(),
         offline_extra_calls: offline_extra_calls.clone(),
+        restarted_polls: restarted_polls.clone(),
+        info_failed: AtomicBool::new(false),
     }));
     h.key("ctrl-shift-a");
     h.until("initial live session prompt bar", |h| {
@@ -1915,15 +1932,15 @@ fn restarting_node_skips_redundant_calls_and_shows_resume_promptly() {
         "poll must skip ActivityLog/Activity/PresentSync when Info fails on a restarting node"
     );
 
-    // Bring the node back with the restored Stopped session and measure recovery time.
-    let recovered = Instant::now();
+    // Bring the node back with the restored Stopped session. "Promptly" is measured in the
+    // panel's own time and in polls, not on the wall clock of a busy CI machine: the first poll
+    // that reaches the node shows Resume, at the reconnect interval and not after a back-off.
+    let recovered = h.now;
     phase.store(2, Ordering::SeqCst);
     h.until("Resume appears promptly after node reconnects", |h| h.tree().find(Role::Button, "Resume").is_some());
-    assert!(
-        recovered.elapsed() < Duration::from_secs(3),
-        "Resume took too long to appear after reconnect: {:?}",
-        recovered.elapsed()
-    );
+    let polls = restarted_polls.load(Ordering::SeqCst);
+    assert!(polls <= 2, "Resume needed {polls} polls of the restarted node");
+    assert!(h.now - recovered < 3.0, "Resume took {:.2} s of panel time after reconnect", h.now - recovered);
     h.assert_a11y_clean();
 }
 
