@@ -569,6 +569,8 @@ fn approval_request_buttons_fit_inside_a_portrait_phone_window() {
                     present_connected: false,
                     title: None,
                     kind: Some("claude".into()),
+                    mode: None,
+                    modes: Vec::new(),
                 }]),
                 AgentRequest::Approvals => AgentResponse::Approvals(vec![PendingView {
                     id: 1,
@@ -637,6 +639,8 @@ fn the_delete_session_dialog_is_centred_in_a_phone_window_like_the_other_dialogs
                     present_connected: false,
                     title: None,
                     kind: Some("claude".into()),
+                    mode: None,
+                    modes: Vec::new(),
                 }]),
                 _ => AgentResponse::Done,
             })

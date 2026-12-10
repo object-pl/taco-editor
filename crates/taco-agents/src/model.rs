@@ -3,6 +3,46 @@
 
 use serde::{Deserialize, Serialize};
 
+/// The working modes of a session that a device may choose. They are the ACP session modes of
+/// the Claude Code adapter that keep the approvals inbox in use; `bypassPermissions` and `auto`
+/// are left out on purpose, since with them the agent acts without asking.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum SessionMode {
+    /// The agent asks before every edit and command.
+    #[default]
+    Default,
+    /// Edits of files inside the worktree go through without a request; commands still ask.
+    AcceptEdits,
+    /// The agent plans and does not edit.
+    Plan,
+}
+
+impl SessionMode {
+    pub const ALL: [SessionMode; 3] = [SessionMode::Default, SessionMode::AcceptEdits, SessionMode::Plan];
+
+    /// The ACP mode id.
+    pub fn acp_id(self) -> &'static str {
+        match self {
+            Self::Default => "default",
+            Self::AcceptEdits => "acceptEdits",
+            Self::Plan => "plan",
+        }
+    }
+
+    pub fn from_acp(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|m| m.acp_id() == id)
+    }
+
+    /// The name shown in the panel.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Default => "Default",
+            Self::AcceptEdits => "Accept edits",
+            Self::Plan => "Plan",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ToolKind {
@@ -188,6 +228,8 @@ pub enum Update {
     ToolUpdate(ToolUpdate),
     Plan(Vec<PlanEntry>),
     Usage(UsageReport),
+    /// The agent switched the session to the mode with this ACP id (`current_mode_update`).
+    Mode(String),
 }
 
 /// One file edit an agent proposes, as the permission request shows it (ACP `diff` content).

@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use taco_identity::{DeviceId, DeviceKey, Document, GroupState, IdentityError, Signed};
 use taco_policy::{AgentPolicy, Verdict};
 
-use crate::model::{EditPreview, OptionKind, Outcome, PermissionOption, ToolCall, ToolKind};
+use crate::model::{EditPreview, OptionKind, Outcome, PermissionOption, SessionMode, ToolCall, ToolKind};
 use crate::present::classify_present_mcp_tool;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -82,6 +82,8 @@ pub enum ResolvedBy {
     Device(DeviceId),
     /// The turn was cancelled or the agent went away.
     Cancelled,
+    /// The session's mode Accept edits allowed an edit inside the worktree.
+    SessionMode,
 }
 
 /// A request that has been answered, for the agent that waits for it.
@@ -185,7 +187,32 @@ impl Inbox {
     /// An allow rule only ever selects an `allow_once` option, never `allow_always`, and never
     /// applies to a call that touches paths outside the worktree.
     pub fn submit(&mut self, policy: &AgentPolicy, request: PermissionRequest, now: u64) -> Submitted {
+        self.submit_in_mode(policy, request, now, SessionMode::Default)
+    }
+
+    /// Like [`Inbox::submit`] for a session in `mode`. In [`SessionMode::AcceptEdits`] an edit
+    /// whose every path lies inside the worktree is allowed once without a person, unless a
+    /// project rule denies it. Commands, reads and edits outside the worktree are not touched.
+    pub fn submit_in_mode(
+        &mut self,
+        policy: &AgentPolicy,
+        request: PermissionRequest,
+        now: u64,
+        mode: SessionMode,
+    ) -> Submitted {
         let decision = policy.decide(request.tool.kind.as_str(), &request.paths);
+        let accepts_edit = mode == SessionMode::AcceptEdits
+            && request.tool.kind == ToolKind::Edit
+            && !request.outside_worktree
+            && !request.paths.is_empty();
+        if accepts_edit
+            && decision.verdict == Verdict::Ask
+            && let Some(outcome) = pick(&request.options, &[OptionKind::AllowOnce])
+        {
+            let by = ResolvedBy::SessionMode;
+            self.record(&request, &outcome, &by, now);
+            return Submitted::Decided(outcome, by);
+        }
         let auto = match decision.verdict {
             Verdict::Allow if !request.outside_worktree => pick(&request.options, &[OptionKind::AllowOnce]),
             Verdict::Deny => Some(
@@ -363,6 +390,32 @@ mod tests {
         let mut only_always = request(ToolKind::Read, &["x"], false);
         only_always.options.retain(|o| o.kind == OptionKind::AllowAlways);
         assert!(matches!(inbox.submit(&policy, only_always, 1), Submitted::Pending(_)));
+    }
+
+    #[test]
+    fn accept_edits_allows_edits_inside_the_worktree_and_nothing_else() {
+        let mut inbox = Inbox::new();
+        let policy =
+            AgentPolicy { default: Verdict::Ask, rules: vec![rule(Verdict::Deny, &["edit"], &["Cargo.lock"])] };
+        let mode = SessionMode::AcceptEdits;
+        let edit = inbox.submit_in_mode(&policy, request(ToolKind::Edit, &["src/a.rs"], false), 1, mode);
+        assert_eq!(edit, Submitted::Decided(Outcome::Selected("yes".into()), ResolvedBy::SessionMode));
+        // A project rule still wins over the mode.
+        let denied = inbox.submit_in_mode(&policy, request(ToolKind::Edit, &["Cargo.lock"], false), 2, mode);
+        assert_eq!(denied, Submitted::Decided(Outcome::Selected("no".into()), ResolvedBy::Policy(Some(0))));
+        for asked in [
+            request(ToolKind::Edit, &["/etc/hosts"], true),
+            request(ToolKind::Edit, &[], false),
+            request(ToolKind::Execute, &["src/a.rs"], false),
+            request(ToolKind::Delete, &["src/a.rs"], false),
+        ] {
+            assert!(matches!(inbox.submit_in_mode(&policy, asked, 3, mode), Submitted::Pending(_)));
+        }
+        // The same edit in the default mode waits for a person.
+        let default =
+            inbox.submit_in_mode(&policy, request(ToolKind::Edit, &["src/a.rs"], false), 4, SessionMode::Default);
+        assert!(matches!(default, Submitted::Pending(_)));
+        assert_eq!(inbox.pending().len(), 5);
     }
 
     #[test]

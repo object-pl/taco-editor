@@ -10,7 +10,8 @@
 //! - `unknown`: calls a client method that does not exist, then ends the turn.
 //! - `run <command>`: asks permission to run a command (nothing is run).
 //! - `present <tool> <json>`: calls the presentation MCP server (`TACO_PRESENT_MCP_URL`) and echoes its reply.
-//! - `mode`: says the session mode (`TACO_FAKE_MODES=1` offers the modes of the Claude adapter).
+//! - `mode`: says the session mode (`TACO_FAKE_MODES=1` offers `auto` and `default`;
+//!   `TACO_FAKE_MODES=claude` offers the modes of the Claude adapter, starting in `auto`).
 //! - `session`: says `loaded:<id>` when started via `session/load`, or `new:<id>` otherwise.
 //!
 //! `edit <file> [text]` writes the text (a fixed line by default).
@@ -32,6 +33,20 @@ struct Fake {
     mode: String,
     /// Whether the active session was loaded through `session/load`.
     loaded: bool,
+}
+
+/// The `modes` of the answer to `session/new` and `session/load`, per `TACO_FAKE_MODES`.
+fn modes() -> Option<Value> {
+    match std::env::var("TACO_FAKE_MODES").ok()?.as_str() {
+        "claude" => Some(json!({"currentModeId": "auto", "availableModes": [
+            {"id": "auto", "name": "Auto"},
+            {"id": "default", "name": "Default"},
+            {"id": "acceptEdits", "name": "Accept Edits"},
+            {"id": "plan", "name": "Plan Mode"},
+            {"id": "bypassPermissions", "name": "Bypass Permissions"}]})),
+        _ => Some(json!({"currentModeId": "auto", "availableModes": [
+            {"id": "auto", "name": "Auto"}, {"id": "default", "name": "Ask before acting"}]})),
+    }
 }
 
 fn send(value: Value) {
@@ -413,9 +428,8 @@ fn main() {
             (Some("session/new"), Some(id)) => {
                 fake.loaded = false;
                 let mut created = json!({"sessionId": session});
-                if std::env::var_os("TACO_FAKE_MODES").is_some() {
-                    created["modes"] = json!({"currentModeId": "auto", "availableModes": [
-                        {"id": "auto", "name": "Auto"}, {"id": "default", "name": "Ask before acting"}]});
+                if let Some(modes) = modes() {
+                    created["modes"] = modes;
                 }
                 result(&id, created);
             }
@@ -437,16 +451,21 @@ fn main() {
                         );
                     }
                     let mut loaded = json!({});
-                    if std::env::var_os("TACO_FAKE_MODES").is_some() {
-                        loaded["modes"] = json!({"currentModeId": "auto", "availableModes": [
-                            {"id": "auto", "name": "Auto"}, {"id": "default", "name": "Ask before acting"}]});
+                    if let Some(modes) = modes() {
+                        loaded["modes"] = modes;
                     }
                     result(&id, loaded);
                 }
             }
             (Some("session/set_mode"), Some(id)) => {
-                fake.mode = message["params"]["modeId"].as_str().unwrap_or("").to_owned();
+                let wanted = message["params"]["modeId"].as_str().unwrap_or("").to_owned();
+                if wanted == "refused" {
+                    send(json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32602, "message": "no such mode"}}));
+                    continue;
+                }
+                fake.mode = wanted;
                 result(&id, json!({}));
+                fake.update(&session, json!({"sessionUpdate": "current_mode_update", "currentModeId": fake.mode}));
             }
             (Some("session/prompt"), Some(id)) => {
                 fake.cancelled = false;

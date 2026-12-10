@@ -27,7 +27,7 @@ use taco_policy::{AgentPolicy, ProjectPolicy};
 use crate::agent::{Agent, AgentSpec, ResumeMode};
 use crate::error::{AgentError, Result};
 use crate::inbox::{ApprovalDecision, Inbox, ResolvedBy};
-use crate::model::ToolStatus;
+use crate::model::{SessionMode, ToolStatus};
 use crate::present::{PRESENT_PROTOCOL_VERSION, PresentHub};
 use crate::present_mcp::PresentMcpServer;
 use crate::publish;
@@ -228,6 +228,9 @@ struct PersistedSession {
     task: Option<String>,
     #[serde(default)]
     activity: Vec<ActivityEntry>,
+    /// The ACP id of the session mode chosen on a device; `default` when absent.
+    #[serde(default)]
+    mode: Option<String>,
 }
 
 fn status_tag(status: &AgentStatus) -> String {
@@ -276,6 +279,8 @@ struct Slot {
     worktree: Worktree,
     created_at: u64,
     acp_session_id: Option<String>,
+    /// The mode chosen on a device, or the last one the agent switched to; a resume starts in it.
+    mode: SessionMode,
     /// Live child process; `None` when stopped or restored across a node restart.
     agent: Option<Agent>,
     status: AgentStatus,
@@ -321,6 +326,8 @@ impl Slot {
                 present_connected: false,
                 title: self.title.clone(),
                 kind,
+                mode: None,
+                modes: Vec::new(),
             },
         }
     }
@@ -349,6 +356,7 @@ impl Slot {
             acp_session_id: self.acp_session_id.clone(),
             task,
             activity: self.activity.all_entries(),
+            mode: Some(self.mode.acp_id().to_owned()),
         }
     }
 }
@@ -378,6 +386,7 @@ fn restore_slots(config: &HostConfig) -> BTreeMap<String, Slot> {
             let created_at = saved.map_or(0, |s| s.created_at);
             let acp_session_id = saved.and_then(|s| s.acp_session_id.clone());
             let task = saved.and_then(|s| s.task.clone());
+            let mode = saved.and_then(|s| s.mode.as_deref()).and_then(SessionMode::from_acp).unwrap_or_default();
             let activity = Activity::from_entries(saved.map(|s| s.activity.clone()).unwrap_or_default());
             let changed_files = worktree::changed_files(&wt.path).unwrap_or_default();
             slots.insert(
@@ -392,6 +401,7 @@ fn restore_slots(config: &HostConfig) -> BTreeMap<String, Slot> {
                     worktree: wt,
                     created_at,
                     acp_session_id,
+                    mode,
                     agent: None,
                     status: AgentStatus::Stopped,
                     task,
@@ -476,6 +486,7 @@ fn describe(event: &AgentEvent, activity: &mut Activity, now: u64) {
                 ResolvedBy::Policy(_) => "approval answered by the project's policy".to_owned(),
                 ResolvedBy::Device(id) => format!("approval answered by device {}", id.short()),
                 ResolvedBy::Cancelled => "approval cancelled".to_owned(),
+                ResolvedBy::SessionMode => "edit allowed by the session mode Accept edits".to_owned(),
             },
         ),
         AgentEvent::Plan(entries) => {
@@ -484,6 +495,7 @@ fn describe(event: &AgentEvent, activity: &mut Activity, now: u64) {
             }
         }
         AgentEvent::TurnEnded(stop) => activity.push(now, format!("turn ended: {stop:?}")),
+        AgentEvent::ModeChanged(Some(mode)) => activity.push(now, format!("mode: {}", mode.label())),
         AgentEvent::Status(AgentStatus::Idle) => activity.flush_message(),
         AgentEvent::Status(AgentStatus::Error(e)) => activity.push(now, format!("error: {e}")),
         AgentEvent::Status(AgentStatus::Stopped) => activity.push(now, "stopped".to_owned()),
@@ -649,6 +661,21 @@ impl AgentHost {
                     }
                     Err(e) => return Err(e),
                 }
+                save_store(&config.worktrees, &state.slots);
+                Ok(AgentResponse::Done)
+            }
+            AgentRequest::SetMode { agent, mode } => {
+                let mut state = lock(&self.shared.state);
+                let slot = state.slots.get_mut(&agent).ok_or_else(|| unknown(&agent))?;
+                let live = slot
+                    .agent
+                    .as_mut()
+                    .ok_or_else(|| AgentError::Protocol(format!("{agent} is stopped; resume it first")))?;
+                if live.mode() != Some(mode) {
+                    live.set_mode(mode)?;
+                    slot.activity.push(now, format!("mode: {}", mode.label()));
+                }
+                slot.mode = mode;
                 save_store(&config.worktrees, &state.slots);
                 Ok(AgentResponse::Done)
             }
@@ -849,7 +876,7 @@ impl AgentHost {
     fn resume_agent(&self, name: &str, kind_override: Option<String>, now: u64) -> Result<bool> {
         let config = &self.shared.config;
         validate_name(name)?;
-        let (repo, repo_name, base, worktree, title, saved_kind, prev_session, has_transcript) = {
+        let (repo, repo_name, base, worktree, title, saved_kind, prev_session, has_transcript, mode) = {
             let state = lock(&self.shared.state);
             let slot = state.slots.get(name).ok_or_else(|| unknown(name))?;
             if !matches!(slot.status(), AgentStatus::Stopped | AgentStatus::Error(_)) {
@@ -864,6 +891,7 @@ impl AgentHost {
                 slot.kind.clone(),
                 slot.acp_session_id.clone(),
                 !slot.activity.entries.is_empty(),
+                slot.mode,
             )
         };
         let kind = kind_override
@@ -891,6 +919,7 @@ impl AgentHost {
             mcp_url.as_deref(),
             prev_session.as_deref(),
             has_transcript,
+            mode,
         ) {
             Ok(ok) => ok,
             Err(e) => {
@@ -908,6 +937,7 @@ impl AgentHost {
         }
         slot.kind = kind;
         slot.acp_session_id = Some(new_session_id);
+        slot.mode = agent.mode().unwrap_or_default();
         slot.status = agent.status().clone();
         slot.worktree = agent.worktree().clone();
         slot.agent = Some(agent);
@@ -1003,6 +1033,7 @@ impl AgentHost {
                 worktree,
                 created_at: now,
                 acp_session_id: Some(session_id),
+                mode: agent.mode().unwrap_or_default(),
                 agent: Some(agent),
                 status,
                 task,
@@ -1152,6 +1183,10 @@ fn drive(shared: &Shared, stop: &AtomicBool) {
                                         let _ = live.refresh_changed_files();
                                         slot.changed_files = live.snapshot().changed_files;
                                         slot.refreshed = Instant::now();
+                                        dirty = true;
+                                    }
+                                    AgentEvent::ModeChanged(Some(mode)) => {
+                                        slot.mode = *mode;
                                         dirty = true;
                                     }
                                     AgentEvent::Status(status) => {

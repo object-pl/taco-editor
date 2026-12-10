@@ -42,7 +42,7 @@ The Taco Installer (`object-pl/taco-installer`) installs Taco's own agent as the
 
 | | |
 |---|---|
-| Adapter | `@agentclientprotocol/claude-agent-acp` 0.113.0, Apache-2.0 |
+| Adapter | `@agentclientprotocol/claude-agent-acp` 0.113.0, Apache-2.0 (session modes checked in 0.115.1) |
 | Agent | Claude Code, proprietary (Anthropic's commercial terms); the adapter depends on the Claude Agent SDK, also proprietary |
 | Model | Anthropic's service; Claude Code has to be signed in on the node already, Taco never signs in |
 | Checked | Claude Code 2.1.311 on a Linux node, requests answered on a Galaxy Tab and in a Windows 11 VM (`agent_devices.feature`) |
@@ -56,6 +56,25 @@ args = ["/home/me/acp/node_modules/@agentclientprotocol/claude-agent-acp/dist/in
 Install: `npm install --prefix /home/me/acp @agentclientprotocol/claude-agent-acp`. The adapter starts in an
 auto mode in which it edits without asking; the dialect puts a new session into the mode `default` when the agent
 offers it, so the edit reaches the inbox.
+
+### Session mode
+
+The chat header of a running session has a mode button with three choices: Default, Accept edits and Plan. They are
+the ACP session modes `default`, `acceptEdits` and `plan`, switched with `session/set_mode` (request `SetMode` of the
+agents service, protocol 5). Taco does not offer `auto` or `bypassPermissions`, because in them the agent acts without
+asking. A session starts in Default. The button appears only for an agent that offers at least one of the three
+modes, and the menu lists only the ones it offers, so Kilo and `taco-agent` show none.
+
+- Default: every edit and command goes to the approvals inbox.
+- Accept edits: Claude Code edits files without asking. If the agent sends a request for an edit anyway, the node
+  allows it once when every path lies inside the worktree and no project rule denies it; the chat line says
+  "edit allowed by the session mode Accept edits". Commands, reads and edits outside the worktree still go to the
+  inbox, and the review before the merge still applies.
+- Plan: the agent plans and does not edit. When Claude Code leaves plan mode itself (after `ExitPlanMode`), the
+  button follows the `current_mode_update` it sends.
+
+The node keeps the mode in `sessions.json`, and a resumed session starts in it. A stopped session shows no button.
+A device older than protocol 5 cannot read the session list of a newer node and says that the node runs a newer Taco.
 
 A Rust agent that starts the `claude` already installed on the machine, without Node.js, is an experiment and is
 not packaged or installed by anything: `docs/claude-adapter-spike.md`. As an agent kind it is `program = ".../taco-agent-claude"`.

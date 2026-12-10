@@ -83,6 +83,8 @@ impl AgentsConnector for FakeConnector {
                 present_connected: false,
                 title: self.title.clone(),
                 kind: self.kind.clone(),
+                mode: None,
+                modes: Vec::new(),
             }]),
             AgentRequest::Approvals => AgentResponse::Approvals(Vec::new()),
             AgentRequest::Activity { since, .. } => AgentResponse::Activity { lines: Vec::new(), next: *since },

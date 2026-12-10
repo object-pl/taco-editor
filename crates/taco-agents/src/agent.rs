@@ -68,6 +68,12 @@ pub struct Agent {
     cost: Option<Cost>,
     log: VecDeque<(u64, AgentEvent)>,
     version: u64,
+    /// The modes the agent offers that a device may choose.
+    modes: Vec<SessionMode>,
+    /// The ACP id of the mode the session is in, as far as the agent said.
+    mode_id: Option<String>,
+    /// The `session/set_mode` in flight and the mode id to go back to when the agent refuses it.
+    mode_request: Option<(u64, Option<String>)>,
 }
 
 /// Splits a path into components with `.` and `..` resolved, without touching the disk.
@@ -147,13 +153,24 @@ impl Agent {
         handshake_timeout: Duration,
         present_mcp_url: Option<&str>,
     ) -> Result<Self> {
-        let (agent, _) = Self::launch(spec, worktree, policy, handshake_timeout, present_mcp_url, None, false)?;
+        let (agent, _) = Self::launch(
+            spec,
+            worktree,
+            policy,
+            handshake_timeout,
+            present_mcp_url,
+            None,
+            false,
+            SessionMode::Default,
+        )?;
         Ok(agent)
     }
 
     /// Starts the process in an existing `worktree` and attempts to load `previous_session` through
     /// ACP `session/load` when the agent advertises `loadSession: true`. Falls back to a new
-    /// conversation in the same worktree otherwise.
+    /// conversation in the same worktree otherwise. The session is put into `mode` when the agent
+    /// offers it, and into `default` otherwise.
+    #[allow(clippy::too_many_arguments)]
     pub fn resume_with_mcp(
         spec: AgentSpec,
         worktree: Worktree,
@@ -162,10 +179,12 @@ impl Agent {
         present_mcp_url: Option<&str>,
         previous_session: Option<&str>,
         discard_replay: bool,
+        mode: SessionMode,
     ) -> Result<(Self, ResumeMode)> {
-        Self::launch(spec, worktree, policy, handshake_timeout, present_mcp_url, previous_session, discard_replay)
+        Self::launch(spec, worktree, policy, handshake_timeout, present_mcp_url, previous_session, discard_replay, mode)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn launch(
         spec: AgentSpec,
         worktree: Worktree,
@@ -174,6 +193,7 @@ impl Agent {
         present_mcp_url: Option<&str>,
         previous_session: Option<&str>,
         discard_replay: bool,
+        initial_mode: SessionMode,
     ) -> Result<(Self, ResumeMode)> {
         let mut command = Command::new(&spec.command.program);
         command
@@ -278,12 +298,17 @@ impl Agent {
                 (session, created, mode)
             };
             // Best effort: an agent that refuses keeps its own mode, and whatever it asks still reaches the inbox.
-            if let Some(params) = dialect.ask_mode_params(&mode_source, &session) {
-                let _ = conn.call(dialect.methods().set_mode, params, handshake_timeout);
+            // A mode the agent does not offer (Plan of an agent without it) starts the session in `default`.
+            let (modes, mut mode_id) = dialect.offered_modes(&mode_source);
+            let wanted = if modes.contains(&initial_mode) { initial_mode } else { SessionMode::Default };
+            if let Some(params) = dialect.mode_params(&mode_source, &session, wanted)
+                && conn.call(dialect.methods().set_mode, params, handshake_timeout).is_ok()
+            {
+                mode_id = Some(wanted.acp_id().to_owned());
             }
-            Ok::<_, AgentError>((dialect, session, resume_mode))
+            Ok::<_, AgentError>((dialect, session, resume_mode, modes, mode_id))
         })();
-        let (dialect, session, resume_mode) = match handshake {
+        let (dialect, session, resume_mode, modes, mode_id) = match handshake {
             Ok(ok) => ok,
             Err(e) => {
                 let _ = child.kill();
@@ -319,6 +344,9 @@ impl Agent {
             cost: None,
             log: VecDeque::new(),
             version: 0,
+            modes,
+            mode_id,
+            mode_request: None,
         };
         agent.set_status(AgentStatus::Idle);
         Ok((agent, resume_mode))
@@ -371,7 +399,39 @@ impl Agent {
             present_connected: false,
             title: self.spec.title.clone(),
             kind: None,
+            mode: self.mode(),
+            modes: self.modes.clone(),
         }
+    }
+
+    /// The mode the session is in, when it is one of [`SessionMode`].
+    pub fn mode(&self) -> Option<SessionMode> {
+        self.mode_id.as_deref().and_then(SessionMode::from_acp)
+    }
+
+    /// The modes the agent offers that a device may choose.
+    pub fn modes(&self) -> &[SessionMode] {
+        &self.modes
+    }
+
+    /// Asks the agent to switch the session to `mode`. The panel shows the new mode at once; an
+    /// agent that refuses the switch puts the previous one back when its answer arrives.
+    pub fn set_mode(&mut self, mode: SessionMode) -> Result<()> {
+        if !self.alive {
+            return Err(AgentError::NotRunning);
+        }
+        if !self.modes.contains(&mode) {
+            return Err(AgentError::Protocol(format!("this agent does not offer the mode {}", mode.label())));
+        }
+        if self.mode() == Some(mode) {
+            return Ok(());
+        }
+        let params = self.dialect.set_mode_params(&self.session, mode);
+        let id = self.conn.request(self.dialect.methods().set_mode, params)?;
+        let previous = self.mode_id.replace(mode.acp_id().to_owned());
+        self.mode_request = Some((id, previous));
+        self.emit(AgentEvent::ModeChanged(Some(mode)));
+        Ok(())
     }
 
     /// Takes the changed files from git, which is the truth about the worktree. The files the
@@ -518,7 +578,16 @@ impl Agent {
                     Err(e) => self.set_status(AgentStatus::Error(format!("prompt failed ({}): {}", e.code, e.message))),
                 }
             }
-            Message::Response { .. } => {}
+            Message::Response { id, result } => {
+                if let Some((sent, previous)) = self.mode_request.take() {
+                    if Some(&id) != Some(&Value::from(sent)) {
+                        self.mode_request = Some((sent, previous));
+                    } else if result.is_err() {
+                        self.mode_id = previous;
+                        self.emit(AgentEvent::ModeChanged(self.mode()));
+                    }
+                }
+            }
             Message::Closed(why) => {
                 self.alive = false;
                 self.prompt = None;
@@ -575,7 +644,7 @@ impl Agent {
             edits: raw.edits,
             meta_tool_name: raw.meta_tool_name,
         };
-        match inbox.submit(&self.policy, request, now) {
+        match inbox.submit_in_mode(&self.policy, request, now, self.mode().unwrap_or_default()) {
             Submitted::Decided(outcome, by) => {
                 let answer = self.dialect.encode_outcome(&outcome);
                 self.conn.respond(&rpc_id, answer)?;
@@ -614,6 +683,12 @@ impl Agent {
             }
             Update::Plan(entries) => self.emit(AgentEvent::Plan(entries)),
             Update::Usage(report) => self.add_usage(report),
+            Update::Mode(id) => {
+                if self.mode_id.as_deref() != Some(id.as_str()) {
+                    self.mode_id = Some(id);
+                    self.emit(AgentEvent::ModeChanged(self.mode()));
+                }
+            }
         }
     }
 

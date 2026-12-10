@@ -196,6 +196,8 @@ impl AgentsConnector for FakeCluster {
                         present_connected: false,
                         title: None,
                         kind: Some("claude".into()),
+                        mode: None,
+                        modes: Vec::new(),
                     },
                     AgentSnapshot {
                         name: "bench-parser".into(),
@@ -212,6 +214,8 @@ impl AgentsConnector for FakeCluster {
                         present_connected: false,
                         title: None,
                         kind: Some("codex".into()),
+                        mode: None,
+                        modes: Vec::new(),
                     },
                 ])
             }
@@ -230,6 +234,8 @@ impl AgentsConnector for FakeCluster {
                 present_connected: false,
                 title: None,
                 kind: Some("claude".into()),
+                mode: None,
+                modes: Vec::new(),
             }]),
             AgentRequest::Approvals if node == "beta" => {
                 if *self.pending_cleared.lock().unwrap() {
@@ -605,6 +611,8 @@ fn start_session_before_first_poll_starts_when_nodes_arrive_and_keeps_agent_stat
                             present_connected: false,
                             title: s.title.clone(),
                             kind: Some(s.kind.clone()),
+                            mode: None,
+                            modes: Vec::new(),
                         })
                         .collect(),
                 ),
@@ -736,6 +744,8 @@ fn chat_transcript_text_can_be_selected_and_copied_including_code_blocks_plans_t
                     present_connected: false,
                     title: None,
                     kind: Some("claude".into()),
+                    mode: None,
+                    modes: Vec::new(),
                 }]),
                 AgentRequest::Approvals => AgentResponse::Approvals(Vec::new()),
                 AgentRequest::Activity { since, .. } => AgentResponse::Activity {
@@ -868,6 +878,8 @@ fn blocked_taco_present_mcp_shows_a_notice_with_docs_link_instead_of_an_error() 
                     present_connected: false,
                     title: None,
                     kind: Some("claude".into()),
+                    mode: None,
+                    modes: Vec::new(),
                 }]),
                 AgentRequest::Approvals => AgentResponse::Approvals(Vec::new()),
                 AgentRequest::Activity { since, .. } => AgentResponse::Activity {
@@ -957,6 +969,8 @@ fn blocked_taco_present_mcp_notice_is_hidden_when_user_scope_server_is_connected
                     present_connected: true,
                     title: None,
                     kind: Some("claude".into()),
+                    mode: None,
+                    modes: Vec::new(),
                 }]),
                 AgentRequest::Approvals => AgentResponse::Approvals(Vec::new()),
                 AgentRequest::Activity { since, .. } => AgentResponse::Activity {
@@ -1044,6 +1058,8 @@ fn polish_prompt_transliterates_slug_keeps_polish_title_strips_agent_prefix_and_
                             present_connected: false,
                             title: s.title.clone(),
                             kind: Some(s.kind.clone()),
+                            mode: None,
+                            modes: Vec::new(),
                         })
                         .collect(),
                 ),
@@ -1170,6 +1186,8 @@ fn chat_messages_show_local_times_today_and_earlier_days_with_hover_focus_full_t
                     present_connected: false,
                     title: None,
                     kind: Some("claude".into()),
+                    mode: None,
+                    modes: Vec::new(),
                 }]),
                 AgentRequest::Approvals => AgentResponse::Approvals(Vec::new()),
                 AgentRequest::ActivityLog { since, .. } => AgentResponse::ActivityLog {
@@ -1318,6 +1336,8 @@ fn delete_session_dialog_handles_finished_running_unmerged_branch_and_delete_all
         present_connected: false,
         title: None,
         kind: Some("claude".into()),
+        mode: None,
+        modes: Vec::new(),
     };
     let cluster = Arc::new(DeletableCluster {
         sessions: Mutex::new(vec![
@@ -1423,6 +1443,8 @@ fn stopped_restored_session_offers_review_delete_and_resume() {
                     present_connected: false,
                     title: Some("Fix totals after restart".into()),
                     kind: Some("claude".into()),
+                    mode: None,
+                    modes: Vec::new(),
                 }]),
                 AgentRequest::Approvals => AgentResponse::Approvals(Vec::new()),
                 AgentRequest::ActivityLog { since, .. } => {
@@ -1569,6 +1591,8 @@ fn restarted_node_marks_session_stopped_immediately_and_shows_first_reply_after_
                     present_connected: true,
                     title: Some("Banan".into()),
                     kind: Some("claude".into()),
+                    mode: None,
+                    modes: Vec::new(),
                 }]),
                 AgentRequest::Approvals => AgentResponse::Approvals(Vec::new()),
                 AgentRequest::ActivityLog { since, .. } => {
@@ -1848,6 +1872,8 @@ fn restarting_node_skips_redundant_calls_and_shows_resume_promptly() {
                     present_connected: false,
                     title: Some("Owoce".into()),
                     kind: Some("claude".into()),
+                    mode: None,
+                    modes: Vec::new(),
                 }]),
                 AgentRequest::Approvals => AgentResponse::Approvals(Vec::new()),
                 AgentRequest::ActivityLog { since, .. } => {
@@ -1926,6 +1952,8 @@ fn snapshot(name: &str, node: &str, status: AgentStatus) -> AgentSnapshot {
         present_connected: false,
         title: None,
         kind: Some("claude".into()),
+        mode: None,
+        modes: Vec::new(),
     }
 }
 
@@ -2117,6 +2145,11 @@ fn have_git() -> bool {
 /// the harness's own device, so the device's signed decisions count. The session `live` starts
 /// with `task`.
 fn live_host(h: &Harness, root: &TempDir, task: &str) -> Arc<taco_agents::AgentHost> {
+    live_host_with_env(h, root, task, &[])
+}
+
+/// [`live_host`] whose scripted agent gets `env` in its environment.
+fn live_host_with_env(h: &Harness, root: &TempDir, task: &str, env: &[(&str, &str)]) -> Arc<taco_agents::AgentHost> {
     use taco_agents::{AgentHost, HostConfig};
     let repo = root.0.join("repo");
     std::fs::create_dir_all(&repo).unwrap();
@@ -2139,7 +2172,8 @@ fn live_host(h: &Harness, root: &TempDir, task: &str) -> Arc<taco_agents::AgentH
     let identity = GroupDir::new(h._config.0.join("identity")).load().expect("the harness device has a group");
     let state = identity.state();
     let group = Arc::new(move || state.read().unwrap().clone());
-    let fake = taco_exec::Command::new(fake_acp_agent().to_string_lossy().as_ref(), &[]);
+    let mut fake = taco_exec::Command::new(fake_acp_agent().to_string_lossy().as_ref(), &[]);
+    fake.env = env.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect();
     let config = HostConfig::new("node-a", root.0.join("worktrees"), group).repo("demo", &repo).kind("fake", fake);
     let host = AgentHost::start(config);
     let answer = host.handle(AgentRequest::Start(StartSpec {
@@ -2184,6 +2218,38 @@ fn a_prompt_written_during_a_turn_waits_in_the_chat_and_is_sent_after_the_turn()
     h.until("the agent's reply", |h| {
         h.tree().by_role(Role::TextInput).iter().any(|n| n.text().as_deref() == Some("po kolei"))
     });
+    host.shutdown();
+}
+
+#[test]
+fn the_chat_header_shows_the_session_mode_and_switches_it() {
+    if !have_git() {
+        return;
+    }
+    let dir = project("session-mode");
+    let mut h = Harness::desktop(&dir);
+    let root = TempDir::new("session-mode-node");
+    let host = live_host_with_env(&h, &root, "", &[("TACO_FAKE_MODES", "claude")]);
+    h.app.set_agents_connector(Arc::new(taco_agents::InProcess::new(vec![host.clone()])));
+    h.key("ctrl-shift-a");
+    h.until("the mode in the chat header", |h| h.tree().find(Role::Button, "Session mode: Default").is_some());
+
+    h.click(Id::new("agent-mode"));
+    assert!(h.tree().find(Role::Menu, "Session mode").is_some(), "{}", h.tree().dump());
+    let items: Vec<String> =
+        h.tree().by_role(Role::MenuItemCheckBox).iter().filter_map(|i| i.label().map(str::to_owned)).collect();
+    assert_eq!(items, ["Default", "Accept edits", "Plan"], "no bypassPermissions or auto");
+    h.assert_a11y_clean();
+    h.key("down");
+    h.key("enter");
+    h.until("the new mode in the header", |h| h.tree().find(Role::Button, "Session mode: Accept edits").is_some());
+    let AgentResponse::Agents(list) = host.handle(AgentRequest::List) else { panic!("not a list") };
+    assert_eq!(list[0].mode, Some(taco_agents::model::SessionMode::AcceptEdits));
+
+    // A stopped session has no mode switch.
+    host.handle(AgentRequest::Stop { agent: "live".into() });
+    h.until("the stopped session", |h| h.tree().find(Role::Button, "Resume").is_some());
+    assert!(h.tree().by_role(Role::Button).iter().all(|b| !b.label().unwrap_or("").starts_with("Session mode")));
     host.shutdown();
 }
 
@@ -2323,6 +2389,8 @@ fn review_pushes_and_opens_a_pull_request_only_after_the_dialog_confirms() {
                     present_connected: false,
                     title: None,
                     kind: Some("claude".into()),
+                    mode: None,
+                    modes: Vec::new(),
                 }]),
                 AgentRequest::Approvals => AgentResponse::Approvals(Vec::new()),
                 AgentRequest::Review { .. } => AgentResponse::Review(ReviewSummary {

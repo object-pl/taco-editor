@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
-use taco_agents::model::OptionKind;
+use taco_agents::model::{OptionKind, SessionMode};
 use taco_agents::review::ChangeKind;
 use taco_agents::{
     AgentHost, AgentRequest, AgentResponse, AgentStatus, AgentsConnector, HostConfig, InProcess, Outcome, PendingView,
@@ -62,6 +62,15 @@ impl Fixture {
 
     /// Also sets how long a push or `gh` may run.
     fn with_publish(gh: Option<PathBuf>, publish_timeout: Duration) -> Self {
+        Self::build(gh, publish_timeout, &[])
+    }
+
+    /// The scripted agent gets `env` in its environment.
+    fn with_fake_env(env: &[(&str, &str)]) -> Self {
+        Self::build(None, taco_agents::publish::DEFAULT_TIMEOUT, env)
+    }
+
+    fn build(gh: Option<PathBuf>, publish_timeout: Duration, env: &[(&str, &str)]) -> Self {
         static N: AtomicU32 = AtomicU32::new(0);
         let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
             "host-{}-{}",
@@ -87,7 +96,11 @@ impl Fixture {
 
         let config = HostConfig::new("node-a", root.join("worktrees"), Arc::new(move || group.clone()))
             .repo("demo", &repo)
-            .kind("fake", taco_exec::Command::new(FAKE, &[]));
+            .kind("fake", {
+                let mut fake = taco_exec::Command::new(FAKE, &[]);
+                fake.env = env.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect();
+                fake
+            });
         let mut config = match gh {
             Some(gh) => config.gh(gh),
             None => config,
@@ -1104,4 +1117,65 @@ fn a_hanging_gh_or_push_is_stopped_after_the_timeout_and_the_review_lock_is_rele
     }
     #[cfg(not(unix))]
     let _ = bare;
+}
+
+#[test]
+fn a_device_switches_the_session_mode_and_accept_edits_skips_the_inbox_for_edits() {
+    if !have_git() {
+        return;
+    }
+    let fx = Fixture::with_fake_env(&[("TACO_FAKE_MODES", "claude")]);
+    fx.start("modes", "");
+    // The adapter starts in `auto`; Taco puts the session into Default and offers three modes.
+    let snap = fx.snapshot("modes");
+    assert_eq!(snap.modes, SessionMode::ALL);
+    assert_eq!(snap.mode, Some(SessionMode::Default));
+
+    let set = |mode| fx.call(AgentRequest::SetMode { agent: "modes".into(), mode });
+    assert_eq!(set(SessionMode::AcceptEdits), AgentResponse::Done);
+    assert_eq!(fx.snapshot("modes").mode, Some(SessionMode::AcceptEdits));
+
+    // An edit inside the worktree goes through without a request; a command still asks.
+    let prompt = |text: &str| fx.call(AgentRequest::Prompt { agent: "modes".into(), text: text.into() });
+    assert_eq!(prompt("edit src/new.rs pub fn two() -> u32 { 2 }"), AgentResponse::Done);
+    fx.wait("the edit's turn to end", |fx| (fx.snapshot("modes").status == AgentStatus::Idle).then_some(()));
+    let worktree = fx.root.join("worktrees/demo/modes");
+    assert_eq!(std::fs::read_to_string(worktree.join("src/new.rs")).unwrap(), "pub fn two() -> u32 { 2 }\n");
+    let lines = activity_lines(&fx, "modes");
+    assert!(lines.contains(&"mode: Accept edits".to_owned()), "{lines:?}");
+    assert!(lines.contains(&"edit allowed by the session mode Accept edits".to_owned()), "{lines:?}");
+    assert_eq!(prompt("run cargo test"), AgentResponse::Done);
+    let view = fx.wait("the command waits for a person", |fx| fx.pending().into_iter().next());
+    assert_eq!(view.kind, "execute");
+    assert_eq!(fx.decide(&view, &fx.desktop, OptionKind::RejectOnce), AgentResponse::Decided(view.id));
+    fx.wait("idle after the command", |fx| (fx.snapshot("modes").status == AgentStatus::Idle).then_some(()));
+
+    // The chosen mode survives a stop and a resume.
+    assert_eq!(set(SessionMode::Plan), AgentResponse::Done);
+    assert_eq!(fx.call(AgentRequest::Stop { agent: "modes".into() }), AgentResponse::Done);
+    let stopped = fx.snapshot("modes");
+    assert_eq!((stopped.mode, stopped.modes.len()), (None, 0), "a stopped session offers no switch");
+    assert!(matches!(set(SessionMode::Default), AgentResponse::Error(e) if e.contains("resume it first")));
+    assert!(matches!(
+        fx.call(AgentRequest::Resume { agent: "modes".into(), kind: None }),
+        AgentResponse::Resumed { .. }
+    ));
+    assert_eq!(fx.snapshot("modes").mode, Some(SessionMode::Plan));
+    assert_eq!(prompt("mode"), AgentResponse::Done);
+    fx.wait("the agent says its mode", |fx| {
+        activity_lines(fx, "modes").contains(&"agent: mode:plan".to_owned()).then_some(())
+    });
+}
+
+#[test]
+fn an_agent_without_modes_refuses_a_switch() {
+    if !have_git() {
+        return;
+    }
+    let fx = Fixture::new();
+    fx.start("plain", "");
+    let snap = fx.snapshot("plain");
+    assert_eq!((snap.mode, snap.modes.len()), (None, 0));
+    let answer = fx.call(AgentRequest::SetMode { agent: "plain".into(), mode: SessionMode::Plan });
+    assert!(matches!(answer, AgentResponse::Error(ref e) if e.contains("does not offer")), "{answer:?}");
 }
