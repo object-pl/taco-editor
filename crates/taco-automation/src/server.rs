@@ -48,6 +48,9 @@ impl Job {
 pub struct Server {
     addr: SocketAddr,
     token: String,
+    /// Whether the token came with the configuration (`TACO_AUTOMATION_TOKEN`, an intent extra),
+    /// so the launcher knows it and [`Server::announce`] must not print it.
+    token_given: bool,
     inbox: Receiver<Job>,
     /// Requests sent into `inbox` and not taken yet. The host reads it between frames to decide
     /// whether a frame is needed, without building one.
@@ -107,6 +110,7 @@ impl Server {
         }
         let listener = TcpListener::bind(addr)?;
         let addr = listener.local_addr()?;
+        let token_given = config.token.is_some();
         let token = config.token.clone().unwrap_or_else(random_token);
         let (tx, inbox) = mpsc::channel();
         let waiting = Arc::new(AtomicUsize::new(0));
@@ -124,7 +128,7 @@ impl Server {
                     .spawn(move || serve(stream, &token, tx, &waiting));
             }
         })?;
-        Ok(Server { addr, token, inbox, waiting })
+        Ok(Server { addr, token, token_given, inbox, waiting })
     }
 
     /// The address actually bound (the port is known when 0 was asked for).
@@ -149,9 +153,15 @@ impl Server {
         self.waiting.load(Ordering::Acquire) > 0
     }
 
-    /// The line the program writes to stderr so a launcher can find the endpoint.
+    /// The line the program writes to stderr and the log so a launcher can find the endpoint.
+    /// It carries the token only when the endpoint made it: a token the launcher set
+    /// (`TACO_AUTOMATION_TOKEN`) is known to it already and must not end up in a log.
     pub fn announce(&self) -> String {
-        format!("taco automation: listening on {} token={}", self.addr, self.token)
+        if self.token_given {
+            format!("taco automation: listening on {} token=(from TACO_AUTOMATION_TOKEN)", self.addr)
+        } else {
+            format!("taco automation: listening on {} token={}", self.addr, self.token)
+        }
     }
 }
 
@@ -230,6 +240,18 @@ mod tests {
         assert_eq!(answer.error.as_deref(), Some("bad token"));
         // The connection is closed after a bad token.
         assert!(bad.request(&Request::Key { keys: "enter".into() }).is_err());
+    }
+
+    #[test]
+    fn the_announcement_prints_only_a_token_the_launcher_does_not_know() {
+        let given =
+            Server::bind(&Config { addr: "127.0.0.1:0".into(), token: Some("fake-launcher-token".into()) }).unwrap();
+        let line = given.announce();
+        assert!(!line.contains("fake-launcher-token"), "{line}");
+        assert_eq!(line, format!("taco automation: listening on {} token=(from TACO_AUTOMATION_TOKEN)", given.addr()));
+
+        let made = Server::bind(&Config { addr: "127.0.0.1:0".into(), token: None }).unwrap();
+        assert_eq!(made.announce(), format!("taco automation: listening on {} token={}", made.addr(), made.token()));
     }
 
     #[test]

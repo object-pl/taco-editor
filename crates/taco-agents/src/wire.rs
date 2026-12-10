@@ -14,7 +14,7 @@ use taco_identity::{DeviceKey, Signed};
 
 use crate::error::AgentError;
 use crate::inbox::{ApprovalDecision, Pending};
-use crate::model::{EditPreview, Outcome, PermissionOption};
+use crate::model::{EditPreview, Outcome, PermissionOption, SessionMode};
 use crate::present::{PresentEnvelope, UiSnapshot};
 use crate::publish::{PublishInfo, PullRequest, Pushed};
 use crate::review::{Accepted, ReviewSummary, Sides};
@@ -25,7 +25,7 @@ pub const AGENTS_ALPN: &[u8] = b"taco/agents/1";
 
 /// Protocol version of the agents wire service (`taco/agents/1`). Older nodes that do not advertise
 /// a version are treated as version 1.
-pub const AGENTS_PROTOCOL_VERSION: u32 = 4;
+pub const AGENTS_PROTOCOL_VERSION: u32 = 5;
 
 /// What a node offers: the repositories agents can work in and the agents it can run.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -160,6 +160,12 @@ pub enum AgentRequest {
     OpenPullRequest {
         agent: String,
         remote: String,
+    },
+    /// Switches a running session to one of the modes its agent offers (appended for wire
+    /// compatibility, protocol 5). Answered with `Done`.
+    SetMode {
+        agent: String,
+        mode: SessionMode,
     },
 }
 
@@ -332,6 +338,31 @@ struct LegacyAgentSnapshotV3 {
     title: Option<String>,
 }
 
+/// Legacy `AgentSnapshot` with `kind` but without `mode` and `modes` (protocols 3 and 4).
+#[derive(Deserialize)]
+struct LegacyAgentSnapshotV4 {
+    name: String,
+    node: String,
+    repo: String,
+    branch: String,
+    status: crate::status::AgentStatus,
+    task: Option<String>,
+    changed_files: Vec<String>,
+    tokens: Option<crate::status::Tokens>,
+    cost: Option<crate::model::Cost>,
+    pending_approvals: usize,
+    version: u64,
+    present_connected: bool,
+    title: Option<String>,
+    kind: Option<String>,
+}
+
+#[derive(Deserialize)]
+enum LegacyAgentResponseV4 {
+    _Info(()),
+    Agents(Vec<LegacyAgentSnapshotV4>),
+}
+
 #[derive(Deserialize)]
 enum LegacyAgentResponseV1 {
     _Info(()),
@@ -377,6 +408,30 @@ pub fn decode_response(bytes: &[u8]) -> Result<AgentResponse, AgentError> {
     match postcard::from_bytes(bytes) {
         Ok(resp) => Ok(resp),
         Err(err) => {
+            if let Ok(LegacyAgentResponseV4::Agents(list)) = postcard::from_bytes(bytes) {
+                return Ok(AgentResponse::Agents(
+                    list.into_iter()
+                        .map(|s| AgentSnapshot {
+                            name: s.name,
+                            node: s.node,
+                            repo: s.repo,
+                            branch: s.branch,
+                            status: s.status,
+                            task: s.task,
+                            changed_files: s.changed_files,
+                            tokens: s.tokens,
+                            cost: s.cost,
+                            pending_approvals: s.pending_approvals,
+                            version: s.version,
+                            present_connected: s.present_connected,
+                            title: s.title,
+                            kind: s.kind,
+                            mode: None,
+                            modes: Vec::new(),
+                        })
+                        .collect(),
+                ));
+            }
             if let Ok(LegacyAgentResponseV3::Agents(list)) = postcard::from_bytes(bytes) {
                 return Ok(AgentResponse::Agents(
                     list.into_iter()
@@ -395,6 +450,8 @@ pub fn decode_response(bytes: &[u8]) -> Result<AgentResponse, AgentError> {
                             present_connected: s.present_connected,
                             title: s.title,
                             kind: None,
+                            mode: None,
+                            modes: Vec::new(),
                         })
                         .collect(),
                 ));
@@ -417,6 +474,8 @@ pub fn decode_response(bytes: &[u8]) -> Result<AgentResponse, AgentError> {
                             present_connected: s.present_connected,
                             title: None,
                             kind: None,
+                            mode: None,
+                            modes: Vec::new(),
                         })
                         .collect(),
                 ));
@@ -439,6 +498,8 @@ pub fn decode_response(bytes: &[u8]) -> Result<AgentResponse, AgentError> {
                             present_connected: false,
                             title: None,
                             kind: None,
+                            mode: None,
+                            modes: Vec::new(),
                         })
                         .collect(),
                 ));
@@ -488,6 +549,7 @@ mod tests {
             AgentRequest::PublishInfo { agent: "a1".into(), remote: None },
             AgentRequest::Push { agent: "a1".into(), remote: "origin".into() },
             AgentRequest::OpenPullRequest { agent: "a1".into(), remote: "origin".into() },
+            AgentRequest::SetMode { agent: "a1".into(), mode: SessionMode::AcceptEdits },
             AgentRequest::PresentSync {
                 version: crate::present::PRESENT_PROTOCOL_VERSION,
                 agent: "a1".into(),
@@ -694,6 +756,51 @@ mod tests {
         assert!(snaps_v3[0].present_connected);
         assert_eq!(snaps_v3[0].title.as_deref(), Some("A2 title"));
         assert_eq!(snaps_v3[0].kind, None);
+        // Protocol-4 AgentSnapshot with kind (without mode and modes) decodes cleanly.
+        #[derive(Serialize)]
+        struct V4Snap {
+            name: String,
+            node: String,
+            repo: String,
+            branch: String,
+            status: crate::status::AgentStatus,
+            task: Option<String>,
+            changed_files: Vec<String>,
+            tokens: Option<crate::status::Tokens>,
+            cost: Option<crate::model::Cost>,
+            pending_approvals: usize,
+            version: u64,
+            present_connected: bool,
+            title: Option<String>,
+            kind: Option<String>,
+        }
+        #[derive(Serialize)]
+        enum V4Resp {
+            _Info,
+            Agents(Vec<V4Snap>),
+        }
+        let v4_bytes = postcard::to_stdvec(&V4Resp::Agents(vec![V4Snap {
+            name: "a3".into(),
+            node: "beta".into(),
+            repo: "demo".into(),
+            branch: "agent/a3".into(),
+            status: crate::status::AgentStatus::Idle,
+            task: None,
+            changed_files: Vec::new(),
+            tokens: None,
+            cost: None,
+            pending_approvals: 0,
+            version: 3,
+            present_connected: false,
+            title: None,
+            kind: Some("claude".into()),
+        }]))
+        .unwrap();
+        let AgentResponse::Agents(snaps_v4) = decode_response(&v4_bytes).expect("v4 Agents decodes") else {
+            panic!("expected Agents")
+        };
+        assert_eq!(snaps_v4[0].kind.as_deref(), Some("claude"));
+        assert_eq!((snaps_v4[0].mode, snaps_v4[0].modes.len()), (None, 0));
         assert!(is_decode_error("request: Hit the end of buffer, expected more data"));
         assert!(!is_decode_error("no agent named `a1` on this node"));
     }

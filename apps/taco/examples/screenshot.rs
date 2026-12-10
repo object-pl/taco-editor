@@ -438,6 +438,8 @@ impl AgentsConnector for DemoAgents {
                     present_connected: false,
                     title: None,
                     kind: Some("claude".into()),
+                    mode: None,
+                    modes: Vec::new(),
                 },
                 AgentSnapshot {
                     name: "bench-parser".into(),
@@ -454,6 +456,8 @@ impl AgentsConnector for DemoAgents {
                     present_connected: false,
                     title: None,
                     kind: Some("codex".into()),
+                    mode: None,
+                    modes: Vec::new(),
                 },
             ]),
             AgentRequest::List => AgentResponse::Agents(vec![
@@ -472,6 +476,8 @@ impl AgentsConnector for DemoAgents {
                     present_connected: false,
                     title: Some("Zażółć gęślą jaźń".into()),
                     kind: Some("claude".into()),
+                    mode: None,
+                    modes: Vec::new(),
                 },
                 AgentSnapshot {
                     name: "restore-parser-cache".into(),
@@ -488,6 +494,8 @@ impl AgentsConnector for DemoAgents {
                     present_connected: false,
                     title: Some("Restore parser cache".into()),
                     kind: Some("claude".into()),
+                    mode: None,
+                    modes: Vec::new(),
                 },
             ]),
             AgentRequest::Approvals if node == "beta" => {

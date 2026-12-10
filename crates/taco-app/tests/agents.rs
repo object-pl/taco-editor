@@ -196,6 +196,8 @@ impl AgentsConnector for FakeCluster {
                         present_connected: false,
                         title: None,
                         kind: Some("claude".into()),
+                        mode: None,
+                        modes: Vec::new(),
                     },
                     AgentSnapshot {
                         name: "bench-parser".into(),
@@ -212,6 +214,8 @@ impl AgentsConnector for FakeCluster {
                         present_connected: false,
                         title: None,
                         kind: Some("codex".into()),
+                        mode: None,
+                        modes: Vec::new(),
                     },
                 ])
             }
@@ -230,6 +234,8 @@ impl AgentsConnector for FakeCluster {
                 present_connected: false,
                 title: None,
                 kind: Some("claude".into()),
+                mode: None,
+                modes: Vec::new(),
             }]),
             AgentRequest::Approvals if node == "beta" => {
                 if *self.pending_cleared.lock().unwrap() {
@@ -605,6 +611,8 @@ fn start_session_before_first_poll_starts_when_nodes_arrive_and_keeps_agent_stat
                             present_connected: false,
                             title: s.title.clone(),
                             kind: Some(s.kind.clone()),
+                            mode: None,
+                            modes: Vec::new(),
                         })
                         .collect(),
                 ),
@@ -736,6 +744,8 @@ fn chat_transcript_text_can_be_selected_and_copied_including_code_blocks_plans_t
                     present_connected: false,
                     title: None,
                     kind: Some("claude".into()),
+                    mode: None,
+                    modes: Vec::new(),
                 }]),
                 AgentRequest::Approvals => AgentResponse::Approvals(Vec::new()),
                 AgentRequest::Activity { since, .. } => AgentResponse::Activity {
@@ -868,6 +878,8 @@ fn blocked_taco_present_mcp_shows_a_notice_with_docs_link_instead_of_an_error() 
                     present_connected: false,
                     title: None,
                     kind: Some("claude".into()),
+                    mode: None,
+                    modes: Vec::new(),
                 }]),
                 AgentRequest::Approvals => AgentResponse::Approvals(Vec::new()),
                 AgentRequest::Activity { since, .. } => AgentResponse::Activity {
@@ -957,6 +969,8 @@ fn blocked_taco_present_mcp_notice_is_hidden_when_user_scope_server_is_connected
                     present_connected: true,
                     title: None,
                     kind: Some("claude".into()),
+                    mode: None,
+                    modes: Vec::new(),
                 }]),
                 AgentRequest::Approvals => AgentResponse::Approvals(Vec::new()),
                 AgentRequest::Activity { since, .. } => AgentResponse::Activity {
@@ -1044,6 +1058,8 @@ fn polish_prompt_transliterates_slug_keeps_polish_title_strips_agent_prefix_and_
                             present_connected: false,
                             title: s.title.clone(),
                             kind: Some(s.kind.clone()),
+                            mode: None,
+                            modes: Vec::new(),
                         })
                         .collect(),
                 ),
@@ -1170,6 +1186,8 @@ fn chat_messages_show_local_times_today_and_earlier_days_with_hover_focus_full_t
                     present_connected: false,
                     title: None,
                     kind: Some("claude".into()),
+                    mode: None,
+                    modes: Vec::new(),
                 }]),
                 AgentRequest::Approvals => AgentResponse::Approvals(Vec::new()),
                 AgentRequest::ActivityLog { since, .. } => AgentResponse::ActivityLog {
@@ -1318,6 +1336,8 @@ fn delete_session_dialog_handles_finished_running_unmerged_branch_and_delete_all
         present_connected: false,
         title: None,
         kind: Some("claude".into()),
+        mode: None,
+        modes: Vec::new(),
     };
     let cluster = Arc::new(DeletableCluster {
         sessions: Mutex::new(vec![
@@ -1423,6 +1443,8 @@ fn stopped_restored_session_offers_review_delete_and_resume() {
                     present_connected: false,
                     title: Some("Fix totals after restart".into()),
                     kind: Some("claude".into()),
+                    mode: None,
+                    modes: Vec::new(),
                 }]),
                 AgentRequest::Approvals => AgentResponse::Approvals(Vec::new()),
                 AgentRequest::ActivityLog { since, .. } => {
@@ -1569,6 +1591,8 @@ fn restarted_node_marks_session_stopped_immediately_and_shows_first_reply_after_
                     present_connected: true,
                     title: Some("Banan".into()),
                     kind: Some("claude".into()),
+                    mode: None,
+                    modes: Vec::new(),
                 }]),
                 AgentRequest::Approvals => AgentResponse::Approvals(Vec::new()),
                 AgentRequest::ActivityLog { since, .. } => {
@@ -1806,13 +1830,21 @@ fn restarting_node_skips_redundant_calls_and_shows_resume_promptly() {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use taco_agents::ActivityEntry;
 
+    use std::sync::atomic::AtomicBool;
+
     // 0 = live Idle, 1 = offline (Info fails), 2 = restarted Stopped (version 0).
     let phase = Arc::new(AtomicUsize::new(0));
     let offline_extra_calls = Arc::new(AtomicUsize::new(0));
+    let restarted_polls = Arc::new(AtomicUsize::new(0));
 
+    /// The phase is read per call, so a poll that was already past its `Info` when the node went
+    /// offline makes its next calls in phase 1. Only the calls after a failed `Info` are the ones
+    /// a poll must skip; counting by the phase alone made the test depend on the scheduler.
     struct FlappingNode {
         phase: Arc<AtomicUsize>,
         offline_extra_calls: Arc<AtomicUsize>,
+        restarted_polls: Arc<AtomicUsize>,
+        info_failed: AtomicBool,
     }
 
     impl AgentsConnector for FlappingNode {
@@ -1821,8 +1853,15 @@ fn restarting_node_skips_redundant_calls_and_shows_resume_promptly() {
         }
         fn call(&self, _node: &str, request: &AgentRequest) -> Result<AgentResponse, String> {
             let p = self.phase.load(Ordering::SeqCst);
+            let info = matches!(request, AgentRequest::Info);
+            if info {
+                self.info_failed.store(p == 1, Ordering::SeqCst);
+                if p == 2 {
+                    self.restarted_polls.fetch_add(1, Ordering::SeqCst);
+                }
+            }
             if p == 1 {
-                if !matches!(request, AgentRequest::Info) {
+                if !info && self.info_failed.load(Ordering::SeqCst) {
                     self.offline_extra_calls.fetch_add(1, Ordering::SeqCst);
                 }
                 return Err("the link to the node was lost: connection refused".into());
@@ -1848,6 +1887,8 @@ fn restarting_node_skips_redundant_calls_and_shows_resume_promptly() {
                     present_connected: false,
                     title: Some("Owoce".into()),
                     kind: Some("claude".into()),
+                    mode: None,
+                    modes: Vec::new(),
                 }]),
                 AgentRequest::Approvals => AgentResponse::Approvals(Vec::new()),
                 AgentRequest::ActivityLog { since, .. } => {
@@ -1871,6 +1912,8 @@ fn restarting_node_skips_redundant_calls_and_shows_resume_promptly() {
     h.app.set_agents_connector(Arc::new(FlappingNode {
         phase: phase.clone(),
         offline_extra_calls: offline_extra_calls.clone(),
+        restarted_polls: restarted_polls.clone(),
+        info_failed: AtomicBool::new(false),
     }));
     h.key("ctrl-shift-a");
     h.until("initial live session prompt bar", |h| {
@@ -1889,15 +1932,15 @@ fn restarting_node_skips_redundant_calls_and_shows_resume_promptly() {
         "poll must skip ActivityLog/Activity/PresentSync when Info fails on a restarting node"
     );
 
-    // Bring the node back with the restored Stopped session and measure recovery time.
-    let recovered = Instant::now();
+    // Bring the node back with the restored Stopped session. "Promptly" is measured in the
+    // panel's own time and in polls, not on the wall clock of a busy CI machine: the first poll
+    // that reaches the node shows Resume, at the reconnect interval and not after a back-off.
+    let recovered = h.now;
     phase.store(2, Ordering::SeqCst);
     h.until("Resume appears promptly after node reconnects", |h| h.tree().find(Role::Button, "Resume").is_some());
-    assert!(
-        recovered.elapsed() < Duration::from_secs(3),
-        "Resume took too long to appear after reconnect: {:?}",
-        recovered.elapsed()
-    );
+    let polls = restarted_polls.load(Ordering::SeqCst);
+    assert!(polls <= 2, "Resume needed {polls} polls of the restarted node");
+    assert!(h.now - recovered < 3.0, "Resume took {:.2} s of panel time after reconnect", h.now - recovered);
     h.assert_a11y_clean();
 }
 
@@ -1926,6 +1969,8 @@ fn snapshot(name: &str, node: &str, status: AgentStatus) -> AgentSnapshot {
         present_connected: false,
         title: None,
         kind: Some("claude".into()),
+        mode: None,
+        modes: Vec::new(),
     }
 }
 
@@ -2117,6 +2162,11 @@ fn have_git() -> bool {
 /// the harness's own device, so the device's signed decisions count. The session `live` starts
 /// with `task`.
 fn live_host(h: &Harness, root: &TempDir, task: &str) -> Arc<taco_agents::AgentHost> {
+    live_host_with_env(h, root, task, &[])
+}
+
+/// [`live_host`] whose scripted agent gets `env` in its environment.
+fn live_host_with_env(h: &Harness, root: &TempDir, task: &str, env: &[(&str, &str)]) -> Arc<taco_agents::AgentHost> {
     use taco_agents::{AgentHost, HostConfig};
     let repo = root.0.join("repo");
     std::fs::create_dir_all(&repo).unwrap();
@@ -2139,7 +2189,8 @@ fn live_host(h: &Harness, root: &TempDir, task: &str) -> Arc<taco_agents::AgentH
     let identity = GroupDir::new(h._config.0.join("identity")).load().expect("the harness device has a group");
     let state = identity.state();
     let group = Arc::new(move || state.read().unwrap().clone());
-    let fake = taco_exec::Command::new(fake_acp_agent().to_string_lossy().as_ref(), &[]);
+    let mut fake = taco_exec::Command::new(fake_acp_agent().to_string_lossy().as_ref(), &[]);
+    fake.env = env.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect();
     let config = HostConfig::new("node-a", root.0.join("worktrees"), group).repo("demo", &repo).kind("fake", fake);
     let host = AgentHost::start(config);
     let answer = host.handle(AgentRequest::Start(StartSpec {
@@ -2184,6 +2235,38 @@ fn a_prompt_written_during_a_turn_waits_in_the_chat_and_is_sent_after_the_turn()
     h.until("the agent's reply", |h| {
         h.tree().by_role(Role::TextInput).iter().any(|n| n.text().as_deref() == Some("po kolei"))
     });
+    host.shutdown();
+}
+
+#[test]
+fn the_chat_header_shows_the_session_mode_and_switches_it() {
+    if !have_git() {
+        return;
+    }
+    let dir = project("session-mode");
+    let mut h = Harness::desktop(&dir);
+    let root = TempDir::new("session-mode-node");
+    let host = live_host_with_env(&h, &root, "", &[("TACO_FAKE_MODES", "claude")]);
+    h.app.set_agents_connector(Arc::new(taco_agents::InProcess::new(vec![host.clone()])));
+    h.key("ctrl-shift-a");
+    h.until("the mode in the chat header", |h| h.tree().find(Role::Button, "Session mode: Default").is_some());
+
+    h.click(Id::new("agent-mode"));
+    assert!(h.tree().find(Role::Menu, "Session mode").is_some(), "{}", h.tree().dump());
+    let items: Vec<String> =
+        h.tree().by_role(Role::MenuItemCheckBox).iter().filter_map(|i| i.label().map(str::to_owned)).collect();
+    assert_eq!(items, ["Default", "Accept edits", "Plan"], "no bypassPermissions or auto");
+    h.assert_a11y_clean();
+    h.key("down");
+    h.key("enter");
+    h.until("the new mode in the header", |h| h.tree().find(Role::Button, "Session mode: Accept edits").is_some());
+    let AgentResponse::Agents(list) = host.handle(AgentRequest::List) else { panic!("not a list") };
+    assert_eq!(list[0].mode, Some(taco_agents::model::SessionMode::AcceptEdits));
+
+    // A stopped session has no mode switch.
+    host.handle(AgentRequest::Stop { agent: "live".into() });
+    h.until("the stopped session", |h| h.tree().find(Role::Button, "Resume").is_some());
+    assert!(h.tree().by_role(Role::Button).iter().all(|b| !b.label().unwrap_or("").starts_with("Session mode")));
     host.shutdown();
 }
 
@@ -2323,6 +2406,8 @@ fn review_pushes_and_opens_a_pull_request_only_after_the_dialog_confirms() {
                     present_connected: false,
                     title: None,
                     kind: Some("claude".into()),
+                    mode: None,
+                    modes: Vec::new(),
                 }]),
                 AgentRequest::Approvals => AgentResponse::Approvals(Vec::new()),
                 AgentRequest::Review { .. } => AgentResponse::Review(ReviewSummary {

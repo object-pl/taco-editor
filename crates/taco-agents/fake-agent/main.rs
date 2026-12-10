@@ -10,7 +10,11 @@
 //! - `unknown`: calls a client method that does not exist, then ends the turn.
 //! - `run <command>`: asks permission to run a command (nothing is run).
 //! - `present <tool> <json>`: calls the presentation MCP server (`TACO_PRESENT_MCP_URL`) and echoes its reply.
-//! - `mode`: says the session mode (`TACO_FAKE_MODES=1` offers the modes of the Claude adapter).
+//! - `mode`: says the session mode (`TACO_FAKE_MODES=1` offers `auto` and `default`;
+//!   `TACO_FAKE_MODES=claude` offers the modes of the Claude adapter, starting in `auto`).
+//! - `background <ms> <text>`: ends the turn, then after `ms` milliseconds sends `text` as a
+//!   message with no prompt open, as Claude Code does when a background task of its own ends.
+//! - `env <NAME>`: says the value of the environment variable `NAME` (empty when unset).
 //! - `session`: says `loaded:<id>` when started via `session/load`, or `new:<id>` otherwise.
 //!
 //! `edit <file> [text]` writes the text (a fixed line by default).
@@ -32,6 +36,20 @@ struct Fake {
     mode: String,
     /// Whether the active session was loaded through `session/load`.
     loaded: bool,
+}
+
+/// The `modes` of the answer to `session/new` and `session/load`, per `TACO_FAKE_MODES`.
+fn modes() -> Option<Value> {
+    match std::env::var("TACO_FAKE_MODES").ok()?.as_str() {
+        "claude" => Some(json!({"currentModeId": "auto", "availableModes": [
+            {"id": "auto", "name": "Auto"},
+            {"id": "default", "name": "Default"},
+            {"id": "acceptEdits", "name": "Accept Edits"},
+            {"id": "plan", "name": "Plan Mode"},
+            {"id": "bypassPermissions", "name": "Bypass Permissions"}]})),
+        _ => Some(json!({"currentModeId": "auto", "availableModes": [
+            {"id": "auto", "name": "Auto"}, {"id": "default", "name": "Ask before acting"}]})),
+    }
 }
 
 fn send(value: Value) {
@@ -102,6 +120,23 @@ impl Fake {
     fn turn(&mut self, session: &str, text: &str) -> &'static str {
         let (command, argument) = text.split_once(' ').unwrap_or((text, ""));
         match command {
+            "background" => {
+                let (delay, text) = argument.split_once(' ').unwrap_or((argument, "background task finished"));
+                let delay = std::time::Duration::from_millis(delay.parse().unwrap_or(200));
+                let (session, text) = (session.to_owned(), text.to_owned());
+                std::thread::spawn(move || {
+                    std::thread::sleep(delay);
+                    send(json!({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": session,
+                        "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}}}}));
+                });
+            }
+            "env" => {
+                let text = std::env::var(argument).unwrap_or_default();
+                self.update(
+                    session,
+                    json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}}),
+                );
+            }
             "say" => {
                 self.update(
                     session,
@@ -413,9 +448,8 @@ fn main() {
             (Some("session/new"), Some(id)) => {
                 fake.loaded = false;
                 let mut created = json!({"sessionId": session});
-                if std::env::var_os("TACO_FAKE_MODES").is_some() {
-                    created["modes"] = json!({"currentModeId": "auto", "availableModes": [
-                        {"id": "auto", "name": "Auto"}, {"id": "default", "name": "Ask before acting"}]});
+                if let Some(modes) = modes() {
+                    created["modes"] = modes;
                 }
                 result(&id, created);
             }
@@ -437,16 +471,21 @@ fn main() {
                         );
                     }
                     let mut loaded = json!({});
-                    if std::env::var_os("TACO_FAKE_MODES").is_some() {
-                        loaded["modes"] = json!({"currentModeId": "auto", "availableModes": [
-                            {"id": "auto", "name": "Auto"}, {"id": "default", "name": "Ask before acting"}]});
+                    if let Some(modes) = modes() {
+                        loaded["modes"] = modes;
                     }
                     result(&id, loaded);
                 }
             }
             (Some("session/set_mode"), Some(id)) => {
-                fake.mode = message["params"]["modeId"].as_str().unwrap_or("").to_owned();
+                let wanted = message["params"]["modeId"].as_str().unwrap_or("").to_owned();
+                if wanted == "refused" {
+                    send(json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32602, "message": "no such mode"}}));
+                    continue;
+                }
+                fake.mode = wanted;
                 result(&id, json!({}));
+                fake.update(&session, json!({"sessionUpdate": "current_mode_update", "currentModeId": fake.mode}));
             }
             (Some("session/prompt"), Some(id)) => {
                 fake.cancelled = false;

@@ -5,7 +5,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::inbox::{RequestId, ResolvedBy};
-use crate::model::{Cost, PlanEntry, StopReason, ToolCall, ToolUpdate};
+use crate::model::{Cost, PlanEntry, SessionMode, StopReason, ToolCall, ToolUpdate};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AgentStatus {
@@ -54,6 +54,14 @@ pub struct AgentSnapshot {
     /// shown as the message author in chat rather than repeating the long session title.
     #[serde(default)]
     pub kind: Option<String>,
+    /// The mode the session is in, when it is one a device may choose; `None` for an agent
+    /// without modes or in a mode Taco does not offer (protocol 5).
+    #[serde(default)]
+    pub mode: Option<SessionMode>,
+    /// The modes the agent offers that a device may choose, in the order of [`SessionMode::ALL`];
+    /// empty for an agent without modes (protocol 5).
+    #[serde(default)]
+    pub modes: Vec<SessionMode>,
 }
 
 /// Derives a short human-readable session title from the first non-empty line of `raw`, keeping
@@ -95,4 +103,9 @@ pub enum AgentEvent {
         by: ResolvedBy,
     },
     TurnEnded(StopReason),
+    /// The session's mode changed, by a device or by the agent itself.
+    ModeChanged(Option<SessionMode>),
+    /// The agent started a turn without a prompt, for example after a background task of its own
+    /// ended. It ends with `TurnEnded` like a prompted turn.
+    AgentTurnStarted,
 }

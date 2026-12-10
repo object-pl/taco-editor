@@ -27,7 +27,7 @@ use taco_policy::{AgentPolicy, ProjectPolicy};
 use crate::agent::{Agent, AgentSpec, ResumeMode};
 use crate::error::{AgentError, Result};
 use crate::inbox::{ApprovalDecision, Inbox, ResolvedBy};
-use crate::model::ToolStatus;
+use crate::model::{SessionMode, ToolStatus};
 use crate::present::{PRESENT_PROTOCOL_VERSION, PresentHub};
 use crate::present_mcp::PresentMcpServer;
 use crate::publish;
@@ -66,6 +66,9 @@ pub struct HostConfig {
     /// How long `git push` and `gh pr create` may run; past it they are killed and the review
     /// lock is released.
     pub publish_timeout: Duration,
+    /// Whether the agents of one repository share a Cargo target directory,
+    /// `<worktrees>/.cargo-target/<repo>`, through `CARGO_TARGET_DIR` (see [`cargo_target_dir`]).
+    pub shared_cargo_target: bool,
 }
 
 impl HostConfig {
@@ -81,7 +84,20 @@ impl HostConfig {
             }),
             gh: None,
             publish_timeout: publish::DEFAULT_TIMEOUT,
+            shared_cargo_target: true,
         }
+    }
+
+    /// The command that starts an agent of `kind` in a worktree of `repo`: the kind's command,
+    /// with `CARGO_TARGET_DIR` set to the repository's shared target directory unless the kind
+    /// sets it already or sharing is off.
+    fn agent_command(&self, kind: &taco_exec::Command, repo: &str) -> taco_exec::Command {
+        let mut command = kind.clone();
+        if self.shared_cargo_target && !command.env.iter().any(|(k, _)| k == CARGO_TARGET_DIR) {
+            let dir = cargo_target_dir(&self.worktrees, repo);
+            command.env.push((CARGO_TARGET_DIR.to_owned(), dir.to_string_lossy().into_owned()));
+        }
+        command
     }
 
     /// Uses `program` as the GitHub CLI instead of `gh` from `PATH`.
@@ -99,6 +115,16 @@ impl HostConfig {
         self.kinds.insert(name.to_owned(), command);
         self
     }
+}
+
+const CARGO_TARGET_DIR: &str = "CARGO_TARGET_DIR";
+
+/// The Cargo target directory that the sessions of `repo` share: `<worktrees>/.cargo-target/<repo>`,
+/// absolute so that it does not depend on the worktree the agent starts in. One build of the
+/// dependencies serves every session instead of a `target` of many gigabytes in each worktree.
+pub fn cargo_target_dir(worktrees: &Path, repo: &str) -> PathBuf {
+    let dir = worktrees.join(".cargo-target").join(repo);
+    std::path::absolute(&dir).unwrap_or(dir)
 }
 
 /// The last lines of what an agent said and did, numbered so a client asks for what is new.
@@ -228,6 +254,9 @@ struct PersistedSession {
     task: Option<String>,
     #[serde(default)]
     activity: Vec<ActivityEntry>,
+    /// The ACP id of the session mode chosen on a device; `default` when absent.
+    #[serde(default)]
+    mode: Option<String>,
 }
 
 fn status_tag(status: &AgentStatus) -> String {
@@ -276,6 +305,8 @@ struct Slot {
     worktree: Worktree,
     created_at: u64,
     acp_session_id: Option<String>,
+    /// The mode chosen on a device, or the last one the agent switched to; a resume starts in it.
+    mode: SessionMode,
     /// Live child process; `None` when stopped or restored across a node restart.
     agent: Option<Agent>,
     status: AgentStatus,
@@ -321,6 +352,8 @@ impl Slot {
                 present_connected: false,
                 title: self.title.clone(),
                 kind,
+                mode: None,
+                modes: Vec::new(),
             },
         }
     }
@@ -349,6 +382,7 @@ impl Slot {
             acp_session_id: self.acp_session_id.clone(),
             task,
             activity: self.activity.all_entries(),
+            mode: Some(self.mode.acp_id().to_owned()),
         }
     }
 }
@@ -378,6 +412,7 @@ fn restore_slots(config: &HostConfig) -> BTreeMap<String, Slot> {
             let created_at = saved.map_or(0, |s| s.created_at);
             let acp_session_id = saved.and_then(|s| s.acp_session_id.clone());
             let task = saved.and_then(|s| s.task.clone());
+            let mode = saved.and_then(|s| s.mode.as_deref()).and_then(SessionMode::from_acp).unwrap_or_default();
             let activity = Activity::from_entries(saved.map(|s| s.activity.clone()).unwrap_or_default());
             let changed_files = worktree::changed_files(&wt.path).unwrap_or_default();
             slots.insert(
@@ -392,6 +427,7 @@ fn restore_slots(config: &HostConfig) -> BTreeMap<String, Slot> {
                     worktree: wt,
                     created_at,
                     acp_session_id,
+                    mode,
                     agent: None,
                     status: AgentStatus::Stopped,
                     task,
@@ -476,6 +512,7 @@ fn describe(event: &AgentEvent, activity: &mut Activity, now: u64) {
                 ResolvedBy::Policy(_) => "approval answered by the project's policy".to_owned(),
                 ResolvedBy::Device(id) => format!("approval answered by device {}", id.short()),
                 ResolvedBy::Cancelled => "approval cancelled".to_owned(),
+                ResolvedBy::SessionMode => "edit allowed by the session mode Accept edits".to_owned(),
             },
         ),
         AgentEvent::Plan(entries) => {
@@ -484,6 +521,8 @@ fn describe(event: &AgentEvent, activity: &mut Activity, now: u64) {
             }
         }
         AgentEvent::TurnEnded(stop) => activity.push(now, format!("turn ended: {stop:?}")),
+        AgentEvent::AgentTurnStarted => activity.push(now, "the agent started a turn on its own".to_owned()),
+        AgentEvent::ModeChanged(Some(mode)) => activity.push(now, format!("mode: {}", mode.label())),
         AgentEvent::Status(AgentStatus::Idle) => activity.flush_message(),
         AgentEvent::Status(AgentStatus::Error(e)) => activity.push(now, format!("error: {e}")),
         AgentEvent::Status(AgentStatus::Stopped) => activity.push(now, "stopped".to_owned()),
@@ -649,6 +688,21 @@ impl AgentHost {
                     }
                     Err(e) => return Err(e),
                 }
+                save_store(&config.worktrees, &state.slots);
+                Ok(AgentResponse::Done)
+            }
+            AgentRequest::SetMode { agent, mode } => {
+                let mut state = lock(&self.shared.state);
+                let slot = state.slots.get_mut(&agent).ok_or_else(|| unknown(&agent))?;
+                let live = slot
+                    .agent
+                    .as_mut()
+                    .ok_or_else(|| AgentError::Protocol(format!("{agent} is stopped; resume it first")))?;
+                if live.mode() != Some(mode) {
+                    live.set_mode(mode)?;
+                    slot.activity.push(now, format!("mode: {}", mode.label()));
+                }
+                slot.mode = mode;
                 save_store(&config.worktrees, &state.slots);
                 Ok(AgentResponse::Done)
             }
@@ -849,7 +903,7 @@ impl AgentHost {
     fn resume_agent(&self, name: &str, kind_override: Option<String>, now: u64) -> Result<bool> {
         let config = &self.shared.config;
         validate_name(name)?;
-        let (repo, repo_name, base, worktree, title, saved_kind, prev_session, has_transcript) = {
+        let (repo, repo_name, base, worktree, title, saved_kind, prev_session, has_transcript, mode) = {
             let state = lock(&self.shared.state);
             let slot = state.slots.get(name).ok_or_else(|| unknown(name))?;
             if !matches!(slot.status(), AgentStatus::Stopped | AgentStatus::Error(_)) {
@@ -864,6 +918,7 @@ impl AgentHost {
                 slot.kind.clone(),
                 slot.acp_session_id.clone(),
                 !slot.activity.entries.is_empty(),
+                slot.mode,
             )
         };
         let kind = kind_override
@@ -871,11 +926,13 @@ impl AgentHost {
             .or_else(|| (!saved_kind.is_empty()).then_some(saved_kind))
             .or_else(|| config.kinds.keys().next().cloned())
             .ok_or_else(|| AgentError::Protocol("this node has no agent kind configured".into()))?;
-        let command = config
-            .kinds
-            .get(&kind)
-            .ok_or_else(|| AgentError::Protocol(format!("this node does not run an agent named `{kind}`")))?
-            .clone();
+        let command = config.agent_command(
+            config
+                .kinds
+                .get(&kind)
+                .ok_or_else(|| AgentError::Protocol(format!("this node does not run an agent named `{kind}`")))?,
+            &repo_name,
+        );
         let manager = WorktreeManager::new(&repo, config.worktrees.join(&repo_name));
         let worktree = if worktree.path.is_dir() { worktree } else { manager.create(name, &base)? };
         let policy = read_policy(&repo);
@@ -891,6 +948,7 @@ impl AgentHost {
             mcp_url.as_deref(),
             prev_session.as_deref(),
             has_transcript,
+            mode,
         ) {
             Ok(ok) => ok,
             Err(e) => {
@@ -908,6 +966,7 @@ impl AgentHost {
         }
         slot.kind = kind;
         slot.acp_session_id = Some(new_session_id);
+        slot.mode = agent.mode().unwrap_or_default();
         slot.status = agent.status().clone();
         slot.worktree = agent.worktree().clone();
         slot.agent = Some(agent);
@@ -931,11 +990,12 @@ impl AgentHost {
     fn start_agent(&self, spec: StartSpec) -> Result<()> {
         let config = &self.shared.config;
         validate_name(&spec.name)?;
-        let command = config
-            .kinds
-            .get(&spec.kind)
-            .ok_or_else(|| AgentError::Protocol(format!("this node does not run an agent named `{}`", spec.kind)))?
-            .clone();
+        let command = config.agent_command(
+            config.kinds.get(&spec.kind).ok_or_else(|| {
+                AgentError::Protocol(format!("this node does not run an agent named `{}`", spec.kind))
+            })?,
+            &spec.repo,
+        );
         let repo = config
             .repos
             .get(&spec.repo)
@@ -1003,6 +1063,7 @@ impl AgentHost {
                 worktree,
                 created_at: now,
                 acp_session_id: Some(session_id),
+                mode: agent.mode().unwrap_or_default(),
                 agent: Some(agent),
                 status,
                 task,
@@ -1154,6 +1215,10 @@ fn drive(shared: &Shared, stop: &AtomicBool) {
                                         slot.refreshed = Instant::now();
                                         dirty = true;
                                     }
+                                    AgentEvent::ModeChanged(Some(mode)) => {
+                                        slot.mode = *mode;
+                                        dirty = true;
+                                    }
                                     AgentEvent::Status(status) => {
                                         slot.status = status.clone();
                                         if matches!(status, AgentStatus::Stopped | AgentStatus::Error(_)) {
@@ -1195,6 +1260,29 @@ fn drive(shared: &Shared, stop: &AtomicBool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn agents_of_a_repository_share_one_cargo_target_unless_the_kind_or_the_machine_says_otherwise() {
+        let state =
+            GroupState::create(&taco_identity::GroupKey::generate(), &taco_identity::DeviceKey::generate(), "n", 1)
+                .unwrap();
+        let mut config = HostConfig::new("n", "/srv/agents", Arc::new(move || state.clone()));
+        let plain = taco_exec::Command::new("agent", &[]);
+        let target = |c: &taco_exec::Command| c.env.iter().find(|(k, _)| k == CARGO_TARGET_DIR).map(|(_, v)| v.clone());
+        let shared = cargo_target_dir(Path::new("/srv/agents"), "demo");
+        assert!(shared.ends_with(Path::new(".cargo-target").join("demo")), "{shared:?}");
+        assert!(shared.is_absolute());
+        assert_eq!(target(&config.agent_command(&plain, "demo")), Some(shared.to_string_lossy().into_owned()));
+        assert_ne!(target(&config.agent_command(&plain, "demo")), target(&config.agent_command(&plain, "tools")));
+
+        let mut own = plain.clone();
+        own.env.push((CARGO_TARGET_DIR.into(), "/fast/target".into()));
+        assert_eq!(target(&config.agent_command(&own, "demo")).as_deref(), Some("/fast/target"));
+        assert_eq!(config.agent_command(&own, "demo").env.len(), 1);
+
+        config.shared_cargo_target = false;
+        assert_eq!(target(&config.agent_command(&plain, "demo")), None);
+    }
 
     #[test]
     fn incremental_activity_polling_never_loses_streamed_message_chunks() {

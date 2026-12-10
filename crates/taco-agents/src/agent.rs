@@ -68,6 +68,18 @@ pub struct Agent {
     cost: Option<Cost>,
     log: VecDeque<(u64, AgentEvent)>,
     version: u64,
+    /// The modes the agent offers that a device may choose.
+    modes: Vec<SessionMode>,
+    /// The ACP id of the mode the session is in, as far as the agent said.
+    mode_id: Option<String>,
+    /// The `session/set_mode` in flight and the mode id to go back to when the agent refuses it.
+    mode_request: Option<(u64, Option<String>)>,
+    /// When the turn the agent started without a prompt last showed activity; `None` outside
+    /// such a turn.
+    agent_turn: Option<Instant>,
+    /// Notifications stashed during the handshake (the replay of `session/load`), which never
+    /// start a turn of the agent.
+    replayed: usize,
 }
 
 /// Splits a path into components with `.` and `..` resolved, without touching the disk.
@@ -147,13 +159,24 @@ impl Agent {
         handshake_timeout: Duration,
         present_mcp_url: Option<&str>,
     ) -> Result<Self> {
-        let (agent, _) = Self::launch(spec, worktree, policy, handshake_timeout, present_mcp_url, None, false)?;
+        let (agent, _) = Self::launch(
+            spec,
+            worktree,
+            policy,
+            handshake_timeout,
+            present_mcp_url,
+            None,
+            false,
+            SessionMode::Default,
+        )?;
         Ok(agent)
     }
 
     /// Starts the process in an existing `worktree` and attempts to load `previous_session` through
     /// ACP `session/load` when the agent advertises `loadSession: true`. Falls back to a new
-    /// conversation in the same worktree otherwise.
+    /// conversation in the same worktree otherwise. The session is put into `mode` when the agent
+    /// offers it, and into `default` otherwise.
+    #[allow(clippy::too_many_arguments)]
     pub fn resume_with_mcp(
         spec: AgentSpec,
         worktree: Worktree,
@@ -162,10 +185,12 @@ impl Agent {
         present_mcp_url: Option<&str>,
         previous_session: Option<&str>,
         discard_replay: bool,
+        mode: SessionMode,
     ) -> Result<(Self, ResumeMode)> {
-        Self::launch(spec, worktree, policy, handshake_timeout, present_mcp_url, previous_session, discard_replay)
+        Self::launch(spec, worktree, policy, handshake_timeout, present_mcp_url, previous_session, discard_replay, mode)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn launch(
         spec: AgentSpec,
         worktree: Worktree,
@@ -174,6 +199,7 @@ impl Agent {
         present_mcp_url: Option<&str>,
         previous_session: Option<&str>,
         discard_replay: bool,
+        initial_mode: SessionMode,
     ) -> Result<(Self, ResumeMode)> {
         let mut command = Command::new(&spec.command.program);
         command
@@ -278,12 +304,17 @@ impl Agent {
                 (session, created, mode)
             };
             // Best effort: an agent that refuses keeps its own mode, and whatever it asks still reaches the inbox.
-            if let Some(params) = dialect.ask_mode_params(&mode_source, &session) {
-                let _ = conn.call(dialect.methods().set_mode, params, handshake_timeout);
+            // A mode the agent does not offer (Plan of an agent without it) starts the session in `default`.
+            let (modes, mut mode_id) = dialect.offered_modes(&mode_source);
+            let wanted = if modes.contains(&initial_mode) { initial_mode } else { SessionMode::Default };
+            if let Some(params) = dialect.mode_params(&mode_source, &session, wanted)
+                && conn.call(dialect.methods().set_mode, params, handshake_timeout).is_ok()
+            {
+                mode_id = Some(wanted.acp_id().to_owned());
             }
-            Ok::<_, AgentError>((dialect, session, resume_mode))
+            Ok::<_, AgentError>((dialect, session, resume_mode, modes, mode_id))
         })();
-        let (dialect, session, resume_mode) = match handshake {
+        let (dialect, session, resume_mode, modes, mode_id) = match handshake {
             Ok(ok) => ok,
             Err(e) => {
                 let _ = child.kill();
@@ -297,6 +328,7 @@ impl Agent {
                 });
             }
         };
+        let replayed = conn.stashed_notifications(dialect.methods().update);
         let mut agent = Self {
             spec,
             worktree,
@@ -319,6 +351,11 @@ impl Agent {
             cost: None,
             log: VecDeque::new(),
             version: 0,
+            modes,
+            mode_id,
+            mode_request: None,
+            agent_turn: None,
+            replayed,
         };
         agent.set_status(AgentStatus::Idle);
         Ok((agent, resume_mode))
@@ -371,7 +408,39 @@ impl Agent {
             present_connected: false,
             title: self.spec.title.clone(),
             kind: None,
+            mode: self.mode(),
+            modes: self.modes.clone(),
         }
+    }
+
+    /// The mode the session is in, when it is one of [`SessionMode`].
+    pub fn mode(&self) -> Option<SessionMode> {
+        self.mode_id.as_deref().and_then(SessionMode::from_acp)
+    }
+
+    /// The modes the agent offers that a device may choose.
+    pub fn modes(&self) -> &[SessionMode] {
+        &self.modes
+    }
+
+    /// Asks the agent to switch the session to `mode`. The panel shows the new mode at once; an
+    /// agent that refuses the switch puts the previous one back when its answer arrives.
+    pub fn set_mode(&mut self, mode: SessionMode) -> Result<()> {
+        if !self.alive {
+            return Err(AgentError::NotRunning);
+        }
+        if !self.modes.contains(&mode) {
+            return Err(AgentError::Protocol(format!("this agent does not offer the mode {}", mode.label())));
+        }
+        if self.mode() == Some(mode) {
+            return Ok(());
+        }
+        let params = self.dialect.set_mode_params(&self.session, mode);
+        let id = self.conn.request(self.dialect.methods().set_mode, params)?;
+        let previous = self.mode_id.replace(mode.acp_id().to_owned());
+        self.mode_request = Some((id, previous));
+        self.emit(AgentEvent::ModeChanged(Some(mode)));
+        Ok(())
     }
 
     /// Takes the changed files from git, which is the truth about the worktree. The files the
@@ -414,6 +483,8 @@ impl Agent {
         let methods = self.dialect.methods();
         let params = self.dialect.prompt_params(&self.session, text);
         self.prompt = Some(self.conn.request(methods.prompt, params)?);
+        // A prompt written during a turn the agent started itself joins that turn.
+        self.agent_turn = None;
         self.task = Some(first_line(text));
         self.set_status(AgentStatus::Working);
         Ok(())
@@ -421,14 +492,20 @@ impl Agent {
 
     /// Asks the agent to stop the turn. Requests still waiting for a person are answered as
     /// cancelled, as the protocol requires.
+    /// A turn the agent started on its own is cancelled the same way and ends at once.
     pub fn cancel(&mut self, inbox: &mut Inbox, now: u64) -> Result<()> {
-        if !self.alive || self.prompt.is_none() {
+        if !self.alive || (self.prompt.is_none() && self.agent_turn.is_none()) {
             return Ok(());
         }
         let methods = self.dialect.methods();
         let params = self.dialect.cancel_params(&self.session);
         self.conn.notify(methods.cancel, params)?;
-        self.answer_all_cancelled(inbox, now)
+        self.answer_all_cancelled(inbox, now)?;
+        if self.prompt.is_none() && self.agent_turn.take().is_some() {
+            self.emit(AgentEvent::TurnEnded(StopReason::Cancelled));
+            self.set_status(AgentStatus::Idle);
+        }
+        Ok(())
     }
 
     fn answer_all_cancelled(&mut self, inbox: &mut Inbox, now: u64) -> Result<()> {
@@ -469,6 +546,7 @@ impl Agent {
             received = true;
             self.handle(message, inbox, now)?;
         }
+        self.end_quiet_agent_turn();
         Ok((self.changes_since(before).into_iter().map(|(_, e)| e).collect(), received))
     }
 
@@ -490,12 +568,18 @@ impl Agent {
         let methods = self.dialect.methods();
         match message {
             Message::Notification { method, params } if method == methods.update => {
+                let replay = self.replayed > 0;
+                self.replayed = self.replayed.saturating_sub(1);
                 if let Some(update) = self.dialect.decode_update(&params) {
+                    if !replay && update.is_activity() {
+                        self.note_agent_activity();
+                    }
                     self.apply(update);
                 }
             }
             Message::Notification { .. } => {}
             Message::Request { id, method, params } if method == methods.request_permission => {
+                self.note_agent_activity();
                 self.permission(id, &params, inbox, now)?;
             }
             Message::Request { id, method, .. } => {
@@ -518,9 +602,19 @@ impl Agent {
                     Err(e) => self.set_status(AgentStatus::Error(format!("prompt failed ({}): {}", e.code, e.message))),
                 }
             }
-            Message::Response { .. } => {}
+            Message::Response { id, result } => {
+                if let Some((sent, previous)) = self.mode_request.take() {
+                    if Some(&id) != Some(&Value::from(sent)) {
+                        self.mode_request = Some((sent, previous));
+                    } else if result.is_err() {
+                        self.mode_id = previous;
+                        self.emit(AgentEvent::ModeChanged(self.mode()));
+                    }
+                }
+            }
             Message::Closed(why) => {
                 self.alive = false;
+                self.agent_turn = None;
                 self.prompt = None;
                 self.task = None;
                 self.answer_all_cancelled(inbox, now).ok();
@@ -575,7 +669,7 @@ impl Agent {
             edits: raw.edits,
             meta_tool_name: raw.meta_tool_name,
         };
-        match inbox.submit(&self.policy, request, now) {
+        match inbox.submit_in_mode(&self.policy, request, now, self.mode().unwrap_or_default()) {
             Submitted::Decided(outcome, by) => {
                 let answer = self.dialect.encode_outcome(&outcome);
                 self.conn.respond(&rpc_id, answer)?;
@@ -614,6 +708,45 @@ impl Agent {
             }
             Update::Plan(entries) => self.emit(AgentEvent::Plan(entries)),
             Update::Usage(report) => self.add_usage(report),
+            Update::Mode(id) => {
+                if self.mode_id.as_deref() != Some(id.as_str()) {
+                    self.mode_id = Some(id);
+                    self.emit(AgentEvent::ModeChanged(self.mode()));
+                }
+            }
+        }
+    }
+
+    /// Output or a request from the agent. Outside a prompted turn it is a turn the agent started
+    /// on its own: Claude Code does that when a background command or a monitor it started ends,
+    /// and the adapter sends that turn's updates with no prompt open and no signal of its start
+    /// or end. The panel shows such a turn as working until the agent has been quiet a while.
+    fn note_agent_activity(&mut self) {
+        if !self.alive || self.stopping || self.prompt.is_some() {
+            return;
+        }
+        if self.agent_turn.is_none() {
+            self.emit(AgentEvent::AgentTurnStarted);
+            self.set_status(AgentStatus::Working);
+        }
+        self.agent_turn = Some(Instant::now());
+    }
+
+    /// Ends the agent's own turn after [`AGENT_TURN_QUIET`] without output, once no tool call
+    /// runs and no request waits.
+    fn end_quiet_agent_turn(&mut self) {
+        let Some(last) = self.agent_turn else { return };
+        let quiet = last.elapsed();
+        let running =
+            self.calls.values().any(|(_, status, _)| matches!(status, ToolStatus::Pending | ToolStatus::InProgress));
+        // A tool call whose end never came must not keep the session working for ever.
+        if quiet < AGENT_TURN_QUIET || (running && quiet < AGENT_TURN_STALE) || !self.awaiting.is_empty() {
+            return;
+        }
+        self.agent_turn = None;
+        self.emit(AgentEvent::TurnEnded(StopReason::EndTurn));
+        if self.status == AgentStatus::Working {
+            self.set_status(AgentStatus::Idle);
         }
     }
 
@@ -651,6 +784,7 @@ impl Agent {
             thread::sleep(Duration::from_millis(20));
         }
         self.alive = false;
+        self.agent_turn = None;
         self.prompt = None;
         self.task = None;
         self.set_status(AgentStatus::Stopped);
@@ -664,6 +798,12 @@ impl Drop for Agent {
         let _ = self.child.wait();
     }
 }
+
+/// How long a turn the agent started without a prompt may stay quiet before the panel shows the
+/// session idle again. The adapter does not say when such a turn ends.
+const AGENT_TURN_QUIET: Duration = Duration::from_secs(3);
+/// The same with a tool call that has not ended.
+const AGENT_TURN_STALE: Duration = Duration::from_secs(120);
 
 /// How long to wait for the rest of a finished process's stderr; a grandchild that keeps
 /// the pipe open must not hang the agent.

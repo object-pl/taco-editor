@@ -26,7 +26,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 
-use taco_agents::model::OptionKind;
+use taco_agents::model::{OptionKind, SessionMode};
 use taco_agents::review::ReviewSummary;
 use taco_agents::{
     ActivityEntry, AgentRequest, AgentResponse, AgentSnapshot, AgentStatus, AgentsConnector, DeleteInfo, NodeInfo,
@@ -81,6 +81,8 @@ pub enum AgentPicker {
     Kind,
     Node,
     Repo,
+    /// The working mode of the selected session.
+    Mode,
 }
 
 impl AgentPicker {
@@ -90,6 +92,7 @@ impl AgentPicker {
             AgentPicker::Kind => "Model",
             AgentPicker::Node => "Machine",
             AgentPicker::Repo => "Repository",
+            AgentPicker::Mode => "Session mode",
         }
     }
 }
@@ -125,6 +128,8 @@ pub enum AgentsMsg {
     CancelCreate,
     ToggleMore,
     OpenPicker(AgentPicker, Rect),
+    /// Switches the selected session to this mode.
+    SetMode(SessionMode),
     ClosePicker,
     PickNode(Option<String>),
     PickKind(String),
@@ -480,6 +485,15 @@ impl Default for AgentsPanel {
 
 fn is_session_running(s: &AgentStatus) -> bool {
     matches!(s, AgentStatus::Starting | AgentStatus::Working | AgentStatus::WaitingForApproval)
+}
+
+/// What a mode lets the agent do, for the mode menu.
+fn mode_hint(mode: SessionMode) -> &'static str {
+    match mode {
+        SessionMode::Default => "asks before edits and commands",
+        SessionMode::AcceptEdits => "edits in the worktree without asking",
+        SessionMode::Plan => "plans, does not edit",
+    }
 }
 
 fn status_word(s: &AgentStatus) -> &'static str {
@@ -930,6 +944,11 @@ fn build_chat_items_with_ui_splits(
             || line.starts_with("approval answered")
             || line.starts_with("approval cancelled")
             || line.starts_with("turn ended:")
+            || line.starts_with("mode: ")
+            || line == "the agent started a turn on its own"
+            || line == "edit allowed by the session mode Accept edits"
+            || (line.starts_with("pushed ") && line.contains(" to "))
+            || line.starts_with("opened pull request ")
             || line.starts_with("accepted into ")
             || line == "stopped"
         {
@@ -1703,6 +1722,13 @@ impl App {
                     cx.request_focus(id);
                 }
             }
+            AgentsMsg::SetMode(mode) => {
+                self.agents.open_picker = None;
+                if let Some(id) = self.agents.picker_restore_focus.take() {
+                    cx.request_focus(id);
+                }
+                self.set_agent_mode(cx, mode);
+            }
             AgentsMsg::Start => self.start_agent(cx),
             AgentsMsg::Resume { node, agent } => self.resume_agent(cx, &node, &agent),
             AgentsMsg::Prompt => self.prompt_agent(cx),
@@ -2241,6 +2267,21 @@ impl App {
         });
     }
 
+    fn set_agent_mode(&mut self, cx: &mut Cx, mode: SessionMode) {
+        let Some((node, snap)) = self.agents.selected(cx) else {
+            return self.agents_say("select an agent first", true);
+        };
+        if snap.mode == Some(mode) {
+            return;
+        }
+        let display = session_title(&snap).to_owned();
+        let request = AgentRequest::SetMode { agent: snap.name, mode };
+        self.agents.spawn(move |conn| Event::Done {
+            said: said(conn.call(&node, &request), |_| Some(format!("{display}: mode {}", mode.label()))),
+            close_review: false,
+        });
+    }
+
     fn simple_agent_action(&mut self, cx: &mut Cx, past: &'static str, request: impl FnOnce(String) -> AgentRequest) {
         let Some((node, snap)) = self.agents.selected(cx) else {
             return self.agents_say("select an agent first", true);
@@ -2440,6 +2481,20 @@ impl App {
                                 send(cx, q, Msg::Agents(AgentsMsg::PickKind(pick.clone())))
                             })
                             .checked(chosen)
+                        })
+                        .collect()
+                }
+                AgentPicker::Mode => {
+                    let snap = self.agents.selected(cx).map(|(_, a)| a);
+                    let current = snap.as_ref().and_then(|a| a.mode);
+                    snap.map(|a| a.modes)
+                        .unwrap_or_default()
+                        .into_iter()
+                        .map(|m| {
+                            MenuItem::new(m.label(), Some(mode_hint(m)), move |cx| {
+                                send(cx, q, Msg::Agents(AgentsMsg::SetMode(m)))
+                            })
+                            .checked(current == Some(m))
                         })
                         .collect()
                 }
@@ -2807,6 +2862,40 @@ impl App {
         } else {
             self.new_session_view(cx, w, false).grow(1.0)
         }
+    }
+
+    /// Dropdown trigger in the chat header that shows the session's mode and switches it.
+    fn mode_button(&self, cx: &Cx, snap: &AgentSnapshot, h: f32) -> Element {
+        let t = &cx.theme;
+        let q = self.queue;
+        let id = Id::new("agent-mode");
+        let is_open = self.agents.open_picker.is_some_and(|(k, _)| k == AgentPicker::Mode);
+        // A session in a mode Taco does not offer (the agent's own `auto`) reads as "Other".
+        let value = snap.mode.map_or("Other", SessionMode::label);
+        let press = move |cx: &mut Cx| {
+            let anchor = cx.rect_of(id).unwrap_or_default();
+            send(cx, q, Msg::Agents(AgentsMsg::OpenPicker(AgentPicker::Mode, anchor)));
+        };
+        let color = if snap.mode.is_some_and(|m| m != SessionMode::Default) { t.cue } else { t.text_muted };
+        div()
+            .id(id)
+            .focusable()
+            .key_context("Button")
+            .row()
+            .items_center()
+            .gap(4.0)
+            .h(h)
+            .px(6.0)
+            .no_shrink()
+            .bg(if is_open { t.selection } else { t.raised })
+            .hover_bg(if is_open { t.selection } else { t.hover })
+            .border(if is_open { t.line_strong } else { t.line })
+            .focus_ring(t.focus)
+            .child(text(value, t.small_mono(), color))
+            .child(icon_sized(Icon::CaretDown, t.text_muted, SIZE_SMALL))
+            .on_click(move |cx, _| press(cx))
+            .on_action("button::press", move |cx| press(cx))
+            .access(Access::new(Role::Button).label(format!("Session mode: {value}")).has_popup().expanded(is_open))
     }
 
     /// Dropdown trigger at the top of the Agents panel that chooses any session or "New session...".
@@ -3203,14 +3292,17 @@ impl App {
             .on_action("button::press", move |cx| send(cx, q, Msg::Agents(AgentsMsg::Review)))
             .access(Access::new(Role::Button).label("Review changes"));
 
+        let stopped = matches!(snap.status, AgentStatus::Stopped | AgentStatus::Error(_));
         let mut header_actions = div()
             .row()
             .items_center()
             .gap(4.0)
             .no_shrink()
-            .children(self.present_header_controls(cx, node, &snap.name, wide))
-            .child(review_btn);
-        let stopped = matches!(snap.status, AgentStatus::Stopped | AgentStatus::Error(_));
+            .children(self.present_header_controls(cx, node, &snap.name, wide));
+        if !stopped && !snap.modes.is_empty() {
+            header_actions = header_actions.child(self.mode_button(cx, snap, action_h));
+        }
+        let mut header_actions = header_actions.child(review_btn);
         if matches!(snap.status, AgentStatus::Working | AgentStatus::Starting | AgentStatus::WaitingForApproval) {
             header_actions = header_actions.child(icon_button(
                 cx,
@@ -4265,6 +4357,36 @@ mod tests {
                 ChatItem::User("Also check the rounding".into()),
                 ChatItem::System { text: "Waits for the turn to end: one more".into(), error: false },
                 ChatItem::System { text: "queued message dropped: the session ended".into(), error: true },
+            ]
+        );
+    }
+
+    #[test]
+    fn node_notices_about_modes_turns_and_publishing_are_not_agent_messages() {
+        let log = vec![
+            entry("mode: Accept edits"),
+            entry("edit allowed by the session mode Accept edits"),
+            entry("turn ended: EndTurn"),
+            entry("the agent started a turn on its own"),
+            entry("agent: the background build finished"),
+            entry("turn ended: EndTurn"),
+            entry("pushed agent/x to origin at 0123abcd"),
+            entry("opened pull request https://git.example/demo/pull/1 into main"),
+        ];
+        let items: Vec<ChatItem> =
+            build_chat_items(None, &log, false, 1_700_000_000).into_iter().map(|t| t.item).collect();
+        let notice = |text: &str| ChatItem::System { text: text.into(), error: false };
+        assert_eq!(
+            items,
+            vec![
+                notice("mode: Accept edits"),
+                notice("edit allowed by the session mode Accept edits"),
+                notice("turn ended: EndTurn"),
+                notice("the agent started a turn on its own"),
+                ChatItem::Assistant("the background build finished".into()),
+                notice("turn ended: EndTurn"),
+                notice("pushed agent/x to origin at 0123abcd"),
+                notice("opened pull request https://git.example/demo/pull/1 into main"),
             ]
         );
     }

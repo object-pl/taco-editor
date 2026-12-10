@@ -8,6 +8,7 @@ the model behind it, is the licence of whoever installs it on a machine.
 ```toml
 [agents]
 worktrees = "/home/me/taco-agents"   # optional; default is a folder `agents` next to the group directory
+shared_cargo_target = true           # optional; false gives every worktree its own `target`
 
 [agents.repos]
 demo = "/home/me/demo"               # repositories agents may work in
@@ -38,11 +39,30 @@ The Taco Installer (`object-pl/taco-installer`) installs Taco's own agent as the
 `[agents.kinds.taco]` entry of `machine.toml` that points at it. Kilo CLI was replaced by `taco-agent` on 2026-12-03; the installer and the feed carry neither Kilo nor Node.js. Claude Code is not a package: its adapter is proprietary in part and the user installs it from npm (see "Claude Code"). What the archives hold and how they are made:
 `docs/release.md`, section "Upstream packages". The installer's tests (Linux, Windows VM, tablet) found that the node reads these entries from the `machine.toml` in its group directory without any change on the Taco side.
 
+## Shared Cargo target
+
+Every session builds in its own worktree, and with its own `target` a Rust workspace like this one takes tens of
+gigabytes per session (up to 80 GB was seen on one machine). The node therefore starts every agent with
+`CARGO_TARGET_DIR` set to one directory per repository: `<worktrees>/.cargo-target/<repo>`, as an absolute path.
+Commands the agent runs inherit it, so `cargo build` and `cargo test` of all sessions of a repository share the
+compiled dependencies, and only the crates a session changed are built again.
+
+The cost: Cargo locks the target directory during a build, so two sessions that build at the same time wait for each
+other ("Blocking waiting for file lock on build directory"). `cargo clean` in one session empties the directory for
+all of them. Binaries are in `$CARGO_TARGET_DIR/debug`, not in the worktree's `target`.
+
+- `shared_cargo_target = false` in `[agents]` switches it off for the whole node, and each worktree gets its own
+  `target` again.
+- A `CARGO_TARGET_DIR` in `[agents.kinds.NAME.env]` wins for that kind, for example a directory on a faster disk.
+- The node's own environment does not count: a `CARGO_TARGET_DIR` in the shell that started the node is replaced.
+- Deleting a session does not touch the shared directory. A worktree from before this change keeps its old
+  `target`, which can be deleted by hand.
+
 ## Claude Code
 
 | | |
 |---|---|
-| Adapter | `@agentclientprotocol/claude-agent-acp` 0.113.0, Apache-2.0 |
+| Adapter | `@agentclientprotocol/claude-agent-acp` 0.113.0, Apache-2.0 (session modes and background tasks checked in 0.115.1) |
 | Agent | Claude Code, proprietary (Anthropic's commercial terms); the adapter depends on the Claude Agent SDK, also proprietary |
 | Model | Anthropic's service; Claude Code has to be signed in on the node already, Taco never signs in |
 | Checked | Claude Code 2.1.311 on a Linux node, requests answered on a Galaxy Tab and in a Windows 11 VM (`agent_devices.feature`) |
@@ -56,6 +76,46 @@ args = ["/home/me/acp/node_modules/@agentclientprotocol/claude-agent-acp/dist/in
 Install: `npm install --prefix /home/me/acp @agentclientprotocol/claude-agent-acp`. The adapter starts in an
 auto mode in which it edits without asking; the dialect puts a new session into the mode `default` when the agent
 offers it, so the edit reaches the inbox.
+
+### Session mode
+
+The chat header of a running session has a mode button with three choices: Default, Accept edits and Plan. They are
+the ACP session modes `default`, `acceptEdits` and `plan`, switched with `session/set_mode` (request `SetMode` of the
+agents service, protocol 5). Taco does not offer `auto` or `bypassPermissions`, because in them the agent acts without
+asking. A session starts in Default. The button appears only for an agent that offers at least one of the three
+modes, and the menu lists only the ones it offers, so Kilo and `taco-agent` show none.
+
+- Default: every edit and command goes to the approvals inbox.
+- Accept edits: Claude Code edits files without asking. If the agent sends a request for an edit anyway, the node
+  allows it once when every path lies inside the worktree and no project rule denies it; the chat line says
+  "edit allowed by the session mode Accept edits". Commands, reads and edits outside the worktree still go to the
+  inbox, and the review before the merge still applies.
+- Plan: the agent plans and does not edit. When Claude Code leaves plan mode itself (after `ExitPlanMode`), the
+  button follows the `current_mode_update` it sends.
+
+The node keeps the mode in `sessions.json`, and a resumed session starts in it. A stopped session shows no button.
+A device older than protocol 5 cannot read the session list of a newer node and says that the node runs a newer Taco.
+
+### Background tasks
+
+Checked in the adapter 0.115.1 (`dist/v1/acp-agent.js`, `dist/async-tasks.js`). When a command started with
+`run_in_background` or a `Monitor` ends, Claude Code gets a task notification and starts a turn of its own, with no
+prompt. The adapter reports the task's start and end (`task_started`, `task_notification`) only to JetBrains AIR,
+in `_meta.jetbrains.air` after the client declares the capability `asyncTasks`; any other client, Taco included,
+gets nothing about the task itself. What every client does get is that turn's output: `session/update`
+notifications (text, tool calls) and permission requests while no `session/prompt` is open. No notification says
+that such a turn started or ended.
+
+Taco therefore shows the turn from its output. The first update outside a prompted turn marks the session as
+working and adds the line "the agent started a turn on its own" to the chat. The turn counts as ended after three
+seconds without output, once no tool call runs and no request waits (after two minutes a tool call whose end never
+came no longer holds it). Then the chat gets "turn ended: EndTurn" and the session is idle again. Taco does not send a
+prompt to wake the agent, because Claude Code wakes itself. Cancel turn sends `session/cancel` for such a turn too. A
+message written during it goes to the agent at once, and the adapter adds it to the running turn.
+
+The limits that follow from this: the end of the turn is a guess, so a model that pauses longer than three seconds
+between two messages shows two turns. A background task does not outlive its session: stopping the session or the
+node ends the adapter and the tasks with it.
 
 A Rust agent that starts the `claude` already installed on the machine, without Node.js, is an experiment and is
 not packaged or installed by anything: `docs/claude-adapter-spike.md`. As an agent kind it is `program = ".../taco-agent-claude"`.

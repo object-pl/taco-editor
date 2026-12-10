@@ -46,6 +46,8 @@ fn snapshot(name: &str, status: AgentStatus) -> AgentSnapshot {
         present_connected: false,
         title: None,
         kind: Some("claude".into()),
+        mode: None,
+        modes: Vec::new(),
     }
 }
 
