@@ -2181,3 +2181,41 @@ fn reject_with_reason_sends_the_reason_to_the_agent() {
     assert!(answered < reason, "{lines:?}");
     host.shutdown();
 }
+
+#[test]
+fn a_file_the_agent_opens_does_not_take_the_keys_typed_in_the_agents_panel() {
+    use taco_agents::PresentCommand;
+    use taco_app::ids;
+    let dir = project("typing-focus");
+    let mut h = Harness::desktop(&dir);
+    h.click(ids::tree().with("README.md"));
+    let (cluster, _) = FakeCluster::new();
+    h.app.set_agents_connector(cluster);
+    h.key("ctrl-shift-a");
+    h.until("the chat with its prompt field", |h| h.tree().find(Role::Button, "Allow once").is_some());
+    let readme = |h: &Harness| h.tree().find(Role::MultilineTextInput, "README.md").and_then(|n| n.text());
+    let open_readme = |h: &mut Harness| {
+        let command = PresentCommand::OpenFile { path: "README.md".into(), line: 1, column: 1 };
+        h.app.apply_present_command(&mut h.ui.cx, "beta", "fix-totals", command);
+        h.frames(4);
+    };
+
+    // The focus on a button of the panel: the agent shows README.md, a typed key does not edit it.
+    h.ui.set_focus(Some(Id::new("agent-review")));
+    h.frames(2);
+    open_readme(&mut h);
+    assert_eq!(h.ui.focused(), Some(Id::new("agent-review")));
+    h.ui.key_down(&Keystroke::parse("a").unwrap(), Some("a"));
+    h.type_text("bc");
+    assert_eq!(readme(&h).as_deref(), Some("# Demo\n"));
+
+    // The focus in the prompt field: the words go on into the field around the agent's command.
+    h.click(Id::new("agent-prompt"));
+    h.type_text("Check ");
+    open_readme(&mut h);
+    h.type_text("the totals");
+    assert_eq!(readme(&h).as_deref(), Some("# Demo\n"));
+    let prompt = h.tree().find(Role::TextInput, "Prompt for the selected agent").and_then(|n| n.text());
+    assert_eq!(prompt.as_deref(), Some("Check the totals"));
+    assert!(h.tree().find(Role::Tab, "README.md").is_some(), "the file is still shown");
+}

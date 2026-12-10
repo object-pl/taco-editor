@@ -437,12 +437,18 @@ impl App {
     pub fn apply_present_command(&mut self, cx: &mut Cx, node: &str, agent: &str, command: PresentCommand) {
         match command {
             PresentCommand::OpenFile { path, line, column } => {
+                // The agent shows a file; the keyboard stays where the person is. Opening a file
+                // asks for the focus in its editor, and the next key the person types into the
+                // Agents panel would edit that file instead.
+                let before = cx.focused_id();
                 self.close_present_diff(cx);
                 self.show_panel(cx, Panel::Editor);
                 let line0 = line.saturating_sub(1) as usize;
                 let col0 = column.saturating_sub(1) as usize;
                 self.open_at(cx, &path, line0, col0);
                 self.attach_pending_present_decorations(cx);
+                // An id that is never laid out leaves nothing focused, as before the command.
+                cx.request_focus(before.unwrap_or_else(|| Id::new("present-keeps-no-focus")));
             }
             PresentCommand::Highlight { id, path, ranges, style, tone, label } => {
                 self.present.highlights.retain(|h| !(h.node == node && h.agent == agent && h.id == id));
