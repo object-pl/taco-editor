@@ -30,6 +30,7 @@ use crate::inbox::{ApprovalDecision, Inbox, ResolvedBy};
 use crate::model::ToolStatus;
 use crate::present::{PRESENT_PROTOCOL_VERSION, PresentHub};
 use crate::present_mcp::PresentMcpServer;
+use crate::publish;
 use crate::review;
 use crate::status::{AgentEvent, AgentSnapshot, AgentStatus, derive_session_title};
 use crate::wire::{
@@ -59,6 +60,12 @@ pub struct HostConfig {
     pub group: Arc<dyn Fn() -> GroupState + Send + Sync>,
     /// Unix seconds.
     pub clock: Arc<dyn Fn() -> u64 + Send + Sync>,
+    /// The GitHub CLI for pull requests; `None` looks for `gh` in `PATH`. A path that does not
+    /// exist means the node has no `gh`.
+    pub gh: Option<PathBuf>,
+    /// How long `git push` and `gh pr create` may run; past it they are killed and the review
+    /// lock is released.
+    pub publish_timeout: Duration,
 }
 
 impl HostConfig {
@@ -72,7 +79,15 @@ impl HostConfig {
             clock: Arc::new(|| {
                 std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
             }),
+            gh: None,
+            publish_timeout: publish::DEFAULT_TIMEOUT,
         }
+    }
+
+    /// Uses `program` as the GitHub CLI instead of `gh` from `PATH`.
+    pub fn gh(mut self, program: impl Into<PathBuf>) -> Self {
+        self.gh = Some(program.into());
+        self
     }
 
     pub fn repo(mut self, name: &str, path: impl Into<PathBuf>) -> Self {
@@ -688,6 +703,38 @@ impl AgentHost {
             AgentRequest::Resume { agent, kind } => self
                 .resume_agent(&agent, kind, now)
                 .map(|loaded| AgentResponse::Resumed { loaded_conversation: loaded }),
+            AgentRequest::PublishInfo { agent, remote } => {
+                let s = self.publish_session(&agent, false)?;
+                let _one = self.shared.review.lock().unwrap_or_else(|e| e.into_inner());
+                let info = publish::info(&s.borrow(), remote.as_deref(), config.gh.as_deref())?;
+                Ok(AgentResponse::PublishInfo(info))
+            }
+            AgentRequest::Push { agent, remote } => {
+                let s = self.publish_session(&agent, true)?;
+                let _one = self.shared.review.lock().unwrap_or_else(|e| e.into_inner());
+                let pushed =
+                    publish::push(&s.borrow(), &remote, &format!("Work of agent {agent}"), config.publish_timeout)?;
+                let mut state = lock(&self.shared.state);
+                if let Some(slot) = state.slots.get_mut(&agent) {
+                    let _ = slot.refresh_changed_files();
+                    slot.activity
+                        .push(now, format!("pushed {} to {} at {}", pushed.branch, pushed.remote, pushed.commit));
+                    save_store(&config.worktrees, &state.slots);
+                }
+                Ok(AgentResponse::Pushed(pushed))
+            }
+            AgentRequest::OpenPullRequest { agent, remote } => {
+                let s = self.publish_session(&agent, true)?;
+                let _one = self.shared.review.lock().unwrap_or_else(|e| e.into_inner());
+                let pr =
+                    publish::open_pull_request(&s.borrow(), &remote, config.gh.as_deref(), config.publish_timeout)?;
+                let mut state = lock(&self.shared.state);
+                if let Some(slot) = state.slots.get_mut(&agent) {
+                    slot.activity.push(now, format!("opened pull request {} into {}", pr.url, pr.base));
+                    save_store(&config.worktrees, &state.slots);
+                }
+                Ok(AgentResponse::PullRequest(pr))
+            }
         }
     }
 
@@ -746,6 +793,30 @@ impl AgentHost {
             save_store(&self.shared.config.worktrees, &state.slots);
         }
         Ok(Deleted { agent: agent.to_owned(), branch, branch_deleted })
+    }
+
+    /// The paths and names of a session for [`publish`]. With `idle`, refuses while the agent is
+    /// in a turn, as Accept does, so a push never catches a half-written file.
+    fn publish_session(&self, agent: &str, idle: bool) -> Result<PublishSession> {
+        let state = lock(&self.shared.state);
+        let slot = state.slots.get(agent).ok_or_else(|| unknown(agent))?;
+        if idle && matches!(slot.status(), AgentStatus::Working | AgentStatus::WaitingForApproval) {
+            return Err(AgentError::Protocol(format!(
+                "{agent} is still working; cancel its turn or wait before publishing"
+            )));
+        }
+        Ok(PublishSession {
+            agent: agent.to_owned(),
+            title: slot
+                .title
+                .clone()
+                .or_else(|| slot.task.as_deref().and_then(derive_session_title))
+                .unwrap_or_default(),
+            repo: slot.repo.clone(),
+            worktree: slot.worktree.path.clone(),
+            branch: slot.worktree.branch.clone(),
+            started_from: slot.base.clone(),
+        })
     }
 
     fn paths_of(&self, agent: &str) -> Result<(PathBuf, PathBuf, String)> {
@@ -935,6 +1006,29 @@ impl Drop for AgentHost {
             save_store(&self.shared.config.worktrees, &state.slots);
         }
         // The slots go with the shared state; every agent kills its process when dropped.
+    }
+}
+
+/// An owned [`publish::Session`], taken out of the state lock.
+struct PublishSession {
+    agent: String,
+    title: String,
+    repo: PathBuf,
+    worktree: PathBuf,
+    branch: String,
+    started_from: String,
+}
+
+impl PublishSession {
+    fn borrow(&self) -> publish::Session<'_> {
+        publish::Session {
+            agent: &self.agent,
+            title: &self.title,
+            repo: &self.repo,
+            worktree: &self.worktree,
+            branch: &self.branch,
+            started_from: &self.started_from,
+        }
     }
 }
 
