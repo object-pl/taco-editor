@@ -14,6 +14,7 @@
 //!   `TACO_FAKE_MODES=claude` offers the modes of the Claude adapter, starting in `auto`).
 //! - `background <ms> <text>`: ends the turn, then after `ms` milliseconds sends `text` as a
 //!   message with no prompt open, as Claude Code does when a background task of its own ends.
+//! - `env <NAME>`: says the value of the environment variable `NAME` (empty when unset).
 //! - `session`: says `loaded:<id>` when started via `session/load`, or `new:<id>` otherwise.
 //!
 //! `edit <file> [text]` writes the text (a fixed line by default).
@@ -128,6 +129,13 @@ impl Fake {
                     send(json!({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": session,
                         "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}}}}));
                 });
+            }
+            "env" => {
+                let text = std::env::var(argument).unwrap_or_default();
+                self.update(
+                    session,
+                    json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}}),
+                );
             }
             "say" => {
                 self.update(

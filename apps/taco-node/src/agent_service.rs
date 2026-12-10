@@ -40,6 +40,7 @@ pub fn host_config(
     }
     let worktrees = settings.worktrees.as_deref().map_or_else(|| work_dir.join("agents"), std::path::PathBuf::from);
     let mut config = HostConfig::new(node, worktrees, group);
+    config.shared_cargo_target = settings.shared_cargo_target.unwrap_or(true);
     for (name, path) in &settings.repos {
         config = config.repo(name, path);
     }

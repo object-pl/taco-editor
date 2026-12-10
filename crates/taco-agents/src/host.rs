@@ -66,6 +66,9 @@ pub struct HostConfig {
     /// How long `git push` and `gh pr create` may run; past it they are killed and the review
     /// lock is released.
     pub publish_timeout: Duration,
+    /// Whether the agents of one repository share a Cargo target directory,
+    /// `<worktrees>/.cargo-target/<repo>`, through `CARGO_TARGET_DIR` (see [`cargo_target_dir`]).
+    pub shared_cargo_target: bool,
 }
 
 impl HostConfig {
@@ -81,7 +84,20 @@ impl HostConfig {
             }),
             gh: None,
             publish_timeout: publish::DEFAULT_TIMEOUT,
+            shared_cargo_target: true,
         }
+    }
+
+    /// The command that starts an agent of `kind` in a worktree of `repo`: the kind's command,
+    /// with `CARGO_TARGET_DIR` set to the repository's shared target directory unless the kind
+    /// sets it already or sharing is off.
+    fn agent_command(&self, kind: &taco_exec::Command, repo: &str) -> taco_exec::Command {
+        let mut command = kind.clone();
+        if self.shared_cargo_target && !command.env.iter().any(|(k, _)| k == CARGO_TARGET_DIR) {
+            let dir = cargo_target_dir(&self.worktrees, repo);
+            command.env.push((CARGO_TARGET_DIR.to_owned(), dir.to_string_lossy().into_owned()));
+        }
+        command
     }
 
     /// Uses `program` as the GitHub CLI instead of `gh` from `PATH`.
@@ -99,6 +115,16 @@ impl HostConfig {
         self.kinds.insert(name.to_owned(), command);
         self
     }
+}
+
+const CARGO_TARGET_DIR: &str = "CARGO_TARGET_DIR";
+
+/// The Cargo target directory that the sessions of `repo` share: `<worktrees>/.cargo-target/<repo>`,
+/// absolute so that it does not depend on the worktree the agent starts in. One build of the
+/// dependencies serves every session instead of a `target` of many gigabytes in each worktree.
+pub fn cargo_target_dir(worktrees: &Path, repo: &str) -> PathBuf {
+    let dir = worktrees.join(".cargo-target").join(repo);
+    std::path::absolute(&dir).unwrap_or(dir)
 }
 
 /// The last lines of what an agent said and did, numbered so a client asks for what is new.
@@ -900,11 +926,13 @@ impl AgentHost {
             .or_else(|| (!saved_kind.is_empty()).then_some(saved_kind))
             .or_else(|| config.kinds.keys().next().cloned())
             .ok_or_else(|| AgentError::Protocol("this node has no agent kind configured".into()))?;
-        let command = config
-            .kinds
-            .get(&kind)
-            .ok_or_else(|| AgentError::Protocol(format!("this node does not run an agent named `{kind}`")))?
-            .clone();
+        let command = config.agent_command(
+            config
+                .kinds
+                .get(&kind)
+                .ok_or_else(|| AgentError::Protocol(format!("this node does not run an agent named `{kind}`")))?,
+            &repo_name,
+        );
         let manager = WorktreeManager::new(&repo, config.worktrees.join(&repo_name));
         let worktree = if worktree.path.is_dir() { worktree } else { manager.create(name, &base)? };
         let policy = read_policy(&repo);
@@ -962,11 +990,12 @@ impl AgentHost {
     fn start_agent(&self, spec: StartSpec) -> Result<()> {
         let config = &self.shared.config;
         validate_name(&spec.name)?;
-        let command = config
-            .kinds
-            .get(&spec.kind)
-            .ok_or_else(|| AgentError::Protocol(format!("this node does not run an agent named `{}`", spec.kind)))?
-            .clone();
+        let command = config.agent_command(
+            config.kinds.get(&spec.kind).ok_or_else(|| {
+                AgentError::Protocol(format!("this node does not run an agent named `{}`", spec.kind))
+            })?,
+            &spec.repo,
+        );
         let repo = config
             .repos
             .get(&spec.repo)
@@ -1231,6 +1260,29 @@ fn drive(shared: &Shared, stop: &AtomicBool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn agents_of_a_repository_share_one_cargo_target_unless_the_kind_or_the_machine_says_otherwise() {
+        let state =
+            GroupState::create(&taco_identity::GroupKey::generate(), &taco_identity::DeviceKey::generate(), "n", 1)
+                .unwrap();
+        let mut config = HostConfig::new("n", "/srv/agents", Arc::new(move || state.clone()));
+        let plain = taco_exec::Command::new("agent", &[]);
+        let target = |c: &taco_exec::Command| c.env.iter().find(|(k, _)| k == CARGO_TARGET_DIR).map(|(_, v)| v.clone());
+        let shared = cargo_target_dir(Path::new("/srv/agents"), "demo");
+        assert!(shared.ends_with(Path::new(".cargo-target").join("demo")), "{shared:?}");
+        assert!(shared.is_absolute());
+        assert_eq!(target(&config.agent_command(&plain, "demo")), Some(shared.to_string_lossy().into_owned()));
+        assert_ne!(target(&config.agent_command(&plain, "demo")), target(&config.agent_command(&plain, "tools")));
+
+        let mut own = plain.clone();
+        own.env.push((CARGO_TARGET_DIR.into(), "/fast/target".into()));
+        assert_eq!(target(&config.agent_command(&own, "demo")).as_deref(), Some("/fast/target"));
+        assert_eq!(config.agent_command(&own, "demo").env.len(), 1);
+
+        config.shared_cargo_target = false;
+        assert_eq!(target(&config.agent_command(&plain, "demo")), None);
+    }
 
     #[test]
     fn incremental_activity_polling_never_loses_streamed_message_chunks() {

@@ -99,6 +99,11 @@ pub struct AgentSettings {
     pub repos: BTreeMap<String, String>,
     #[serde(default)]
     pub kinds: BTreeMap<String, AgentKindSettings>,
+    /// Whether the sessions of one repository build into one Cargo target directory,
+    /// `<worktrees>/.cargo-target/<repo>`, passed to the agent as `CARGO_TARGET_DIR`. On when
+    /// unset; `false` leaves each worktree its own `target`.
+    #[serde(default)]
+    pub shared_cargo_target: Option<bool>,
 }
 
 /// The name of this device in the group (`[device]` in `machine.toml`). Unset means the name the
@@ -274,5 +279,8 @@ project = "taco"
         assert!(m.agents.kinds["claude"].env.is_empty());
         assert!(MachineSettings::default().agents.kinds.is_empty());
         assert!(MachineSettings::from_toml("[agents.kinds.x]\nprogam = \"typo\"\n").is_err());
+        assert_eq!(m.agents.shared_cargo_target, None);
+        let off = MachineSettings::from_toml("[agents]\nshared_cargo_target = false\n").unwrap();
+        assert_eq!(off.agents.shared_cargo_target, Some(false));
     }
 }

@@ -1203,3 +1203,17 @@ fn a_turn_the_agent_starts_after_a_background_task_is_shown_and_ends() {
     assert_eq!(fx.call(AgentRequest::Prompt { agent: "bg".into(), text: "say next".into() }), AgentResponse::Done);
     fx.wait("the reply", |fx| activity_lines(fx, "bg").contains(&"agent: next".to_owned()).then_some(()));
 }
+
+#[test]
+fn the_sessions_of_a_repository_build_into_one_shared_cargo_target() {
+    if !have_git() {
+        return;
+    }
+    let fx = Fixture::new();
+    let shared = taco_agents::host::cargo_target_dir(&fx.root.join("worktrees"), "demo");
+    for name in ["first", "second"] {
+        fx.start(name, "env CARGO_TARGET_DIR");
+        let want = format!("agent: {}", shared.display());
+        fx.wait("the agent says its target directory", |fx| activity_lines(fx, name).contains(&want).then_some(()));
+    }
+}

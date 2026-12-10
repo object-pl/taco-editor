@@ -55,9 +55,11 @@ A build with the feature `automation` and `TACO_AUTOMATION=127.0.0.1:7878` expos
 
 ```sh
 cargo build -p taco-editor --features automation --bin taco -p taco-automation --example ctl
-TACO_AUTOMATION=127.0.0.1:7878 TACO_AUTOMATION_TOKEN=<token> target/debug/taco <folder> &
-TACO_AUTOMATION_ADDR=127.0.0.1:7878 TACO_AUTOMATION_TOKEN=<token> target/debug/examples/ctl tree
+TACO_AUTOMATION=127.0.0.1:7878 TACO_AUTOMATION_TOKEN=<token> "${CARGO_TARGET_DIR:-target}"/debug/taco <folder> &
+TACO_AUTOMATION_ADDR=127.0.0.1:7878 TACO_AUTOMATION_TOKEN=<token> "${CARGO_TARGET_DIR:-target}"/debug/examples/ctl tree
 ```
+
+In a session started from Taco, `CARGO_TARGET_DIR` points at the target directory shared by the sessions of the repository (see `docs/agents.md`, section "Shared Cargo target"), so the binaries are not in the worktree's `target`.
 
 `ctl click TextInput "Prompt"`, `ctl type "..."`, `ctl click Button "Start session"` start a session; the chat is the value of the group "Chat with <name>" in `ctl tree`, and approvals are the buttons "Allow once" and "Reject". `ctl shot file.png` saves a screenshot. A key goes to the focused element, so focus a list first (for example `ctl click TabList "Open files"`) before `ctl key shift-f10`.
 

@@ -8,6 +8,7 @@ the model behind it, is the licence of whoever installs it on a machine.
 ```toml
 [agents]
 worktrees = "/home/me/taco-agents"   # optional; default is a folder `agents` next to the group directory
+shared_cargo_target = true           # optional; false gives every worktree its own `target`
 
 [agents.repos]
 demo = "/home/me/demo"               # repositories agents may work in
@@ -37,6 +38,25 @@ the tablet and in the Windows VM (`scripts/agents-devices.sh setup`, `AGENT=kilo
 The Taco Installer (`object-pl/taco-installer`) installs Taco's own agent as the package `taco-agent` (workload "Agents") and writes the
 `[agents.kinds.taco]` entry of `machine.toml` that points at it. Kilo CLI was replaced by `taco-agent` on 2026-12-03; the installer and the feed carry neither Kilo nor Node.js. Claude Code is not a package: its adapter is proprietary in part and the user installs it from npm (see "Claude Code"). What the archives hold and how they are made:
 `docs/release.md`, section "Upstream packages". The installer's tests (Linux, Windows VM, tablet) found that the node reads these entries from the `machine.toml` in its group directory without any change on the Taco side.
+
+## Shared Cargo target
+
+Every session builds in its own worktree, and with its own `target` a Rust workspace like this one takes tens of
+gigabytes per session (up to 80 GB was seen on one machine). The node therefore starts every agent with
+`CARGO_TARGET_DIR` set to one directory per repository: `<worktrees>/.cargo-target/<repo>`, as an absolute path.
+Commands the agent runs inherit it, so `cargo build` and `cargo test` of all sessions of a repository share the
+compiled dependencies, and only the crates a session changed are built again.
+
+The cost: Cargo locks the target directory during a build, so two sessions that build at the same time wait for each
+other ("Blocking waiting for file lock on build directory"). `cargo clean` in one session empties the directory for
+all of them. Binaries are in `$CARGO_TARGET_DIR/debug`, not in the worktree's `target`.
+
+- `shared_cargo_target = false` in `[agents]` switches it off for the whole node, and each worktree gets its own
+  `target` again.
+- A `CARGO_TARGET_DIR` in `[agents.kinds.NAME.env]` wins for that kind, for example a directory on a faster disk.
+- The node's own environment does not count: a `CARGO_TARGET_DIR` in the shell that started the node is replaced.
+- Deleting a session does not touch the shared directory. A worktree from before this change keeps its old
+  `target`, which can be deleted by hand.
 
 ## Claude Code
 
