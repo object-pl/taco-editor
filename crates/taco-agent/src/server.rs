@@ -128,12 +128,16 @@ impl Approver for AcpApprover<'_> {
             waiting.insert(id, tx);
         }
         let locations: Vec<Value> = ask.paths.iter().map(|p| json!({"path": p})).collect();
+        let mut tool_call = json!({"toolCallId": ask.call_id, "title": ask.title, "kind": ask.kind,
+                                   "status": "pending", "locations": locations, "content": ask.content});
+        if let Some(raw) = ask.raw_input {
+            tool_call["rawInput"] = raw;
+        }
         self.shared.out.send(&json!({
             "jsonrpc": "2.0", "id": id, "method": "session/request_permission",
             "params": {
                 "sessionId": self.session,
-                "toolCall": {"toolCallId": ask.call_id, "title": ask.title, "kind": ask.kind,
-                             "status": "pending", "locations": locations, "content": ask.content},
+                "toolCall": tool_call,
                 "options": [
                     {"optionId": "once", "name": "Allow once", "kind": "allow_once"},
                     {"optionId": "reject", "name": "Reject", "kind": "reject_once"}

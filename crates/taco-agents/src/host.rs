@@ -69,6 +69,9 @@ pub struct HostConfig {
     /// Whether the agents of one repository share a Cargo target directory,
     /// `<worktrees>/.cargo-target/<repo>`, through `CARGO_TARGET_DIR` (see [`cargo_target_dir`]).
     pub shared_cargo_target: bool,
+    /// `auto_allow_read_only` of `machine.toml`, merged with the project's own setting for every
+    /// session (see [`AgentPolicy::with_machine_read_only`]).
+    pub auto_allow_read_only: Option<bool>,
 }
 
 impl HostConfig {
@@ -85,6 +88,7 @@ impl HostConfig {
             gh: None,
             publish_timeout: publish::DEFAULT_TIMEOUT,
             shared_cargo_target: true,
+            auto_allow_read_only: None,
         }
     }
 
@@ -513,6 +517,7 @@ fn describe(event: &AgentEvent, activity: &mut Activity, now: u64) {
                 ResolvedBy::Device(id) => format!("approval answered by device {}", id.short()),
                 ResolvedBy::Cancelled => "approval cancelled".to_owned(),
                 ResolvedBy::SessionMode => "edit allowed by the session mode Accept edits".to_owned(),
+                ResolvedBy::ReadOnly => "read-only command allowed by agents.auto_allow_read_only".to_owned(),
             },
         ),
         AgentEvent::Plan(entries) => {
@@ -935,7 +940,7 @@ impl AgentHost {
         );
         let manager = WorktreeManager::new(&repo, config.worktrees.join(&repo_name));
         let worktree = if worktree.path.is_dir() { worktree } else { manager.create(name, &base)? };
-        let policy = read_policy(&repo);
+        let policy = read_policy(&repo).with_machine_read_only(config.auto_allow_read_only);
         let agent_spec =
             AgentSpec { name: name.to_owned(), command, node: config.node.clone(), repo: repo_name, title };
         let token = self.shared.present.register(name, repo.clone(), worktree.path.clone(), worktree.branch.clone());
@@ -1016,7 +1021,7 @@ impl AgentHost {
         let base = if spec.base.is_empty() { review::current_branch(&repo)? } else { spec.base.clone() };
         let manager = WorktreeManager::new(&repo, config.worktrees.join(&spec.repo));
         let worktree = manager.create(&spec.name, &base)?;
-        let policy = read_policy(&repo);
+        let policy = read_policy(&repo).with_machine_read_only(config.auto_allow_read_only);
         let title = spec.title.as_deref().and_then(derive_session_title).or_else(|| derive_session_title(&spec.task));
         let agent_spec = AgentSpec {
             name: spec.name.clone(),

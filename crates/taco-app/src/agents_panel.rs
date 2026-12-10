@@ -947,6 +947,7 @@ fn build_chat_items_with_ui_splits(
             || line.starts_with("mode: ")
             || line == "the agent started a turn on its own"
             || line == "edit allowed by the session mode Accept edits"
+            || line == "read-only command allowed by agents.auto_allow_read_only"
             || (line.starts_with("pushed ") && line.contains(" to "))
             || line.starts_with("opened pull request ")
             || line.starts_with("accepted into ")

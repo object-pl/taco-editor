@@ -668,6 +668,7 @@ impl Agent {
             outside_worktree: outside,
             edits: raw.edits,
             meta_tool_name: raw.meta_tool_name,
+            command: raw.command,
         };
         match inbox.submit_in_mode(&self.policy, request, now, self.mode().unwrap_or_default()) {
             Submitted::Decided(outcome, by) => {

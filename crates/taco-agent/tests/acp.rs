@@ -479,6 +479,8 @@ fn a_cancel_stops_a_running_command() {
             break m;
         }
     };
+    // The command itself, for a client that checks it (`agents.auto_allow_read_only`).
+    assert_eq!(request["params"]["toolCall"]["rawInput"]["command"], command);
     agent.answer(&request, "once");
     std::thread::sleep(Duration::from_millis(500));
     let at = Instant::now();

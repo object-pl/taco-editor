@@ -50,6 +50,11 @@ pub struct AgentPolicy {
     pub default: Verdict,
     #[serde(default)]
     pub rules: Vec<AgentRule>,
+    /// `auto_allow_read_only`: allow a command once without a person when
+    /// [`crate::readonly::is_read_only_command`] says it only reads inside the worktree. Unset
+    /// leaves it to `machine.toml`; see [`AgentPolicy::with_machine_read_only`].
+    #[serde(default)]
+    pub auto_allow_read_only: Option<bool>,
 }
 
 fn ask() -> Verdict {
@@ -58,7 +63,7 @@ fn ask() -> Verdict {
 
 impl Default for AgentPolicy {
     fn default() -> Self {
-        Self { default: Verdict::Ask, rules: Vec::new() }
+        Self { default: Verdict::Ask, rules: Vec::new(), auto_allow_read_only: None }
     }
 }
 
@@ -70,6 +75,21 @@ pub struct Decision {
 }
 
 impl AgentPolicy {
+    /// The policy with `auto_allow_read_only` decided for one machine: on when the project or
+    /// `machine` says `true` and neither says `false`, so either side can switch it off.
+    pub fn with_machine_read_only(mut self, machine: Option<bool>) -> Self {
+        let project = self.auto_allow_read_only;
+        let on = project != Some(false) && machine != Some(false) && (project == Some(true) || machine == Some(true));
+        self.auto_allow_read_only = Some(on);
+        self
+    }
+
+    /// Whether read-only commands are allowed without a person (after
+    /// [`AgentPolicy::with_machine_read_only`]).
+    pub fn allows_read_only_commands(&self) -> bool {
+        self.auto_allow_read_only == Some(true)
+    }
+
     /// `paths` are relative to the worktree and use `/`.
     pub fn decide(&self, kind: &str, paths: &[String]) -> Decision {
         let mut best: Option<(Verdict, usize)> = None;
@@ -131,6 +151,36 @@ mod tests {
     }
 
     #[test]
+    fn auto_allow_read_only_is_off_unless_one_side_says_true_and_none_says_false() {
+        let project = |text: &str| ProjectPolicy::from_toml(text).unwrap().agents;
+        assert_eq!(project("").auto_allow_read_only, None);
+        let on = project("[agents]\nauto_allow_read_only = true\n");
+        let off = project("[agents]\nauto_allow_read_only = false\n");
+        let unset = project("[agents]\n");
+        assert_eq!(on.auto_allow_read_only, Some(true));
+        for (policy, machine, expected) in [
+            (&unset, None, false),
+            (&unset, Some(true), true),
+            (&unset, Some(false), false),
+            (&on, None, true),
+            (&on, Some(true), true),
+            (&on, Some(false), false),
+            (&off, None, false),
+            (&off, Some(true), false),
+            (&off, Some(false), false),
+        ] {
+            let merged = policy.clone().with_machine_read_only(machine);
+            assert_eq!(
+                merged.allows_read_only_commands(),
+                expected,
+                "{:?} with {machine:?}",
+                policy.auto_allow_read_only
+            );
+        }
+        assert!(!AgentPolicy::default().allows_read_only_commands());
+    }
+
+    #[test]
     fn globs() {
         assert!(glob_matches("src/**", "src/a/b.rs"));
         assert!(glob_matches("src/**", "src"));
@@ -169,6 +219,7 @@ mod tests {
         let p = AgentPolicy {
             default: Verdict::Ask,
             rules: vec![AgentRule { action: Verdict::Allow, kinds: vec!["edit".into()], paths: vec!["src/**".into()] }],
+            ..Default::default()
         };
         assert_eq!(p.decide("edit", &paths(&["src/a.rs", "src/b/c.rs"])).verdict, Verdict::Allow);
         assert_eq!(p.decide("edit", &paths(&["src/a.rs", "Cargo.toml"])).verdict, Verdict::Ask);
