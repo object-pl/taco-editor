@@ -8323,6 +8323,7 @@ dependencies = [
 name = "taco-exec"
 version = "0.0.0"
 dependencies = [
+ "libc",
  "portable-pty",
  "quick-xml 0.41.0",
  "serde",
