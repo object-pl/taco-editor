@@ -1901,6 +1901,372 @@ fn restarting_node_skips_redundant_calls_and_shows_resume_promptly() {
     h.assert_a11y_clean();
 }
 
+/// Two nodes whose session lists change while a session is selected: `beta` gains a session
+/// that sorts above the selected one, and `alpha` misses polls for a while: all of them, or only
+/// the session list (on a busy machine `Info` can come back and `List` time out).
+struct ShiftingCluster {
+    extra_on_beta: Arc<std::sync::atomic::AtomicBool>,
+    alpha_down: Arc<std::sync::atomic::AtomicBool>,
+    alpha_list_fails: Arc<std::sync::atomic::AtomicBool>,
+}
+
+fn snapshot(name: &str, node: &str, status: AgentStatus) -> AgentSnapshot {
+    AgentSnapshot {
+        name: name.into(),
+        node: node.into(),
+        repo: "demo".into(),
+        branch: format!("agent/{name}"),
+        status,
+        task: Some(format!("Task of {name}")),
+        changed_files: Vec::new(),
+        tokens: None,
+        cost: None,
+        pending_approvals: 0,
+        version: 1,
+        present_connected: false,
+        title: None,
+        kind: Some("claude".into()),
+    }
+}
+
+impl AgentsConnector for ShiftingCluster {
+    fn nodes(&self) -> Vec<String> {
+        vec!["beta".into(), "alpha".into()]
+    }
+
+    fn call(&self, node: &str, request: &AgentRequest) -> Result<AgentResponse, String> {
+        use std::sync::atomic::Ordering;
+        if node == "alpha" && self.alpha_down.load(Ordering::SeqCst) {
+            return Err("the link to the node was lost: timed out".into());
+        }
+        if node == "alpha" && matches!(request, AgentRequest::List) && self.alpha_list_fails.load(Ordering::SeqCst) {
+            return Err("the node did not answer in time".into());
+        }
+        Ok(match request {
+            AgentRequest::Info => AgentResponse::Info(NodeInfo {
+                node: node.into(),
+                repos: vec!["demo".into()],
+                kinds: vec!["claude".into()],
+            }),
+            AgentRequest::List if node == "beta" => {
+                let mut list = vec![snapshot("bench-parser", "beta", AgentStatus::Working)];
+                if self.extra_on_beta.load(Ordering::SeqCst) {
+                    list.insert(0, snapshot("audit-deps", "beta", AgentStatus::Working));
+                }
+                AgentResponse::Agents(list)
+            }
+            AgentRequest::List => AgentResponse::Agents(vec![
+                snapshot("long-test", "alpha", AgentStatus::Working),
+                snapshot("write-docs", "alpha", AgentStatus::Idle),
+            ]),
+            AgentRequest::Approvals => AgentResponse::Approvals(Vec::new()),
+            AgentRequest::ActivityLog { since, .. } => AgentResponse::ActivityLog { entries: Vec::new(), next: *since },
+            // A node from before prompt queueing refuses a prompt during a turn.
+            AgentRequest::Prompt { .. } => AgentResponse::Error("a prompt is already running".into()),
+            _ => AgentResponse::Done,
+        })
+    }
+
+    fn place(&self, _repo: &str) -> Result<String, String> {
+        Ok("beta".into())
+    }
+}
+
+#[test]
+fn the_selected_session_stays_selected_when_the_list_changes_or_a_node_misses_polls() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let dir = project("sticky-selection");
+    let mut h = Harness::desktop(&dir);
+    let extra_on_beta = Arc::new(AtomicBool::new(false));
+    let alpha_down = Arc::new(AtomicBool::new(false));
+    h.app.set_agents_connector(Arc::new(ShiftingCluster {
+        extra_on_beta: extra_on_beta.clone(),
+        alpha_down: alpha_down.clone(),
+        alpha_list_fails: Arc::new(AtomicBool::new(false)),
+    }));
+    h.click(Id::new("rail").with("agent-sessions"));
+    h.key("ctrl-shift-a");
+    h.until("three sessions listed", |h| h.tree().by_role(Role::ListBoxOption).len() == 3);
+
+    // Choose long-test on alpha, the second row.
+    h.click(Id::new("agents-list").with(1usize));
+    h.until("long-test chat open", |h| h.tree().find(Role::Group, "Chat with long-test").is_some());
+
+    // A new session on beta sorts above it: the rows shift by one, the chat stays.
+    extra_on_beta.store(true, Ordering::SeqCst);
+    h.until("four sessions listed", |h| h.tree().by_role(Role::ListBoxOption).len() == 4);
+    h.frames(4);
+    assert!(h.tree().find(Role::Group, "Chat with long-test").is_some(), "{}", h.tree().dump());
+    assert_eq!(h.tree().by_role(Role::ListBoxOption)[2].is_selected(), Some(true));
+
+    // alpha misses polls: no other session takes the chat, and the panel says why.
+    alpha_down.store(true, Ordering::SeqCst);
+    h.until("alpha's sessions gone from the list", |h| h.tree().by_role(Role::ListBoxOption).len() == 2);
+    h.frames(4);
+    let tree = h.tree();
+    assert!(tree.find(Role::Group, "Chat with audit-deps").is_none(), "{}", tree.dump());
+    assert!(tree.find(Role::Group, "Chat with bench-parser").is_none(), "{}", tree.dump());
+    assert!(
+        tree.by_role(Role::Label)
+            .iter()
+            .any(|n| n.label().is_some_and(|l| l.contains("long-test on alpha is out of reach"))),
+        "{}",
+        tree.dump()
+    );
+    assert!(tree.find(Role::TextInput, "Prompt for the selected agent").is_none(), "{}", tree.dump());
+
+    // alpha answers again: the same session is selected, not the first row.
+    alpha_down.store(false, Ordering::SeqCst);
+    h.until("long-test chat back", |h| h.tree().find(Role::Group, "Chat with long-test").is_some());
+    assert_eq!(h.tree().by_role(Role::ListBoxOption)[2].is_selected(), Some(true));
+    h.assert_a11y_clean();
+}
+
+/// The second way the selection jumped: on a loaded machine the node answered `Info` and timed
+/// out on `List`. The poll took that for a node without sessions, forgot the chosen session as
+/// deleted and chose the first row.
+#[test]
+fn the_selected_session_stays_selected_when_only_the_session_list_times_out() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let dir = project("sticky-selection-list-timeout");
+    let mut h = Harness::desktop(&dir);
+    let alpha_list_fails = Arc::new(AtomicBool::new(false));
+    h.app.set_agents_connector(Arc::new(ShiftingCluster {
+        extra_on_beta: Arc::new(AtomicBool::new(false)),
+        alpha_down: Arc::new(AtomicBool::new(false)),
+        alpha_list_fails: alpha_list_fails.clone(),
+    }));
+    h.click(Id::new("rail").with("agent-sessions"));
+    h.key("ctrl-shift-a");
+    h.until("three sessions listed", |h| h.tree().by_role(Role::ListBoxOption).len() == 3);
+    h.click(Id::new("agents-list").with(1usize));
+    h.until("long-test chat open", |h| h.tree().find(Role::Group, "Chat with long-test").is_some());
+
+    alpha_list_fails.store(true, Ordering::SeqCst);
+    h.until("alpha's sessions gone from the list", |h| h.tree().by_role(Role::ListBoxOption).len() == 1);
+    // A few more polls while the list keeps timing out.
+    h.until("long-test shown as out of reach", |h| {
+        h.tree()
+            .by_role(Role::Label)
+            .iter()
+            .any(|n| n.label().is_some_and(|l| l.contains("long-test on alpha is out of reach")))
+    });
+    h.frames(8);
+    let tree = h.tree();
+    assert!(tree.find(Role::Group, "Chat with bench-parser").is_none(), "{}", tree.dump());
+    assert_eq!(tree.by_role(Role::ListBoxOption)[0].is_selected(), Some(false), "{}", tree.dump());
+
+    alpha_list_fails.store(false, Ordering::SeqCst);
+    h.until("long-test chat back", |h| h.tree().find(Role::Group, "Chat with long-test").is_some());
+    assert_eq!(h.tree().by_role(Role::ListBoxOption)[1].is_selected(), Some(true));
+    h.assert_a11y_clean();
+}
+
+#[test]
+fn a_prompt_refused_by_an_older_node_goes_back_into_the_field() {
+    use std::sync::atomic::AtomicBool;
+    let dir = project("refused-prompt");
+    let mut h = Harness::desktop(&dir);
+    h.app.set_agents_connector(Arc::new(ShiftingCluster {
+        extra_on_beta: Arc::new(AtomicBool::new(false)),
+        alpha_down: Arc::new(AtomicBool::new(false)),
+        alpha_list_fails: Arc::new(AtomicBool::new(false)),
+    }));
+    h.key("ctrl-shift-a");
+    h.until("bench-parser chat open", |h| h.tree().find(Role::Group, "Chat with bench-parser").is_some());
+    h.click(Id::new("agent-prompt"));
+    h.type_text("Run the benchmarks again");
+    h.key("enter");
+    h.until("the refused text is back in the field", |h| {
+        h.tree()
+            .find(Role::TextInput, "Prompt for the selected agent")
+            .and_then(|n| n.text())
+            .is_some_and(|t| t == "Run the benchmarks again")
+    });
+    let error = h.tree().find(Role::TextInput, "Agent error").and_then(|n| n.text());
+    assert!(error.as_deref().is_some_and(|e| e.contains("stays in the field")), "{error:?}");
+}
+
+/// `taco-fake-acp-agent` from the same target directory, built when missing.
+fn fake_acp_agent() -> PathBuf {
+    let bin_name = if cfg!(windows) { "taco-fake-acp-agent.exe" } else { "taco-fake-acp-agent" };
+    let exe = std::env::current_exe().unwrap();
+    let profile_dir = exe
+        .ancestors()
+        .find(|p| p.join(".fingerprint").is_dir() || p.file_name().is_some_and(|n| n == "debug" || n == "release"))
+        .expect("target profile directory")
+        .to_owned();
+    let fake_bin = profile_dir.join(bin_name);
+    if !fake_bin.is_file() {
+        let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+        let status = std::process::Command::new(cargo)
+            .args(["build", "-q", "-p", "taco-agents", "--bin", "taco-fake-acp-agent"])
+            .env("CARGO_TARGET_DIR", profile_dir.parent().unwrap())
+            .status()
+            .expect("build taco-fake-acp-agent");
+        assert!(status.success(), "building taco-fake-acp-agent failed");
+    }
+    fake_bin
+}
+
+fn have_git() -> bool {
+    std::process::Command::new("git").arg("--version").output().is_ok_and(|o| o.status.success())
+}
+
+/// A node in this process that runs the scripted agent in a fresh repository, in the group of
+/// the harness's own device, so the device's signed decisions count. The session `live` starts
+/// with `task`.
+fn live_host(h: &Harness, root: &TempDir, task: &str) -> Arc<taco_agents::AgentHost> {
+    use taco_agents::{AgentHost, HostConfig};
+    let repo = root.0.join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    for args in [&["init", "-q", "-b", "main"][..], &["add", "."], &["commit", "-q", "-m", "initial"]] {
+        if args[0] == "add" {
+            std::fs::write(repo.join("README.md"), "# Demo\n").unwrap();
+        }
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&repo)
+            .args(args)
+            .env("GIT_AUTHOR_NAME", "Test")
+            .env("GIT_AUTHOR_EMAIL", "test@example.com")
+            .env("GIT_COMMITTER_NAME", "Test")
+            .env("GIT_COMMITTER_EMAIL", "test@example.com")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    }
+    let identity = GroupDir::new(h._config.0.join("identity")).load().expect("the harness device has a group");
+    let state = identity.state();
+    let group = Arc::new(move || state.read().unwrap().clone());
+    let fake = taco_exec::Command::new(fake_acp_agent().to_string_lossy().as_ref(), &[]);
+    let config = HostConfig::new("node-a", root.0.join("worktrees"), group).repo("demo", &repo).kind("fake", fake);
+    let host = AgentHost::start(config);
+    let answer = host.handle(AgentRequest::Start(StartSpec {
+        name: "live".into(),
+        kind: "fake".into(),
+        repo: "demo".into(),
+        base: String::new(),
+        task: task.into(),
+        title: None,
+    }));
+    assert_eq!(answer, AgentResponse::Done);
+    host
+}
+
+fn chat_has(h: &Harness, text: &str) -> bool {
+    h.tree().by_role(Role::TextInput).iter().any(|n| n.text().is_some_and(|t| t.contains(text)))
+}
+
+#[test]
+fn a_prompt_written_during_a_turn_waits_in_the_chat_and_is_sent_after_the_turn() {
+    if !have_git() {
+        return;
+    }
+    let dir = project("queued-prompt");
+    let mut h = Harness::desktop(&dir);
+    let root = TempDir::new("queued-prompt-node");
+    let host = live_host(&h, &root, "wait");
+    h.app.set_agents_connector(Arc::new(taco_agents::InProcess::new(vec![host.clone()])));
+    h.key("ctrl-shift-a");
+    h.until("the running session's chat", |h| h.tree().find(Role::Button, "Cancel turn").is_some());
+
+    h.click(Id::new("agent-prompt"));
+    h.type_text("say po kolei");
+    h.key("enter");
+    h.until("the message waits in the chat", |h| chat_has(h, "Waits for the turn to end: say po kolei"));
+    let field = h.tree().find(Role::TextInput, "Prompt for the selected agent").and_then(|n| n.text());
+    assert_eq!(field.as_deref(), Some(""), "the field is free for the next message");
+    assert!(h.tree().find(Role::TextInput, "Agent error").is_none(), "{}", h.tree().dump());
+
+    // The turn ends; the waiting message goes to the agent and the agent answers it.
+    h.click(Id::new("agent-cancel"));
+    h.until("the agent's reply", |h| {
+        h.tree().by_role(Role::TextInput).iter().any(|n| n.text().as_deref() == Some("po kolei"))
+    });
+    host.shutdown();
+}
+
+#[test]
+fn reject_with_reason_sends_the_reason_to_the_agent() {
+    if !have_git() {
+        return;
+    }
+    let dir = project("reject-reason");
+    let mut h = Harness::desktop(&dir);
+    let root = TempDir::new("reject-reason-node");
+    let host = live_host(&h, &root, "run cargo test --workspace");
+    h.app.set_agents_connector(Arc::new(taco_agents::InProcess::new(vec![host.clone()])));
+    h.key("ctrl-shift-a");
+    h.until("the request card", |h| h.tree().find(Role::Button, "Reject with reason...").is_some());
+    let AgentResponse::Approvals(pending) = host.handle(AgentRequest::Approvals) else { panic!("not approvals") };
+    let id = pending[0].id;
+
+    // The field opens in the card with the focus in it; Back closes it again.
+    h.click(Id::new("req-reject-why").with(id));
+    assert!(h.tree().find(Role::TextInput, "Reason for rejecting, sent to the agent").is_some(), "{}", h.tree().dump());
+    assert_eq!(h.ui.focused(), Some(Id::new("req-reason").with(id)));
+    h.key("escape");
+    assert!(h.tree().find(Role::TextInput, "Reason for rejecting, sent to the agent").is_none());
+    assert_eq!(h.ui.focused(), Some(Id::new("req-reject-why").with(id)));
+
+    h.click(Id::new("req-reject-why").with(id));
+    h.type_text("the full suite takes an hour; run cargo test -p demo");
+    h.key("enter");
+    h.until("the reason in the chat as a message to the agent", |h| {
+        chat_has(h, "I rejected your request \"run cargo test --workspace\". Reason: the full suite takes an hour")
+    });
+    assert!(h.tree().find(Role::Button, "Allow once").is_none(), "the request is answered");
+    let AgentResponse::ActivityLog { entries, .. } =
+        host.handle(AgentRequest::ActivityLog { agent: "live".into(), since: 0 })
+    else {
+        panic!("not an activity log")
+    };
+    let lines: Vec<&str> = entries.iter().map(|e| e.text.as_str()).collect();
+    let answered = lines.iter().position(|l| l.starts_with("approval answered by device")).expect("answered");
+    let reason = lines.iter().position(|l| l.starts_with("you: I rejected your request")).expect("reason sent");
+    assert!(answered < reason, "{lines:?}");
+    host.shutdown();
+}
+
+#[test]
+fn a_file_the_agent_opens_does_not_take_the_keys_typed_in_the_agents_panel() {
+    use taco_agents::PresentCommand;
+    use taco_app::ids;
+    let dir = project("typing-focus");
+    let mut h = Harness::desktop(&dir);
+    h.click(ids::tree().with("README.md"));
+    let (cluster, _) = FakeCluster::new();
+    h.app.set_agents_connector(cluster);
+    h.key("ctrl-shift-a");
+    h.until("the chat with its prompt field", |h| h.tree().find(Role::Button, "Allow once").is_some());
+    let readme = |h: &Harness| h.tree().find(Role::MultilineTextInput, "README.md").and_then(|n| n.text());
+    let open_readme = |h: &mut Harness| {
+        let command = PresentCommand::OpenFile { path: "README.md".into(), line: 1, column: 1 };
+        h.app.apply_present_command(&mut h.ui.cx, "beta", "fix-totals", command);
+        h.frames(4);
+    };
+
+    // The focus on a button of the panel: the agent shows README.md, a typed key does not edit it.
+    h.ui.set_focus(Some(Id::new("agent-review")));
+    h.frames(2);
+    open_readme(&mut h);
+    assert_eq!(h.ui.focused(), Some(Id::new("agent-review")));
+    h.ui.key_down(&Keystroke::parse("a").unwrap(), Some("a"));
+    h.type_text("bc");
+    assert_eq!(readme(&h).as_deref(), Some("# Demo\n"));
+
+    // The focus in the prompt field: the words go on into the field around the agent's command.
+    h.click(Id::new("agent-prompt"));
+    h.type_text("Check ");
+    open_readme(&mut h);
+    h.type_text("the totals");
+    assert_eq!(readme(&h).as_deref(), Some("# Demo\n"));
+    let prompt = h.tree().find(Role::TextInput, "Prompt for the selected agent").and_then(|n| n.text());
+    assert_eq!(prompt.as_deref(), Some("Check the totals"));
+    assert!(h.tree().find(Role::Tab, "README.md").is_some(), "the file is still shown");
+}
+
 /// Push branch and Open pull request in the review: each asks in a dialog that names the remote
 /// and the branch, Cancel sends nothing, and the pull request's URL becomes a page card that
 /// opens in the Web panel only when the person asks.

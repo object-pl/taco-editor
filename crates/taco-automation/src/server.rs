@@ -4,6 +4,8 @@
 
 use std::io::{BufRead, BufReader, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::Duration;
 
@@ -47,6 +49,9 @@ pub struct Server {
     addr: SocketAddr,
     token: String,
     inbox: Receiver<Job>,
+    /// Requests sent into `inbox` and not taken yet. The host reads it between frames to decide
+    /// whether a frame is needed, without building one.
+    waiting: Arc<AtomicUsize>,
 }
 
 #[derive(Debug)]
@@ -104,20 +109,22 @@ impl Server {
         let addr = listener.local_addr()?;
         let token = config.token.clone().unwrap_or_else(random_token);
         let (tx, inbox) = mpsc::channel();
+        let waiting = Arc::new(AtomicUsize::new(0));
         let accept_token = token.clone();
+        let accept_waiting = waiting.clone();
         std::thread::Builder::new().name("taco-automation-accept".into()).spawn(move || {
             for stream in listener.incoming().flatten() {
                 // Only the loopback interface reaches this socket, but check the peer anyway.
                 if !stream.peer_addr().map(|p| p.ip().is_loopback()).unwrap_or(false) {
                     continue;
                 }
-                let (tx, token) = (tx.clone(), accept_token.clone());
+                let (tx, token, waiting) = (tx.clone(), accept_token.clone(), accept_waiting.clone());
                 let _ = std::thread::Builder::new()
                     .name("taco-automation-conn".into())
-                    .spawn(move || serve(stream, &token, tx));
+                    .spawn(move || serve(stream, &token, tx, &waiting));
             }
         })?;
-        Ok(Server { addr, token, inbox })
+        Ok(Server { addr, token, inbox, waiting })
     }
 
     /// The address actually bound (the port is known when 0 was asked for).
@@ -131,7 +138,15 @@ impl Server {
 
     /// The next request, if one is waiting.
     pub fn try_next(&self) -> Option<Job> {
-        self.inbox.try_recv().ok()
+        let job = self.inbox.try_recv().ok()?;
+        self.waiting.fetch_sub(1, Ordering::AcqRel);
+        Some(job)
+    }
+
+    /// Whether a request is waiting, for the host loop to decide on a frame. Cheap: one atomic
+    /// load, no frame and no channel access.
+    pub fn has_waiting(&self) -> bool {
+        self.waiting.load(Ordering::Acquire) > 0
     }
 
     /// The line the program writes to stderr so a launcher can find the endpoint.
@@ -140,7 +155,7 @@ impl Server {
     }
 }
 
-fn serve(stream: TcpStream, token: &str, jobs: Sender<Job>) {
+fn serve(stream: TcpStream, token: &str, jobs: Sender<Job>, waiting: &AtomicUsize) {
     let Ok(mut out) = stream.try_clone() else { return };
     let reader = BufReader::new(stream);
     for line in reader.lines() {
@@ -153,7 +168,11 @@ fn serve(stream: TcpStream, token: &str, jobs: Sender<Job>) {
             Ok(env) if !same_token(&env.token, token) => (env.id, Response::err("bad token"), true),
             Ok(env) => {
                 let (reply, wait) = mpsc::channel();
+                // Counted before the send, so the host never sees a job in the channel with the
+                // count still at zero.
+                waiting.fetch_add(1, Ordering::AcqRel);
                 if jobs.send(Job { request: env.request, reply }).is_err() {
+                    waiting.fetch_sub(1, Ordering::AcqRel);
                     return;
                 }
                 let response = wait

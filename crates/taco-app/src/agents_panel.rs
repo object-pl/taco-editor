@@ -105,6 +105,17 @@ pub enum AgentsMsg {
         id: u64,
         allow: bool,
     },
+    /// Opens the reason field of a request's card; Reject then sends the reason to the agent.
+    AskRejectReason {
+        node: String,
+        id: u64,
+    },
+    /// Rejects the request with the text of the reason field.
+    RejectWithReason {
+        node: String,
+        id: u64,
+    },
+    CancelRejectReason,
     Proposal {
         node: String,
         id: u64,
@@ -190,6 +201,14 @@ enum Event {
     SessionStopped {
         node: String,
         agent: String,
+        error: String,
+    },
+    /// A node that does not queue prompts refused one because a turn was running; the text
+    /// goes back into the prompt field so it is not lost.
+    PromptRefused {
+        node: String,
+        agent: String,
+        text: String,
         error: String,
     },
     /// The outcome of an action, in words; the next frame polls again.
@@ -295,6 +314,8 @@ struct Widgets {
     name: Entity<InputState>,
     task: Entity<InputState>,
     prompt: Entity<InputState>,
+    /// The reason field of the request card whose "Reject with reason" is open.
+    reject_reason: Entity<InputState>,
     list: Entity<ListState>,
     chat_scroll: Entity<ChatScroll>,
     chat_selection: Entity<ChatSelection>,
@@ -368,6 +389,11 @@ pub(crate) struct AgentsPanel {
     /// Monotonic generation of the latest requested poll; older in-flight polls are ignored when superseded.
     poll_gen: u64,
     next_poll: f64,
+    /// When the poll in flight started; its answer is read one interval later, in the frame that
+    /// starts the next poll, so an idle panel costs one frame per interval.
+    poll_started: f64,
+    /// Worker threads that have not answered yet (polls and actions).
+    in_flight: std::cell::Cell<usize>,
     nodes: Vec<NodeView>,
     /// Nodes that previously errored or disappeared and whose cached session transcripts should resync on reconnect.
     disconnected_nodes: BTreeSet<String>,
@@ -401,6 +427,12 @@ pub(crate) struct AgentsPanel {
     creating: bool,
     /// Newly started session name to auto-select once it appears in the polled list.
     pending_select: Option<String>,
+    /// The request `(node, id)` whose card shows the reason field for a rejection.
+    reject_reason_for: Option<(String, u64)>,
+    /// The session the person chose, `(node, agent)`. The list index follows it after every
+    /// poll, so a session that appears above it, or a node that misses one poll, never moves
+    /// the selection to another session.
+    chosen: Option<(String, String)>,
     /// Start request queued while waiting for the first node info poll to arrive.
     pending_start: Option<PendingStart>,
 }
@@ -417,6 +449,8 @@ impl Default for AgentsPanel {
             polled_once: false,
             poll_gen: 0,
             next_poll: 0.0,
+            poll_started: 0.0,
+            in_flight: std::cell::Cell::new(0),
             nodes: Vec::new(),
             disconnected_nodes: BTreeSet::new(),
             known_requests: BTreeSet::new(),
@@ -437,6 +471,8 @@ impl Default for AgentsPanel {
             reopen: false,
             creating: false,
             pending_select: None,
+            reject_reason_for: None,
+            chosen: None,
             pending_start: None,
         }
     }
@@ -835,6 +871,22 @@ fn build_chat_items_with_ui_splits(
             items.push(TimedChatItem { at, activity_pos: pos, item: ChatItem::User(prompt.to_owned()) });
             continue;
         }
+        if let Some(prompt) = line.strip_prefix("queued: ") {
+            items.push(TimedChatItem {
+                at,
+                activity_pos: pos,
+                item: ChatItem::System { text: format!("Waits for the turn to end: {prompt}"), error: false },
+            });
+            continue;
+        }
+        if line.contains("queued message") && line.ends_with("dropped: the session ended") {
+            items.push(TimedChatItem {
+                at,
+                activity_pos: pos,
+                item: ChatItem::System { text: line.to_owned(), error: true },
+            });
+            continue;
+        }
         if let Some(plan_line) = is_plan_line(line) {
             if let Some(TimedChatItem { item: ChatItem::Plan(entries), activity_pos, .. }) = items.last_mut() {
                 entries.push(plan_line);
@@ -974,6 +1026,7 @@ impl AgentsPanel {
     fn spawn(&self, work: impl FnOnce(&dyn AgentsConnector) -> Event + Send + 'static) {
         let Some(connector) = self.connector.clone() else { return };
         let tx = self.tx.clone();
+        self.in_flight.set(self.in_flight.get() + 1);
         std::thread::spawn(move || {
             let _ = tx.send(work(connector.as_ref()));
         });
@@ -982,11 +1035,53 @@ impl AgentsPanel {
     fn selected(&self, cx: &Cx) -> Option<(String, AgentSnapshot)> {
         let w = self.widgets.as_ref()?;
         let rows = self.rows();
+        if let Some((node, agent)) = &self.chosen {
+            // The chosen session or nothing: while its node does not answer, no other session
+            // stands in for it, so a prompt never goes to a session the person did not pick.
+            return rows.into_iter().find(|(n, a)| n == node && &a.name == agent);
+        }
         if rows.is_empty() {
             return None;
         }
         let i = cx.read(&w.list, |l| l.selected).unwrap_or(0).min(rows.len() - 1);
         rows.into_iter().nth(i)
+    }
+
+    /// The chosen session when it is missing from the list because its node did not answer.
+    fn chosen_unreachable(&self) -> Option<(&str, &str, Option<&str>)> {
+        let (node, agent) = self.chosen.as_ref()?;
+        if self.rows().iter().any(|(n, a)| n == node && &a.name == agent) {
+            return None;
+        }
+        let error = self.nodes.iter().find(|n| &n.name == node).and_then(|n| n.error.as_deref());
+        Some((node.as_str(), agent.as_str(), error))
+    }
+
+    /// Puts the list index on the chosen session after the list changed. The chosen session
+    /// stays chosen while its node does not answer; it is forgotten only when its node answers
+    /// without it (the session was deleted), and then the nearest row is chosen.
+    fn follow_chosen(&mut self, cx: &mut Cx) {
+        let Some(w) = self.widgets.as_ref() else { return };
+        let list = w.list;
+        let rows = self.rows();
+        if let Some((node, agent)) = self.chosen.clone() {
+            if let Some(idx) = rows.iter().position(|(n, a)| *n == node && a.name == agent) {
+                cx.update(&list, |l, _| l.selected = Some(idx));
+                return;
+            }
+            let answered = self.nodes.iter().any(|n| n.name == node && n.error.is_none());
+            if !answered {
+                cx.update(&list, |l, _| l.selected = None);
+                return;
+            }
+            self.chosen = None;
+        }
+        let count = rows.len();
+        let idx = cx.update(&list, |l, _| {
+            l.selected = if count == 0 { None } else { Some(l.selected.unwrap_or(0).min(count - 1)) };
+            l.selected
+        });
+        self.chosen = idx.and_then(|i| rows.get(i)).map(|(n, a)| (n.clone(), a.name.clone()));
     }
 }
 
@@ -1008,12 +1103,19 @@ fn poll(
             Ok(_) => view.error = Some("the node answered something else".into()),
         }
         if view.error.is_none() {
-            if let Ok(AgentResponse::Agents(a)) = conn.call(&name, &AgentRequest::List) {
-                view.agents = a;
+            // A list that did not come (a timeout on a busy machine) is a node that did not
+            // answer, not a node without sessions: an empty list would read as "the chosen
+            // session was deleted" and move the selection to another session.
+            match conn.call(&name, &AgentRequest::List) {
+                Ok(AgentResponse::Agents(a)) => view.agents = a,
+                Ok(AgentResponse::Error(e)) | Err(e) => view.error = Some(e),
+                Ok(_) => view.error = Some("the node answered something else to List".into()),
             }
-            if let Ok(AgentResponse::Approvals(p)) = conn.call(&name, &AgentRequest::Approvals) {
-                view.pending = p;
-            }
+        }
+        if view.error.is_none()
+            && let Ok(AgentResponse::Approvals(p)) = conn.call(&name, &AgentRequest::Approvals)
+        {
+            view.pending = p;
         }
         view
     };
@@ -1137,6 +1239,7 @@ impl App {
                 name: cx.new_entity(InputState::new("")),
                 task: cx.new_entity(InputState::new("")),
                 prompt: cx.new_entity(InputState::new("")),
+                reject_reason: cx.new_entity(InputState::new("")),
                 list: cx.new_entity(ListState { selected: Some(0), ..ListState::default() }),
                 chat_scroll: cx.new_entity(ChatScroll::default()),
                 chat_selection: cx.new_entity(ChatSelection::default()),
@@ -1153,14 +1256,20 @@ impl App {
     // ---- every frame ----
 
     fn next_poll_interval(&self) -> f64 {
-        let active_agent = self.agents.nodes.iter().any(|n| {
-            n.agents.iter().any(|a| {
-                matches!(a.status, AgentStatus::Working | AgentStatus::Starting | AgentStatus::WaitingForApproval)
+        // Only the session whose chat is followed streams; any other session that works or asks
+        // shows its new state within the idle interval.
+        let active_watched = self.agents.watched.as_ref().is_some_and(|(node, agent)| {
+            self.agents.nodes.iter().filter(|n| &n.name == node).flat_map(|n| n.agents.iter()).any(|a| {
+                &a.name == agent
+                    && matches!(
+                        a.status,
+                        AgentStatus::Working | AgentStatus::Starting | AgentStatus::WaitingForApproval
+                    )
             })
         });
         if !self.agents.disconnected_nodes.is_empty() {
             RECONNECT_POLL.min(FAST_POLL)
-        } else if active_agent || self.pending_ui_actions_count() > 0 {
+        } else if active_watched || self.pending_ui_actions_count() > 0 {
             FAST_POLL
         } else {
             POLL
@@ -1197,6 +1306,7 @@ impl App {
         }
         if !self.agents.polling && now >= self.agents.next_poll {
             self.agents.polling = true;
+            self.agents.poll_started = now;
             self.agents.next_poll = now + self.next_poll_interval();
             let poll_gen = self.agents.poll_gen;
             let watch_key = self.agents.watched.clone().or_else(|| self.agents.selected(cx).map(|(n, a)| (n, a.name)));
@@ -1208,10 +1318,26 @@ impl App {
             let clock = self.agents.clock.clone();
             self.agents.spawn(move |conn| poll(poll_gen, conn, watch, present_req, &clock));
         }
-        cx.request_frame_at(now + if self.has_pending_ui_replies() { 0.05 } else { 0.25 });
+        // Every wake-up is a whole frame, and a frame with a long chat is not cheap: wake for
+        // what is awaited and not on a fixed beat. An action's answer is read soon, a poll's
+        // answer when the next poll is due (later again when the node is slow), and an idle
+        // panel only when the next poll is due.
+        let actions_waiting = self.agents.in_flight.get() > usize::from(self.agents.polling);
+        let wake = if self.has_pending_ui_replies() || actions_waiting {
+            now + 0.05
+        } else if self.agents.polling {
+            let interval = self.next_poll_interval();
+            let due = self.agents.poll_started + interval;
+            let due = if interval >= POLL { crate::services::on_beat(due) } else { due };
+            if due > now { due } else { now + 0.1 }
+        } else {
+            crate::services::on_beat(self.agents.next_poll.max(now + 0.01))
+        };
+        cx.request_frame_at(wake);
     }
 
     fn on_agents_event(&mut self, cx: &mut Cx, event: Event) {
+        self.agents.in_flight.set(self.agents.in_flight.get().saturating_sub(1));
         match event {
             Event::Polled { poll_gen, nodes, activity, present } => {
                 if poll_gen < self.agents.poll_gen {
@@ -1289,15 +1415,11 @@ impl App {
                         cx.update(&w.list, |l, _| l.selected = Some(idx));
                         cx.update(&w.chat_scroll, |s, _| *s = ChatScroll::default());
                     }
+                    self.agents.chosen = rows.get(idx).map(|(n, a)| (n.clone(), a.name.clone()));
                     self.agents.creating = false;
                 }
-                // Keep selection in bounds when sessions appear or disappear.
-                if let Some(w) = &self.agents.widgets {
-                    let count = rows.len();
-                    cx.update(&w.list, |l, _| {
-                        l.selected = if count == 0 { None } else { Some(l.selected.unwrap_or(0).min(count - 1)) };
-                    });
-                }
+                // The selection follows the chosen session when sessions appear or disappear.
+                self.agents.follow_chosen(cx);
                 if !resync_activity && let Some((node, agent, since, entries, next)) = activity {
                     let slot = self.agents.activity_cache.entry((node, agent)).or_insert_with(|| (0, Vec::new()));
                     if next < slot.0 {
@@ -1325,7 +1447,9 @@ impl App {
                 if resync_activity || self.needs_initial_present_poll(cx) || self.has_pending_ui_replies() {
                     self.agents.next_poll = 0.0;
                 } else {
-                    self.agents.next_poll = cx.now() + self.next_poll_interval();
+                    // One interval after this poll started: the frame that reads the answer
+                    // starts the next poll as well.
+                    self.agents.next_poll = self.agents.poll_started + self.next_poll_interval();
                 }
                 cx.notify();
             }
@@ -1343,6 +1467,20 @@ impl App {
                 self.withdraw_all_ui_actions_for(cx, &node, &agent);
                 self.agents.activity_cache.remove(&(node, agent));
                 self.agents_say(error, true);
+                self.force_agents_poll_now();
+                cx.notify();
+            }
+            Event::PromptRefused { node, agent, text, error } => {
+                // Only into an empty field of the same session: never over what was typed since.
+                let same = self.agents.selected(cx).is_some_and(|(n, a)| n == node && a.name == agent);
+                if same && let Some(state) = self.agents.widgets.as_ref().map(|w| w.prompt) {
+                    if text_of(cx, &state).is_empty() {
+                        cx.update(&state, |s, _| *s = InputState::new(&text));
+                    }
+                    self.agents_say(format!("{error}; the message stays in the field until the turn ends"), true);
+                } else {
+                    self.agents_say(format!("{error}; the message was not sent: {text}"), true);
+                }
                 self.force_agents_poll_now();
                 cx.notify();
             }
@@ -1469,7 +1607,32 @@ impl App {
                     self.select_agent_index(cx, idx);
                 }
             }
-            AgentsMsg::Decide { node, id, allow } => self.decide(&node, id, allow),
+            AgentsMsg::Decide { node, id, allow } => {
+                if self.agents.reject_reason_for.as_ref().is_some_and(|(n, i)| *n == node && *i == id) {
+                    self.agents.reject_reason_for = None;
+                }
+                self.decide(&node, id, allow, None);
+            }
+            AgentsMsg::AskRejectReason { node, id } => {
+                if let Some(state) = self.agents.widgets.as_ref().map(|w| w.reject_reason) {
+                    cx.update(&state, |s, _| *s = InputState::new(""));
+                }
+                self.agents.reject_reason_for = Some((node, id));
+                cx.request_focus(Id::new("req-reason").with(id));
+            }
+            AgentsMsg::RejectWithReason { node, id } => {
+                let reason = self.agents.widgets.as_ref().map(|w| w.reject_reason).map(|state| text_of(cx, &state));
+                if let Some(state) = self.agents.widgets.as_ref().map(|w| w.reject_reason) {
+                    cx.update(&state, |s, _| *s = InputState::new(""));
+                }
+                self.agents.reject_reason_for = None;
+                self.decide(&node, id, false, reason);
+            }
+            AgentsMsg::CancelRejectReason => {
+                if let Some((_, id)) = self.agents.reject_reason_for.take() {
+                    cx.request_focus(Id::new("req-reject-why").with(id));
+                }
+            }
             AgentsMsg::Proposal { node, id } => self.open_proposal(cx, &node, id),
             AgentsMsg::ToggleCreate => {
                 self.agents.close_picker();
@@ -1765,6 +1928,7 @@ impl App {
             cx.update(&w.chat_scroll, |s, _| *s = ChatScroll::default());
             cx.update(&w.chat_selection, |s, _| s.clear());
         }
+        self.agents.chosen = self.agents.rows().get(i).map(|(n, a)| (n.clone(), a.name.clone()));
         if let Some((node, snap)) = self.agents.selected(cx) {
             let key = (node, snap.name);
             if self.agents.watched.as_ref() != Some(&key) {
@@ -1839,7 +2003,10 @@ impl App {
         Ok(self.identity.as_ref().expect("loaded above").device_key())
     }
 
-    fn decide(&mut self, node: &str, id: u64, allow: bool) {
+    /// Allows or rejects a waiting request. A rejection with a `reason` also sends the reason to
+    /// the agent as a message: ACP's answer to a permission request has no field for it. The node
+    /// hands the message to the agent when the rejected turn ends, or at once when it has ended.
+    fn decide(&mut self, node: &str, id: u64, allow: bool, reason: Option<String>) {
         let Some(view) = self
             .agents
             .nodes
@@ -1874,11 +2041,22 @@ impl App {
         if let Some(n) = self.agents.nodes.iter_mut().find(|n| n.name == node) {
             n.pending.retain(|p| p.id != id);
         }
-        self.agents.spawn(move |conn| Event::Done {
-            said: said(conn.call(&node, &AgentRequest::Decide { signed }), |_| {
-                Some(format!("{what}: {action_summary}"))
-            }),
-            close_review: false,
+        let reason = reason.map(|r| r.trim().to_owned()).filter(|r| !r.is_empty()).filter(|_| !allow);
+        let (agent, title) = (view.agent.clone(), view.title.clone());
+        self.agents.spawn(move |conn| {
+            let decided =
+                said(conn.call(&node, &AgentRequest::Decide { signed }), |_| Some(format!("{what}: {action_summary}")));
+            let Some(reason) = reason else { return Event::Done { said: decided, close_review: false } };
+            let decided = match decided {
+                Ok(m) => m,
+                Err(e) => return Event::Done { said: Err(e), close_review: false },
+            };
+            let text = format!("I rejected your request \"{title}\". Reason: {reason}");
+            let sent = said(conn.call(&node, &AgentRequest::Prompt { agent, text }), |_| {
+                Some(format!("{decided}; the reason goes to the agent"))
+            })
+            .map_err(|e| format!("{decided}; the reason did not reach the agent: {e}"));
+            Event::Done { said: sent, close_review: false }
         });
     }
 
@@ -2043,16 +2221,20 @@ impl App {
             return;
         }
         clear(cx, &state);
+        let sent = prompt.clone();
         cx.update(&scroll, |s, _| s.pinned_bottom = true);
         let name = snap.name.clone();
         let display = session_title(&snap).to_owned();
         self.agents.spawn(move |conn| {
-            let res = said(conn.call(&node, &AgentRequest::Prompt { agent: name.clone(), text: prompt }), |_| {
+            let res = said(conn.call(&node, &AgentRequest::Prompt { agent: name.clone(), text: sent }), |_| {
                 Some(format!("sent a prompt to {display}"))
             });
             match res {
                 Err(error) if error.contains("is stopped; resume it first") => {
                     Event::SessionStopped { node, agent: name, error }
+                }
+                Err(error) if error.contains("a prompt is already running") => {
+                    Event::PromptRefused { node, agent: name, text: prompt, error }
                 }
                 said => Event::Done { said, close_review: false },
             }
@@ -2611,6 +2793,17 @@ impl App {
             self.new_session_view(cx, w, !rows.is_empty()).grow(1.0)
         } else if let Some((node, snap)) = self.agents.selected(cx) {
             self.chat_view(cx, w, &node, &snap).grow(1.0)
+        } else if let Some((node, agent, error)) = self.agents.chosen_unreachable() {
+            let t = cx.theme.clone();
+            let why = match error {
+                Some(e) => format!("{agent} on {node} is out of reach: {e}. The chat comes back when {node} answers."),
+                None => format!("{agent} on {node} is out of reach. The chat comes back when {node} answers."),
+            };
+            div()
+                .col()
+                .p(12.0)
+                .grow(1.0)
+                .child(text(&why, t.ui_text(), t.text_muted).wrapped().access(Access::new(Role::Label).label(why)))
         } else {
             self.new_session_view(cx, w, false).grow(1.0)
         }
@@ -3141,6 +3334,7 @@ impl App {
             on_scroll: Rc::new(move |cx, dy| {
                 cx.update(&scroll_for_touch, |s, _| s.scroll_by(dy));
             }),
+            viewport: Some(Id::new("agent-chat-viewport")),
         };
         let copy_btn = |id: Id, visible: &'static str, a11y: &'static str, payload: String, notice: &'static str| {
             let p1 = payload.clone();
@@ -3551,13 +3745,60 @@ impl App {
                         send(cx, q, Msg::Agents(AgentsMsg::Proposal { node: n3.clone(), id }))
                     }));
             }
-            btns = btns
-                .child(button(cx, Id::new("req-allow").with(id), "Allow once", ButtonKind::Primary, move |cx| {
+            let asking_reason = self.agents.reject_reason_for.as_ref().is_some_and(|(n, i)| n == node && *i == id);
+            btns =
+                btns.child(button(cx, Id::new("req-allow").with(id), "Allow once", ButtonKind::Primary, move |cx| {
                     send(cx, q, Msg::Agents(AgentsMsg::Decide { node: n1.clone(), id, allow: true }))
-                }))
-                .child(button(cx, Id::new("req-reject").with(id), "Reject", ButtonKind::Secondary, move |cx| {
-                    send(cx, q, Msg::Agents(AgentsMsg::Decide { node: n2.clone(), id, allow: false }))
                 }));
+            let reason_row = if asking_reason {
+                let (n4, n5) = (node.to_owned(), node.to_owned());
+                let hooks = InputHooks {
+                    on_submit: Some(Rc::new(move |cx, _| {
+                        send(cx, q, Msg::Agents(AgentsMsg::RejectWithReason { node: n4.clone(), id }))
+                    })),
+                    on_escape: Some(Rc::new(move |cx| send(cx, q, Msg::Agents(AgentsMsg::CancelRejectReason)))),
+                    ..InputHooks::default()
+                };
+                Some(
+                    div()
+                        .row()
+                        .items_center()
+                        .gap(6.0)
+                        .w_full()
+                        .child(div().grow(1.0).child(input(
+                            cx,
+                            Id::new("req-reason").with(id),
+                            "Reason for rejecting, sent to the agent",
+                            "Why not (optional)",
+                            &w.reject_reason,
+                            hooks,
+                        )))
+                        .child(button(cx, Id::new("req-reject").with(id), "Reject", ButtonKind::Secondary, move |cx| {
+                            send(cx, q, Msg::Agents(AgentsMsg::RejectWithReason { node: n5.clone(), id }))
+                        }))
+                        .child(button(
+                            cx,
+                            Id::new("req-reason-cancel").with(id),
+                            "Back",
+                            ButtonKind::Ghost,
+                            move |cx| send(cx, q, Msg::Agents(AgentsMsg::CancelRejectReason)),
+                        )),
+                )
+            } else {
+                let n4 = node.to_owned();
+                btns = btns
+                    .child(button(cx, Id::new("req-reject").with(id), "Reject", ButtonKind::Secondary, move |cx| {
+                        send(cx, q, Msg::Agents(AgentsMsg::Decide { node: n2.clone(), id, allow: false }))
+                    }))
+                    .child(button(
+                        cx,
+                        Id::new("req-reject-why").with(id),
+                        "Reject with reason...",
+                        ButtonKind::Ghost,
+                        move |cx| send(cx, q, Msg::Agents(AgentsMsg::AskRejectReason { node: n4.clone(), id })),
+                    ));
+                None
+            };
 
             let badge = div()
                 .row()
@@ -3596,7 +3837,8 @@ impl App {
                             )
                             .wrapped(),
                         )
-                        .child(btns),
+                        .child(btns)
+                        .children(reason_row),
                 )
                 .access(Access::new(Role::Group).label(label));
             stream_children.push(card);
@@ -4000,6 +4242,31 @@ mod tests {
 
     fn entry(text: &str) -> ActivityEntry {
         ActivityEntry { at: 1_700_000_000, text: text.to_owned() }
+    }
+
+    #[test]
+    fn queued_prompts_are_notices_until_the_node_sends_them() {
+        let log = vec![
+            entry("you: Check totals"),
+            entry("queued: Also check the rounding"),
+            entry("turn ended: EndTurn"),
+            entry("you: Also check the rounding"),
+            entry("queued: one more"),
+            entry("queued message dropped: the session ended"),
+        ];
+        let items: Vec<ChatItem> =
+            build_chat_items(None, &log, false, 1_700_000_000).into_iter().map(|t| t.item).collect();
+        assert_eq!(
+            items,
+            vec![
+                ChatItem::User("Check totals".into()),
+                ChatItem::System { text: "Waits for the turn to end: Also check the rounding".into(), error: false },
+                ChatItem::System { text: "turn ended: EndTurn".into(), error: false },
+                ChatItem::User("Also check the rounding".into()),
+                ChatItem::System { text: "Waits for the turn to end: one more".into(), error: false },
+                ChatItem::System { text: "queued message dropped: the session ended".into(), error: true },
+            ]
+        );
     }
 
     #[test]

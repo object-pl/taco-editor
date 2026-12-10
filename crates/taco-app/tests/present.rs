@@ -264,7 +264,10 @@ fn highlight_anchors_as_decoration_moves_with_edits_and_clears() {
     );
     assert!(tree.audit().is_empty(), "{:?}", tree.audit());
 
-    // Typing at the top of the file shifts the anchored decoration range forward.
+    // Typing at the top of the file shifts the anchored decoration range forward. The agent's
+    // open left the keyboard where it was, so the person moves it into the editor first.
+    h.ui.set_focus(Some(taco_app::ids::editor("src/main.rs")));
+    h.frames(1);
     h.ui.text_input(&TextInput::Insert("/* header */\n".into()));
     h.frames(3);
     let after = h.app.present_highlight_char_ranges(&h.ui.cx, &hid);

@@ -72,3 +72,45 @@ fn without_a_config_the_wrapper_is_a_passthrough() {
     assert!(app.server().is_none());
     assert!(!app.needs_frame(100.0) || app.shell().ui.needs_frame());
 }
+
+/// With the endpoint on and nothing asked, the host wakes the loop to look at the queue but runs
+/// no frame. Each frame of a window with a long agent chat costs tens of milliseconds, so a frame
+/// per look (every 30 ms) kept a real window near 90% of a core while it sat idle. A request
+/// that arrives still gets its frame at the next look.
+#[test]
+fn an_idle_endpoint_wakes_the_loop_without_running_frames() {
+    let config = Config { addr: "127.0.0.1:0".into(), token: Some("test-token".into()) };
+    let mut app = Hosted::new(shell(Rc::new(Cell::new(0))), Some(config));
+    let (mut platform, mut window) = (HeadlessPlatform::default(), HeadlessWindow::default());
+    app.frame(&mut Context { platform: &mut platform, window: &mut window, now: 0.0 });
+    let mut frames = 0;
+    let mut now = 0.0;
+    while now < 2.0 {
+        now += 0.005;
+        if app.needs_frame(now) {
+            frames += 1;
+            app.frame(&mut Context { platform: &mut platform, window: &mut window, now });
+        }
+        let next = app.next_frame_at().expect("the endpoint keeps a wake time");
+        assert!(next > now, "the wake time {next} is not after {now}: the loop would spin");
+        assert!(next <= now + 0.1, "the queue is looked at at least every 100 ms, next at {next}");
+    }
+    assert_eq!(frames, 0, "frames ran in 2 s with no request");
+
+    let addr = app.server().expect("bound").addr().to_string();
+    let client = std::thread::spawn(move || {
+        let mut c = Client::connect(&addr, "test-token").unwrap();
+        c.hello().unwrap().program
+    });
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !client.is_finished() {
+        assert!(Instant::now() < deadline, "the request was not answered");
+        now += 0.005;
+        if app.needs_frame(now) {
+            app.frame(&mut Context { platform: &mut platform, window: &mut window, now });
+        } else {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+    assert_eq!(client.join().unwrap(), "taco");
+}

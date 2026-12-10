@@ -22,6 +22,15 @@ KEY = "value"
 Every request for permission goes to the approvals inbox first. What may happen without asking is the
 project's `[agents]` policy in `.taco/policy.toml`, not the agent's own settings. The agent works in its
 own git worktree; its change reaches the repository only when a device accepts the review.
+A message written while the agent's turn runs waits on the node and goes to the agent when the turn ends,
+one turn per message, in the order written; the chat shows it as waiting until then. Cancel turn ends the
+turn too, so the first waiting message follows the cancel. A stop of the session drops the waiting messages
+and says so in the chat. An older node that does not queue refuses such a message, and the text goes back
+into the prompt field.
+Reject with reason in a request's card rejects the request and sends the reason to the agent as a
+message (`I rejected your request "<title>". Reason: <reason>`), because ACP's answer to a permission request
+has no field for it. The agent reads the reason when the rejected turn ends, or at once when the rejection
+ended the turn.
 `scripts/agents-devices.sh` writes both entries below into a test group and runs the check of criterion 4 on
 the tablet and in the Windows VM (`scripts/agents-devices.sh setup`, `AGENT=kilo scripts/agents-devices.sh android`, optional, see "Kilo CLI").
 

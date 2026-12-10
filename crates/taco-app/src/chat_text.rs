@@ -266,6 +266,15 @@ pub(crate) struct SelectableHooks {
     pub on_copy: Rc<dyn Fn(&mut Cx, String)>,
     pub on_context_menu: Rc<dyn Fn(&mut Cx, Rect, Option<String>, String, Id, usize)>,
     pub on_scroll: Rc<dyn Fn(&mut Cx, f32)>,
+    /// The scrolling area the text lies in. A text outside it (as laid out in the last frame)
+    /// paints nothing: a long chat paints the few messages on screen, not all of them.
+    pub viewport: Option<Id>,
+}
+
+/// Whether a text at `rect` can be seen in the viewport of `hooks`.
+fn on_screen(cx: &Cx, hooks: &SelectableHooks, rect: Rect) -> bool {
+    let Some(vp) = hooks.viewport.and_then(|v| cx.rect_of(v)) else { return true };
+    rect.y < vp.bottom() && rect.bottom() > vp.y && rect.x < vp.x + vp.w && rect.x + rect.w > vp.x
 }
 
 /// Read-only wrapped text block with mouse/touch selection, keyboard selection + `Ctrl+C`/`Ctrl+A`,
@@ -297,7 +306,11 @@ pub(crate) fn selectable_text(
     let text_paint = content.clone();
     let style_paint = style.clone();
     let sel_paint = sel_entity;
+    let hooks_paint = hooks.clone();
     let surface = canvas(move |rect, scene, cx| {
+        if !on_screen(cx, &hooks_paint, rect) {
+            return;
+        }
         let w = rect.w.max(60.0);
         let shaped = cx.text.shape(&text_paint, &style_paint, Some(w));
         let (sel_a, sel_b) = cx.read(&sel_paint, |s| s.selection_in(id, &text_paint));
@@ -886,6 +899,75 @@ fn span_text_style(base: &TextStyle, kind: MdSpanKind, line_h: f32) -> TextStyle
     }
 }
 
+/// What one message's Markdown became, kept from frame to frame: the view is built anew every
+/// frame, and parsing and laying out every message of a long chat again took most of the frame.
+struct MarkdownEntry {
+    markdown: String,
+    doc: Rc<ParsedMarkdown>,
+    /// The layouts at the widths asked for last, newest last; the style they were made with.
+    laid: Vec<(f32, TextStyle, Rc<LaidMarkdown>)>,
+    used: u64,
+}
+
+thread_local! {
+    static MARKDOWN: std::cell::RefCell<(u64, HashMap<Id, MarkdownEntry>)> = std::cell::RefCell::default();
+}
+
+/// Entries kept; older ones (by last use) go when there are more.
+const MARKDOWN_KEPT: usize = 600;
+
+fn parsed_markdown(id: Id, markdown: &str) -> Rc<ParsedMarkdown> {
+    MARKDOWN.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        let (clock, entries) = &mut *cache;
+        *clock += 1;
+        let now = *clock;
+        if let Some(e) = entries.get_mut(&id)
+            && e.markdown == markdown
+        {
+            e.used = now;
+            return e.doc.clone();
+        }
+        if entries.len() >= MARKDOWN_KEPT {
+            let mut uses: Vec<u64> = entries.values().map(|e| e.used).collect();
+            uses.sort_unstable();
+            let cut = uses[uses.len() / 2];
+            entries.retain(|_, e| e.used > cut);
+        }
+        let doc = Rc::new(parse_markdown_prose(markdown));
+        entries
+            .insert(id, MarkdownEntry { markdown: markdown.to_owned(), doc: doc.clone(), laid: Vec::new(), used: now });
+        doc
+    })
+}
+
+fn laid_markdown(
+    id: Id,
+    doc: &Rc<ParsedMarkdown>,
+    style: &TextStyle,
+    w: f32,
+    fonts: &mut TextSystem,
+) -> Rc<LaidMarkdown> {
+    let found = MARKDOWN.with(|cache| {
+        let cache = cache.borrow();
+        let e = cache.1.get(&id).filter(|e| Rc::ptr_eq(&e.doc, doc))?;
+        e.laid.iter().find(|(lw, ls, _)| (lw - w).abs() < 0.25 && ls == style).map(|(_, _, l)| l.clone())
+    });
+    if let Some(laid) = found {
+        return laid;
+    }
+    let laid = Rc::new(layout_markdown(doc, style, w, fonts));
+    MARKDOWN.with(|cache| {
+        if let Some(e) = cache.borrow_mut().1.get_mut(&id).filter(|e| Rc::ptr_eq(&e.doc, doc)) {
+            e.laid.push((w, style.clone(), laid.clone()));
+            if e.laid.len() > 2 {
+                e.laid.remove(0);
+            }
+        }
+    });
+    laid
+}
+
 fn layout_markdown(doc: &ParsedMarkdown, base: &TextStyle, max_w: f32, fonts: &mut TextSystem) -> LaidMarkdown {
     let max_w = max_w.max(60.0);
     let line_h = base.line_height.unwrap_or(base.size + 4.0);
@@ -1093,11 +1175,11 @@ pub(crate) fn selectable_markdown(
     hooks: SelectableHooks,
 ) -> Element {
     let a11y_label = a11y_label.into();
-    let doc = Rc::new(parse_markdown_prose(&markdown));
+    let doc = parsed_markdown(id, &markdown);
     let content = doc.plain.clone();
     let t = cx.theme.clone();
     let known_w = cx.read(&sel_entity, |s| s.widths.get(&id).copied()).unwrap_or(fallback_width).max(60.0);
-    let initial = layout_markdown(&doc, &style, known_w, &mut cx.text);
+    let initial = laid_markdown(id, &doc, &style, known_w, &mut cx.text);
     let height = initial.height;
 
     let (anchor_b, caret_b) = cx.read(&sel_entity, |s| s.raw_offsets_in(id, &content));
@@ -1107,9 +1189,13 @@ pub(crate) fn selectable_markdown(
     let doc_paint = doc.clone();
     let style_paint = style.clone();
     let sel_paint = sel_entity;
+    let hooks_paint = hooks.clone();
     let surface = canvas(move |rect, scene, cx| {
+        if !on_screen(cx, &hooks_paint, rect) {
+            return;
+        }
         let w = rect.w.max(60.0);
-        let laid = layout_markdown(&doc_paint, &style_paint, w, &mut cx.text);
+        let laid = laid_markdown(id, &doc_paint, &style_paint, w, &mut cx.text);
         let (sel_a, sel_b) = cx.read(&sel_paint, |s| s.selection_in(id, &doc_paint.plain));
         let caret = (cx.is_focused(id) && sel_a == sel_b)
             .then(|| cx.read(&sel_paint, |s| s.raw_offsets_in(id, &doc_paint.plain).1));
@@ -1364,6 +1450,29 @@ pub(crate) fn selectable_markdown(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_message_is_parsed_and_laid_out_once_until_its_text_or_width_changes() {
+        let mut fonts = TextSystem::new();
+        let style = TextStyle::sans(13.0);
+        let id = Id::new("cache-test").with(1usize);
+        let doc = parsed_markdown(id, "Some **bold** text and `code`.");
+        assert!(
+            Rc::ptr_eq(&doc, &parsed_markdown(id, "Some **bold** text and `code`.")),
+            "the same text is not parsed again"
+        );
+        let laid = laid_markdown(id, &doc, &style, 300.0, &mut fonts);
+        assert!(
+            Rc::ptr_eq(&laid, &laid_markdown(id, &doc, &style, 300.0, &mut fonts)),
+            "the same width is not laid out again"
+        );
+        let narrow = laid_markdown(id, &doc, &style, 80.0, &mut fonts);
+        assert!(!Rc::ptr_eq(&laid, &narrow), "another width is laid out");
+        assert!(narrow.height > laid.height, "the narrow layout wraps");
+        let changed = parsed_markdown(id, "Other text.");
+        assert!(!Rc::ptr_eq(&doc, &changed), "a new text is parsed");
+        assert_eq!(changed.plain, "Other text.");
+    }
 
     #[test]
     fn parses_prose_and_fenced_code_blocks_preserving_indentation() {

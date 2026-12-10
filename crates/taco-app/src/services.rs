@@ -22,8 +22,17 @@ use crate::app::{App, BufferKind, SCAN_LIMIT};
 use crate::fs::{excluded, scan_folders};
 use crate::terminal::{TerminalSession, shell_spec};
 
-/// How soon to look again while something may arrive from another thread or process.
-const POLL: f64 = 0.25;
+/// How soon to look at the file watcher again; its events come from another thread.
+const WATCH_POLL: f64 = 0.5;
+
+/// The beat that the background looks of an idle window keep (file watcher, terminal, agents).
+const IDLE_BEAT: f64 = 0.25;
+
+/// `at` moved up to the next beat of [`IDLE_BEAT`]. Every wake-up builds a whole frame, so the
+/// looks that do not need to happen at an exact time share frames instead of taking one each.
+pub(crate) fn on_beat(at: f64) -> f64 {
+    (at / IDLE_BEAT).ceil() * IDLE_BEAT
+}
 
 /// An app that was in the background for less than this does not look at the disk again when it returns.
 const RESYNC_AFTER: std::time::Duration = std::time::Duration::from_secs(2);
@@ -158,7 +167,7 @@ impl App {
             cx.notify();
         }
         if let Some(at) = self.user_themes.next_poll() {
-            cx.request_frame_at(at);
+            cx.request_frame_at(on_beat(at));
         }
     }
 
@@ -247,9 +256,11 @@ impl App {
         if term.borrow_mut().pump() {
             cx.notify();
         }
-        // Output arrives from another thread, so ask to look again soon.
-        let at = cx.now() + 0.03;
-        cx.request_frame_at(at);
+        // Output arrives from another thread, so ask to look again: soon while the terminal is
+        // busy, on the idle beat once it has been quiet for a while.
+        let Some(wait) = term.borrow().next_look() else { return };
+        let at = cx.now() + wait;
+        cx.request_frame_at(if wait >= IDLE_BEAT { on_beat(at) } else { at });
     }
 
     // ---- watching ----
@@ -292,7 +303,7 @@ impl App {
         }
         self.sync_watches();
         if self.services.watch.is_some() {
-            let at = cx.now() + POLL;
+            let at = on_beat(cx.now() + WATCH_POLL);
             cx.request_frame_at(at);
         }
     }
