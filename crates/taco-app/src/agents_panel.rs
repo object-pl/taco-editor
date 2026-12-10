@@ -347,6 +347,10 @@ pub(crate) struct AgentsPanel {
     creating: bool,
     /// Newly started session name to auto-select once it appears in the polled list.
     pending_select: Option<String>,
+    /// The session the person chose, `(node, agent)`. The list index follows it after every
+    /// poll, so a session that appears above it, or a node that misses one poll, never moves
+    /// the selection to another session.
+    chosen: Option<(String, String)>,
     /// Start request queued while waiting for the first node info poll to arrive.
     pending_start: Option<PendingStart>,
 }
@@ -381,6 +385,7 @@ impl Default for AgentsPanel {
             reopen: false,
             creating: false,
             pending_select: None,
+            chosen: None,
             pending_start: None,
         }
     }
@@ -926,11 +931,53 @@ impl AgentsPanel {
     fn selected(&self, cx: &Cx) -> Option<(String, AgentSnapshot)> {
         let w = self.widgets.as_ref()?;
         let rows = self.rows();
+        if let Some((node, agent)) = &self.chosen {
+            // The chosen session or nothing: while its node does not answer, no other session
+            // stands in for it, so a prompt never goes to a session the person did not pick.
+            return rows.into_iter().find(|(n, a)| n == node && &a.name == agent);
+        }
         if rows.is_empty() {
             return None;
         }
         let i = cx.read(&w.list, |l| l.selected).unwrap_or(0).min(rows.len() - 1);
         rows.into_iter().nth(i)
+    }
+
+    /// The chosen session when it is missing from the list because its node did not answer.
+    fn chosen_unreachable(&self) -> Option<(&str, &str, Option<&str>)> {
+        let (node, agent) = self.chosen.as_ref()?;
+        if self.rows().iter().any(|(n, a)| n == node && &a.name == agent) {
+            return None;
+        }
+        let error = self.nodes.iter().find(|n| &n.name == node).and_then(|n| n.error.as_deref());
+        Some((node.as_str(), agent.as_str(), error))
+    }
+
+    /// Puts the list index on the chosen session after the list changed. The chosen session
+    /// stays chosen while its node does not answer; it is forgotten only when its node answers
+    /// without it (the session was deleted), and then the nearest row is chosen.
+    fn follow_chosen(&mut self, cx: &mut Cx) {
+        let Some(w) = self.widgets.as_ref() else { return };
+        let list = w.list;
+        let rows = self.rows();
+        if let Some((node, agent)) = self.chosen.clone() {
+            if let Some(idx) = rows.iter().position(|(n, a)| *n == node && a.name == agent) {
+                cx.update(&list, |l, _| l.selected = Some(idx));
+                return;
+            }
+            let answered = self.nodes.iter().any(|n| n.name == node && n.error.is_none());
+            if !answered {
+                cx.update(&list, |l, _| l.selected = None);
+                return;
+            }
+            self.chosen = None;
+        }
+        let count = rows.len();
+        let idx = cx.update(&list, |l, _| {
+            l.selected = if count == 0 { None } else { Some(l.selected.unwrap_or(0).min(count - 1)) };
+            l.selected
+        });
+        self.chosen = idx.and_then(|i| rows.get(i)).map(|(n, a)| (n.clone(), a.name.clone()));
     }
 }
 
@@ -1232,15 +1279,11 @@ impl App {
                         cx.update(&w.list, |l, _| l.selected = Some(idx));
                         cx.update(&w.chat_scroll, |s, _| *s = ChatScroll::default());
                     }
+                    self.agents.chosen = rows.get(idx).map(|(n, a)| (n.clone(), a.name.clone()));
                     self.agents.creating = false;
                 }
-                // Keep selection in bounds when sessions appear or disappear.
-                if let Some(w) = &self.agents.widgets {
-                    let count = rows.len();
-                    cx.update(&w.list, |l, _| {
-                        l.selected = if count == 0 { None } else { Some(l.selected.unwrap_or(0).min(count - 1)) };
-                    });
-                }
+                // The selection follows the chosen session when sessions appear or disappear.
+                self.agents.follow_chosen(cx);
                 if !resync_activity && let Some((node, agent, since, entries, next)) = activity {
                     let slot = self.agents.activity_cache.entry((node, agent)).or_insert_with(|| (0, Vec::new()));
                     if next < slot.0 {
@@ -1694,6 +1737,7 @@ impl App {
             cx.update(&w.chat_scroll, |s, _| *s = ChatScroll::default());
             cx.update(&w.chat_selection, |s, _| s.clear());
         }
+        self.agents.chosen = self.agents.rows().get(i).map(|(n, a)| (n.clone(), a.name.clone()));
         if let Some((node, snap)) = self.agents.selected(cx) {
             let key = (node, snap.name);
             if self.agents.watched.as_ref() != Some(&key) {
@@ -2539,6 +2583,17 @@ impl App {
             self.new_session_view(cx, w, !rows.is_empty()).grow(1.0)
         } else if let Some((node, snap)) = self.agents.selected(cx) {
             self.chat_view(cx, w, &node, &snap).grow(1.0)
+        } else if let Some((node, agent, error)) = self.agents.chosen_unreachable() {
+            let t = cx.theme.clone();
+            let why = match error {
+                Some(e) => format!("{agent} on {node} is out of reach: {e}. The chat comes back when {node} answers."),
+                None => format!("{agent} on {node} is out of reach. The chat comes back when {node} answers."),
+            };
+            div()
+                .col()
+                .p(12.0)
+                .grow(1.0)
+                .child(text(&why, t.ui_text(), t.text_muted).wrapped().access(Access::new(Role::Label).label(why)))
         } else {
             self.new_session_view(cx, w, false).grow(1.0)
         }

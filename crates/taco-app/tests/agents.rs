@@ -1900,3 +1900,116 @@ fn restarting_node_skips_redundant_calls_and_shows_resume_promptly() {
     );
     h.assert_a11y_clean();
 }
+
+/// Two nodes whose session lists change while a session is selected: `beta` gains a session
+/// that sorts above the selected one, and `alpha` misses polls for a while.
+struct ShiftingCluster {
+    extra_on_beta: Arc<std::sync::atomic::AtomicBool>,
+    alpha_down: Arc<std::sync::atomic::AtomicBool>,
+}
+
+fn snapshot(name: &str, node: &str, status: AgentStatus) -> AgentSnapshot {
+    AgentSnapshot {
+        name: name.into(),
+        node: node.into(),
+        repo: "demo".into(),
+        branch: format!("agent/{name}"),
+        status,
+        task: Some(format!("Task of {name}")),
+        changed_files: Vec::new(),
+        tokens: None,
+        cost: None,
+        pending_approvals: 0,
+        version: 1,
+        present_connected: false,
+        title: None,
+        kind: Some("claude".into()),
+    }
+}
+
+impl AgentsConnector for ShiftingCluster {
+    fn nodes(&self) -> Vec<String> {
+        vec!["beta".into(), "alpha".into()]
+    }
+
+    fn call(&self, node: &str, request: &AgentRequest) -> Result<AgentResponse, String> {
+        use std::sync::atomic::Ordering;
+        if node == "alpha" && self.alpha_down.load(Ordering::SeqCst) {
+            return Err("the link to the node was lost: timed out".into());
+        }
+        Ok(match request {
+            AgentRequest::Info => AgentResponse::Info(NodeInfo {
+                node: node.into(),
+                repos: vec!["demo".into()],
+                kinds: vec!["claude".into()],
+            }),
+            AgentRequest::List if node == "beta" => {
+                let mut list = vec![snapshot("bench-parser", "beta", AgentStatus::Working)];
+                if self.extra_on_beta.load(Ordering::SeqCst) {
+                    list.insert(0, snapshot("audit-deps", "beta", AgentStatus::Working));
+                }
+                AgentResponse::Agents(list)
+            }
+            AgentRequest::List => AgentResponse::Agents(vec![
+                snapshot("long-test", "alpha", AgentStatus::Working),
+                snapshot("write-docs", "alpha", AgentStatus::Idle),
+            ]),
+            AgentRequest::Approvals => AgentResponse::Approvals(Vec::new()),
+            AgentRequest::ActivityLog { since, .. } => AgentResponse::ActivityLog { entries: Vec::new(), next: *since },
+            _ => AgentResponse::Done,
+        })
+    }
+
+    fn place(&self, _repo: &str) -> Result<String, String> {
+        Ok("beta".into())
+    }
+}
+
+#[test]
+fn the_selected_session_stays_selected_when_the_list_changes_or_a_node_misses_polls() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let dir = project("sticky-selection");
+    let mut h = Harness::desktop(&dir);
+    let extra_on_beta = Arc::new(AtomicBool::new(false));
+    let alpha_down = Arc::new(AtomicBool::new(false));
+    h.app.set_agents_connector(Arc::new(ShiftingCluster {
+        extra_on_beta: extra_on_beta.clone(),
+        alpha_down: alpha_down.clone(),
+    }));
+    h.click(Id::new("rail").with("agent-sessions"));
+    h.key("ctrl-shift-a");
+    h.until("three sessions listed", |h| h.tree().by_role(Role::ListBoxOption).len() == 3);
+
+    // Choose long-test on alpha, the second row.
+    h.click(Id::new("agents-list").with(1usize));
+    h.until("long-test chat open", |h| h.tree().find(Role::Group, "Chat with long-test").is_some());
+
+    // A new session on beta sorts above it: the rows shift by one, the chat stays.
+    extra_on_beta.store(true, Ordering::SeqCst);
+    h.until("four sessions listed", |h| h.tree().by_role(Role::ListBoxOption).len() == 4);
+    h.frames(4);
+    assert!(h.tree().find(Role::Group, "Chat with long-test").is_some(), "{}", h.tree().dump());
+    assert_eq!(h.tree().by_role(Role::ListBoxOption)[2].is_selected(), Some(true));
+
+    // alpha misses polls: no other session takes the chat, and the panel says why.
+    alpha_down.store(true, Ordering::SeqCst);
+    h.until("alpha's sessions gone from the list", |h| h.tree().by_role(Role::ListBoxOption).len() == 2);
+    h.frames(4);
+    let tree = h.tree();
+    assert!(tree.find(Role::Group, "Chat with audit-deps").is_none(), "{}", tree.dump());
+    assert!(tree.find(Role::Group, "Chat with bench-parser").is_none(), "{}", tree.dump());
+    assert!(
+        tree.by_role(Role::Label)
+            .iter()
+            .any(|n| n.label().is_some_and(|l| l.contains("long-test on alpha is out of reach"))),
+        "{}",
+        tree.dump()
+    );
+    assert!(tree.find(Role::TextInput, "Prompt for the selected agent").is_none(), "{}", tree.dump());
+
+    // alpha answers again: the same session is selected, not the first row.
+    alpha_down.store(false, Ordering::SeqCst);
+    h.until("long-test chat back", |h| h.tree().find(Role::Group, "Chat with long-test").is_some());
+    assert_eq!(h.tree().by_role(Role::ListBoxOption)[2].is_selected(), Some(true));
+    h.assert_a11y_clean();
+}
