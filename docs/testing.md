@@ -246,8 +246,10 @@ Security:
   the peer address of every connection is checked again.
 - Every request carries a token: 128 random bits made at startup, printed to stderr and the
   log as `taco automation: listening on 127.0.0.1:PORT token=...`. `TACO_AUTOMATION_TOKEN` fixes
-  the token for a launcher that cannot read stderr (a test setting, never a default). A wrong
-  token gets one error answer and the connection is closed.
+  the token for a launcher that cannot read stderr (a test setting, never a default). The
+  launcher knows such a token already, so it is not printed: the line then ends with
+  `token=(from TACO_AUTOMATION_TOKEN)`, also when the token came from the Android intent extra
+  `automation_token`. A wrong token gets one error answer and the connection is closed.
 - The endpoint can type text and press keys, so it can edit files and run commands in the
   terminal panel with the rights of the user who started Taco. It is a development and test
   tool; it is not shown to users and has no setting in the UI.
@@ -265,7 +267,8 @@ claude mcp add taco -e TACO_AUTOMATION_ADDR=127.0.0.1:7878 -e TACO_AUTOMATION_TO
 ```
 
 Without the two variables the agent calls `taco_connect` with the address and token printed by
-the app. An agent run follows a checklist (a feature file read as text works) or explores; the
+the app (printed only when the app made the token; with `TACO_AUTOMATION_TOKEN` it is the value
+of that variable). An agent run follows a checklist (a feature file read as text works) or explores; the
 findings are filed as issues with the tree and a screenshot attached.
 
 ## Visual tests
