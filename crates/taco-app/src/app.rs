@@ -19,7 +19,7 @@ use std::time::Duration;
 
 use taco_node::Workspace;
 use taco_render::Rect;
-use taco_ui::widgets::{DockState, InputState, ListState, MenuState, TreeState};
+use taco_ui::widgets::{DockState, InputState, ListState, MenuBar, MenuState, TreeState};
 use taco_ui::{Cx, Entity, Id, RustacoEditor, Theme, ThemeExt};
 use toml::Value;
 
@@ -95,8 +95,20 @@ pub mod ids {
     pub fn menu() -> Id {
         Id::new("app-menu")
     }
+    /// The menu bar of the desktop layout (`widgets::menu_bar` of the kit).
+    pub fn menu_bar() -> Id {
+        Id::new("menu-bar")
+    }
+    /// The open menu of the menu bar, whichever it is.
+    pub fn bar_menu() -> Id {
+        taco_ui::widgets::menu_bar::menu_id(menu_bar())
+    }
+    /// The title `name` (File, View, Go, Settings) in the menu bar.
     pub fn menu_button(name: &str) -> Id {
-        Id::new("menu-button").with(name)
+        match crate::view::MENUS.iter().position(|k| k.name() == name) {
+            Some(i) => taco_ui::widgets::menu_bar::title_id(menu_bar(), i),
+            None => Id::new("menu-button").with(name),
+        }
     }
     /// The burger button of the phone layout.
     pub fn phone_menu_button() -> Id {
@@ -614,11 +626,15 @@ pub struct App {
     pub(crate) palette_input: Entity<InputState>,
     pub(crate) palette_list: Entity<ListState>,
     pub(crate) menu_state: Entity<MenuState>,
+    /// The menu bar of the desktop layout: which of File, View, Go and Settings is open. The phone
+    /// layout opens the same menus from the burger, in `menu`.
+    pub(crate) menu_bar: MenuBar,
     /// The pointer is over the find-in-files field of the explorer.
     pub(crate) search_hover: Entity<bool>,
     pub slots: Vec<Slot>,
     pub active: usize,
     pub palette: Option<PaletteMode>,
+    /// The open menu of the phone layout (the burger, the panel list, or a menu chosen under the burger).
     pub menu: Option<(MenuKind, Rect)>,
     pub(crate) restore_focus: Option<Id>,
     pub layers: SettingsLayers,
@@ -702,6 +718,7 @@ impl App {
             palette_input: cx.new_entity(InputState::new("")),
             palette_list: cx.new_entity(ListState { selected: Some(0), ..ListState::default() }),
             menu_state: cx.new_entity(MenuState::default()),
+            menu_bar: MenuBar::new(cx).title_height(crate::view::TOP_BAR_INNER),
             search_hover: cx.new_entity(false),
             slots: specs
                 .into_iter()
@@ -1363,7 +1380,13 @@ impl App {
         }
     }
 
+    /// Closes the open menu of the menu bar, for another popup that takes its place.
+    pub(crate) fn close_bar_menu(&self, cx: &mut Cx) {
+        cx.update(&self.menu_bar.bar, |s, _| s.open = None);
+    }
+
     pub(crate) fn open_palette(&mut self, cx: &mut Cx, mode: PaletteMode) {
+        self.close_bar_menu(cx);
         self.menu = None;
         self.files.menu = None;
         self.tab_menu.menu = None;
@@ -1876,6 +1899,15 @@ impl App {
                 self.files.menu = None;
                 self.tab_menu.menu = None;
                 self.agents.close_picker();
+                // On the desktop the four menus are the menu bar's: it opens them and gives them the
+                // focus, and gives the focus back when the menu closes.
+                let in_bar = if self.phone.on { None } else { crate::view::MENUS.iter().position(|k| *k == kind) };
+                if let Some(i) = in_bar {
+                    self.menu = None;
+                    self.menu_bar.set_open(cx, ids::menu_bar(), Some(i));
+                    return;
+                }
+                self.close_bar_menu(cx);
                 if self.menu.is_none() {
                     self.restore_focus = cx.focused_id();
                 }
@@ -1901,6 +1933,7 @@ impl App {
             }
             Msg::CloseMenu => {
                 self.menu = None;
+                self.close_bar_menu(cx);
                 if let Some(id) = self.restore_focus.take() {
                     cx.request_focus(id);
                 }

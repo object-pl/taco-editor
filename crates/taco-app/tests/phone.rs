@@ -198,7 +198,8 @@ fn a_desktop_or_tablet_window_keeps_the_rail_and_the_menu_titles() {
         let t = h.tree();
         assert!(!h.app.phone_mode(), "{size:?}");
         t.expect(Role::Toolbar, "Views");
-        t.expect(Role::Button, "File");
+        t.expect(Role::MenuBar, "Menu bar");
+        t.expect(Role::MenuItem, "File");
         assert!(t.find(Role::Button, "Menu").is_none(), "{size:?}");
     }
 }
@@ -336,8 +337,15 @@ fn the_burger_opens_the_same_menus_as_the_titles_of_the_desktop() {
     }
     for name in ["File", "View", "Go", "Settings"] {
         desktop.click(ids::menu_button(name));
-        let want: Vec<String> =
-            desktop.tree().by_role(Role::MenuItem).iter().filter_map(|n| n.label().map(str::to_owned)).collect();
+        // The items of the open menu; the titles of the desktop's menu bar are menu items too.
+        let want: Vec<String> = desktop
+            .tree()
+            .expect(Role::Menu, name)
+            .children()
+            .iter()
+            .filter(|n| n.role() == Role::MenuItem)
+            .filter_map(|n| n.label().map(str::to_owned))
+            .collect();
         desktop.key("escape");
         // Back under the burger when a menu has been chosen: the list, then the menu.
         if h.tree().find(Role::Menu, "Menu").is_none() {

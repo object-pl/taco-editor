@@ -8,7 +8,10 @@ use taco_app::{App, Dialog, HostPaths, Panel, WorkspaceSpec, ids, new_app};
 use taco_platform::Platform;
 use taco_platform::headless::HeadlessPlatform;
 use taco_ui::dock::DockSide;
-use taco_ui::{A11yTree, Button, Id, Keystroke, Modifiers, Role, TextInput, Toggled, Ui, WindowChrome, WindowRequest};
+use taco_ui::{
+    A11yTree, Button, Id, Keystroke, Modifiers, Role, TextInput, Toggled, Touch, TouchPhase, Ui, WindowChrome,
+    WindowRequest,
+};
 
 struct TempDir(PathBuf);
 
@@ -162,10 +165,12 @@ fn the_shell_is_in_the_accessibility_tree() {
         (Role::TextInput, "Search in files"),
         (Role::Button, "Terminal"),
         (Role::Button, "Problems"),
-        (Role::Button, "File"),
-        (Role::Button, "View"),
-        (Role::Button, "Go"),
-        (Role::Button, "Settings"),
+        // The menu titles are items of a menu bar, each with a popup (`widgets::menu_bar` of the kit).
+        (Role::MenuBar, "Menu bar"),
+        (Role::MenuItem, "File"),
+        (Role::MenuItem, "View"),
+        (Role::MenuItem, "Go"),
+        (Role::MenuItem, "Settings"),
         (Role::Status, "Status"),
     ] {
         t.expect(role, label);
@@ -696,6 +701,8 @@ fn hovering_another_menu_title_switches_the_open_menu() {
     // Without an open menu, hovering a title opens nothing.
     h.hover(ids::menu_button("View"));
     assert_eq!(h.open_menu(), None);
+    // A mouse goes to File before it clicks there, and so leaves View.
+    h.hover(ids::menu_button("File"));
     h.click(ids::menu_button("File"));
     assert_eq!(h.open_menu().as_deref(), Some("File"));
     h.hover(ids::menu_button("View"));
@@ -734,6 +741,99 @@ fn escape_closes_a_menu_and_left_and_right_move_between_menus() {
     assert_eq!(h.open_menu().as_deref(), Some("Settings"));
     h.key("escape");
     assert_eq!(h.open_menu(), None);
+}
+
+impl Harness {
+    /// A touch screen with the desktop layout: a tablet in landscape.
+    fn tablet(dir: &TempDir) -> Harness {
+        Harness::build(&[&dir.0], quiet_host(), Box::new(HeadlessPlatform::default()), true)
+    }
+
+    fn centre(&self, id: Id) -> (f32, f32) {
+        let r = self.ui.rect_of(id).unwrap_or_else(|| panic!("no element {id:?}\n{}", self.tree().dump()));
+        (r.x + r.w / 2.0, r.y + r.h / 2.0)
+    }
+
+    fn finger(&mut self, phase: TouchPhase, (x, y): (f32, f32)) {
+        self.ui.touch(Touch { id: 1, phase, x, y });
+    }
+
+    fn tap(&mut self, id: Id) {
+        let at = self.centre(id);
+        self.finger(TouchPhase::Start, at);
+        self.finger(TouchPhase::End, at);
+        self.frames(4);
+    }
+}
+
+#[test]
+fn on_a_touch_screen_a_tap_on_another_menu_title_opens_its_menu_at_once() {
+    let dir = project("menu-tap");
+    let mut h = Harness::tablet(&dir);
+    h.tap(ids::menu_button("File"));
+    assert_eq!(h.open_menu().as_deref(), Some("File"));
+    // One tap: the press on the title is not a press outside the open menu, so it does not only close it.
+    h.tap(ids::menu_button("View"));
+    assert_eq!(h.open_menu().as_deref(), Some("View"), "{}", h.tree().dump());
+    assert_eq!(h.tree().expect(Role::MenuItem, "View").is_expanded(), Some(true));
+    h.tap(ids::menu_button("Settings"));
+    assert_eq!(h.open_menu().as_deref(), Some("Settings"));
+    // A tap on the title of the open menu closes it.
+    h.tap(ids::menu_button("Settings"));
+    assert_eq!(h.open_menu(), None, "{}", h.tree().dump());
+}
+
+#[test]
+fn on_a_touch_screen_a_finger_slid_onto_another_menu_title_opens_its_menu() {
+    let dir = project("menu-slide");
+    let mut h = Harness::tablet(&dir);
+    h.tap(ids::menu_button("File"));
+    // Along the bar, from the open title to the next one.
+    let (from, to) = (h.centre(ids::menu_button("File")), h.centre(ids::menu_button("Go")));
+    h.finger(TouchPhase::Start, from);
+    h.finger(TouchPhase::Move, ((from.0 + to.0) / 2.0, from.1));
+    h.finger(TouchPhase::Move, to);
+    h.frames(4);
+    assert_eq!(h.open_menu().as_deref(), Some("Go"), "while the finger is down\n{}", h.tree().dump());
+    h.finger(TouchPhase::End, to);
+    h.frames(4);
+    assert_eq!(h.open_menu().as_deref(), Some("Go"), "lifting the finger on the title keeps its menu");
+    // Out of the open menu, from its first item up onto a title.
+    let item = h.centre(ids::bar_menu().with(0));
+    let to = h.centre(ids::menu_button("Settings"));
+    h.finger(TouchPhase::Start, item);
+    h.finger(TouchPhase::Move, (to.0, to.1 + 6.0));
+    h.finger(TouchPhase::Move, to);
+    h.frames(4);
+    assert_eq!(h.open_menu().as_deref(), Some("Settings"), "{}", h.tree().dump());
+    h.finger(TouchPhase::End, to);
+    h.frames(4);
+    assert_eq!(h.open_menu().as_deref(), Some("Settings"));
+}
+
+#[test]
+fn closing_a_menu_of_the_bar_puts_the_focus_where_the_kit_says() {
+    let dir = project("menu-focus");
+    let mut h = Harness::new(&dir);
+    h.open_from_tree("README.md");
+    assert!(h.tree().expect(Role::MultilineTextInput, "README.md").is_focused());
+    h.click(ids::menu_button("Go"));
+    assert_eq!(h.ui.focused(), Some(ids::bar_menu()), "the menu has the keys");
+    h.key("arrowleft");
+    assert_eq!(h.open_menu().as_deref(), Some("View"));
+    assert_eq!(h.ui.focused(), Some(ids::bar_menu()), "and keeps them on the next menu");
+    // Escape leaves the focus on the title of the menu that was open.
+    h.key("escape");
+    assert_eq!(h.open_menu(), None);
+    assert_eq!(h.ui.focused(), Some(ids::menu_button("View")));
+    assert!(h.tree().audit().is_empty(), "{:?}", h.tree().audit());
+    // A press outside gives the focus back to the file that had it before the menu opened.
+    h.open_from_tree("README.md");
+    assert!(h.tree().expect(Role::MultilineTextInput, "README.md").is_focused());
+    h.click(ids::menu_button("File"));
+    h.click(Id::new("status"));
+    assert_eq!(h.open_menu(), None);
+    assert!(h.tree().expect(Role::MultilineTextInput, "README.md").is_focused(), "{}", h.tree().dump());
 }
 
 #[test]
@@ -1091,7 +1191,7 @@ impl Harness {
         // submenus, so the rows after it are one further than their position in the menu.
         let position = item.position_in_set().expect("a position in the menu") - 1;
         let view = t.find(Role::Menu, "View").is_some();
-        ids::menu().with(if view && position >= 3 { position + 1 } else { position })
+        ids::bar_menu().with(if view && position >= 3 { position + 1 } else { position })
     }
 
     fn move_to(&mut self, id: Id, frames: usize) {
@@ -1177,7 +1277,7 @@ fn a_pointer_that_crosses_other_items_on_its_way_to_a_submenu_does_not_close_it(
     // Down to the next item, which has no submenu, and at once into the submenu.
     let theme_pos = h.tree().expect(Role::MenuItem, "Theme").position_in_set().unwrap();
     // The row after Theme is the line; the one after that is Find in files.
-    let other = ids::menu().with(theme_pos + 1);
+    let other = ids::bar_menu().with(theme_pos + 1);
     h.move_to(other, 1);
     let sub_item = h.tree().expect(Role::MenuItem, "Choose theme").bounds().expect("bounds");
     h.ui.pointer_move(
@@ -2233,7 +2333,7 @@ fn the_rail_button_hides_and_shows_every_editor_and_the_view_menu_lists_the_comm
     h.click(Id::new("rail").with("editor"));
     assert!(h.has_panel(Panel::Editor) && h.has_panel_id("editor-2"));
     assert_eq!(h.pane_files("editor-2"), ["README.md"], "what they hold lives on");
-    h.click(Id::new("menu-button").with("View"));
+    h.click(ids::menu_button("View"));
     h.click(h.menu_row("Editor"));
     let t = h.tree();
     for item in ["Split right", "Split down", "Focus next", "Focus previous", "Move file to next panel", "Close panel"]
@@ -2887,7 +2987,9 @@ fn settings_is_a_menu_of_its_own_and_the_file_menu_has_no_settings_items() {
     let mut h = Harness::new(&dir);
     h.click(ids::menu_button("File"));
     h.tree().expect(Role::MenuItem, "Save");
-    assert!(h.tree().find(Role::MenuItem, "Settings").is_none(), "{}", h.tree().dump());
+    // The one item called Settings is the title in the menu bar.
+    let settings = h.tree().by_role(Role::MenuItem).iter().filter(|n| n.label() == Some("Settings")).count();
+    assert_eq!(settings, 1, "{}", h.tree().dump());
     assert!(h.tree().find(Role::MenuItem, "Open project settings").is_none());
     h.click(ids::menu_button("File"));
     h.click(ids::menu_button("Settings"));

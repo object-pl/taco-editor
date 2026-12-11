@@ -15,8 +15,8 @@ use std::rc::Rc;
 
 use taco_render::{Color, Rect};
 use taco_ui::widgets::{
-    ButtonKind, DockPanel, GAP, InputHooks, InputLook, MenuEdges, MenuItem, PanelHeader, RowContent, TabsLook,
-    TreeCallbacks, button, dialog, dock_rounded, editor_slot_with, icon_button, input_with, list, menu_with,
+    BarMenu, ButtonKind, DockPanel, GAP, InputHooks, InputLook, MenuEdges, MenuItem, PanelHeader, RowContent, TabsLook,
+    TreeCallbacks, button, dialog, dock_rounded, editor_slot_with, icon_button, input_with, list, menu_bar, menu_with,
     status_region, tree,
 };
 use taco_ui::{Access, Button, Cx, Element, Id, PointerPhase, Role, Side, WindowRequest, canvas, div, text};
@@ -169,31 +169,13 @@ impl App {
 
     fn top_bar(&self, cx: &mut Cx) -> Element {
         let t = cx.theme.clone();
-        let q = self.queue;
         let chrome = cx.chrome();
-        let open = self.menu.map(|(kind, _)| kind);
-        let mut menus = div().row().items_center().gap(2.0);
-        for kind in MENUS {
-            let id = ids::menu_button(kind.name());
-            let mut entry = button(cx, id, kind.name(), ButtonKind::Ghost, move |cx| {
-                let anchor = cx.rect_of(id).unwrap_or_default();
-                send(cx, q, Msg::ShowMenu(kind, anchor));
-            });
-            // On a touch screen the button is 40 px, taller than the 38 px inside the frame of the bar: its
-            // focus outline would lie under the frame lines. The title is as tall as the room it has.
-            entry = entry.h(TOP_BAR_INNER);
-            if open == Some(kind) {
-                entry = entry.bg(t.selection);
-            }
-            // While a menu is open, the pointer over another title opens that menu.
-            if open.is_some_and(|o| o != kind) {
-                entry = entry.on_hover_enter(move |cx| {
-                    let anchor = cx.rect_of(id).unwrap_or_default();
-                    send(cx, q, Msg::ShowMenu(kind, anchor));
-                });
-            }
-            menus = menus.child(entry);
-        }
+        // The kit's menu bar opens, switches (mouse, finger, tap) and closes the menus. Its titles are
+        // as tall as the room inside the frame of the bar (`App::menu_bar`), so that on a touch screen
+        // a 40 px title does not put its focus outline under the frame lines.
+        let bar_menus =
+            MENUS.map(|kind| BarMenu::new(kind.name(), self.menu_items(cx, kind, menu_command_ids(kind)))).to_vec();
+        let menus = menu_bar(cx, ids::menu_bar(), "Menu bar", self.menu_bar, bar_menus);
         // The Taco mark in the corner, centred over the rail below it.
         let mark = match crate::logo::corner_mark() {
             Some(image) => canvas(move |rect: Rect, scene, _| scene.image(rect, &image)),
@@ -1093,26 +1075,13 @@ impl App {
                 edges,
             );
         }
-        let ids_of: &[&'static str] = match kind {
-            MenuKind::Menu | MenuKind::Panels => &[],
-            MenuKind::File => &["file.save", "file.save_all", "file.close", "diff.saved"],
-            // Panels, Editor and Theme are submenus made in `menu_items`; these two stay items.
-            MenuKind::View => &["search.open", "view.reset_layout"],
-            MenuKind::Go => &["file.open", "palette.open", "workspace.switch", "tab.next", "tab.previous"],
-            MenuKind::Settings => {
-                &["settings.open_project", "settings.open_machine", "settings.open_group", "settings.reload"]
-            }
-        };
-        let items = self.menu_items(cx, kind, ids_of);
-        let phone = self.phone.on;
+        // One of the four menus chosen under the burger of the phone layout; on the desktop they are
+        // the menu bar's (`top_bar`). Left and Right go to the neighbouring menu, under the burger too.
+        let items = self.menu_items(cx, kind, menu_command_ids(kind));
         let neighbour = |step: usize| {
             let i = (MENUS.iter().position(|k| *k == kind).unwrap_or(0) + step) % MENUS.len();
-            let (next, id) = (MENUS[i], ids::menu_button(MENUS[i].name()));
-            move |cx: &mut Cx| {
-                // The phone layout has no titles: the menus open under the burger.
-                let anchor = if phone { anchor } else { cx.rect_of(id).unwrap_or_default() };
-                send(cx, q, Msg::ShowMenu(next, anchor));
-            }
+            let next = MENUS[i];
+            move |cx: &mut Cx| send(cx, q, Msg::ShowMenu(next, anchor))
         };
         let edges =
             MenuEdges { previous: Some(Rc::new(neighbour(MENUS.len() - 1))), next: Some(Rc::new(neighbour(1))) };
@@ -1363,6 +1332,20 @@ impl App {
 
 /// The four menus of the top bar, left to right.
 pub(crate) const MENUS: [MenuKind; 4] = [MenuKind::File, MenuKind::View, MenuKind::Go, MenuKind::Settings];
+
+/// The commands of a menu that `App::menu_items` lays out after its own items and submenus.
+fn menu_command_ids(kind: MenuKind) -> &'static [&'static str] {
+    match kind {
+        MenuKind::Menu | MenuKind::Panels => &[],
+        MenuKind::File => &["file.save", "file.save_all", "file.close", "diff.saved"],
+        // Panels, Editor and Theme are submenus made in `menu_items`; these two stay items.
+        MenuKind::View => &["search.open", "view.reset_layout"],
+        MenuKind::Go => &["file.open", "palette.open", "workspace.switch", "tab.next", "tab.previous"],
+        MenuKind::Settings => {
+            &["settings.open_project", "settings.open_machine", "settings.open_group", "settings.reload"]
+        }
+    }
+}
 
 /// A part of the top bar that moves the window when pressed and maximizes it on a double click,
 /// in a window without a system title bar.
