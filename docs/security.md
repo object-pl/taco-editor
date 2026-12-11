@@ -15,7 +15,7 @@ so an empty result is not an artefact of the proxy.
 
 | Path | Protection | Peer check |
 |------|------------|------------|
-| Node to node and device to device (`taco-net`): tasks, task output, gossip, bids, language servers, agents, the working tree for the browser | iroh: QUIC with TLS 1.3, the device key is the endpoint key | The TLS handshake proves the remote device key. A server answers only keys that are in the signed device list, checked on the connection and again on every request, so a revocation ends open connections. A caller dials a device id; another key at that address fails the handshake. |
+| Node to node and device to device (`taco-net`): tasks, task output, gossip, bids, language servers, agents, the working tree for the browser | iroh: QUIC with TLS 1.3, the device key is the endpoint key | The TLS handshake proves the remote device key. A server answers only keys that are in the signed device list, checked on the connection and again on every request. When the list changes, a node closes at once every connection it holds with a key the list no longer admits (see Removing a device). A caller dials a device id; another key at that address fails the handshake. |
 | Relay (iroh relay: the public ones, or one of your own, see Relay below) | The relay forwards QUIC packets of end-to-end encrypted connections. It sees device ids, packet sizes and timing, not content. Relay URLs may be `http://`; nothing but QUIC packets crosses them. | As above, end to end. |
 | Peer list (`refs/taco/<group>/peers` on the session or peers remote) | The blob is age ciphertext for the devices the group admits when it is written (the format of the session document). The git host holds ciphertext: it does not see relay URLs, IP addresses or ports, only the size of the blob and the time of each push. | Every record is signed with the device key inside the encryption; a reader decrypts with its own key and keeps the records that verify against the signed device list. A blob in the plain encoding of earlier versions is still read, and the next publish replaces it. |
 | Pairing in the editor and the tray through a relay (`taco-pair` `pair` and `net`, iroh, `taco/pair-sealed/1`); the default | QUIC with TLS 1.3 to an endpoint the introducer starts for this one code, and inside it the same sealed frames as on the local network. The group key inside the grant is also encrypted to the new device's key (age). | The joining device dials the endpoint key the code names (`node=`), so another endpoint fails the handshake. The frames are checked as on the local network. |
@@ -141,6 +141,66 @@ remote holds no address in clear" of `tests/features/encrypted_traffic.feature` 
 the ref with `git cat-file` and looks for the marker, the relay URL and the IP addresses (as text
 and as bytes), with the same list unencrypted as the control.
 
+### Removing a device
+
+A device is removed from another device of the group: "Remove from group..." in the Group panel (select
+the device's row first; the palette command is "Group: Remove the selected device from the group") or
+`taco-node group remove NAME|ID --group-dir DIR` (`taco-node group list` prints the names and ids). Both
+ask first and name the device. The device that removes signs a revocation of the other key with its own
+key (`GroupState::remove_device`) and saves it to `group.state`; a node running on that folder takes a
+file written by `taco-node group remove` over within a second. A device does not remove itself: it
+leaves ("Leave this group"), which deletes its own membership files and tells nobody.
+
+The revocation travels like every change of the device list: in the hello the nodes exchange, merged by
+each node that hears it and saved to its `group.state`. After a removal the node gossips at the active
+pace for 30 seconds, so the other devices that are online have it within seconds. A device that is
+offline takes it over when it next talks to a device that has it. From the moment a node has the
+revocation:
+
+- It refuses the removed key on a new connection and on each request of an open one, and it closes the
+  connections it holds with that key, served and called, at once (code 403, reason `removed from the
+  group`). A shell, a language server, an agent stream or the output of a task in progress ends there.
+  Checked by `removing_a_device_ends_its_request_in_progress_at_once` (`taco-net`, `two_endpoints.rs`).
+- It sends the removed device nothing: no gossip, no hello, no announcement, award, task output or report
+  (`ContractNet::call`), and it forgets what that device last said in gossip, so no task or language
+  server is placed on it and the panel does not list it.
+- It publishes the peer list again at once, encrypted to the devices it admits now. Until this change a
+  node encrypted the list to the device list it had when it started, so a device removed while the node
+  ran could read the addresses written after its removal until the node restarted.
+- Session documents (the node's and the editor's) are encrypted to the members of the current list, and
+  a lease or a snapshot signed by the removed key no longer verifies.
+
+`a_removal_reaches_a_third_device_the_removed_one_is_refused_and_pairs_again` (`apps/taco-node/tests/group_remove.rs`)
+removes a device on one of three nodes and checks that the third node saves the revocation, that both nodes
+refuse the removed key, and that the same machine pairs again.
+
+What the removed device still has:
+
+- Everything it received before the removal: the files and snapshots it fetched, the session documents and
+  peer lists it decrypted, and the group key. Every paired device holds the group key (the grant seals it to
+  the new device). Taco cannot take any of this back.
+- Access to the session remote, if its git credentials work there: the remote is a git server with its own
+  accounts, and the snapshots on it are plain git objects (see Session remote). Change the token of the
+  remote when the device is lost.
+- A device that has not heard of the removal yet (offline at the time) still admits it, until it talks to a
+  device that has the revocation.
+
+The group key is the open end. The device list is signed with the group key and a merge takes the list
+with the higher version, so a removed device can sign a list that adds a new key of its own. Every node
+refuses it on the connection, so the list has to reach the group through a member. The way in is a member
+that is offline when the removal is made and that the removed device reaches first: that member takes the
+new list, admits the new key, and passes both on to the others. The revocation of the old key stays in
+force; the new key is a new device. For the routine case (a tablet removed and paired again by its owner)
+this is no risk. For a lost or stolen device it is, and the remedy is a new group key: a new group created
+on one device, and the others paired into it. Rotating the key of a group in place (a new key, the list
+signed again, the key sealed to each remaining device, the refs of the group moved to the new group id)
+is not built yet.
+
+A removed machine comes back only with a new key. "Join a group" on it, after "Leave this group", is
+refused under the old key (`device is revoked`) and asks once more under a new key with the same code: a
+refused request leaves the code usable. The introducer adds it as a new device, or replaces the entry of
+the same machine when the person says so.
+
 ### Relay
 
 The relay (the public ones of the iroh project, or one of your own) carries QUIC packets of connections that
@@ -179,6 +239,7 @@ proxy or a tunnel in front of a loopback port).
 - Traffic metadata: device ids at the relay, packet sizes and timing, and the size and the times of
   the peer list blob on the git host (its content is encrypted).
 - The content of snapshots on the session remote (see above).
-- A device that holds the group key or a device key: whoever holds a member's key is a member.
+- A device that holds the group key or a device key: whoever holds a member's key is a member. A removed
+  device keeps the group key; see Removing a device for what it can do with it.
 - Public relays are run by a third party. A company that processes client code uses its own
   relay (spec section 10, `relay.md`); it changes who sees metadata, not whether content is encrypted.
