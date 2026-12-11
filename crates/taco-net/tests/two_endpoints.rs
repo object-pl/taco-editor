@@ -136,6 +136,42 @@ async fn a_revoked_device_is_refused_on_a_new_and_on_an_open_connection() {
     assert!(matches!(err, NetError::Refused(_)), "got {err:?}");
 }
 
+/// A service that holds every request until the test ends, as a shell or a task's output does.
+struct Held(tokio::sync::mpsc::UnboundedSender<()>);
+
+impl taco_net::Handler for Held {
+    async fn handle(&self, _from: taco_identity::DeviceId, _request: Vec<u8>) -> taco_net::error::Result<Vec<u8>> {
+        let _ = self.0.send(());
+        tokio::time::sleep(Duration::from_secs(600)).await;
+        Ok(Vec::new())
+    }
+}
+
+#[tokio::test]
+async fn removing_a_device_ends_its_request_in_progress_at_once() {
+    use taco_net::Transport as _;
+    const HELD_ALPN: &[u8] = b"taco/test-held/1";
+    let a = first_device().await;
+    let (b_key, b_node, _b_membership) = pair(&a, "tablet").await;
+    let (started_tx, mut started) = tokio::sync::mpsc::unbounded_channel();
+    let _a_server = a.node.serve(a.membership.clone()).service(HELD_ALPN, Held(started_tx)).spawn();
+    let a_addr = a.node.addr().await;
+
+    // The tablet asks something that takes long; the desktop is in the middle of it.
+    let transport = b_node.transport(HELD_ALPN, Direct);
+    let call = tokio::spawn(async move { transport.call(&a_addr, b"long".to_vec()).await });
+    tokio::time::timeout(Duration::from_secs(10), started.recv()).await.expect("the request arrived");
+
+    // The desktop removes the tablet: the open connection is closed, the request ends with a refusal.
+    a.membership.update(|s| s.remove_device(&a.key, b_key.id(), unix_now())).unwrap();
+    let ended = tokio::time::timeout(Duration::from_secs(5), call).await.expect("the call ended at once").unwrap();
+    let err = ended.unwrap_err();
+    match err {
+        NetError::Refused(why) => assert_eq!(why, "not a member of the group"),
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+}
+
 #[tokio::test]
 async fn a_stranger_is_refused_and_cannot_pair_without_the_token() {
     let a = first_device().await;

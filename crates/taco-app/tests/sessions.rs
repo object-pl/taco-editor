@@ -1089,7 +1089,54 @@ fn the_pair_dialog_asks_nothing_for_a_device_without_a_hint() {
     assert!(intro.identity().load().unwrap().state().read().unwrap().admits(&old_id));
 }
 
-// ---- what the group dialogs say to a screen reader ----
+// ---- removing another device, and what the group dialogs say to a screen reader ----
+
+/// A connector that removes a device from the list it shows, as the node does with a signed revocation.
+struct Removing {
+    devices: Arc<Mutex<Vec<taco_node::group::DeviceView>>>,
+    removed: Arc<Mutex<Vec<String>>>,
+    refuse: bool,
+}
+
+const FAKE_TAB_ID: &str = "42669a2f00000000000000000000000000000000000000000000000000000001";
+
+impl taco_node::group::GroupConnector for Removing {
+    fn view(&self) -> taco_node::group::GroupView {
+        let devices = self.devices.lock().unwrap().clone();
+        taco_node::group::GroupView { group: "feedbeef".into(), devices, notes: Vec::new() }
+    }
+
+    fn remove(&self, device: &str) -> Result<String, String> {
+        if self.refuse {
+            return Err("group.state is read-only".into());
+        }
+        self.removed.lock().unwrap().push(device.to_owned());
+        let mut devices = self.devices.lock().unwrap();
+        let name = devices.iter().find(|d| d.device == device).map(|d| d.name.clone()).unwrap_or_default();
+        devices.retain(|d| d.device != device);
+        Ok(name)
+    }
+}
+
+fn open_removing(tag: &str, refuse: bool) -> (Harness, TempDir, Arc<Mutex<Vec<String>>>) {
+    let mut me = taco_node::group::DeviceView::named("desk");
+    me.this = true;
+    me.id = "2e26c48b".into();
+    me.device = format!("2e26c48b{}", "0".repeat(56));
+    me.online = true;
+    let mut tab = taco_node::group::DeviceView::named("fake-tab");
+    tab.id = "42669a2f".into();
+    tab.device = FAKE_TAB_ID.into();
+    tab.last_seen_secs = Some(130);
+    let removed = Arc::new(Mutex::new(Vec::new()));
+    let connector = Removing { devices: Arc::new(Mutex::new(vec![me, tab])), removed: removed.clone(), refuse };
+    let device = plain_device(tag);
+    let (mut h, folder) = open_plain(&device);
+    h.app.set_group_connector(Arc::new(connector));
+    h.key("ctrl-alt-g");
+    h.wait("the group panel to read the group", 5, |h| h.ui.rect_of(Id::new("group-rename")).is_some());
+    (h, folder, removed)
+}
 
 /// The buttons named "Close" in the whole window: the dialog's own header adds one.
 fn close_buttons(h: &Harness) -> usize {
@@ -1103,6 +1150,74 @@ fn audit_dialog(h: &Harness, what: &str, closes_without_dialog: usize) {
     assert!(t.audit().is_empty(), "{what}: {:?}", t.audit());
     assert!(h.ui.audit_accessibility().is_empty(), "{what}: {:?}", h.ui.audit_accessibility());
     assert_eq!(close_buttons(h), closes_without_dialog + 1, "{what}: one Close, the header's\n{}", t.dump());
+}
+
+#[test]
+fn removing_another_device_asks_with_its_name_id_and_last_seen_then_removes_it() {
+    let (mut h, _folder, removed) = open_removing("remove-device", false);
+    let closes = close_buttons(&h);
+    // Nothing is selected yet, then this device is: there is nothing to remove.
+    assert!(h.ui.rect_of(Id::new("group-remove")).is_none());
+    h.click(Id::new("group-devices").with("desk-2e26c48b"));
+    assert!(h.ui.rect_of(Id::new("group-remove")).is_none(), "this device leaves, it is not removed");
+    h.command("group.remove");
+    assert!(h.app.dialog.is_none());
+    assert!(h.status().contains("Leave this group"), "{}", h.status());
+
+    // Another device: the button names it, and the confirmation names it, its id and when it was last seen.
+    h.click(Id::new("group-devices").with("fake-tab-42669a2f"));
+    h.ui.accessibility().expect(Role::Button, "Remove fake-tab from group...");
+    h.click(Id::new("group-remove"));
+    let Some(Dialog::Remove(r)) = &h.app.dialog else { panic!("no remove dialog") };
+    assert_eq!((r.device.as_str(), r.name.as_str(), r.short.as_str()), (FAKE_TAB_ID, "fake-tab", "42669a2f"));
+    assert_eq!(r.seen, "last seen 2 min ago");
+    let t = h.ui.accessibility();
+    t.expect(Role::Dialog, "Remove a device from the group");
+    t.expect(Role::Label, "Remove \"fake-tab\" (id 42669a2f), last seen 2 min ago?");
+    let what = t
+        .by_role(Role::Label)
+        .into_iter()
+        .filter_map(|n| n.label().map(str::to_owned))
+        .find(|l| l.starts_with("fake-tab loses access"))
+        .expect("the dialog says what happens");
+    for words in ["sessions", "agents", "address list", "pair it again"] {
+        assert!(what.contains(words), "{what}");
+    }
+    t.expect(Role::Button, "Remove from group");
+    t.expect(Role::Button, "Cancel");
+    assert_eq!(h.ui.cx.focused_id(), Some(Id::new("session-close")), "Enter does not remove: Cancel has the focus");
+    audit_dialog(&h, "the remove dialog", closes);
+
+    // Cancel removes nothing.
+    h.click(Id::new("session-close"));
+    assert!(h.app.dialog.is_none());
+    assert!(removed.lock().unwrap().is_empty());
+
+    // The palette command acts on the same selection; confirming removes the device by its whole id.
+    h.command("group.remove");
+    h.click(Id::new("remove-confirm"));
+    h.wait("the removal", 10, |h| h.app.dialog.is_none());
+    assert_eq!(*removed.lock().unwrap(), [FAKE_TAB_ID.to_owned()]);
+    assert!(h.status().contains("Removed fake-tab from the group"), "{}", h.status());
+    let rows: Vec<String> =
+        h.ui.accessibility().by_role(Role::TreeItem).into_iter().filter_map(|n| n.label().map(str::to_owned)).collect();
+    assert!(!rows.iter().any(|l| l.starts_with("fake-tab")), "the removed device is not listed: {rows:?}");
+    assert!(h.ui.rect_of(Id::new("group-remove")).is_none());
+}
+
+#[test]
+fn a_failed_removal_keeps_the_dialog_with_the_reason_as_a_status() {
+    let (mut h, _folder, removed) = open_removing("remove-fails", true);
+    let closes = close_buttons(&h);
+    h.click(Id::new("group-devices").with("fake-tab-42669a2f"));
+    h.click(Id::new("group-remove"));
+    h.click(Id::new("remove-confirm"));
+    h.wait("the failure", 10, |h| matches!(&h.app.dialog, Some(Dialog::Remove(r)) if r.error.is_some()));
+    h.frames(2);
+    h.ui.accessibility().expect(Role::Status, "Removing failed: group.state is read-only");
+    h.ui.accessibility().expect(Role::Button, "Remove from group");
+    audit_dialog(&h, "the failed removal", closes);
+    assert!(removed.lock().unwrap().is_empty());
 }
 
 #[test]
