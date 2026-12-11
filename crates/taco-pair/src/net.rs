@@ -15,7 +15,6 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use iroh::endpoint::QuicTransportConfig;
-use iroh::tls::CaTlsConfig;
 use taco_identity::{DeviceId, DeviceKey, PairingOffer};
 use taco_net::{
     Auto, Handler, Membership, NetConfig, NetError, Node, Paths, PeerAddr, RelayChoice, RelayOnly, Transport,
@@ -57,7 +56,7 @@ impl NetPaths {
     }
 
     async fn bind(&self, key: &DeviceKey, config: &NetConfig) -> Result<Node, NetError> {
-        let insecure = self.insecure_relay;
+        let customize = self.endpoint;
         // The introducer may wait for a person (replace an earlier device?) with nothing else on
         // the connection; keep-alives every second keep it open whatever the idle limit.
         let mut quic = QuicTransportConfig::builder()
@@ -69,7 +68,10 @@ impl NetPaths {
         let quic = quic.build();
         Node::bind_with(key, config, move |b| {
             let b = b.transport_config(quic);
-            if insecure { b.ca_tls_config(CaTlsConfig::insecure_skip_verify()) } else { b }
+            match customize {
+                Some(change) => change(b),
+                None => b,
+            }
         })
         .await
     }

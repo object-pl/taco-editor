@@ -137,8 +137,10 @@ pub struct NetPaths {
     pub relay: Option<String>,
     /// No IP transport on the endpoint: everything goes through the relay (tests, `--paths relay`).
     pub relay_only: bool,
-    /// Accept any certificate of the relay. Only for tests with a relay in the process.
-    pub insecure_relay: bool,
+    /// A last change to the iroh endpoint before it starts. A test with a relay in the process
+    /// trusts the relay's certificate here.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub endpoint: Option<fn(iroh::endpoint::Builder) -> iroh::endpoint::Builder>,
     /// The idle limit of the QUIC connection; `None` keeps iroh's (30 s). A test sets a short one
     /// to show that the keep-alives hold a connection open while the introducer waits.
     pub idle_timeout: Option<std::time::Duration>,

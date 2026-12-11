@@ -26,7 +26,13 @@ fn cleanup(dirs: &[&GroupDir]) {
 
 /// The relay of the test, through it only.
 fn relay_paths(url: &str) -> NetPaths {
-    NetPaths { relay: Some(url.to_owned()), relay_only: true, insecure_relay: true, idle_timeout: None }
+    NetPaths {
+        relay: Some(url.to_owned()),
+        relay_only: true,
+        // The relay of the test has a self-signed certificate.
+        endpoint: Some(|b| b.ca_tls_config(iroh::tls::CaTlsConfig::insecure_skip_verify())),
+        idle_timeout: None,
+    }
 }
 
 /// A port on this machine that nobody listens on: what a closed firewall looks like from outside.
