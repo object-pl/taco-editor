@@ -1088,3 +1088,78 @@ fn the_pair_dialog_asks_nothing_for_a_device_without_a_hint() {
     assert_eq!(joining.join().unwrap().unwrap(), 3);
     assert!(intro.identity().load().unwrap().state().read().unwrap().admits(&old_id));
 }
+
+// ---- what the group dialogs say to a screen reader ----
+
+/// The buttons named "Close" in the whole window: the dialog's own header adds one.
+fn close_buttons(h: &Harness) -> usize {
+    h.ui.accessibility().by_role(Role::Button).iter().filter(|n| n.label() == Some("Close")).count()
+}
+
+/// The accessibility tree is consistent, every control is named, and the open dialog has one "Close".
+fn audit_dialog(h: &Harness, what: &str, closes_without_dialog: usize) {
+    let t = h.ui.accessibility();
+    t.validate().unwrap_or_else(|e| panic!("{what}: the tree is inconsistent: {e}"));
+    assert!(t.audit().is_empty(), "{what}: {:?}", t.audit());
+    assert!(h.ui.audit_accessibility().is_empty(), "{what}: {:?}", h.ui.audit_accessibility());
+    assert_eq!(close_buttons(h), closes_without_dialog + 1, "{what}: one Close, the header's\n{}", t.dump());
+}
+
+#[test]
+fn a_pair_dialog_that_cannot_start_says_why_in_the_tree_and_has_one_close() {
+    // A device that joined a group holds no group key, so it cannot pair others.
+    let device = plain_device("pair-no-key");
+    device.identity().create_group("joined").unwrap();
+    std::fs::remove_file(device.identity().path().join("group.key")).unwrap();
+    let (mut h, _folder) = open_plain(&device);
+    let closes = close_buttons(&h);
+    h.command("device.pair");
+    h.wait("the pairing to fail", 10, |h| matches!(&h.app.dialog, Some(Dialog::Pair(p)) if p.host.ready().is_none() && !matches!(p.host, taco_app::PairState::Preparing(_))));
+    h.frames(2);
+    let t = h.ui.accessibility();
+    t.expect(Role::Dialog, "Pair a device");
+    t.expect(Role::Status, "Cannot start pairing: this device has no group key to enroll others with");
+    t.expect(Role::Button, "OK");
+    audit_dialog(&h, "the pair dialog that failed", closes);
+    h.click(Id::new("session-close"));
+    assert!(h.app.dialog.is_none());
+}
+
+#[test]
+fn the_join_rename_and_leave_dialogs_have_one_close_and_say_their_text_in_the_tree() {
+    let device = plain_device("dialogs-a11y");
+    device.identity().create_group("this-one").unwrap();
+    let (mut h, _folder) = open_with_group(&device, 2);
+    let closes = close_buttons(&h);
+
+    h.command("device.join");
+    h.ui.accessibility()
+        .expect(Role::Label, "Type or paste the pairing code shown by \"Pair a device\" on the other device.");
+    h.ui.accessibility().expect(Role::Button, "Cancel");
+    h.click(Id::new("join-submit"));
+    h.frames(2);
+    h.ui.accessibility().expect(Role::Status, "Paste the pairing code first");
+    audit_dialog(&h, "the join dialog", closes);
+    h.click(Id::new("session-close"));
+
+    h.command("device.rename");
+    h.ui.accessibility().expect(
+        Role::Label,
+        "The new name is shown for this device on every device of the group. Other devices cannot change it.",
+    );
+    audit_dialog(&h, "the rename dialog", closes);
+    h.click(Id::new("session-close"));
+
+    h.command("group.leave");
+    assert!(
+        h.ui.accessibility()
+            .by_role(Role::Label)
+            .iter()
+            .any(|n| n.label().is_some_and(|l| l.starts_with("The node of this device stops"))),
+        "{}",
+        h.ui.accessibility().dump()
+    );
+    audit_dialog(&h, "the leave dialog", closes);
+    h.click(Id::new("session-close"));
+    assert!(h.app.dialog.is_none());
+}

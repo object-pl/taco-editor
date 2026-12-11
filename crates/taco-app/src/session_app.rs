@@ -1158,6 +1158,7 @@ impl App {
         let code = cx.read(&j.input, |i| i.text.trim().to_owned());
         if code.is_empty() {
             j.error = Some("Paste the pairing code first".into());
+            cx.notify();
             return;
         }
         let (tx, rx) = mpsc::channel();
@@ -1554,9 +1555,11 @@ impl App {
         let t = cx.theme.clone();
         let q = self.queue;
         let act = move |a: SessionAction| move |cx: &mut Cx| send(cx, q, Msg::Session(a));
-        let line = |s: String| text(&s, t.ui_text(), t.text).wrapped();
-        let muted = |s: String| text(&s, t.ui_text(), t.text_muted).wrapped();
-        // What changes while a dialog is open (progress, a failure), as a status a screen reader reads out.
+        // Every sentence of a dialog is in the accessibility tree: what it says as a label, and what
+        // changes while it is open (progress, a failure) as a status that a screen reader reads out.
+        let line = |s: String| text(&s, t.ui_text(), t.text).wrapped().access(Access::new(Role::Label).label(&s));
+        let muted =
+            |s: String| text(&s, t.ui_text(), t.text_muted).wrapped().access(Access::new(Role::Label).label(&s));
         let status = |s: String, color| {
             div()
                 .child(text(&s, t.ui_text(), color).wrapped())
@@ -1732,7 +1735,7 @@ impl App {
                                 .access(Access::new(Role::Status).label(PREPARING).live(taco_ui::Live::Polite)),
                         );
                     }
-                    PairState::Failed(e) => body = body.child(line(format!("Cannot start pairing: {e}"))),
+                    PairState::Failed(e) => body = body.child(status(format!("Cannot start pairing: {e}"), t.note)),
                 }
                 let ready = p.host.ready().is_some();
                 if ready && p.joined.is_none() && p.question.is_some() {
@@ -1763,7 +1766,15 @@ impl App {
                 let close = Id::new("session-close");
                 // While the question waits, Replace is the main button; closing cancels the pairing.
                 let kind = if p.question.is_some() { ButtonKind::Ghost } else { ButtonKind::Primary };
-                buttons.push(button(cx, close, "Close", kind, act(SessionAction::Close)));
+                // The header has the "Close" of the kit; this one says what closing does here.
+                let label = if p.joined.is_some() {
+                    "Done"
+                } else if matches!(p.host, PairState::Failed(_)) {
+                    "OK"
+                } else {
+                    "Stop pairing"
+                };
+                buttons.push(button(cx, close, label, kind, act(SessionAction::Close)));
             }
             Dialog::Leave(l) => {
                 title = "Leave this group";
@@ -1782,7 +1793,7 @@ impl App {
                 };
                 body = body.child(muted(what));
                 if l.pending.is_some() {
-                    body = body.child(muted("Leaving...".into()));
+                    body = body.child(status("Leaving...".into(), t.text_muted));
                 } else {
                     buttons.push(button(
                         cx,
@@ -1800,7 +1811,7 @@ impl App {
                     ));
                 }
                 if let Some(e) = &l.error {
-                    body = body.child(text(e, t.ui_text(), t.note));
+                    body = body.child(status(e.clone(), t.note));
                 }
             }
             Dialog::Rename(r) => {
@@ -1816,10 +1827,10 @@ impl App {
                 };
                 body = body.child(input(cx, Id::new("rename-name"), "Device name", "Device name", &r.input, hooks));
                 if r.pending.is_some() {
-                    body = body.child(muted("Renaming...".into()));
+                    body = body.child(status("Renaming...".into(), t.text_muted));
                 }
                 if let Some(e) = &r.error {
-                    body = body.child(text(e, t.ui_text(), t.note));
+                    body = body.child(status(e.clone(), t.note));
                 }
                 buttons.push(button(
                     cx,
@@ -1853,12 +1864,12 @@ impl App {
                 };
                 body = body.child(input(cx, Id::new("join-code"), "Pairing code", "taco-pair:1:...", &j.input, hooks));
                 if j.pending.is_some() {
-                    body = body.child(muted("Joining...".into()));
+                    body = body.child(status("Joining...".into(), t.text_muted));
                 }
                 if let Some(e) = &j.error {
                     // What to check first; the technical detail (each path and its error) below it.
                     let (first, detail) = e.split_once('\n').unwrap_or((e.as_str(), ""));
-                    body = body.child(text(first, t.ui_text(), t.note).wrapped());
+                    body = body.child(status(first.to_owned(), t.note));
                     if !detail.is_empty() {
                         body = body.child(muted(detail.to_owned()));
                     }
@@ -1882,7 +1893,7 @@ impl App {
                 buttons.push(button(
                     cx,
                     Id::new("session-close"),
-                    "Close",
+                    "Cancel",
                     ButtonKind::Ghost,
                     act(SessionAction::Close),
                 ));
