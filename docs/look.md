@@ -167,6 +167,14 @@ search on moves the focus to the open file, as in every panel. Down in the field
 
 ### Menus
 
+The menu bar is `widgets::menu_bar` of the kit, with titles as tall as the room inside the top bar (38 px). While a menu
+is open, another title opens its menu at once for a mouse moved onto it, a finger slid onto it and a tap on it; with every
+menu closed, the pointer over a title opens nothing. Left and Right in a menu go to the neighbouring menu. Escape closes
+it and leaves the focus on its title, as desktop menu bars do, so a second Escape or Tab moves on from there; a chosen
+item or a press outside gives the focus back to where it was before the menu opened. The kit does both; Taco keeps no
+focus of its own for the bar. For screen readers and automation the bar is a
+MenuBar "Menu bar" and each title a MenuItem with a popup (it was a Button before).
+
 The menu bar has File, View, Go and Settings. An item shows the name of the action without the category: the command "View: Toggle
 side bar" is "Toggle side bar" in the View menu. A command of another category goes into a submenu named after the category,
 made at the first command of that category: View > Theme > Toggle high contrast. The Settings menu has Open project settings, Open machine settings, Open group settings, a separator and Reload settings files; File has no settings items.

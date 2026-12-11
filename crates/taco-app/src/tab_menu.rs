@@ -260,6 +260,7 @@ impl App {
         if self.live().and_then(|l| l.pane(&pane)).is_none_or(|p| !p.has(&tab)) {
             return;
         }
+        self.close_bar_menu(cx);
         self.menu = None;
         self.files.menu = None;
         self.agents.close_picker();
@@ -404,6 +405,7 @@ impl App {
             .collect();
         if !dirty.is_empty() {
             self.tab_menu.menu = None;
+            self.close_bar_menu(cx);
             self.menu = None;
             self.files.menu = None;
             self.tab_menu.confirm_close = Some(CloseConfirm { pane: pane_id.to_owned(), targets, dirty });

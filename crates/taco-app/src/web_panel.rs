@@ -400,6 +400,7 @@ impl App {
     pub(crate) fn web_overlay_reason(&self, cx: &Cx, shell_overlay: bool) -> Option<&'static str> {
         if shell_overlay
             || self.menu.is_some()
+            || self.menu_bar.open(cx).is_some()
             || self.files.menu.is_some()
             || self.tab_menu.menu.is_some()
             || self.agents_picker_open()

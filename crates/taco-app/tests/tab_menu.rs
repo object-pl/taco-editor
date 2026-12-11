@@ -166,8 +166,14 @@ fn right_click_menu_lists_all_entries_in_order_and_acts_on_clicked_tab() {
     assert_eq!(h.app.active_buffer_id(&h.ui.cx).as_deref(), Some("src/main.rs"));
 
     let t = h.tree();
-    t.expect(Role::Menu, "Tab actions");
-    let items: Vec<String> = t.by_role(Role::MenuItem).iter().filter_map(|n| n.label().map(str::to_owned)).collect();
+    // The items of this menu, not the titles of the menu bar, which are menu items as well.
+    let items: Vec<String> = t
+        .expect(Role::Menu, "Tab actions")
+        .children()
+        .iter()
+        .filter(|n| n.role() == Role::MenuItem)
+        .filter_map(|n| n.label().map(str::to_owned))
+        .collect();
     assert_eq!(
         items,
         [

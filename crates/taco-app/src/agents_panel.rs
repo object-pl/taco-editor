@@ -78,6 +78,10 @@ const COMPACT_CHAT: f32 = 480.0;
 const PICKER_MIN_W: f32 = 160.0;
 /// Agents panel width from which the chat header shows its buttons with words and the branch.
 const WIDE_CHAT_HEADER: f32 = 640.0;
+/// The group of the session button, the status and the branch in the chat header.
+const CHAT_HEADER_LEFT: &str = "agent-chat-header-left";
+/// Side of the square that stands for the status in a chat header too narrow for a word.
+const STATUS_DOT: f32 = 6.0;
 
 /// Documentation section explaining how to enable `taco-present` under managed `disableSideloadFlags`.
 pub const PRESENT_MCP_DOCS_URL: &str = "https://github.com/object-pl/taco-editor/blob/develop/docs/agents.md#editor-tools-when-the-organization-blocks-client-mcp-servers";
@@ -520,6 +524,17 @@ fn status_word(s: &AgentStatus) -> &'static str {
         AgentStatus::Idle => "done",
         AgentStatus::Error(_) => "failed",
         AgentStatus::Stopped => "stopped",
+    }
+}
+
+/// The status in four letters at most, for a narrow chat header.
+fn status_short(s: &AgentStatus) -> &'static str {
+    match s {
+        AgentStatus::Starting | AgentStatus::Working => "run",
+        AgentStatus::WaitingForApproval => "wait",
+        AgentStatus::Idle => "done",
+        AgentStatus::Error(_) => "fail",
+        AgentStatus::Stopped => "stop",
     }
 }
 
@@ -3326,19 +3341,35 @@ impl App {
 
         // Chat header: session dropdown, status, branch (when distinct), and compact actions.
         let display = session_title(snap);
-        let header_status =
-            if !header_wide && snap.status == AgentStatus::WaitingForApproval { "waiting" } else { status };
         let picker_label = format!("Session: {}", session_label(snap, node));
         let picker = self.session_picker_button(cx, display, Some(node), picker_label);
-        // The status and the branch give way before the session button: they shrink and are cut
-        // at their edge (the button's label holds the branch as well). The group never gets
-        // narrower than the button, so the clip does not cut the button.
-        let mut header_left =
-            div().row().items_center().gap(6.0).grow(1.0).min_w(PICKER_MIN_W).clip().child(picker).child(text(
-                header_status,
-                t.small_mono(),
-                status_color,
-            ));
+        // The status is never cut in the middle of a word (the kit's text has no ellipsis): it is
+        // the whole word, a short one, or a dot in its colour, whichever fits next to the session
+        // button at its narrowest, measured on the last frame. Its label is the whole word.
+        let style = t.small_mono();
+        let room = cx.rect_of(Id::new(CHAT_HEADER_LEFT)).map(|r| r.w - PICKER_MIN_W - 6.0);
+        let waiting = snap.status == AgentStatus::WaitingForApproval;
+        let words = [status, if waiting { "waiting" } else { status }, status_short(&snap.status)];
+        let shown = words.into_iter().find(|w| room.is_none_or(|room| cx.text.shape(w, &style, None).width <= room));
+        let status_el = match shown {
+            Some(word) => text(word, style, status_color),
+            None => div().w(STATUS_DOT).h(STATUS_DOT).bg(status_color),
+        }
+        .no_shrink()
+        .access(Access::new(Role::Label).label(status));
+        // The branch gives way before the session button: it shrinks and is cut at its edge (the
+        // button's label holds the branch as well). The group never gets narrower than the button
+        // and the dot, so the clip cuts neither.
+        let mut header_left = div()
+            .id(Id::new(CHAT_HEADER_LEFT))
+            .row()
+            .items_center()
+            .gap(6.0)
+            .grow(1.0)
+            .min_w(PICKER_MIN_W + 6.0 + STATUS_DOT)
+            .clip()
+            .child(picker)
+            .child(status_el);
         if header_wide && display != snap.name {
             header_left = header_left.child(text(&snap.branch, t.small_mono(), t.text_muted));
         }

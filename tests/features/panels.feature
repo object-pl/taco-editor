@@ -45,7 +45,7 @@ Feature: Panels
 
   @headless @windows
   Scenario: The View menu shows which panels are open
-    When I click the button "View"
+    When I click the menu item "View"
     And I click the menu item "Panels"
     Then the menu item check box "Explorer" is toggled on
     And the menu item check box "Terminal" is toggled off
@@ -54,7 +54,7 @@ Feature: Panels
 
   @headless @windows
   Scenario: The editor is split from the View menu and the new editor is closed from its menu
-    When I click the button "View"
+    When I click the menu item "View"
     And I click the menu item "Editor"
     And I click the menu item "Split right"
     Then the region "Editor 2" is shown

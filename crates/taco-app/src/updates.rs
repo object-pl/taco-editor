@@ -450,6 +450,7 @@ impl App {
             && self.dialog.is_none()
             && self.updates.dialog.is_none()
             && self.menu.is_none()
+            && self.menu_bar.open(cx).is_none()
             && self.palette.is_none()
     }
 

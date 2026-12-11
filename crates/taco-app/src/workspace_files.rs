@@ -535,6 +535,7 @@ impl App {
     // ---- context menus ----
 
     fn open_explorer_menu(&mut self, cx: &mut Cx, target: ExplorerMenuTarget, anchor: Rect) {
+        self.close_bar_menu(cx);
         self.menu = None;
         self.tab_menu.menu = None;
         self.agents.close_picker();
@@ -637,6 +638,7 @@ impl App {
         self.close_file_dialog(cx);
         self.files.menu = None;
         self.tab_menu.menu = None;
+        self.close_bar_menu(cx);
         self.menu = None;
         let input_entity = cx.new_entity(InputState::new(""));
         self.files.dialog =
@@ -648,6 +650,7 @@ impl App {
         self.close_file_dialog(cx);
         self.files.menu = None;
         self.tab_menu.menu = None;
+        self.close_bar_menu(cx);
         self.menu = None;
         let input_entity = cx.new_entity(InputState::new(""));
         self.files.dialog = Some(FileDialog::NewFolder { dir, input: input_entity, error: None });
@@ -665,6 +668,7 @@ impl App {
         self.close_file_dialog(cx);
         self.files.menu = None;
         self.tab_menu.menu = None;
+        self.close_bar_menu(cx);
         self.menu = None;
         let mut state = InputState::new(&current_name);
         state.select_all(cx.now());
@@ -684,6 +688,7 @@ impl App {
         self.close_file_dialog(cx);
         self.files.menu = None;
         self.tab_menu.menu = None;
+        self.close_bar_menu(cx);
         self.menu = None;
         self.files.dialog = Some(FileDialog::Delete { target, name, is_dir });
         cx.request_focus(ids::file_dialog_cancel());
