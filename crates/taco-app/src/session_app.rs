@@ -17,6 +17,7 @@
 
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver};
 use std::time::Duration;
 
@@ -30,7 +31,7 @@ use taco_ui::widgets::{ButtonKind, InputHooks, InputState, button, input};
 use taco_ui::{Access, Cx, Element, Entity, Id, Role, canvas, div, text};
 
 use crate::app::{App, Buffer, BufferKind, Msg, send};
-use crate::identity::{GroupDir, device_name};
+use crate::identity::{GroupDir, Identity, device_name};
 use crate::pair::{self, Joined, PairHost, ReplaceQuestion};
 use crate::panels::Panel;
 use crate::session::{Command, Event, SessionClient, SessionConfig};
@@ -171,8 +172,37 @@ pub struct LeaveDialog {
     pub error: Option<String>,
 }
 
+/// What the pairing dialog says while its host starts.
+pub const PREPARING: &str = "Preparing the code...";
+
+/// The host of the pairing dialog: starting, running, or failed to start.
+pub enum PairState {
+    /// The endpoint and the port start on a thread of their own (binding, waiting for the addresses
+    /// takes up to a second, more for the nearest public relay); the dialog says "Preparing the
+    /// code...". Closing the dialog drops the receiver, and the thread then drops the host it
+    /// started, which closes its endpoint and its port.
+    Preparing(Receiver<Result<PairHost, String>>),
+    /// Boxed: the host holds the listener, the endpoint and the code, far more than the others.
+    Ready(Box<PairHost>),
+    Failed(String),
+}
+
+impl PairState {
+    /// The host, once it runs.
+    pub fn ready(&self) -> Option<&PairHost> {
+        match self {
+            PairState::Ready(h) => Some(h.as_ref()),
+            _ => None,
+        }
+    }
+}
+
+/// Starts the host of "Pair a device", on the thread of the dialog: `PairHost::start_with` unless a
+/// test gives another ([`App::set_pair_starter`]).
+pub type PairStarter = Arc<dyn Fn(&Identity, &pair::HostOptions) -> std::io::Result<PairHost> + Send + Sync>;
+
 pub struct PairDialog {
-    pub host: Result<PairHost, String>,
+    pub host: PairState,
     pub joined: Option<Joined>,
     /// A device that joins looks like an earlier member (same machine, new key); it waits for the
     /// answer of the buttons "Replace" and "Add as new device".
@@ -935,7 +965,7 @@ impl App {
             SessionAction::RenameSubmit => self.submit_rename(cx),
             SessionAction::CopyCode => {
                 if let Some(Dialog::Pair(p)) = &mut self.dialog
-                    && let Ok(h) = &p.host
+                    && let Some(h) = p.host.ready()
                 {
                     cx.set_clipboard(h.code().to_owned());
                     p.copied = true;
@@ -1021,44 +1051,61 @@ impl App {
                 }
             }
         }
-        let identity = self.identity.as_ref().expect("loaded");
+        let identity = self.identity.clone().expect("loaded");
         // TACO_PAIR_PORT fixes the port, for a device behind a port forward (the Windows VM check).
         let port = std::env::var("TACO_PAIR_PORT").ok().and_then(|p| p.trim().parse().ok()).unwrap_or(0);
         // The code is served through the relay and on the local network at once: the relay needs
         // no open port, the local network works without the internet.
         let options =
             pair::HostOptions::everywhere(pair::lan_address(), port, pair::CODE_TTL_SECS, self.relay_setting());
-        let host = PairHost::start_with(identity, &options).map_err(|e| e.to_string());
-        if let Ok(h) = &host {
-            for why in h.unavailable() {
-                log::warn!("pairing: a path is not offered, {why}");
-            }
-        }
-        if let (Ok(h), Some(path)) = (&host, std::env::var_os("TACO_PAIR_CODE_FILE")) {
-            // For scripts and device checks: the one-time code as a file, while the dialog is open.
-            let _ = std::fs::write(path, h.code());
-        }
-        if let Ok(h) = &host {
-            // This dialog is watched, so it can ask about a device that is an earlier member again.
-            h.ask_to_replace(true);
-        }
-        self.dialog = Some(Dialog::Pair(Box::new(PairDialog {
-            qr: host.as_ref().ok().and_then(|h| h.qr()).and_then(pair::qr_image),
-            host,
-            joined: None,
-            question: None,
-            copied: false,
-        })));
+        // Starting the relay endpoint takes a moment: not on this thread. The dialog shows at once.
+        let starter = self.pair_starter.clone();
+        let (tx, rx) = mpsc::channel();
+        let started = std::thread::Builder::new().name("taco-pair-start".into()).spawn(move || {
+            let host = match starter {
+                Some(start) => start(&identity, &options),
+                None => PairHost::start_with(&identity, &options),
+            };
+            // A dialog closed meanwhile has dropped the receiver: the host is dropped here, and its
+            // endpoint and port close with it.
+            let _ = tx.send(host.map_err(|e| e.to_string()));
+        });
+        let host = match started {
+            Ok(_) => PairState::Preparing(rx),
+            Err(e) => PairState::Failed(format!("the pairing could not start a thread: {e}")),
+        };
+        self.dialog =
+            Some(Dialog::Pair(Box::new(PairDialog { qr: None, host, joined: None, question: None, copied: false })));
         cx.notify();
         // A device that was waiting for a group can start its session now.
         self.ensure_session();
+    }
+
+    /// Gives "Pair a device" another way to start its host, for a test that holds the start back.
+    pub fn set_pair_starter(&mut self, starter: PairStarter) {
+        self.pair_starter = Some(starter);
+    }
+
+    /// The host of the dialog has started: the code, the QR code and the question about earlier devices.
+    fn pair_host_ready(p: &mut PairDialog, host: PairHost) {
+        for why in host.unavailable() {
+            log::warn!("pairing: a path is not offered, {why}");
+        }
+        if let Some(path) = std::env::var_os("TACO_PAIR_CODE_FILE") {
+            // For scripts and device checks: the one-time code as a file, while the dialog is open.
+            let _ = std::fs::write(path, host.code());
+        }
+        // This dialog is watched, so it can ask about a device that is an earlier member again.
+        host.ask_to_replace(true);
+        p.qr = host.qr().and_then(pair::qr_image);
+        p.host = PairState::Ready(Box::new(host));
     }
 
     /// The buttons of the question "this looks like an earlier device: replace it?".
     fn answer_replace(&mut self, cx: &mut Cx, replace: bool) {
         if let Some(Dialog::Pair(p)) = &mut self.dialog
             && p.question.take().is_some()
-            && let Ok(h) = &p.host
+            && let Some(h) = p.host.ready()
         {
             h.answer(replace);
             cx.notify();
@@ -1229,14 +1276,34 @@ impl App {
         let mut left_here = false;
         match &mut self.dialog {
             Some(Dialog::Pair(p)) => {
-                if let Ok(h) = &p.host
+                if let PairState::Preparing(rx) = &p.host {
+                    match rx.try_recv() {
+                        Ok(Ok(host)) => {
+                            Self::pair_host_ready(p, host);
+                            cx.notify();
+                        }
+                        Ok(Err(e)) => {
+                            p.host = PairState::Failed(e);
+                            cx.notify();
+                        }
+                        Err(mpsc::TryRecvError::Empty) => {
+                            let at = cx.now() + 0.05;
+                            cx.request_frame_at(at);
+                        }
+                        Err(mpsc::TryRecvError::Disconnected) => {
+                            p.host = PairState::Failed("the pairing stopped while it started".into());
+                            cx.notify();
+                        }
+                    }
+                }
+                if let Some(h) = p.host.ready()
                     && let Some(j) = h.joined()
                 {
                     p.joined = Some(j);
                     p.question = None;
                     cx.notify();
                 }
-                if let Ok(h) = &p.host
+                if let Some(h) = p.host.ready()
                     && p.joined.is_none()
                     && let Some(q) = h.question()
                 {
@@ -1246,7 +1313,7 @@ impl App {
                     cx.notify();
                 }
                 let now = unix_now();
-                if let Ok(h) = &p.host {
+                if let Some(h) = p.host.ready() {
                     // The countdown on the dialog, and a look for the question a few times a second.
                     if now <= h.expires_at() {
                         let at = cx.now() + 0.25;
@@ -1475,7 +1542,7 @@ impl App {
             Dialog::Pair(p) => {
                 title = "Pair a device";
                 match &p.host {
-                    Ok(host) => {
+                    PairState::Ready(host) => {
                         if let Some(j) = &p.joined {
                             let mut said = format!("Device {} joined the group as \"{}\".", j.device.short(), j.name);
                             if let Some(old) = &j.replaced {
@@ -1545,9 +1612,17 @@ impl App {
                             body = body.child(side_by_side);
                         }
                     }
-                    Err(e) => body = body.child(line(format!("Cannot start pairing: {e}"))),
+                    PairState::Preparing(_) => {
+                        body = body.child(
+                            div()
+                                .child(muted(PREPARING.to_owned()))
+                                .access(Access::new(Role::Status).label(PREPARING).live(taco_ui::Live::Polite)),
+                        );
+                    }
+                    PairState::Failed(e) => body = body.child(line(format!("Cannot start pairing: {e}"))),
                 }
-                if p.host.is_ok() && p.joined.is_none() && p.question.is_some() {
+                let ready = p.host.ready().is_some();
+                if ready && p.joined.is_none() && p.question.is_some() {
                     buttons.push(button(
                         cx,
                         Id::new("pair-replace"),
@@ -1562,7 +1637,7 @@ impl App {
                         ButtonKind::Secondary,
                         act(SessionAction::AddAsNew),
                     ));
-                } else if p.host.is_ok() && p.joined.is_none() {
+                } else if ready && p.joined.is_none() {
                     let label = if p.copied { "Copied" } else { "Copy code" };
                     buttons.push(button(
                         cx,

@@ -533,7 +533,9 @@ fn a_device_cut_off_mid_session_ends_on_a_fork_branch_and_nothing_is_overwritten
 
 // ---- pairing ----
 
-fn dialog_code(h: &Harness) -> String {
+/// The code of the pair dialog, once the host has started (it starts on a thread of its own).
+fn dialog_code(h: &mut Harness) -> String {
+    h.wait("the pairing code", 10, |h| h.ui.accessibility().find(Role::Group, "Pairing code").is_some());
     h.ui.accessibility().expect(Role::Group, "Pairing code").value().expect("the code is the group's value").to_owned()
 }
 
@@ -548,7 +550,7 @@ fn a_second_device_pairs_by_its_code_and_both_can_open_the_session() {
     assert!(a.app.session().is_none(), "no group, no session");
     a.command("device.pair");
     assert!(matches!(a.app.dialog, Some(Dialog::Pair(_))));
-    let code = dialog_code(&a);
+    let code = dialog_code(&mut a);
     assert!(code.starts_with("taco-pair:1:"), "{code}");
     // The QR code is drawn as an image next to it.
     a.ui.accessibility().expect(Role::Image, "Pairing QR code");
@@ -697,8 +699,8 @@ fn the_pairing_dialog_copies_the_code_next_to_the_qr_code() {
     let device = plain_device("copy-code");
     let (mut a, _folder) = open_plain(&device);
     a.command("device.pair");
+    let code = dialog_code(&mut a);
     a.ui.accessibility().expect(Role::Image, "Pairing QR code");
-    let code = dialog_code(&a);
     a.ui.accessibility().expect(Role::Button, "Copy code");
     a.click(Id::new("pair-copy"));
     assert_eq!(a.ui.cx.clipboard(), code);
@@ -707,6 +709,88 @@ fn the_pairing_dialog_copies_the_code_next_to_the_qr_code() {
     // on a relay.
     let hints = taco_identity::PairingOffer::decode(&code).unwrap().hints;
     assert!(hints.iter().all(|h| h.starts_with("lan=")), "{hints:?}");
+}
+
+/// A start of the pairing host that waits until the test lets it go, then starts the host with
+/// `start`. It says on `started` how many relay endpoints ran once the host was up.
+fn held_starter(
+    start: impl Fn(&taco_app::identity::Identity, &taco_app::pair::HostOptions) -> std::io::Result<taco_app::pair::PairHost>
+    + Send
+    + Sync
+    + 'static,
+) -> (taco_app::PairStarter, std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<usize>) {
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let (started_tx, started) = std::sync::mpsc::channel();
+    let held = Mutex::new(held);
+    let starter: taco_app::PairStarter = Arc::new(move |identity, options| {
+        let _ = held.lock().unwrap().recv_timeout(Duration::from_secs(30));
+        let host = start(identity, options);
+        let _ = started_tx.send(taco_pair::net::live_endpoints());
+        host
+    });
+    (starter, release, started)
+}
+
+#[test]
+fn the_pair_dialog_opens_at_once_and_shows_the_code_when_the_host_is_ready() {
+    let device = plain_device("preparing");
+    let (mut a, _folder) = open_plain(&device);
+    let (starter, release, _started) = held_starter(taco_app::pair::PairHost::start_with);
+    a.app.set_pair_starter(starter);
+    a.command("device.pair");
+    // The dialog is there while the host still starts: it says so, to a screen reader as well.
+    assert!(matches!(&a.app.dialog, Some(Dialog::Pair(p)) if matches!(p.host, taco_app::PairState::Preparing(_))));
+    let tree = a.ui.accessibility();
+    tree.expect(Role::Status, taco_app::PREPARING);
+    assert!(tree.find(Role::Group, "Pairing code").is_none());
+    assert!(tree.find(Role::Image, "Pairing QR code").is_none());
+    tree.expect(Role::Button, "Close");
+    a.frames(5);
+    a.ui.accessibility().expect(Role::Status, taco_app::PREPARING);
+
+    release.send(()).unwrap();
+    let code = dialog_code(&mut a);
+    assert!(code.starts_with("taco-pair:1:"));
+    let tree = a.ui.accessibility();
+    tree.expect(Role::Image, "Pairing QR code");
+    tree.expect(Role::Button, "Copy code");
+    assert!(tree.find(Role::Status, taco_app::PREPARING).is_none());
+}
+
+#[test]
+fn closing_the_pair_dialog_while_it_prepares_closes_the_relay_endpoint() {
+    // A relay in this process; the host the dialog starts is attached to it.
+    let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
+    let (_map, relay_url, _server) = rt.block_on(iroh::test_utils::run_relay_server()).unwrap();
+    let url = relay_url.to_string();
+    let (starter, release, started) = held_starter(move |identity, options| {
+        let net = taco_app::pair::NetPaths {
+            relay: Some(url.clone()),
+            relay_only: true,
+            endpoint: Some(|b| b.ca_tls_config(iroh::tls::CaTlsConfig::insecure_skip_verify())),
+            idle_timeout: None,
+        };
+        let options = taco_app::pair::HostOptions { net: Some(net), ..options.clone() };
+        taco_app::pair::PairHost::start_with(identity, &options)
+    });
+    let device = plain_device("preparing-closed");
+    let (mut a, _folder) = open_plain(&device);
+    a.app.set_pair_starter(starter);
+    a.command("device.pair");
+    a.ui.accessibility().expect(Role::Status, taco_app::PREPARING);
+    a.click(Id::new("session-close"));
+    assert!(a.app.dialog.is_none());
+
+    // The start finishes after the dialog is gone: its endpoint ran, and goes away with the host.
+    release.send(()).unwrap();
+    let running = started.recv_timeout(Duration::from_secs(20)).expect("the host started");
+    assert!(running >= 1, "the relay endpoint was up");
+    let end = Instant::now() + Duration::from_secs(10);
+    while taco_pair::net::live_endpoints() > 0 && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(taco_pair::net::live_endpoints(), 0, "the endpoint of the closed dialog was closed");
+    drop(rt);
 }
 
 /// A group connector over a real identity folder, as the node's connectors are: leaving removes the
@@ -946,7 +1030,7 @@ fn the_pair_dialog_asks_before_it_replaces_an_earlier_device_and_replace_is_the_
     let (intro, old_id) = group_with_a_tablet("replace");
     let (mut a, _folder) = open_plain(&intro);
     a.command("device.pair");
-    let (again, joining) = tablet_again("replace-again", dialog_code(&a), "fake-tablet");
+    let (again, joining) = tablet_again("replace-again", dialog_code(&mut a), "fake-tablet");
     a.wait("the question", 20, question_shown);
     let tree = a.ui.accessibility();
     tree.expect(Role::Button, "Replace");
@@ -979,7 +1063,7 @@ fn the_pair_dialog_adds_the_device_as_a_new_one_when_the_answer_is_no() {
     let (intro, old_id) = group_with_a_tablet("keep");
     let (mut a, _folder) = open_plain(&intro);
     a.command("device.pair");
-    let (again, joining) = tablet_again("keep-again", dialog_code(&a), "fake-tablet");
+    let (again, joining) = tablet_again("keep-again", dialog_code(&mut a), "fake-tablet");
     a.wait("the question", 20, question_shown);
     a.click(Id::new("pair-add-new"));
     a.wait("the join", 20, |h| matches!(&h.app.dialog, Some(Dialog::Pair(p)) if p.joined.is_some()));
@@ -998,7 +1082,7 @@ fn the_pair_dialog_asks_nothing_for_a_device_without_a_hint() {
     // An earlier version sends no hint: the join goes through without a question.
     let plain = plain_device("nohint-plain");
     let dir = plain.identity();
-    let code = dialog_code(&a);
+    let code = dialog_code(&mut a);
     let joining = std::thread::spawn(move || taco_app::pair::join_from(&dir, &code, "plain", None, |_| None));
     a.wait("the join", 20, |h| matches!(&h.app.dialog, Some(Dialog::Pair(p)) if p.joined.is_some()));
     assert_eq!(joining.join().unwrap().unwrap(), 3);

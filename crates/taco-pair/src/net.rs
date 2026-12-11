@@ -9,7 +9,7 @@
 //! throwaway key as well; who it is is said by the join request it signs, inside the sealed frame.
 
 use std::io;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock, mpsc};
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -59,9 +59,8 @@ impl NetPaths {
         let customize = self.endpoint;
         // The introducer may wait for a person (replace an earlier device?) with nothing else on
         // the connection; keep-alives every second keep it open whatever the idle limit.
-        let mut quic = QuicTransportConfig::builder()
-            .keep_alive_interval(KEEP_ALIVE)
-            .default_path_keep_alive_interval(KEEP_ALIVE);
+        let mut quic =
+            QuicTransportConfig::builder().keep_alive_interval(KEEP_ALIVE).default_path_keep_alive_interval(KEEP_ALIVE);
         if let Some(idle) = self.idle_timeout {
             quic = quic.max_idle_timeout(idle.try_into().ok());
         }
@@ -79,6 +78,30 @@ impl NetPaths {
 
 fn runtime() -> io::Result<tokio::runtime::Runtime> {
     tokio::runtime::Builder::new_current_thread().enable_all().build()
+}
+
+/// Introducer endpoints that run now (bound and not yet closed), in this process.
+static LIVE: AtomicUsize = AtomicUsize::new(0);
+
+/// How many introducer endpoints run in this process: a closed pairing window leaves none behind.
+pub fn live_endpoints() -> usize {
+    LIVE.load(Ordering::SeqCst)
+}
+
+/// Counts one running endpoint while it lives.
+struct Live;
+
+impl Live {
+    fn new() -> Self {
+        LIVE.fetch_add(1, Ordering::SeqCst);
+        Live
+    }
+}
+
+impl Drop for Live {
+    fn drop(&mut self) {
+        LIVE.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 /// The introducer's endpoint for one code.
@@ -118,16 +141,20 @@ impl HostNet {
                             return;
                         }
                     };
+                    let live = Live::new();
                     let _ = tx.send(Ok(code_hints(&node, &choice, paths.relay_only).await));
                     serve_until_done(&node, &exchange, &stop).await;
                     let _ = tokio::time::timeout(CLOSE_WAIT, node.close()).await;
+                    drop(live);
                 });
             })?
         };
-        let hints = rx
+        let mut host = HostNet { hints: Vec::new(), exchange, stop, thread: Some(thread) };
+        // Dropping `host` on an error stops the thread and waits for it.
+        host.hints = rx
             .recv_timeout(Duration::from_secs(10))
             .map_err(|_| io::Error::other("the endpoint did not start in time"))??;
-        Ok(HostNet { hints, exchange, stop, thread: Some(thread) })
+        Ok(host)
     }
 
     /// What the code says about the endpoint.

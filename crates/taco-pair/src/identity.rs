@@ -250,7 +250,9 @@ impl GroupDir {
     }
 }
 
-/// A loaded identity: cheap to clone the pieces out of, never printed.
+/// A loaded identity: cheap to clone the pieces out of, never printed. A clone shares the group
+/// state with the original, so a pairing started on another thread updates what the window shows.
+#[derive(Clone)]
 pub struct Identity {
     dir: GroupDir,
     secret: [u8; 32],
