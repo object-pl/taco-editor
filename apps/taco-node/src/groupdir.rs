@@ -152,6 +152,46 @@ impl GroupDir {
         self.save_state(&state)
     }
 
+    /// The devices of the group as `taco-node group list` prints them: one line each, this device
+    /// marked, with the short id the panel shows and the whole id.
+    pub fn member_lines(&self) -> io::Result<Vec<String>> {
+        let loaded = self.load()?;
+        let me = loaded.device.id();
+        let members = loaded.state.members().map_err(|e| bad(e.to_string()))?;
+        Ok(members
+            .iter()
+            .map(|d| {
+                let this = if d.id == me { " (this device)" } else { "" };
+                format!("{}{this}  {}  {}", d.name, d.id.short(), d.id.to_hex())
+            })
+            .collect())
+    }
+
+    /// The member `query` names (see `GroupState::find_member`), when it is another device than this one.
+    pub fn removable(&self, query: &str) -> io::Result<taco_identity::DeviceEntry> {
+        let loaded = self.load()?;
+        let entry = loaded.state.find_member(query).map_err(bad)?;
+        if entry.id == loaded.device.id() {
+            return Err(bad("this is the device of this directory; it leaves the group (Leave this group) instead"));
+        }
+        Ok(entry)
+    }
+
+    /// Removes another device from the group: this device signs the revocation and the new state is
+    /// written to `group.state` in one step (a file beside it, then a rename), so that a node running
+    /// on this directory never reads half of it. The node takes it over within a second.
+    pub fn remove(&self, query: &str) -> io::Result<taco_identity::DeviceEntry> {
+        let entry = self.removable(query)?;
+        let loaded = self.load()?;
+        let mut state = loaded.state;
+        state.remove_device(&loaded.device, entry.id, unix_now()).map_err(|e| bad(e.to_string()))?;
+        let bytes = state.to_bytes().map_err(|e| bad(e.to_string()))?;
+        let tmp = self.file("group.state.tmp");
+        fs::write(&tmp, bytes)?;
+        fs::rename(&tmp, self.file("group.state"))?;
+        Ok(entry)
+    }
+
     /// The peers in `peers.txt`. A missing file is no peers; a bad line is an error.
     pub fn read_peers(&self) -> io::Result<Vec<PeerAddr>> {
         let text = match fs::read_to_string(self.file("peers.txt")) {

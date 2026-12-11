@@ -26,6 +26,13 @@ taco-node: the node process of a Taco group
                                                       add a device (on the device that created the group),
                                                       then copy DIR/group.state to the new device
   taco-node id     --group-dir DIR                    print this device's id
+  taco-node group list --group-dir DIR                the devices of the group: name, short id, whole id
+  taco-node group remove NAME|ID --group-dir DIR [--yes]
+                                                      remove another device from the group: this device
+                                                      signs its revocation into DIR/group.state, which a
+                                                      node running on DIR takes over within a second and
+                                                      gives to the other devices. Asks first unless --yes.
+                                                      The device comes back only by pairing again.
   taco-node run    --group-dir DIR [options]          host the node
 
 run options:
@@ -81,23 +88,35 @@ pub struct Args {
     pub command: String,
     pub flags: BTreeMap<String, Vec<String>>,
     pub switches: Vec<String>,
+    /// The words after the command that are not flags: only `group` takes them (`group remove tablet`).
+    pub words: Vec<String>,
 }
+
+/// The switches: flags without a value.
+const SWITCHES: [&str; 3] = ["exit-when-done", "wait-for-group", "yes"];
 
 pub fn parse(args: Vec<String>) -> Result<Args, String> {
     let mut iter = args.into_iter();
     let command = iter.next().unwrap_or_else(|| "help".into());
     let mut flags: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut switches = Vec::new();
+    let mut words = Vec::new();
     while let Some(arg) = iter.next() {
-        let name = arg.strip_prefix("--").ok_or_else(|| format!("unexpected argument `{arg}`"))?;
-        if name == "exit-when-done" || name == "wait-for-group" {
+        let Some(name) = arg.strip_prefix("--") else {
+            if command == "group" {
+                words.push(arg);
+                continue;
+            }
+            return Err(format!("unexpected argument `{arg}`"));
+        };
+        if SWITCHES.contains(&name) {
             switches.push(name.to_owned());
         } else {
             let value = iter.next().ok_or_else(|| format!("`--{name}` needs a value"))?;
             flags.entry(name.to_owned()).or_default().push(value);
         }
     }
-    Ok(Args { command, flags, switches })
+    Ok(Args { command, flags, switches, words })
 }
 
 impl Args {
@@ -357,4 +376,23 @@ fn serve_headless(config: crate::runner::RunConfig, wait: bool) -> Result<(), St
         node.stop().map_err(io)?;
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn words(line: &str) -> Vec<String> {
+        line.split_whitespace().map(str::to_owned).collect()
+    }
+
+    #[test]
+    fn group_takes_words_and_the_other_commands_do_not() {
+        let a = parse(words("group remove fake-tab --group-dir /tmp/g --yes")).unwrap();
+        assert_eq!(a.command, "group");
+        assert_eq!(a.words, ["remove", "fake-tab"]);
+        assert_eq!(a.get("group-dir"), Some("/tmp/g"));
+        assert!(a.switches.iter().any(|s| s == "yes"));
+        assert!(parse(words("run stray --group-dir /tmp/g")).is_err(), "a word after run is a mistake");
+    }
 }

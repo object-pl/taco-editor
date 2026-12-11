@@ -503,9 +503,19 @@ pub async fn run_with(
         let live = shared_state.clone();
         let dir = GroupDir::new(config.group_dir.path());
         let log = log.clone();
+        let on_disk = membership.clone();
         GroupLink::new(membership.clone()).on_change(move |state| {
-            let _ = live.write().unwrap_or_else(|e| e.into_inner()).merge(state);
-            match dir.save_state(state) {
+            // What another process wrote meanwhile (`taco-node group remove`, a pairing in the editor)
+            // is taken in first, so that saving the merged list does not write over it.
+            let mut state = state.clone();
+            if let Ok(bytes) = std::fs::read(dir.path().join("group.state"))
+                && let Ok(disk) = taco_identity::GroupState::from_bytes(&bytes)
+                && state.merge(&disk).is_ok()
+            {
+                let _ = on_disk.merge(&disk);
+            }
+            let _ = live.write().unwrap_or_else(|e| e.into_inner()).merge(&state);
+            match dir.save_state(&state) {
                 Ok(()) => log.say("group.state: a device list from another node was taken over"),
                 Err(e) => log.say(format!("group.state: not saved: {e}")),
             }

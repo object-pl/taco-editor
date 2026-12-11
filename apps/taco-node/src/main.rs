@@ -21,6 +21,44 @@ fn main() -> ExitCode {
     }
 }
 
+/// `taco-node group list` and `taco-node group remove NAME|ID [--yes]`.
+fn group(args: &Args) -> Result<(), String> {
+    let io = |e: std::io::Error| e.to_string();
+    let dir = args.group_dir()?;
+    match args.words.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
+        ["list"] => {
+            for line in dir.member_lines().map_err(io)? {
+                println!("{line}");
+            }
+            Ok(())
+        }
+        ["remove", query] => {
+            let entry = dir.removable(query).map_err(io)?;
+            println!(
+                "Remove {} ({}) from the group? It loses access to the sessions, the agents and the tasks of the \
+                 group and to the address list on the remote; a node running here closes its connections and gives \
+                 the new list to the other devices. To come back it pairs again with a new code.",
+                entry.name,
+                entry.id.short()
+            );
+            if !args.switches.iter().any(|s| s == "yes") {
+                print!("Type yes to remove it: ");
+                use std::io::Write as _;
+                let _ = std::io::stdout().flush();
+                let mut answer = String::new();
+                std::io::stdin().read_line(&mut answer).map_err(io)?;
+                if answer.trim() != "yes" {
+                    return Err("nothing was removed".to_owned());
+                }
+            }
+            let removed = dir.remove(&entry.id.to_hex()).map_err(io)?;
+            println!("{} ({}) is removed from the group", removed.name, removed.id.short());
+            Ok(())
+        }
+        _ => Err("use `taco-node group list` or `taco-node group remove NAME|ID`".to_owned()),
+    }
+}
+
 fn execute(args: &Args) -> Result<(), String> {
     let io = |e: std::io::Error| e.to_string();
     match args.command.as_str() {
@@ -48,6 +86,7 @@ fn execute(args: &Args) -> Result<(), String> {
             println!("device enrolled; copy group.state from the group directory to the new device");
             Ok(())
         }
+        "group" => group(args),
         "run" => run_headless(args),
         other => Err(format!("unknown command `{other}`; try `taco-node help`")),
     }
