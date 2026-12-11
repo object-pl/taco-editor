@@ -37,6 +37,10 @@ impl GroupConnector for NodeGroupConnector {
     fn rename(&self, name: &str) -> Result<(), String> {
         (self.handles.rename)(name).map(|_| ())
     }
+
+    fn remove(&self, device: &str) -> Result<String, String> {
+        (self.handles.remove)(device)
+    }
 }
 
 /// The app (or the editor windows of a desktop) went to the background or came back. The node says so in
@@ -111,6 +115,7 @@ fn from_heard(h: &NodeHandles, name: &str, heard: &Heard) -> DeviceView {
     let state: &NodeState = &heard.state;
     let mut d = DeviceView::named(name);
     d.id = heard.device.short();
+    d.device = heard.device.to_hex();
     d.online = heard.online;
     // Idle: the connection sleeps, or the device said it went to the background.
     d.idle = heard.online && (heard.presence == Presence::Idle || state.caps.background());
@@ -140,6 +145,7 @@ pub fn group_view(h: &NodeHandles) -> GroupView {
     let mut this = DeviceView::named(&this_name);
     this.this = true;
     this.id = h.device.short();
+    this.device = h.device.to_hex();
     this.online = true;
     this.asleep = own_state.asleep;
     this.paused = paused;
@@ -174,6 +180,7 @@ pub fn group_view(h: &NodeHandles) -> GroupView {
             None => {
                 let mut d = DeviceView::named(&m.name);
                 d.id = m.id.short();
+                d.device = m.id.to_hex();
                 d.connecting = h.dials.connecting(&m.id);
                 d.failure = h.net.last_failure(&m.id);
                 d

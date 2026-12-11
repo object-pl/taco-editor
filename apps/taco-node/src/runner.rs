@@ -360,6 +360,9 @@ fn report_of(finished: Option<Finished>, elapsed: Duration) -> RunReport {
 /// Renames this device in the group; true when the name changed.
 pub type RenameFn = Arc<dyn Fn(&str) -> Result<bool, String> + Send + Sync>;
 
+/// Removes another device from the group (named by its whole id); the name it had.
+pub type RemoveFn = Arc<dyn Fn(&str) -> Result<String, String> + Send + Sync>;
+
 /// What a running node offers to the code that hosts it (the tray, a test): its state, the
 /// tasks it runs, the language servers, and the transports to reach other nodes.
 pub struct NodeHandles {
@@ -372,6 +375,9 @@ pub struct NodeHandles {
     pub membership: Membership,
     /// Renames this device in the group (and in `machine.toml`); true when the name changed.
     pub rename: RenameFn,
+    /// Removes another device from the group: a revocation signed by this device, saved to
+    /// `group.state` and carried to the others by the hello.
+    pub remove: RemoveFn,
     pub peers: PeerBook,
     pub net: ContractNet<Wire>,
     /// The calling transport of the language server service.
@@ -601,6 +607,36 @@ pub async fn run_with(
     let known_book = peers.clone();
     pace.boost(taco_net::presence::BOOST);
     let _gossip = net.spawn_paced_gossip();
+    // "Remove from group": a revocation signed by this device. The server closes the removed
+    // device's connections and the hello carries the list to the others.
+    let remove: RemoveFn = {
+        let membership = membership.clone();
+        let live = shared_state.clone();
+        let dir = GroupDir::new(config.group_dir.path());
+        let key = taco_identity::DeviceKey::from_secret_bytes(device_secret);
+        let log = log.clone();
+        Arc::new(move |device: &str| {
+            let target: DeviceId = device.trim().parse().map_err(|_| format!("`{device}` is not a device id"))?;
+            if target == me {
+                return Err("this device cannot remove itself; use Leave this group".to_owned());
+            }
+            let name = membership.snapshot().name_of(&target).unwrap_or_else(|| target.short());
+            membership.update(|s| s.remove_device(&key, target, taco_pair::identity::unix_now())).map_err(
+                |e| match e {
+                    taco_identity::IdentityError::Revoked => format!("{name} was removed from the group already"),
+                    taco_identity::IdentityError::NotMember => {
+                        format!("{} is not a device of this group", target.short())
+                    }
+                    other => other.to_string(),
+                },
+            )?;
+            let state = membership.snapshot();
+            let _ = live.write().unwrap_or_else(|e| e.into_inner()).merge(&state);
+            dir.save_state(&state).map_err(|e| format!("the removal was not saved: {e}"))?;
+            log.say(format!("removed `{name}` ({}) from the group", target.short()));
+            Ok(name)
+        })
+    };
     let (announce_tx, mut announce_rx) = mpsc::unbounded_channel::<AnnounceRequest>();
     let output_now: Arc<Mutex<OutputSink>> = Arc::new(Mutex::new(config.output.clone()));
     let running: Arc<Mutex<BTreeMap<TaskId, RunningTask>>> = Arc::default();
@@ -613,6 +649,7 @@ pub async fn run_with(
             cache: cache.clone(),
             membership: membership.clone(),
             rename,
+            remove,
             peers,
             net: net.clone(),
             lsp_wire,

@@ -366,6 +366,49 @@ impl GroupState {
         Ok(())
     }
 
+    /// Removes another member from the group: `by`, an admitted device, signs the revocation of
+    /// `target`. A device does not remove itself this way (it leaves the group), and a device
+    /// that is removed already is not removed twice. The key of `target` stays out for good: the
+    /// machine returns only with a new key, by pairing again.
+    pub fn remove_device(&mut self, by: &DeviceKey, target: DeviceId, now: u64) -> Result<()> {
+        if target == by.id() {
+            return Err(IdentityError::Malformed("this device leaves the group instead of removing itself"));
+        }
+        if self.is_revoked(&target) {
+            return Err(IdentityError::Revoked);
+        }
+        self.revoke(by, target, now)
+    }
+
+    /// The member a person means by `query`: its whole id, the first characters of the id (at least
+    /// four, as the panel and `taco-node group list` show eight), or its name, compared without
+    /// regard to case. A query that fits several members is refused with their names and ids,
+    /// so that nothing is removed by a guess.
+    pub fn find_member(&self, query: &str) -> std::result::Result<DeviceEntry, String> {
+        let query = query.trim();
+        if query.is_empty() {
+            return Err("name a device by its name or its id".to_owned());
+        }
+        let members = self.members().map_err(|e| e.to_string())?;
+        let lower = query.to_lowercase();
+        let by_id: Vec<&DeviceEntry> = if query.len() >= 4 && query.chars().all(|c| c.is_ascii_hexdigit()) {
+            members.iter().filter(|d| d.id.to_hex().starts_with(&lower)).collect()
+        } else {
+            Vec::new()
+        };
+        let found: Vec<&DeviceEntry> =
+            if by_id.is_empty() { members.iter().filter(|d| d.name.to_lowercase() == lower).collect() } else { by_id };
+        match found.as_slice() {
+            [one] => Ok((*one).clone()),
+            [] => Err(format!("no device of the group is called or has the id `{query}`")),
+            many => Err(format!(
+                "`{query}` fits {} devices: {}; name one by its id",
+                many.len(),
+                many.iter().map(|d| format!("{} ({})", d.name, d.id.short())).collect::<Vec<_>>().join(", ")
+            )),
+        }
+    }
+
     /// Takes in what another copy of the state knows: the higher list version and every
     /// revocation. Returns an error and changes nothing if `other` does not verify.
     pub fn merge(&mut self, other: &GroupState) -> Result<()> {
@@ -605,6 +648,38 @@ mod tests {
         let n = broken.len() / 2;
         broken[n] ^= 0xff;
         assert!(GroupState::from_bytes(&broken).is_err());
+    }
+
+    #[test]
+    fn a_member_removes_another_but_not_itself_and_not_twice() {
+        let mut s = setup();
+        let mut elsewhere = s.state.clone();
+        assert!(matches!(s.state.remove_device(&s.a, s.a.id(), 300), Err(IdentityError::Malformed(_))));
+        s.state.remove_device(&s.a, s.b.id(), 300).unwrap();
+        assert!(!s.state.admits(&s.b.id()));
+        assert!(matches!(s.state.remove_device(&s.a, s.b.id(), 301), Err(IdentityError::Revoked)));
+        let stranger = DeviceKey::generate();
+        assert!(matches!(s.state.remove_device(&s.a, stranger.id(), 302), Err(IdentityError::NotMember)));
+        // The removal travels with a merge, like any revocation.
+        elsewhere.merge(&s.state).unwrap();
+        assert!(!elsewhere.admits(&s.b.id()));
+    }
+
+    #[test]
+    fn a_member_is_found_by_id_prefix_or_name_and_a_guess_is_refused() {
+        let mut s = setup();
+        assert_eq!(s.state.find_member(&s.b.id().short()).unwrap().id, s.b.id());
+        assert_eq!(s.state.find_member(&s.b.id().to_hex()).unwrap().id, s.b.id());
+        assert_eq!(s.state.find_member(" Tablet ").unwrap().id, s.b.id());
+        assert!(s.state.find_member("phone").is_err());
+        assert!(s.state.find_member("").is_err());
+        let twin = DeviceKey::generate();
+        s.state.add_device(&s.group_key, twin.id(), "tablet", 250).unwrap();
+        let err = s.state.find_member("tablet").unwrap_err();
+        assert!(err.contains("fits 2 devices"), "{err}");
+        // A removed member is not found any more.
+        s.state.remove_device(&s.a, twin.id(), 300).unwrap();
+        assert_eq!(s.state.find_member("tablet").unwrap().id, s.b.id());
     }
 
     #[test]

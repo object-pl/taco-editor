@@ -408,18 +408,29 @@ impl App {
         let rename = button(cx, Id::new("group-rename"), "Rename this device", ButtonKind::Secondary, move |cx| {
             send(cx, q, Msg::Command("device.rename"))
         });
-        col.child(list).child(div().h(1.0).bg(t.line).no_shrink()).child(
-            div()
-                .row()
-                .items_center()
-                .justify_between()
-                .gap(8.0)
-                .px(12.0)
-                .py(6.0)
-                .no_shrink()
-                .child(rename)
-                .child(leave),
-        )
+        // Another device of the list is selected: it can be removed. The name is in the button, so that
+        // the person (and a screen reader) knows which device the confirmation will be about.
+        let remove = self.selected_device(cx).filter(|d| !d.this && !d.device.is_empty()).map(|d| {
+            let label = format!("Remove {} from group...", d.name);
+            button(cx, Id::new("group-remove"), &label, ButtonKind::Secondary, move |cx| {
+                send(cx, q, Msg::Command("group.remove"))
+            })
+        });
+        let footer = div()
+            .row()
+            .items_center()
+            .justify_between()
+            .gap(8.0)
+            .px(12.0)
+            .py(6.0)
+            .no_shrink()
+            .child(rename)
+            .child(leave);
+        let mut col = col.child(list).child(div().h(1.0).bg(t.line).no_shrink());
+        if let Some(remove) = remove {
+            col = col.child(div().row().px(12.0).pt(6.0).no_shrink().child(remove));
+        }
+        col.child(footer)
     }
 
     /// The devices that are being connected to now, by the last look at the group: a connection that
@@ -458,6 +469,22 @@ impl App {
     /// The way to leave the group, when the host has one.
     pub(crate) fn group_connector(&self) -> Option<Arc<dyn GroupConnector>> {
         self.group.connector.clone()
+    }
+
+    /// The device whose row (or a line under it) is selected in the panel's list.
+    pub(crate) fn selected_device(&self, cx: &Cx) -> Option<DeviceView> {
+        let tree = self.group.tree.as_ref()?;
+        let selected = cx.read(tree, |s| s.selected.clone())?;
+        let row = selected.split('/').next().unwrap_or_default();
+        self.group.view.as_ref()?.devices.iter().find(|d| key(d) == row).cloned()
+    }
+
+    /// A device was removed from the group: it leaves the list now, before the next look at the group.
+    pub(crate) fn forget_device(&mut self, device: &str) {
+        if let Some(view) = &mut self.group.view {
+            view.devices.retain(|d| d.device != device);
+        }
+        self.group.next_poll = 0.0;
     }
 
     /// This device is out of its group: the panel forgets the devices it showed, so that it offers

@@ -155,6 +155,21 @@ pub enum SessionAction {
     LeaveConfirm,
     /// Rename this device (the button of the rename dialog).
     RenameSubmit,
+    /// Remove the device the dialog names from the group (the confirmation of the dialog).
+    RemoveConfirm,
+}
+
+/// "Remove from group": the device it names and what the panel last knew about it.
+pub struct RemoveDialog {
+    /// The whole id of the device, as the node takes it.
+    pub device: String,
+    pub name: String,
+    /// The first characters of the id, as the panel shows them.
+    pub short: String,
+    /// "online now", "last seen 3 min ago", ...
+    pub seen: String,
+    pub pending: Option<Receiver<Result<String, String>>>,
+    pub error: Option<String>,
 }
 
 pub struct RenameDialog {
@@ -231,6 +246,8 @@ pub enum Dialog {
     Join(JoinDialog),
     Leave(LeaveDialog),
     Rename(RenameDialog),
+    /// Remove another device from the group, after the person confirms.
+    Remove(RemoveDialog),
 }
 
 fn unix_now() -> u64 {
@@ -908,6 +925,7 @@ impl App {
             "device.pair" => self.open_pair_dialog(cx),
             "device.join" => self.open_join_dialog(cx),
             "group.leave" => self.open_leave_dialog(cx),
+            "group.remove" => self.open_remove_dialog(cx),
             "device.rename" => self.open_rename_dialog(cx),
             _ => return false,
         }
@@ -962,6 +980,7 @@ impl App {
                 }
             }
             SessionAction::LeaveConfirm => self.confirm_leave(cx),
+            SessionAction::RemoveConfirm => self.confirm_remove(cx),
             SessionAction::RenameSubmit => self.submit_rename(cx),
             SessionAction::CopyCode => {
                 if let Some(Dialog::Pair(p)) = &mut self.dialog
@@ -1203,6 +1222,65 @@ impl App {
         cx.notify();
     }
 
+    // ---- removing another device ----
+
+    /// "Remove from group..." for the device selected in the group panel. This device is not
+    /// removed this way (it leaves), and a device the list does not hold cannot be removed.
+    fn open_remove_dialog(&mut self, cx: &mut Cx) {
+        if self.group_connector().is_none() || self.group_size().is_none() {
+            self.say("This device is not in a group, so there is no device to remove");
+            return;
+        }
+        let Some(d) = self.selected_device(cx) else {
+            self.say("Select another device in the Group panel first");
+            return;
+        };
+        if d.this {
+            self.say("This device is not removed, it leaves: use Leave this group");
+            return;
+        }
+        if d.device.is_empty() {
+            self.say(format!("{} is not in the device list of this group, so it cannot be removed", d.name));
+            return;
+        }
+        let seen = if d.online {
+            if d.idle { "online, idle".to_owned() } else { "online now".to_owned() }
+        } else {
+            match d.last_seen_secs {
+                Some(s) => format!("last seen {}", crate::group_panel::ago(s)),
+                None => "not seen since this device's node started".to_owned(),
+            }
+        };
+        self.dialog = Some(Dialog::Remove(RemoveDialog {
+            device: d.device.clone(),
+            name: d.name.clone(),
+            short: d.id.clone(),
+            seen,
+            pending: None,
+            error: None,
+        }));
+        // Enter is not a removal: the focus starts on Cancel.
+        cx.request_focus(Id::new("session-close"));
+        cx.notify();
+    }
+
+    /// Signs the revocation through the node, on a thread of its own; `pump_pairing` reads the answer.
+    fn confirm_remove(&mut self, cx: &mut Cx) {
+        let Some(connector) = self.group_connector() else { return };
+        let Some(Dialog::Remove(r)) = &mut self.dialog else { return };
+        if r.pending.is_some() {
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        r.pending = Some(rx);
+        r.error = None;
+        let device = r.device.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(connector.remove(&device));
+        });
+        cx.notify();
+    }
+
     /// The device is out of its group: nothing of the old one is kept running or shown.
     fn left_group(&mut self, cx: &mut Cx) {
         self.dialog = None;
@@ -1342,6 +1420,35 @@ impl App {
                     }
                 }
             }
+            Some(Dialog::Remove(r)) => {
+                if let Some(rx) = &r.pending {
+                    match rx.try_recv() {
+                        Ok(Ok(name)) => {
+                            let name = if name.is_empty() { r.name.clone() } else { name };
+                            let device = r.device.clone();
+                            self.close_dialog(cx);
+                            self.forget_device(&device);
+                            self.say(format!(
+                                "Removed {name} from the group. It can come back only by pairing again with a new code"
+                            ));
+                        }
+                        Ok(Err(e)) => {
+                            r.pending = None;
+                            r.error = Some(format!("Removing failed: {e}"));
+                            cx.notify();
+                        }
+                        Err(mpsc::TryRecvError::Empty) => {
+                            let at = cx.now() + 0.1;
+                            cx.request_frame_at(at);
+                        }
+                        Err(mpsc::TryRecvError::Disconnected) => {
+                            r.pending = None;
+                            r.error = Some("Removing stopped without an answer".into());
+                            cx.notify();
+                        }
+                    }
+                }
+            }
             Some(Dialog::Rename(r)) => {
                 if let Some(rx) = &r.pending {
                     match rx.try_recv() {
@@ -1449,6 +1556,12 @@ impl App {
         let act = move |a: SessionAction| move |cx: &mut Cx| send(cx, q, Msg::Session(a));
         let line = |s: String| text(&s, t.ui_text(), t.text).wrapped();
         let muted = |s: String| text(&s, t.ui_text(), t.text_muted).wrapped();
+        // What changes while a dialog is open (progress, a failure), as a status a screen reader reads out.
+        let status = |s: String, color| {
+            div()
+                .child(text(&s, t.ui_text(), color).wrapped())
+                .access(Access::new(Role::Status).label(&s).live(taco_ui::Live::Polite))
+        };
         let width = crate::view::modal_width(cx, DIALOG_WIDTH);
         let mut body = div().col().gap(12.0).p(16.0).w(width);
         let mut buttons: Vec<Element> = Vec::new();
@@ -1773,6 +1886,40 @@ impl App {
                     ButtonKind::Ghost,
                     act(SessionAction::Close),
                 ));
+            }
+            Dialog::Remove(r) => {
+                title = "Remove a device from the group";
+                body = body.child(line(format!("Remove \"{}\" (id {}), {}?", r.name, r.short, r.seen))).child(muted(
+                    format!(
+                        "{name} loses access to the sessions, the agents and the tasks of the group, and to the \
+                         address list on the remote: this device signs a revocation, the other devices take it \
+                         over when they next hear from this one, and every node closes the connections {name} \
+                         has open. What {name} already holds stays there: files it synchronised and the group key. \
+                         To bring it back, pair it again with a new code; its old key stays out for good.",
+                        name = r.name
+                    ),
+                ));
+                if r.pending.is_some() {
+                    body = body.child(status("Removing...".into(), t.text_muted));
+                } else {
+                    buttons.push(button(
+                        cx,
+                        Id::new("remove-confirm"),
+                        "Remove from group",
+                        ButtonKind::Primary,
+                        act(SessionAction::RemoveConfirm),
+                    ));
+                    buttons.push(button(
+                        cx,
+                        Id::new("session-close"),
+                        "Cancel",
+                        ButtonKind::Ghost,
+                        act(SessionAction::Close),
+                    ));
+                }
+                if let Some(e) = &r.error {
+                    body = body.child(status(e.clone(), t.note));
+                }
             }
         }
         // The kit's dialog: a header with the title and a close button, centred in the window.
