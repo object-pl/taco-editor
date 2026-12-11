@@ -26,6 +26,18 @@ const REAP_EVERY: Duration = Duration::from_secs(5);
 const CLOSED_FOR_BACKGROUND: &str = "the network was closed while the app was in the background";
 const CLOSE_NO_SERVICE: u32 = 404;
 const CLOSE_BAD_FRAME: u32 = 400;
+/// The reason of a connection closed because its device was removed from the group. It is the
+/// text of the refusal at admission, so the removed device reads the same reason whether its
+/// connection was open at the removal or not.
+const REVOKED_REASON: &[u8] = b"not a member of the group";
+
+/// An open connection, the device at the other end, and whether only a member may hold it.
+#[derive(Clone)]
+struct Tracked {
+    conn: Connection,
+    remote: DeviceId,
+    guarded: bool,
+}
 
 /// One device's network endpoint. The device key is the iroh secret key, so the device id is
 /// the address other nodes dial. No discovery service is configured: addresses come from the
@@ -44,7 +56,7 @@ pub struct Node {
 /// (closing the endpoint alone closes them with code 0 and no reason), and the watch for the
 /// reason on the connections that others close.
 struct Conns {
-    open: std::sync::Mutex<HashMap<usize, Connection>>,
+    open: std::sync::Mutex<HashMap<usize, Tracked>>,
     away: Arc<Away>,
     /// The node closed its endpoint for the background: calls that fail after that say so.
     closed_for_background: Arc<std::sync::atomic::AtomicBool>,
@@ -56,8 +68,11 @@ impl Conns {
     }
 
     /// Follows a connection until it closes. A peer that closes it with the reason `background` is marked away.
-    fn track(self: &Arc<Self>, conn: Connection, remote: DeviceId) {
-        self.open.lock().unwrap_or_else(|e| e.into_inner()).insert(conn.stable_id(), conn.clone());
+    /// A `guarded` connection is one that only a member of the group may hold: every call this node
+    /// makes, and a served connection of a service that is not open to strangers.
+    fn track(self: &Arc<Self>, conn: Connection, remote: DeviceId, guarded: bool) {
+        let tracked = Tracked { conn: conn.clone(), remote, guarded };
+        self.open.lock().unwrap_or_else(|e| e.into_inner()).insert(conn.stable_id(), tracked);
         let this = self.clone();
         n0_future::task::spawn(async move {
             let reason = conn.closed().await;
@@ -72,10 +87,32 @@ impl Conns {
     }
 
     fn close_all(&self, code: u32, reason: &[u8]) {
-        let open: Vec<Connection> = self.open.lock().unwrap_or_else(|e| e.into_inner()).values().cloned().collect();
+        let open: Vec<Connection> =
+            self.open.lock().unwrap_or_else(|e| e.into_inner()).values().map(|t| t.conn.clone()).collect();
         for conn in open {
             conn.close(code.into(), reason);
         }
+    }
+
+    /// Closes the guarded connections of every device `membership` no longer admits (it was
+    /// removed from the group), with the code [`CLOSE_REFUSED`]. Returns the devices cut off.
+    fn close_not_admitted(&self, membership: &Membership) -> Vec<DeviceId> {
+        let out: Vec<Tracked> = self
+            .open
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .values()
+            .filter(|t| t.guarded && !membership.admits(&t.remote))
+            .cloned()
+            .collect();
+        let mut cut = Vec::new();
+        for t in out {
+            t.conn.close(CLOSE_REFUSED.into(), REVOKED_REASON);
+            if !cut.contains(&t.remote) {
+                cut.push(t.remote);
+            }
+        }
+        cut
     }
 
     fn background_closed(&self) -> bool {
@@ -327,7 +364,7 @@ impl<S: PathStrategy> IrohTransport<S> {
             .map_err(|_| NetError::Connect { peer: peer.device.short(), reason: "timed out".into() })?
             .map_err(|e| NetError::Connect { peer: peer.device.short(), reason: e.to_string() })?;
         watch_paths(conn.clone(), peer.device, "to");
-        self.conns.track(conn.clone(), peer.device);
+        self.conns.track(conn.clone(), peer.device, true);
         *held = Some(conn.clone());
         if !self.slots.reaper.swap(true, std::sync::atomic::Ordering::SeqCst) {
             n0_future::task::spawn(reap(Arc::downgrade(&self.slots)));
@@ -429,6 +466,19 @@ impl ServerBuilder {
         let endpoint = self.endpoint;
         let membership = self.membership;
         let conns = self.conns;
+        // A device removed from the group loses its open connections at once, not at its next request:
+        // a request in progress (a shell, a language server, a running task's output) ends with them.
+        let watcher = {
+            let (membership, conns) = (membership.clone(), conns.clone());
+            let mut changes = membership.changes();
+            tokio::spawn(async move {
+                while changes.changed().await.is_ok() {
+                    for device in conns.close_not_admitted(&membership) {
+                        tracing::info!(peer = %device.short(), "closed the connections of a device removed from the group");
+                    }
+                }
+            })
+        };
         let task = tokio::spawn(async move {
             while let Some(incoming) = endpoint.accept().await {
                 let routes = routes.clone();
@@ -442,17 +492,20 @@ impl ServerBuilder {
                 });
             }
         });
-        ServerHandle { task }
+        ServerHandle { task, watcher }
     }
 }
 
 /// Keeps the accept loop alive. Dropping it stops accepting new connections.
 pub struct ServerHandle {
     task: JoinHandle<()>,
+    /// Closes the connections of devices that leave the group.
+    watcher: JoinHandle<()>,
 }
 
 impl Drop for ServerHandle {
     fn drop(&mut self) {
+        self.watcher.abort();
         self.task.abort();
     }
 }
@@ -467,7 +520,7 @@ async fn serve_connection(conn: Connection, routes: Arc<Vec<Route>>, membership:
         return;
     };
     watch_paths(conn.clone(), remote, "from");
-    conns.track(conn.clone(), remote);
+    conns.track(conn.clone(), remote, !routes[index].open);
     let refuse = |conn: &Connection| {
         tracing::debug!(peer = %remote.short(), "refused: not a member of the group");
         conn.close(CLOSE_REFUSED.into(), b"not a member of the group");

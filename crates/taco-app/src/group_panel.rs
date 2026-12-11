@@ -43,6 +43,8 @@ pub(crate) struct GroupPanel {
     /// Actions (a task, a shell, a language server) whose "connecting..." was already said in the
     /// status bar, so that it is said once and not at every look at the group.
     said_connecting: BTreeSet<String>,
+    /// When `group.state` of the identity folder was last taken in (its time and size).
+    state_seen: Option<(std::time::SystemTime, u64)>,
 }
 
 /// The id of a device's row; its name alone is not unique in a group.
@@ -290,6 +292,7 @@ impl App {
         let shown = self.panel_open(cx, crate::panels::Panel::Group);
         self.group.next_poll = now + if shown { POLL_SHOWN } else { POLL_HIDDEN };
         cx.request_frame_at(self.group.next_poll);
+        self.take_in_group_state();
         let view = connector.view();
         if self.group.view.as_ref() == Some(&view) {
             return;
@@ -307,6 +310,26 @@ impl App {
         }
         self.group.view = Some(view);
         cx.notify();
+    }
+
+    /// The node saves every change of the device list to `group.state` (a device removed here or
+    /// on another device, a name, a pairing). The editor's own session signs and encrypts with the
+    /// state it loaded, so a changed file is merged into it: a removed device is not a recipient of
+    /// the next session document. A merge only adds what verifies; a file of another group changes nothing.
+    fn take_in_group_state(&mut self) {
+        let (Some(identity), Some(dir)) = (&self.identity, &self.host.identity) else { return };
+        let path = dir.join("group.state");
+        let Ok(meta) = std::fs::metadata(&path) else { return };
+        let stamp = meta.modified().ok().map(|m| (m, meta.len()));
+        if stamp.is_none() || stamp == self.group.state_seen {
+            return;
+        }
+        let Some(disk) = std::fs::read(&path).ok().and_then(|b| taco_identity::GroupState::from_bytes(&b).ok()) else {
+            return;
+        };
+        let shared = identity.state();
+        let _ = shared.write().unwrap_or_else(|e| e.into_inner()).merge(&disk);
+        self.group.state_seen = stamp;
     }
 
     /// `(online, total)` once the group has been read and is non-empty.

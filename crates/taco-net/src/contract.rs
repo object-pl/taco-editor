@@ -301,6 +301,13 @@ impl GossipCache {
         }
     }
 
+    /// Forgets a device (it was removed from the group): its last state no longer counts for a
+    /// placement, and the panel does not list it from gossip.
+    pub fn forget(&self, device: &DeviceId) {
+        self.lock().remove(device);
+        self.bidders.lock().unwrap_or_else(|e| e.into_inner()).retain(|_, d| d != device);
+    }
+
     /// The dials to a device failed in a row: it is offline until it is heard from again.
     pub fn mark_down(&self, device: DeviceId) {
         if let Some(e) = self.lock().get_mut(&device) {
@@ -646,7 +653,21 @@ impl<T: Transport + 'static> ContractNet<T> {
 
     /// How many peers this node has an address for (itself not counted).
     pub fn peer_count(&self) -> usize {
-        self.inner.peers.all().iter().filter(|p| p.device != self.inner.me).count()
+        self.others().len()
+    }
+
+    /// The peers this node talks to: every address it has, but its own, and, once it knows the
+    /// group ([`introduce_as`](Self::introduce_as)), only the devices the group admits now. A device
+    /// removed from the group gets no gossip, no hello and no announcement of a task, even while
+    /// `peers.txt` or the peer list on the remote still name it.
+    fn others(&self) -> Vec<PeerAddr> {
+        let group = self.inner.introducer.read().unwrap_or_else(|e| e.into_inner()).as_ref().map(|i| i.group.clone());
+        self.inner
+            .peers
+            .all()
+            .into_iter()
+            .filter(|p| p.device != self.inner.me && group.as_ref().is_none_or(|g| g.admits(&p.device)))
+            .collect()
     }
 
     /// Makes this node say hello to its peers (see the module comment): `own` is the address it
@@ -717,6 +738,17 @@ impl<T: Transport + 'static> ContractNet<T> {
     }
 
     async fn call(&self, peer: &PeerAddr, request: &Request) -> Result<Response> {
+        // Nothing goes to a device that was removed from the group: not a task, not its output.
+        let removed = self
+            .inner
+            .introducer
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .is_some_and(|i| !i.group.admits(&peer.device));
+        if removed {
+            return Err(NetError::NotMember(peer.device.short()));
+        }
         if is_work(request) {
             self.inner.pace.boost(BOOST);
         }
@@ -781,7 +813,7 @@ impl<T: Transport + 'static> ContractNet<T> {
     async fn push_state(&self) -> usize {
         let state = lock_agent(&self.inner.agent).state.clone();
         let mut calls = JoinSet::new();
-        for peer in self.inner.peers.all().into_iter().filter(|p| p.device != self.inner.me) {
+        for peer in self.others() {
             if self.inner.cache.presence_of_device(&peer.device) != Some(Presence::Online) {
                 continue;
             }
@@ -826,7 +858,7 @@ impl<T: Transport + 'static> ContractNet<T> {
     /// refreshed.
     pub async fn gossip_round(&self) {
         let mut calls = JoinSet::new();
-        for peer in self.inner.peers.all().into_iter().filter(|p| p.device != self.inner.me) {
+        for peer in self.others() {
             let this = self.clone();
             calls.spawn(async move {
                 let outcome = this.gossip_once(&peer).await;
@@ -848,7 +880,7 @@ impl<T: Transport + 'static> ContractNet<T> {
     /// is not due again until its wait is over.
     fn gossip_tick(&self) {
         let now = Instant::now();
-        for peer in self.inner.peers.all().into_iter().filter(|p| p.device != self.inner.me) {
+        for peer in self.others() {
             // A word from the peer (it dialed this node) is as good as an answer.
             let heard = self.inner.cache.age_of(&peer.device);
             let due = self.health(peer.device, |h| {
@@ -915,7 +947,7 @@ impl<T: Transport + 'static> ContractNet<T> {
             vec![(agent.id().clone(), agent.bid(ann))]
         };
         let mut calls = JoinSet::new();
-        for peer in self.inner.peers.all().into_iter().filter(|p| p.device != self.inner.me) {
+        for peer in self.others() {
             let this = self.clone();
             let request = Request::Announce(Box::new(ann.clone()));
             calls.spawn(async move {

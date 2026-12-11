@@ -20,6 +20,9 @@ pub enum NetError {
     /// The peer closed the connection because this device is not a member of its group.
     #[error("the peer refused this device: {0}")]
     Refused(String),
+    /// This node does not call the device: the group does not admit it (it was removed).
+    #[error("{0} is not a member of the group")]
+    NotMember(String),
     #[error("connection failed: {0}")]
     Io(String),
     /// The peer handled the request and answered with an error.

@@ -150,6 +150,20 @@ impl GroupDir {
         Ok(DeviceKey::from_secret_bytes(from_hex32(&fs::read_to_string(self.file("device.key"))?)?))
     }
 
+    /// Replaces the device key with a new one, for a device that is in no group: its old key was
+    /// removed from the group it joins again (a revoked key stays out for good), or is still listed
+    /// there after it left. The machine is the same, so the introducer can still ask whether the new
+    /// device replaces the old entry.
+    pub fn renew_device(&self) -> io::Result<DeviceKey> {
+        if self.has_group() {
+            return Err(bad("the device key of a device in a group is not replaced"));
+        }
+        fs::create_dir_all(&self.path)?;
+        let d = DeviceKey::generate();
+        write_secret(&self.file("device.key"), &d.secret_bytes())?;
+        Ok(d)
+    }
+
     pub fn save_state(&self, state: &GroupState) -> io::Result<()> {
         let bytes = state.to_bytes().map_err(|e| bad(e.to_string()))?;
         fs::write(self.file("group.state"), bytes)
