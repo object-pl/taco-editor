@@ -81,7 +81,8 @@ exchange is used.
   request it cannot open gets an error and leaves the code usable, as on the local network. The
   relay sees the throwaway keys of both endpoints and the size and timing of the exchange.
 - A code that names a loopback address (tests, one machine) opens no port to the network and starts
-  no relay path.
+  no relay path. A device whose relay setting is `none` starts no relay path either; the tests of the
+  editor pair that way, so they reach neither a public relay nor the internet.
 
 ### Session remote
 

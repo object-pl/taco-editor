@@ -39,9 +39,9 @@ home, where the local network path below is blocked by the firewall.
 
 The local network path (TCP, `lan=` in the code) runs at the same time, for two devices on one network
 without the internet; the first path that answers wins and a failure of one does not stop the other
-(`docs/security.md`, "Pairing in the editor and the tray"). With `--relay none` in the file `relay` the
-code has the endpoint's IP addresses and no relay, and pairing works only where the devices reach each
-other directly. A browser pairs differently: with the code `taco-node` writes to `pair.code`, through
+(`docs/security.md`, "Pairing in the editor and the tray"). With `none` in the file `relay` or in
+`network.relay` no endpoint is started: the code names the TCP port alone (`lan=`), and pairing works only
+where the joining device reaches that port. A browser pairs differently: with the code `taco-node` writes to `pair.code`, through
 the node's own endpoint (`docs/web.md`).
 
 Decision: the default stays `public`, which is one fixed public relay (`euc1`) and not the nearest of four. A relay only delivers to clients attached to it, so two devices that each pick the nearest one reach each other only when they pick the same, and on a link whose latency jitters (satellite, mobile) a device switches its relay every few seconds and the relay recorded in the address of the others is wrong half the time. A node also tries its own relay for every peer, next to the one recorded for the peer. A URL written into the code as the default would send the

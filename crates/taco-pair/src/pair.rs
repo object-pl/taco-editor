@@ -167,9 +167,12 @@ impl HostOptions {
     }
 
     /// The TCP port and the relay with the relay setting `relay`. A loopback `advertise` (tests, a
-    /// machine with no network) keeps the pairing on this machine: no relay either.
+    /// machine with no network) keeps the pairing on this machine: no relay either. So does the
+    /// setting `none`: without a relay the iroh path could only go where the TCP port goes, and the
+    /// endpoint would still probe the router for port mappings.
     pub fn everywhere(advertise: IpAddr, port: u16, ttl_secs: u64, relay: Option<String>) -> Self {
-        let net = (!advertise.is_loopback()).then(|| NetPaths { relay, ..NetPaths::default() });
+        let no_relay = relay.as_deref().is_some_and(|r| r.trim() == "none");
+        let net = (!advertise.is_loopback() && !no_relay).then(|| NetPaths { relay, ..NetPaths::default() });
         Self { advertise, port, ttl_secs, lan: true, net }
     }
 }

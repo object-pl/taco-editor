@@ -208,6 +208,11 @@ fn project(remote: &Remote) -> Project {
     Project { a, b, _seed: seed }
 }
 
+/// The relay setting of every test device: none. "Pair a device" advertises the machine's own
+/// address, and with a relay it would also start an endpoint on the public relay; the tests stay on
+/// this machine and pair over the local network path.
+const NO_RELAY: &str = "[network]\nrelay = \"none\"\n";
+
 /// One device: a configuration folder with the machine settings and an identity folder.
 struct Device {
     config: TempDir,
@@ -218,7 +223,7 @@ impl Device {
         let config = TempDir::new(tag);
         std::fs::write(
             config.0.join("machine.toml"),
-            format!("auto_save = false\n[lsp]\nrust = \"off\"\n[session]\nremote = \"{remote_url}\"\n"),
+            format!("auto_save = false\n{NO_RELAY}[lsp]\nrust = \"off\"\n[session]\nremote = \"{remote_url}\"\n"),
         )
         .unwrap();
         Device { config }
@@ -585,7 +590,8 @@ fn a_second_device_pairs_by_its_code_and_both_can_open_the_session() {
 /// A device whose configuration has no session remote: pairing and leaving need none.
 fn plain_device(tag: &str) -> Device {
     let config = TempDir::new(tag);
-    std::fs::write(config.0.join("machine.toml"), "auto_save = false\n[lsp]\nrust = \"off\"\n").unwrap();
+    std::fs::write(config.0.join("machine.toml"), format!("auto_save = false\n{NO_RELAY}[lsp]\nrust = \"off\"\n"))
+        .unwrap();
     Device { config }
 }
 
@@ -697,6 +703,10 @@ fn the_pairing_dialog_copies_the_code_next_to_the_qr_code() {
     a.click(Id::new("pair-copy"));
     assert_eq!(a.ui.cx.clipboard(), code);
     a.ui.accessibility().expect(Role::Button, "Copied");
+    // The test device has no relay: the code names the local network only, and nothing was started
+    // on a relay.
+    let hints = taco_identity::PairingOffer::decode(&code).unwrap().hints;
+    assert!(hints.iter().all(|h| h.starts_with("lan=")), "{hints:?}");
 }
 
 /// A group connector over a real identity folder, as the node's connectors are: leaving removes the

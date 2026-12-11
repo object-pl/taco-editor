@@ -235,6 +235,10 @@ fn the_host_starts_when_one_path_cannot() {
     assert!(PairHost::start_with(&identity, &options).is_err());
     // A code for this machine only (loopback) is not offered through a relay.
     assert!(HostOptions::everywhere(LOCAL, 0, 60, None).net.is_none());
-    assert!(HostOptions::everywhere(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 7)), 0, 60, None).net.is_some());
+    let lan = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 7));
+    assert!(HostOptions::everywhere(lan, 0, 60, None).net.is_some());
+    // Nor is one whose relay setting is `none`: the local network is the only path then.
+    assert!(HostOptions::everywhere(lan, 0, 60, Some(" none\n".into())).net.is_none());
+    assert!(HostOptions::everywhere(lan, 0, 60, Some("https://relay.example.net/".into())).net.is_some());
     cleanup(&[&a]);
 }
