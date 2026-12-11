@@ -139,6 +139,9 @@ pub struct NetPaths {
     pub relay_only: bool,
     /// Accept any certificate of the relay. Only for tests with a relay in the process.
     pub insecure_relay: bool,
+    /// The idle limit of the QUIC connection; `None` keeps iroh's (30 s). A test sets a short one
+    /// to show that the keep-alives hold a connection open while the introducer waits.
+    pub idle_timeout: Option<std::time::Duration>,
 }
 
 /// How the introducer can be reached while its code is shown.

@@ -6,7 +6,7 @@ use std::fs;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener};
 use std::time::Duration;
 
-use taco_identity::PairingOffer;
+use taco_identity::{MachineHint, PairingOffer};
 use taco_pair::identity::GroupDir;
 use taco_pair::pair::{self, HostOptions, JoinOptions, Joined, NetPaths, PairHost};
 
@@ -26,7 +26,7 @@ fn cleanup(dirs: &[&GroupDir]) {
 
 /// The relay of the test, through it only.
 fn relay_paths(url: &str) -> NetPaths {
-    NetPaths { relay: Some(url.to_owned()), relay_only: true, insecure_relay: true }
+    NetPaths { relay: Some(url.to_owned()), relay_only: true, insecure_relay: true, idle_timeout: None }
 }
 
 /// A port on this machine that nobody listens on: what a closed firewall looks like from outside.
@@ -120,6 +120,50 @@ async fn both_paths_reach_the_introducer_and_the_device_is_added_once() {
     assert!(host.joined().is_none());
     assert_eq!(a.load().unwrap().members().len(), 2);
     cleanup(&[&a, &b]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_introducer_answers_the_replace_question_seconds_later_and_the_relay_connection_holds() {
+    let (_map, relay_url, _server) = iroh::test_utils::run_relay_server().await.unwrap();
+    let url = relay_url.to_string();
+    // A group with a tablet from the fake machine `fake-tablet`, paired on loopback.
+    let a = temp("replace-a");
+    a.create_group("desktop").unwrap();
+    let old = temp("replace-old");
+    let first = PairHost::start(&a.load().unwrap(), LOCAL, 0, 60).unwrap();
+    let machine = |group: &taco_identity::GroupId| MachineHint::derive(group, "fake-tablet");
+    pair::join_from(&old, first.code(), "Fake Tab S9", None, machine).unwrap();
+    let old_id = old.ensure_device().unwrap().id();
+
+    // Through the relay only, with an idle limit of 3 s on both ends: shorter than the wait for the
+    // answer, and shorter than iroh's own keep-alive (5 s). Only the pairing keep-alive holds it.
+    let idle = NetPaths { idle_timeout: Some(Duration::from_secs(3)), ..relay_paths(&url) };
+    assert!(taco_pair::net::KEEP_ALIVE < Duration::from_secs(3));
+    let options = HostOptions { lan: false, net: Some(idle.clone()), ..HostOptions::lan(LOCAL, 0, 60) };
+    let identity = a.load().unwrap();
+    let host = tokio::task::spawn_blocking(move || PairHost::start_with(&identity, &options).unwrap()).await.unwrap();
+    host.ask_to_replace(true);
+    let again = temp("replace-again");
+    let joining = {
+        let (dir, code) = (again.clone(), host.code().to_owned());
+        let options = JoinOptions { lan: false, net: Some(idle), ..JoinOptions::default() };
+        tokio::task::spawn_blocking(move || pair::join_with(&dir, &code, "Tablet", &options, machine))
+    };
+    let question = loop {
+        if let Some(q) = host.question() {
+            break q;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    assert_eq!(question.old.id, old_id);
+    // The person reads the question for a while.
+    tokio::time::sleep(Duration::from_secs(7)).await;
+    host.answer(true);
+    assert_eq!(joining.await.unwrap().unwrap(), 2, "the old tablet is replaced");
+    let joined = wait_joined(&host);
+    assert_eq!(joined.replaced.map(|e| e.id), Some(old_id));
+    assert!(a.load().unwrap().state().read().unwrap().is_revoked(&old_id));
+    cleanup(&[&a, &old, &again]);
 }
 
 #[test]

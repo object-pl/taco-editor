@@ -14,6 +14,7 @@ use std::sync::{Arc, OnceLock, mpsc};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
+use iroh::endpoint::QuicTransportConfig;
 use iroh::tls::CaTlsConfig;
 use taco_identity::{DeviceId, DeviceKey, PairingOffer};
 use taco_net::{
@@ -37,6 +38,9 @@ const FLUSH_WAIT: Duration = Duration::from_secs(3);
 const CLOSE_WAIT: Duration = Duration::from_secs(2);
 /// At most this many IP addresses go into the code; the relay is the path that has to work.
 const MAX_ADDRS: usize = 4;
+/// Keep-alive of a pairing connection: well under the idle limit of QUIC (30 s by default), so the
+/// wait for the person at the introducer (up to `REPLACE_WAIT`, 60 s) does not end the connection.
+pub const KEEP_ALIVE: Duration = Duration::from_secs(1);
 
 impl NetPaths {
     /// The relay choice of the setting; `None` is the default, `public`.
@@ -54,11 +58,19 @@ impl NetPaths {
 
     async fn bind(&self, key: &DeviceKey, config: &NetConfig) -> Result<Node, NetError> {
         let insecure = self.insecure_relay;
-        Node::bind_with(
-            key,
-            config,
-            move |b| if insecure { b.ca_tls_config(CaTlsConfig::insecure_skip_verify()) } else { b },
-        )
+        // The introducer may wait for a person (replace an earlier device?) with nothing else on
+        // the connection; keep-alives every second keep it open whatever the idle limit.
+        let mut quic = QuicTransportConfig::builder()
+            .keep_alive_interval(KEEP_ALIVE)
+            .default_path_keep_alive_interval(KEEP_ALIVE);
+        if let Some(idle) = self.idle_timeout {
+            quic = quic.max_idle_timeout(idle.try_into().ok());
+        }
+        let quic = quic.build();
+        Node::bind_with(key, config, move |b| {
+            let b = b.transport_config(quic);
+            if insecure { b.ca_tls_config(CaTlsConfig::insecure_skip_verify()) } else { b }
+        })
         .await
     }
 }
