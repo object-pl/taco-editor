@@ -523,6 +523,11 @@ impl Default for JoinOptions {
     }
 }
 
+/// The first line of the error when no path reached the other device.
+pub const UNREACHABLE: &str = "The device that shows the code could not be reached. Check that both devices are online \
+     and that the code is still shown on the other device (a code works once, for 5 minutes). On the same network, \
+     the firewall of the device that shows the code may also block Taco.";
+
 /// The local network path: the request over TCP, the sealed answer back.
 fn call_lan(addr: SocketAddr, request_frame: &[u8]) -> io::Result<Vec<u8>> {
     let mut stream = TcpStream::connect_timeout(&addr, IO_TIMEOUT)?;
@@ -649,7 +654,7 @@ pub fn join_with(
     if let Some(message) = refusal {
         return Err(bad(format!("the other device refused: {message}")));
     }
-    Err(io::Error::new(io::ErrorKind::NotConnected, failures.join("; ")))
+    Err(io::Error::new(io::ErrorKind::NotConnected, format!("{UNREACHABLE}\n{}", failures.join("; "))))
 }
 
 /// Saves what the grant brings and returns the number of devices now in the group.

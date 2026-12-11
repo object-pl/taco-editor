@@ -1668,7 +1668,12 @@ impl App {
                     body = body.child(muted("Joining...".into()));
                 }
                 if let Some(e) = &j.error {
-                    body = body.child(text(e, t.ui_text(), t.note));
+                    // What to check first; the technical detail (each path and its error) below it.
+                    let (first, detail) = e.split_once('\n').unwrap_or((e.as_str(), ""));
+                    body = body.child(text(first, t.ui_text(), t.note).wrapped());
+                    if !detail.is_empty() {
+                        body = body.child(muted(detail.to_owned()));
+                    }
                 }
                 buttons.push(button(
                     cx,
