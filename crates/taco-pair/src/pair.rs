@@ -1,28 +1,53 @@
-//! Pairing a device on the local network (spec 11.1), without a transport crate.
+//! Pairing a device with a code (spec 11.1): through a relay and on the local network at once.
 //!
-//! The introducer ([`PairHost`]) opens a TCP port and shows the pairing code as text and as a QR
-//! code. The code (`taco-pair:1:...`) carries the group, the introducer's device id, a one-time
-//! token, the expiry and the address as a hint (`lan=IP:PORT`). The joining device ([`join`]) types
-//! or pastes the code, sends a join request signed with its own key and gets the grant: the group
-//! state and the group key sealed to its device key. The checks are `taco_identity::Pairing`'s:
-//! the token works once, the code expires, a wrong token leaves the code usable.
+//! The introducer ([`PairHost`]) shows the pairing code as text and as a QR code. While it is shown
+//! the code is served on two paths, and each joins the same exchange ([`Exchange`]):
 //!
-//! The frame is a 4-byte big-endian length and the bytes. Every frame is sealed with a key made
+//! - through iroh ([`crate::net`]): an endpoint with a key made for this code, attached to the relay
+//!   of the device's settings (`network.relay`, the file `relay` of the node's folder, `public` by
+//!   default). The joining device dials it through that relay, or directly when the network lets it.
+//!   Nothing listens on a port of the introducer, so no firewall rule is needed. This is the path for
+//!   devices on different networks, and on Windows the one that works without asking for a rule.
+//! - over TCP: a port on all interfaces (`lan=IP:PORT`), for two devices on one network without the
+//!   internet. A firewall of the introducer blocks it unless a rule lets it in.
+//!
+//! [`PairHost::start`] opens the TCP port alone, as earlier versions did; the editor and the tray use
+//! [`PairHost::start_with`] with both. The code (`taco-pair:1:...`) carries the group, the
+//! introducer's device id, a one-time token, the expiry and the hints of the paths: `lan=IP:PORT`
+//! for TCP, `node=<endpoint id>`, `relay=URL` and `addr=IP:PORT` for iroh. A code of an earlier
+//! version has `lan=` alone and pairs over TCP; an earlier joining device reads `lan=` of a new code
+//! and ignores the rest. The joining device ([`join`], [`join_with`]) types, pastes or scans the
+//! code, starts every path the code names at the same time and keeps the first grant; one path that
+//! fails does not hold up the other. When none reaches the introducer, the error says what to check
+//! ([`UNREACHABLE`]) in its first line and lists each path with its error in the second. The
+//! endpoint and the port close when a device joined, when the code expired or when the host is
+//! dropped (the window is closed).
+//!
+//! The joining device sends a join request signed with its own key and gets the grant: the group
+//! state and the group key sealed to its device key. The checks are `taco_identity::Pairing`'s: the
+//! token works once, the code expires, a wrong token leaves the code usable. Requests of both paths
+//! are answered one at a time, so a device that reaches the introducer both ways is added once; the
+//! slower path is told that the code was used.
+//!
+//! A TCP frame is a 4-byte big-endian length and the bytes; over iroh one request and one answer of
+//! the `taco/pair-sealed/1` service carry the same bytes. Every frame is sealed with a key made
 //! from the code's token (`taco_identity::pairchannel`, XChaCha20-Poly1305), so the stream is
 //! encrypted and the peer is authenticated by knowing the code: a bystander on the network reads
 //! random bytes, and a connection whose first frame was not sealed with the token is closed
-//! without an answer. Inside, the request is signed by the new device and carries the token; the
-//! answer starts with 1 and the grant, or with 0 and a message. The grant holds the group key
-//! encrypted to the new device's own key as well, a second layer that stays when the code leaks
-//! after the fact. The grant is followed by the introductions: where the introducer's node and the
-//! nodes it knows can be reached (`GroupDir::introductions`, from `self.addr`, `peers.txt` and
-//! `peers.known`). The joining device keeps them in `peers.known`, which its node reads at start, so
-//! it finds the group without a `peers.txt`. An introducer of an earlier version sends the grant
-//! alone and an earlier joining device ignores the rest; both cases pair as before. Scanning the QR code with a camera is not wired on the tablet; typing the code
-//! is the way in for now.
+//! without an answer. Over iroh the QUIC connection is encrypted as well, and the joining device
+//! checks that the endpoint holds the key the code names. Inside, the request is signed by the new
+//! device and carries the token; the answer starts with 1 and the grant, or with 0 and a message.
+//! The grant holds the group key encrypted to the new device's own key as well, a second layer that
+//! stays when the code leaks after the fact. The grant is followed by the introductions: where the
+//! introducer's node and the nodes it knows can be reached (`GroupDir::introductions`, from
+//! `self.addr`, `peers.txt` and `peers.known`). The joining device keeps them in `peers.known`, which
+//! its node reads at start, so it finds the group without a `peers.txt`. An introducer of an earlier
+//! version sends the grant alone and an earlier joining device ignores the rest; both cases pair as
+//! before.
 //!
-//! The network pairing of `taco-net` (iroh, relays) is the second implementation of the same
-//! exchange for devices that are not on one network.
+//! `taco_net::join` (`taco/pair/1`) is a different exchange: the unsealed one that `taco-node`
+//! offers to a browser with the code in `pair.code` (`docs/web.md`). A browser does not pair with
+//! the code of the editor or the tray.
 
 use std::io::{self, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream, ToSocketAddrs, UdpSocket};

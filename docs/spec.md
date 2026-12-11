@@ -241,7 +241,7 @@ Plik `.taco/policy.toml` na chronionej gałęzi określa twarde reguły, np. „
 
 ### 11.4 Szyfrowanie między maszynami
 
-Każda droga, którą bajty opuszczają maszynę, jest szyfrowana i uwierzytelniona: połączenia iroh (QUIC/TLS, klucz urządzenia sprawdzany względem podpisanej listy), parowanie w sieci lokalnej (ramki zapieczętowane kluczem z tokenu w kodzie QR), zdalne repozytorium sesji (tylko `https`, `ssh` albo adres pętli zwrotnej). Co dokładnie chroni którą drogę, czego nie chroni i jakim testem to sprawdzono: `docs/security.md`.
+Każda droga, którą bajty opuszczają maszynę, jest szyfrowana i uwierzytelniona: połączenia iroh (QUIC/TLS, klucz urządzenia sprawdzany względem podpisanej listy), parowanie przez relay i w sieci lokalnej naraz (w obu ramki zapieczętowane kluczem z tokenu w kodzie QR; przez relay dodatkowo QUIC do punktu końcowego, który kod wskazuje), zdalne repozytorium sesji (tylko `https`, `ssh` albo adres pętli zwrotnej). Co dokładnie chroni którą drogę, czego nie chroni i jakim testem to sprawdzono: `docs/security.md`.
 
 ## 12. Zespół (etap 2)
 

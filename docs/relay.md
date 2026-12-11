@@ -26,6 +26,24 @@ The URL a node attaches to is part of its address. The pairing code carries it, 
 publishes it (encrypted), and `peers.txt` lines may name it (`<device id> relay=URL`), so a device
 that joins with a code needs no relay setting of its own to reach the introducer.
 
+## Pairing through the relay
+
+"Pair a device" in the editor and in the tray pairs through the relay by default. While the code is
+shown, the device runs an iroh endpoint of its own for that code, attached to the relay of the table
+above (the file `relay` of the node's folder, else `network.relay`, else `public`), and the code names
+the endpoint (`node=`) and the relay (`relay=`). "Join a group" dials it through the relay in the code;
+its own setting is used only for a code that names no relay. Nothing on the device that shows the code
+listens on a port, so no firewall rule is asked for. This is what lets a tablet away from home (for
+example on mobile data, or behind a VPN client that routes the home network) join a Windows laptop at
+home, where the local network path below is blocked by the firewall.
+
+The local network path (TCP, `lan=` in the code) runs at the same time, for two devices on one network
+without the internet; the first path that answers wins and a failure of one does not stop the other
+(`docs/security.md`, "Pairing in the editor and the tray"). With `--relay none` in the file `relay` the
+code has the endpoint's IP addresses and no relay, and pairing works only where the devices reach each
+other directly. A browser pairs differently: with the code `taco-node` writes to `pair.code`, through
+the node's own endpoint (`docs/web.md`).
+
 Decision: the default stays `public`, which is one fixed public relay (`euc1`) and not the nearest of four. A relay only delivers to clients attached to it, so two devices that each pick the nearest one reach each other only when they pick the same, and on a link whose latency jitters (satellite, mobile) a device switches its relay every few seconds and the relay recorded in the address of the others is wrong half the time. A node also tries its own relay for every peer, next to the one recorded for the peer. A URL written into the code as the default would send the
 metadata of every installation through one company's server, and a relay costs bandwidth. A group
 that wants its own relay writes the URL into `network.relay` of its group settings, or into `relay` once per device
