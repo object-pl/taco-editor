@@ -33,15 +33,27 @@ pub fn start_pairing(
         group.create_group(device_name).map_err(|e| format!("the group could not be created: {e}"))?;
     }
     let identity = group.load().map_err(|e| format!("the group cannot be loaded: {e}"))?;
-    let host = PairHost::start(&identity, advertise, 0, ttl_secs).map_err(|e| e.to_string())?;
+    // Through the relay of the node and on the local network: the relay needs no rule in the firewall.
+    let options = pair::HostOptions::everywhere(advertise, 0, ttl_secs, relay_setting(dir));
+    let host = PairHost::start_with(&identity, &options).map_err(|e| e.to_string())?;
     Ok((host, created))
+}
+
+/// The relay of the node: the file `relay` of its folder, `None` (public) without one.
+fn relay_setting(dir: &Path) -> Option<String> {
+    std::fs::read_to_string(dir.join("relay")).ok()
 }
 
 /// Joins the group of the code. Returns how many devices the group has now. A device that is in a
 /// group already is refused (`taco_pair::pair::join` checks it too), so that the keys of its group
 /// are never overwritten.
 pub fn join_group(dir: &Path, code: &str, device_name: &str) -> Result<usize, String> {
-    pair::join(&GroupDir::new(dir), code, device_name).map_err(|e| e.to_string())
+    let options = pair::JoinOptions {
+        net: Some(pair::NetPaths { relay: relay_setting(dir), ..pair::NetPaths::default() }),
+        ..pair::JoinOptions::default()
+    };
+    pair::join_with(&GroupDir::new(dir), code, device_name, &options, taco_pair::machine::hint)
+        .map_err(|e| e.to_string())
 }
 
 /// The QR code as pixels for a window: `0x00RRGGBB` per pixel, rows from the top, `scale` pixels per

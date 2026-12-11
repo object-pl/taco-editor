@@ -28,7 +28,7 @@ use std::io::{self, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream, ToSocketAddrs, UdpSocket};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -103,7 +103,105 @@ pub struct ReplaceQuestion {
     pub old: DeviceEntry,
 }
 
-/// The introducer's side of one pairing: a listener on its own thread.
+/// The paths over iroh: through the relay, or directly when the two devices see each other.
+#[derive(Clone, Debug, Default)]
+pub struct NetPaths {
+    /// The relay setting, the text of `network.relay` (`public`, `public-nearest`, `none` or the
+    /// URLs of relays of your own); `None` is `public`. The joining device uses the relay the code
+    /// names and this one only when the code names none.
+    pub relay: Option<String>,
+    /// No IP transport on the endpoint: everything goes through the relay (tests, `--paths relay`).
+    pub relay_only: bool,
+    /// Accept any certificate of the relay. Only for tests with a relay in the process.
+    pub insecure_relay: bool,
+}
+
+/// How the introducer can be reached while its code is shown.
+#[derive(Clone, Debug)]
+pub struct HostOptions {
+    /// The address the `lan=` hint names (see [`lan_address`]).
+    pub advertise: IpAddr,
+    /// The TCP port; 0 picks a free one.
+    pub port: u16,
+    pub ttl_secs: u64,
+    /// Open the TCP port on the local network.
+    pub lan: bool,
+    /// Serve the code over iroh too (the default of the app and the tray).
+    pub net: Option<NetPaths>,
+}
+
+impl HostOptions {
+    /// The TCP port only, as `PairHost::start` has always done.
+    pub fn lan(advertise: IpAddr, port: u16, ttl_secs: u64) -> Self {
+        Self { advertise, port, ttl_secs, lan: true, net: None }
+    }
+
+    /// The TCP port and the relay with the relay setting `relay`. A loopback `advertise` (tests, a
+    /// machine with no network) keeps the pairing on this machine: no relay either.
+    pub fn everywhere(advertise: IpAddr, port: u16, ttl_secs: u64, relay: Option<String>) -> Self {
+        let net = (!advertise.is_loopback()).then(|| NetPaths { relay, ..NetPaths::default() });
+        Self { advertise, port, ttl_secs, lan: true, net }
+    }
+}
+
+/// One pairing as the introducer answers it, the same for every path: a request frame in, the
+/// sealed answer out. The code works once, so the paths share it.
+pub(crate) struct Exchange {
+    offer: PairingOffer,
+    group_key: GroupKey,
+    device_key: DeviceKey,
+    state: Arc<RwLock<GroupState>>,
+    dir: GroupDir,
+    pairing: Mutex<Pairing>,
+    ask: Arc<AtomicBool>,
+    questions: Sender<ReplaceQuestion>,
+    answers: Mutex<Receiver<bool>>,
+    joined: Sender<Joined>,
+    stop: Arc<AtomicBool>,
+    done: AtomicBool,
+}
+
+impl Exchange {
+    /// Whether the code still takes requests: shown, not expired, nobody joined with it yet.
+    pub(crate) fn open(&self) -> bool {
+        !self.stop.load(Ordering::Relaxed) && !self.done.load(Ordering::Relaxed) && unix_now() <= self.offer.expires_at
+    }
+
+    /// A device joined with this code.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    pub(crate) fn joined_here(&self) -> bool {
+        self.done.load(Ordering::Relaxed)
+    }
+
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    pub(crate) fn state_snapshot(&self) -> GroupState {
+        self.state.read().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// The sealed answer to one request frame, or `None` for a frame that was not sealed with this
+    /// code's key: not someone who was given the code. Such a frame gets no answer and leaves the
+    /// code usable. Requests are answered one at a time.
+    pub(crate) fn answer(&self, request_frame: &[u8]) -> Option<Vec<u8>> {
+        let request = self.offer.open_request(request_frame).ok()?;
+        let mut pairing = self.pairing.lock().unwrap_or_else(|e| e.into_inner());
+        let answers = self.answers.lock().unwrap_or_else(|e| e.into_inner());
+        let asker = Asker { enabled: &self.ask, questions: &self.questions, answers: &answers, stop: &self.stop };
+        let answer = serve(&request, &self.group_key, &self.device_key, &self.state, &self.dir, &mut pairing, &asker);
+        let reply = match &answer {
+            Ok((grant, _)) => [&[1u8][..], grant].concat(),
+            Err(e) => [&[0u8][..], e.to_string().as_bytes()].concat(),
+        };
+        let sealed = self.offer.seal_answer(request_frame, &reply).ok();
+        if let Ok((_, joined)) = answer {
+            self.done.store(true, Ordering::Relaxed);
+            let _ = self.joined.send(joined);
+        }
+        sealed
+    }
+}
+
+/// The introducer's side of one pairing: a TCP listener on its own thread and an iroh endpoint on
+/// another, both answering through one [`Exchange`].
 pub struct PairHost {
     code: String,
     expires_at: u64,
@@ -114,73 +212,116 @@ pub struct PairHost {
     answers: Sender<bool>,
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
+    #[cfg(not(target_arch = "wasm32"))]
+    net: Option<crate::net::HostNet>,
+    unavailable: Vec<String>,
 }
 
 impl PairHost {
-    /// Starts listening. The identity must hold the group key (the creator or a device that
-    /// joined). `advertise` is the address the code names (see [`lan_address`]); `port` 0 picks a
-    /// free one.
+    /// Starts listening on the local network only. The identity must hold the group key (the
+    /// creator or a device that joined). `advertise` is the address the code names (see
+    /// [`lan_address`]); `port` 0 picks a free one.
     pub fn start(identity: &Identity, advertise: IpAddr, port: u16, ttl_secs: u64) -> io::Result<PairHost> {
+        Self::start_with(identity, &HostOptions::lan(advertise, port, ttl_secs))
+    }
+
+    /// Starts the paths `options` names. A path that cannot start is left out of the code and
+    /// named by [`unavailable`](Self::unavailable); only when none starts is this an error.
+    pub fn start_with(identity: &Identity, options: &HostOptions) -> io::Result<PairHost> {
         let group_key =
             identity.group_key().ok_or_else(|| bad("this device has no group key to enroll others with"))?;
-        // A code that names a loopback address (tests, one machine) opens no port to the network.
-        let bind_ip = if advertise.is_loopback() { advertise } else { IpAddr::V4(Ipv4Addr::UNSPECIFIED) };
-        let listener = TcpListener::bind((bind_ip, port))?;
-        listener.set_nonblocking(true)?;
-        let addr = SocketAddr::new(advertise, listener.local_addr()?.port());
-        let now = unix_now();
+        let stop = Arc::new(AtomicBool::new(false));
+        let mut hints = Vec::new();
+        let mut unavailable = Vec::new();
+        let listener = if options.lan {
+            match lan_listener(options.advertise, options.port) {
+                Ok((listener, addr)) => {
+                    hints.push(format!("lan={addr}"));
+                    Some(listener)
+                }
+                Err(e) => {
+                    unavailable.push(format!("local network: {e}"));
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        let net = match &options.net {
+            Some(paths) => match crate::net::HostNet::bind(paths, stop.clone()) {
+                Ok(net) => {
+                    hints.extend(net.hints().iter().cloned());
+                    Some(net)
+                }
+                Err(e) => {
+                    unavailable.push(format!("relay: {e}"));
+                    None
+                }
+            },
+            None => None,
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        let any_net = net.is_some();
+        #[cfg(target_arch = "wasm32")]
+        let any_net = false;
+        if listener.is_none() && !any_net {
+            return Err(io::Error::other(format!("the pairing could not start: {}", unavailable.join("; "))));
+        }
         let group = identity.state().read().unwrap_or_else(|e| e.into_inner()).group();
-        let pairing = Pairing::start(group, identity.device_id(), vec![format!("lan={addr}")], now, ttl_secs);
+        let pairing = Pairing::start(group, identity.device_id(), hints, unix_now(), options.ttl_secs);
         let offer = pairing.offer().clone();
-        let code = pairing.offer().encode();
-        let expires_at = pairing.offer().expires_at;
-        let qr = pairing.offer().to_qr().ok();
+        let code = offer.encode();
+        let expires_at = offer.expires_at;
+        let qr = offer.to_qr().ok();
         let (tx, joined) = mpsc::channel();
         let (ask_tx, questions) = mpsc::channel();
         let (answers, answer_rx) = mpsc::channel();
         let ask = Arc::new(AtomicBool::new(false));
-        let device_key = identity.device_key();
-        let stop = Arc::new(AtomicBool::new(false));
-        let state = identity.state();
-        let dir = identity.dir().clone();
-        let thread = {
-            let stop = stop.clone();
-            let ask = ask.clone();
-            std::thread::Builder::new().name("taco-pair".into()).spawn(move || {
-                let mut pairing = pairing;
-                while !stop.load(Ordering::Relaxed) && unix_now() <= expires_at {
-                    match listener.accept() {
-                        Ok((mut stream, _)) => {
-                            let _ = stream.set_nonblocking(false);
-                            let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
-                            let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
-                            let Ok(request_frame) = read_frame(&mut stream) else { continue };
-                            // Not sealed with this code's key: not someone who was given the code.
-                            // Nothing is answered, and the code stays usable.
-                            let Ok(request) = offer.open_request(&request_frame) else { continue };
-                            let asker = Asker { enabled: &ask, questions: &ask_tx, answers: &answer_rx, stop: &stop };
-                            let answer = serve(&request, &group_key, &device_key, &state, &dir, &mut pairing, &asker);
-                            let reply = match &answer {
-                                Ok((grant, _)) => [&[1u8][..], grant].concat(),
-                                Err(e) => [&[0u8][..], e.to_string().as_bytes()].concat(),
-                            };
-                            if let Ok(sealed) = offer.seal_answer(&request_frame, &reply) {
-                                let _ = write_frame(&mut stream, &sealed);
-                            }
-                            if let Ok((_, joined)) = answer {
-                                let _ = tx.send(joined);
-                                break;
-                            }
-                        }
-                        Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                            std::thread::sleep(Duration::from_millis(50))
-                        }
-                        Err(_) => std::thread::sleep(Duration::from_millis(200)),
-                    }
-                }
-            })?
+        let exchange = Arc::new(Exchange {
+            offer,
+            group_key,
+            device_key: identity.device_key(),
+            state: identity.state(),
+            dir: identity.dir().clone(),
+            pairing: Mutex::new(pairing),
+            ask: ask.clone(),
+            questions: ask_tx,
+            answers: Mutex::new(answer_rx),
+            joined: tx,
+            stop: stop.clone(),
+            done: AtomicBool::new(false),
+        });
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(net) = &net {
+            net.serve(exchange.clone());
+        }
+        let thread = match listener {
+            Some(listener) => Some(
+                std::thread::Builder::new().name("taco-pair".into()).spawn(move || serve_lan(listener, &exchange))?,
+            ),
+            None => None,
         };
-        Ok(PairHost { code, expires_at, qr, joined, ask, questions, answers, stop, thread: Some(thread) })
+        Ok(PairHost {
+            code,
+            expires_at,
+            qr,
+            joined,
+            ask,
+            questions,
+            answers,
+            stop,
+            thread,
+            #[cfg(not(target_arch = "wasm32"))]
+            net,
+            unavailable,
+        })
+    }
+
+    /// The paths that could not start, each with why, for a line in the window. Empty when all
+    /// that were asked for run.
+    pub fn unavailable(&self) -> &[String] {
+        &self.unavailable
     }
 
     /// The text of the pairing code.
@@ -260,6 +401,37 @@ impl Drop for PairHost {
         if let Some(t) = self.thread.take() {
             let _ = t.join();
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        drop(self.net.take());
+    }
+}
+
+/// The TCP listener of a code and the address the code names.
+fn lan_listener(advertise: IpAddr, port: u16) -> io::Result<(TcpListener, SocketAddr)> {
+    // A code that names a loopback address (tests, one machine) opens no port to the network.
+    let bind_ip = if advertise.is_loopback() { advertise } else { IpAddr::V4(Ipv4Addr::UNSPECIFIED) };
+    let listener = TcpListener::bind((bind_ip, port))?;
+    listener.set_nonblocking(true)?;
+    let addr = SocketAddr::new(advertise, listener.local_addr()?.port());
+    Ok((listener, addr))
+}
+
+/// The TCP side of the introducer: one connection at a time until the exchange closes.
+fn serve_lan(listener: TcpListener, exchange: &Exchange) {
+    while exchange.open() {
+        match listener.accept() {
+            Ok((mut stream, _)) => {
+                let _ = stream.set_nonblocking(false);
+                let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
+                let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
+                let Ok(request_frame) = read_frame(&mut stream) else { continue };
+                if let Some(sealed) = exchange.answer(&request_frame) {
+                    let _ = write_frame(&mut stream, &sealed);
+                }
+            }
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => std::thread::sleep(Duration::from_millis(50)),
+            Err(_) => std::thread::sleep(Duration::from_millis(200)),
+        }
     }
 }
 
@@ -331,6 +503,51 @@ pub fn join_from(
     connect_to: Option<SocketAddr>,
     hint: impl FnOnce(&taco_identity::GroupId) -> Option<MachineHint>,
 ) -> io::Result<usize> {
+    let options = JoinOptions { connect_to, ..JoinOptions::default() };
+    join_with(dir, code, name, &options, hint)
+}
+
+/// Which paths the joining device tries. Each runs only when the code names it: `lan=` for the
+/// local network, `node=` for iroh.
+#[derive(Clone, Debug)]
+pub struct JoinOptions {
+    /// Connect to this address instead of the `lan=` of the code (a test with a proxy in between).
+    pub connect_to: Option<SocketAddr>,
+    pub lan: bool,
+    pub net: Option<NetPaths>,
+}
+
+impl Default for JoinOptions {
+    fn default() -> Self {
+        Self { connect_to: None, lan: true, net: Some(NetPaths::default()) }
+    }
+}
+
+/// The local network path: the request over TCP, the sealed answer back.
+fn call_lan(addr: SocketAddr, request_frame: &[u8]) -> io::Result<Vec<u8>> {
+    let mut stream = TcpStream::connect_timeout(&addr, IO_TIMEOUT)?;
+    stream.set_read_timeout(Some(IO_TIMEOUT))?;
+    stream.set_write_timeout(Some(IO_TIMEOUT))?;
+    write_frame(&mut stream, request_frame)?;
+    // The introducer may ask a person whether this device replaces an earlier one.
+    stream.set_read_timeout(Some(REPLACE_WAIT + IO_TIMEOUT))?;
+    // No answer at all is not the device that showed the code (or the code is wrong).
+    read_frame(&mut stream)
+        .map_err(|e| io::Error::new(e.kind(), format!("no answer; is the code the one it shows? ({e})")))
+}
+
+/// What one path brought back: the answer opened with the code's key, or why there is none.
+type PathResult = (String, io::Result<Vec<u8>>);
+
+/// [`join_from`] with the paths chosen. The paths of the code run at the same time; the first grant
+/// is kept. A path that fails does not hold up the others, and the error names every path tried.
+pub fn join_with(
+    dir: &GroupDir,
+    code: &str,
+    name: &str,
+    options: &JoinOptions,
+    hint: impl FnOnce(&taco_identity::GroupId) -> Option<MachineHint>,
+) -> io::Result<usize> {
     if dir.has_group() {
         return Err(bad("this device is already in a group; joining another would replace its keys and device list. \
              Move the group folder of this device away first if that is what you want"));
@@ -339,56 +556,116 @@ pub fn join_from(
     if unix_now() > offer.expires_at {
         return Err(bad("the pairing code has expired; show a new one"));
     }
-    let addr = match connect_to {
-        Some(addr) => addr,
-        None => {
-            let hint = offer
-                .hints
-                .iter()
-                .find_map(|h| h.strip_prefix("lan="))
-                .ok_or_else(|| bad("the code has no address of the other device (lan=)"))?;
+    let lan = match (options.lan, options.connect_to) {
+        (false, _) => None,
+        (true, Some(addr)) => Some(Ok(addr)),
+        (true, None) => offer.hints.iter().find_map(|h| h.strip_prefix("lan=")).map(|hint| {
             hint.to_socket_addrs()
                 .map_err(|e| bad(format!("{hint}: {e}")))?
                 .next()
-                .ok_or_else(|| bad(format!("{hint}: no address")))?
-        }
+                .ok_or_else(|| bad(format!("{hint}: no address")))
+        }),
     };
+    #[cfg(not(target_arch = "wasm32"))]
+    let net = options.net.as_ref().and_then(|paths| crate::net::endpoint_of(&offer).map(|peer| (peer, paths.clone())));
+    #[cfg(target_arch = "wasm32")]
+    let net: Option<(io::Result<()>, NetPaths)> = None;
+    if lan.is_none() && net.is_none() {
+        return Err(bad("the code has no address of the other device"));
+    }
     let device: DeviceKey = dir.ensure_device()?;
     let request = offer.join_request_from(&device, name, hint(&offer.group)).map_err(|e| bad(e.to_string()))?;
-    let mut stream = TcpStream::connect_timeout(&addr, IO_TIMEOUT)
-        .map_err(|e| io::Error::new(e.kind(), format!("cannot reach {addr}: {e}")))?;
-    stream.set_read_timeout(Some(IO_TIMEOUT))?;
-    stream.set_write_timeout(Some(IO_TIMEOUT))?;
     let request_frame =
         offer.seal_request(&request.to_bytes().map_err(|e| bad(e.to_string()))?).map_err(|e| bad(e.to_string()))?;
-    write_frame(&mut stream, &request_frame)?;
-    // The introducer may ask a person whether this device replaces an earlier one.
-    stream.set_read_timeout(Some(REPLACE_WAIT + IO_TIMEOUT))?;
-    // No answer at all, or one that does not open with the code's key, is not the device that
-    // showed the code (or the code is wrong).
-    let sealed = read_frame(&mut stream)
-        .map_err(|e| io::Error::new(e.kind(), format!("no answer from {addr}; is the code the one it shows? ({e})")))?;
-    let answer = offer.open_answer(&request_frame, &sealed).map_err(|_| {
-        bad(format!("the answer from {addr} does not belong to this code; it is not the device that showed it"))
-    })?;
-    match answer.split_first() {
-        Some((1, grant)) => {
-            let (grant, introductions) = JoinGrant::from_bytes_with(grant).map_err(|e| bad(e.to_string()))?;
-            let (group_key, state) = grant.open(&device, &offer.group).map_err(|e| bad(e.to_string()))?;
-            // Only members are kept, and not this device. The node starts when `group.state`
-            // appears, so the addresses are written first.
-            let known: Vec<_> =
-                introductions.into_iter().filter(|i| i.device != device.id() && state.admits(&i.device)).collect();
-            if !known.is_empty() {
-                dir.save_known_peers(&known)?;
-            }
-            dir.save_group_key(&group_key)?;
-            dir.save_state(&state)?;
-            Ok(state.members().map(|m| m.len()).unwrap_or(0))
+
+    let (tx, rx) = mpsc::channel::<PathResult>();
+    let mut paths = 0;
+    match lan {
+        Some(Ok(addr)) => {
+            let (tx, frame) = (tx.clone(), request_frame.clone());
+            std::thread::Builder::new()
+                .name("taco-pair-join".into())
+                .spawn(move || {
+                    let _ = tx.send((format!("local network {addr}"), call_lan(addr, &frame)));
+                })
+                .map_err(|e| io::Error::other(format!("cannot start the local network path: {e}")))?;
+            paths += 1;
         }
-        Some((_, message)) => Err(bad(format!("the other device refused: {}", String::from_utf8_lossy(message)))),
-        None => Err(bad("empty answer")),
+        Some(Err(e)) => {
+            let _ = tx.send(("local network".into(), Err(e)));
+            paths += 1;
+        }
+        None => {}
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some((peer, net_paths)) = net {
+        match peer {
+            Ok(peer) => {
+                let (tx, frame) = (tx.clone(), request_frame.clone());
+                let label = match &peer.relay {
+                    Some(url) => format!("relay {url}"),
+                    None => "iroh (no relay in the code)".to_owned(),
+                };
+                std::thread::Builder::new()
+                    .name("taco-pair-join-net".into())
+                    .spawn(move || {
+                        let deadline = REPLACE_WAIT + IO_TIMEOUT * 3;
+                        let _ = tx.send((label, crate::net::call(&peer, &net_paths, frame, deadline)));
+                    })
+                    .map_err(|e| io::Error::other(format!("cannot start the relay path: {e}")))?;
+            }
+            Err(e) => {
+                let _ = tx.send(("relay".into(), Err(e)));
+            }
+        }
+        paths += 1;
+    }
+    drop(tx);
+
+    let mut failures = Vec::new();
+    let mut refusal = None;
+    for (label, result) in rx.iter().take(paths) {
+        let sealed = match result {
+            Ok(sealed) => sealed,
+            Err(e) => {
+                failures.push(format!("{label}: {e}"));
+                continue;
+            }
+        };
+        // An answer that does not open with the code's key is not from the device that showed it.
+        let Ok(answer) = offer.open_answer(&request_frame, &sealed) else {
+            failures
+                .push(format!("{label}: the answer does not belong to this code; it is not the device that showed it"));
+            continue;
+        };
+        match answer.split_first() {
+            Some((1, grant)) => return keep_grant(dir, &offer, &device, grant),
+            // Both paths may reach the introducer; the one that came second is told the code was used.
+            // Wait for the other one before saying so.
+            Some((_, message)) => refusal = Some(String::from_utf8_lossy(message).into_owned()),
+            None => failures.push(format!("{label}: empty answer")),
+        }
+    }
+    if let Some(message) = refusal {
+        return Err(bad(format!("the other device refused: {message}")));
+    }
+    Err(io::Error::new(io::ErrorKind::NotConnected, failures.join("; ")))
+}
+
+/// Saves what the grant brings and returns the number of devices now in the group.
+fn keep_grant(dir: &GroupDir, offer: &PairingOffer, device: &DeviceKey, grant: &[u8]) -> io::Result<usize> {
+    let (grant, introductions) = JoinGrant::from_bytes_with(grant).map_err(|e| bad(e.to_string()))?;
+    let (group_key, state) = grant.open(device, &offer.group).map_err(|e| bad(e.to_string()))?;
+    // Only members are kept, and not this device. The node starts when `group.state`
+    // appears, so the addresses are written first.
+    let known: Vec<_> =
+        introductions.into_iter().filter(|i| i.device != device.id() && state.admits(&i.device)).collect();
+    if !known.is_empty() {
+        dir.save_known_peers(&known)?;
+    }
+    dir.save_group_key(&group_key)?;
+    dir.save_state(&state)?;
+    Ok(state.members().map(|m| m.len()).unwrap_or(0))
 }
 
 #[cfg(test)]

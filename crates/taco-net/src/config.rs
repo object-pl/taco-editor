@@ -57,6 +57,18 @@ impl RelayChoice {
         }
     }
 
+    /// The relay a node with this choice attaches to, when that is known without asking the network:
+    /// the fixed public relay, or the first relay of your own. `None` for no relay and for the
+    /// nearest public one (it is picked by latency after the start).
+    pub fn known_url(&self) -> Option<String> {
+        let url = match self {
+            Self::Public => format!("https://{}", iroh::defaults::prod::EU_RELAY_HOSTNAME),
+            Self::Own(urls) => urls.first()?.clone(),
+            Self::PublicNearest | Self::None => return None,
+        };
+        url.parse::<RelayUrl>().ok().map(|u| u.to_string())
+    }
+
     /// The text [`parse`](Self::parse) reads back.
     pub fn to_setting(&self) -> String {
         match self {
@@ -168,6 +180,15 @@ mod tests {
         assert_eq!(RelayChoice::parse(&own.to_setting()).unwrap(), own);
         assert!(RelayChoice::parse("relay.example.net").is_err());
         assert!(RelayChoice::parse("ftp://relay.example.net").is_err());
+    }
+
+    #[test]
+    fn the_relay_a_node_attaches_to_is_known_before_the_start_unless_it_is_picked_by_latency() {
+        assert_eq!(RelayChoice::Public.known_url().as_deref(), Some("https://euc1-1.relay.n0.iroh.link./"));
+        let own = RelayChoice::Own(vec!["https://relay.example.net".into(), "https://second.example.net/".into()]);
+        assert_eq!(own.known_url().as_deref(), Some("https://relay.example.net/"));
+        assert_eq!(RelayChoice::PublicNearest.known_url(), None);
+        assert_eq!(RelayChoice::None.known_url(), None);
     }
 
     #[test]

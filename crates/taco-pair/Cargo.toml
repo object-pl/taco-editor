@@ -11,5 +11,14 @@ publish.workspace = true
 taco-identity = { path = "../taco-identity" }
 taco-session = { path = "../taco-session" }
 
+# Pairing through a relay (src/net.rs). The browser build of the editor pairs on its own (apps/taco-web).
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+taco-net = { path = "../taco-net" }
+iroh.workspace = true
+tokio.workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+iroh = { workspace = true, features = ["test-utils"] }
+
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Registry"] }

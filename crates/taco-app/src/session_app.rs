@@ -1024,7 +1024,16 @@ impl App {
         let identity = self.identity.as_ref().expect("loaded");
         // TACO_PAIR_PORT fixes the port, for a device behind a port forward (the Windows VM check).
         let port = std::env::var("TACO_PAIR_PORT").ok().and_then(|p| p.trim().parse().ok()).unwrap_or(0);
-        let host = PairHost::start(identity, pair::lan_address(), port, pair::CODE_TTL_SECS).map_err(|e| e.to_string());
+        // The code is served through the relay and on the local network at once: the relay needs
+        // no open port, the local network works without the internet.
+        let options =
+            pair::HostOptions::everywhere(pair::lan_address(), port, pair::CODE_TTL_SECS, self.relay_setting());
+        let host = PairHost::start_with(identity, &options).map_err(|e| e.to_string());
+        if let Ok(h) = &host {
+            for why in h.unavailable() {
+                log::warn!("pairing: a path is not offered, {why}");
+            }
+        }
         if let (Ok(h), Some(path)) = (&host, std::env::var_os("TACO_PAIR_CODE_FILE")) {
             // For scripts and device checks: the one-time code as a file, while the dialog is open.
             let _ = std::fs::write(path, h.code());
@@ -1089,10 +1098,30 @@ impl App {
         j.pending = Some(rx);
         j.error = None;
         let name = device_name();
+        let options = pair::JoinOptions {
+            net: Some(pair::NetPaths { relay: self.relay_setting(), ..pair::NetPaths::default() }),
+            ..pair::JoinOptions::default()
+        };
         std::thread::spawn(move || {
-            let _ = tx.send(pair::join(&GroupDir::new(path), &code, &name).map_err(|e| e.to_string()));
+            let result = pair::join_with(&GroupDir::new(path), &code, &name, &options, taco_pair::machine::hint);
+            if let Err(e) = &result {
+                log::warn!("joining a group failed: {e}");
+            }
+            let _ = tx.send(result.map_err(|e| e.to_string()));
         });
         cx.notify();
+    }
+
+    /// The relay this device uses: the file `relay` in the node's folder, else `network.relay` of the
+    /// settings, as the node of the app reads it. `None` is the default, `public`.
+    fn relay_setting(&self) -> Option<String> {
+        let from_file = self
+            .host
+            .identity
+            .as_ref()
+            // An empty file is `public`, and it wins over the settings, as for the node.
+            .and_then(|dir| std::fs::read_to_string(dir.join("relay")).ok());
+        from_file.or_else(|| self.settings.network_relay.clone())
     }
 
     // ---- leaving the group ----
