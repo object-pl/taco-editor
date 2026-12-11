@@ -667,6 +667,8 @@ pub struct App {
     pub(crate) lsp_retry: Option<f64>,
     /// This device's identity, loaded when a session or a pairing needs it.
     pub(crate) identity: Option<Identity>,
+    /// How "Pair a device" starts its host; `None` is `PairHost::start_with` (see `set_pair_starter`).
+    pub(crate) pair_starter: Option<crate::session_app::PairStarter>,
     /// The session or pairing dialog on screen.
     pub dialog: Option<Dialog>,
     /// Tasks and the test explorer.
@@ -759,6 +761,7 @@ impl App {
             lsp_retry: None,
             overwrite_armed: None,
             identity: None,
+            pair_starter: None,
             dialog: None,
             tasks: crate::tasks::TasksState::new(cx),
             agents: Default::default(),

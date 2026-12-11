@@ -50,3 +50,8 @@ taco-automation = { path = "../taco-automation" }
 taco-platform-web = { path = "../taco-platform-web" }
 accesskit = "0.25"
 accesskit_consumer = "0.39"
+
+# A relay in the test process, for the pair dialog's endpoint (tests/sessions.rs).
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+iroh = { workspace = true, features = ["test-utils"] }
+tokio.workspace = true

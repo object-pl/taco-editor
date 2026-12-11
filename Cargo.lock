@@ -8251,6 +8251,7 @@ dependencies = [
  "accesskit",
  "accesskit_consumer",
  "image",
+ "iroh",
  "log",
  "regex",
  "rustaco-core",
@@ -8273,6 +8274,7 @@ dependencies = [
  "taco-term",
  "taco-ui",
  "taco-update",
+ "tokio",
  "toml 1.2.3+spec-1.1.0",
  "unicode-width",
  "web-time",
@@ -8437,8 +8439,11 @@ dependencies = [
 name = "taco-pair"
 version = "0.0.0"
 dependencies = [
+ "iroh",
  "taco-identity",
+ "taco-net",
  "taco-session",
+ "tokio",
  "windows-sys 0.61.2",
 ]
 

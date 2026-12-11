@@ -18,19 +18,49 @@ so an empty result is not an artefact of the proxy.
 | Node to node and device to device (`taco-net`): tasks, task output, gossip, bids, language servers, agents, the working tree for the browser | iroh: QUIC with TLS 1.3, the device key is the endpoint key | The TLS handshake proves the remote device key. A server answers only keys that are in the signed device list, checked on the connection and again on every request, so a revocation ends open connections. A caller dials a device id; another key at that address fails the handshake. |
 | Relay (iroh relay: the public ones, or one of your own, see Relay below) | The relay forwards QUIC packets of end-to-end encrypted connections. It sees device ids, packet sizes and timing, not content. Relay URLs may be `http://`; nothing but QUIC packets crosses them. | As above, end to end. |
 | Peer list (`refs/taco/<group>/peers` on the session or peers remote) | The blob is age ciphertext for the devices the group admits when it is written (the format of the session document). The git host holds ciphertext: it does not see relay URLs, IP addresses or ports, only the size of the blob and the time of each push. | Every record is signed with the device key inside the encryption; a reader decrypts with its own key and keeps the records that verify against the signed device list. A blob in the plain encoding of earlier versions is still read, and the next publish replaces it. |
-| Pairing over the network (`taco-net` `join`, the browser) | The same QUIC connection. The joining device dials the introducer's device id from the code. | The introducer is authenticated by its key. The joiner proves it saw the code with the one-time token inside the encrypted connection. |
-| Pairing on the local network (`taco-pair` `pair`, TCP) | Every frame is sealed with XChaCha20-Poly1305 under keys derived from the token in the code (`taco_identity::pairchannel`). The group key inside the grant is also encrypted to the new device's key (age). | A frame not sealed with the code's key gets no answer and does not use up the code. The joiner accepts only an answer sealed with the same key. |
+| Pairing in the editor and the tray through a relay (`taco-pair` `pair` and `net`, iroh, `taco/pair-sealed/1`); the default | QUIC with TLS 1.3 to an endpoint the introducer starts for this one code, and inside it the same sealed frames as on the local network. The group key inside the grant is also encrypted to the new device's key (age). | The joining device dials the endpoint key the code names (`node=`), so another endpoint fails the handshake. The frames are checked as on the local network. |
+| Pairing in the editor and the tray on the local network (`taco-pair` `pair`, TCP), next to the relay | Every frame is sealed with XChaCha20-Poly1305 under keys derived from the token in the code (`taco_identity::pairchannel`). The group key inside the grant is also encrypted to the new device's key (age). | A frame not sealed with the code's key gets no answer and does not use up the code. The joiner accepts only an answer sealed with the same key. |
+| Pairing a browser (`taco-net` `join`, `taco/pair/1`, the code in `pair.code` of `taco-node`) | The QUIC connection to the node. The browser dials the node's device id from the code. | The node is authenticated by its key. The browser proves it saw the code with the one-time token inside the encrypted connection. |
 | Session remote (`session.remote`, smart HTTP and `git` CLI) | `https://`, `ssh://` and `user@host:path` are the transport. `http://` is accepted for a loopback address only. | The server's certificate or SSH host key, as for any git remote. |
 | Snapshot fetch by a node (`git fetch` of a task's snapshot) | The same rule as the session remote, applied to the remote a task names. | As above. |
 | Web bundle server (`taco-node --web-listen`) | None: plain `http://`. It serves only files of the built bundle. | None. |
 | Automation endpoint (`taco-automation`, tests and tooling) | Loopback only, with a token. | Token; a non-loopback address is refused at bind. |
 | Model endpoint of `taco-agent` (`--endpoint`, from `machine.toml`) | What the URL says: `https://` is TLS, `http://` is plain text, as a vLLM or Ollama on the home network is. A key travels in a header of that connection only. The agent contacts no other address and ignores proxy settings. | The server's certificate for `https://`; none for `http://`. Use plain `http://` on a trusted network or through an SSH forward. |
 
-### Local pairing
+### Pairing in the editor and the tray
+
+"Pair a device" serves its code on two paths at once, and "Join a group" tries both at once and keeps
+the first grant:
+
+- Through the relay. While the code is shown, the introducer runs an iroh endpoint with a key made for
+  this code (not the device key: the device's node can be on the same relay, and a relay keeps one
+  client per key). The endpoint is attached to the relay of the device's settings (`network.relay`, the
+  file `relay` of the node's folder, `public` without either), and the code names its key (`node=`), the
+  relay (`relay=`) and up to four of its IP addresses (`addr=`). The joining device dials it from an
+  endpoint with a throwaway key, through the relay in the code, and moves to a direct path when the
+  network allows. Nothing listens on a port of the introducer, so it needs no firewall rule. This is
+  the default path, and the one a tablet away from home takes.
+- On the local network, over TCP (`lan=` in the code), for two devices on one network without the
+  internet. The port listens on all interfaces, and a firewall of the introducer has to let it in: on
+  Windows a rule for the profile of the network (Private, Public). Without it this path fails and the
+  relay path still pairs.
+
+The endpoint and the port are open only while the code is shown: they close when a device has joined,
+when the code expires and when the window is closed. A path that cannot start (no relay setting that
+parses, a port that cannot be bound) is left out of the code; only when neither starts is there no
+code. When neither path reaches the introducer, the joining device says what to check (both devices
+online, the code still shown and not expired, the firewall of the introducer for the local network)
+and lists each path with its error below. A code of an earlier version (`taco-pair:1:` with `lan=`
+alone) still pairs over the local network, and an earlier joining device reads `lan=` of a new code.
+
+On both paths the frames are the same and the introducer answers them through one exchange, one
+request at a time. A joining device that reaches it both ways is added once; the slower path is told
+that the code was used.
 
 The pairing code carries a 256-bit random token, the group id and the introducer's device id.
-Both sides derive the keys of the TCP connection from them, so the connection is encrypted and
-authenticated without certificates and without a key exchange. The token is a pre-shared key
+Both sides derive the keys of the frames from them, so the exchange is encrypted and
+authenticated without certificates and without a key exchange, on the local network as through
+the relay (where the QUIC connection is a second layer). The token is a pre-shared key
 with enough entropy that nothing can be guessed offline, which is why no password-based
 exchange is used.
 
@@ -45,7 +75,14 @@ exchange is used.
 - A code works once and expires after 300 seconds (the `CODE_TTL_SECS` of `taco-app`).
 - The port listens on all interfaces while a code is shown, unless the code names a loopback
   address. A device on the network can open connections and hold the single accept loop for the
-  read timeout (10 seconds) at a time; this delays a pairing and gives no access.
+  read timeout (10 seconds) at a time; this delays a pairing and gives no access. The relay path
+  goes on meanwhile.
+- The endpoint of the relay path answers anyone who knows its key, which only the code names. A
+  request it cannot open gets an error and leaves the code usable, as on the local network. The
+  relay sees the throwaway keys of both endpoints and the size and timing of the exchange.
+- A code that names a loopback address (tests, one machine) opens no port to the network and starts
+  no relay path. A device whose relay setting is `none` starts no relay path either; the tests of the
+  editor pair that way, so they reach neither a public relay nor the internet.
 
 ### Session remote
 

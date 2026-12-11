@@ -213,7 +213,11 @@ impl App {
     fn pairing_in_progress(&self) -> Option<String> {
         use crate::session_app::Dialog;
         match self.dialog.as_ref()? {
-            Dialog::Pair(p) if p.host.is_ok() && p.joined.is_none() => Some("a pairing code is shown".to_owned()),
+            Dialog::Pair(p) if p.joined.is_none() => match &p.host {
+                crate::session_app::PairState::Ready(_) => Some("a pairing code is shown".to_owned()),
+                crate::session_app::PairState::Preparing(_) => Some("a pairing code is being prepared".to_owned()),
+                crate::session_app::PairState::Failed(_) => None,
+            },
             Dialog::Join(j) if j.pending.is_some() => Some("a group is being joined".to_owned()),
             _ => None,
         }
