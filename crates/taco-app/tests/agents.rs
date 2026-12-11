@@ -2749,3 +2749,43 @@ fn a_long_session_title_in_a_narrow_panel_keeps_the_session_button_clickable() {
         h.assert_a11y_clean();
     }
 }
+
+/// The status next to the session button is the whole word, a short one or a dot, never a word cut
+/// at the edge of the header ("ru" for "running"). Its label for screen readers is the whole word.
+#[test]
+fn the_status_in_a_narrow_chat_header_is_shortened_and_never_cut() {
+    let mut forms = Vec::new();
+    for width in [480.0, 520.0, 560.0, 600.0, 640.0, 680.0, 760.0, 1280.0] {
+        let dir = project("status-narrow");
+        let mut h = Harness::new(&dir.0, (width, 700.0), false, true);
+        h.app.set_agents_connector(Arc::new(LongSession));
+        h.key("ctrl-shift-a");
+        let label = format!("Session: {LONG_TITLE} (agent/{LONG_NAME}) on laptop2");
+        h.until("the session's chat", |h| h.tree().find(Role::Button, &label).is_some());
+        h.frames(4);
+
+        let style = h.ui.cx.theme.small_mono();
+        let full = h.ui.cx.text.shape("running", &style, None).width as f64;
+        let short = h.ui.cx.text.shape("run", &style, None).width as f64;
+        let tree = h.tree();
+        let status = tree.find(Role::Label, "running").unwrap_or_else(|| panic!("{width}: no status\n{}", tree.dump()));
+        let r = status.bounds().expect("the status's bounds");
+        let w = r.x1 - r.x0;
+        // Layout rounds to whole pixels.
+        let shown = [(full, "the word"), (short, "the short word"), (6.0, "the dot")]
+            .into_iter()
+            .find(|(f, _)| (w - f).abs() <= 1.0)
+            .map(|(_, what)| what);
+        assert!(
+            shown.is_some(),
+            "{width}: the status is {w:.1} px wide, not the word ({full:.1}), run ({short:.1}) or the dot"
+        );
+        let group = h.ui.rect_of(Id::new("agent-chat-header-left")).expect("the header's group");
+        assert!(r.x1 <= f64::from(group.x + group.w) + 0.5, "{width}: the status runs past the header's group");
+        if width >= 1280.0 {
+            assert_eq!(shown, Some("the word"), "{width}: a wide panel has room for the word");
+        }
+        forms.push((width, shown, h.app.phone_mode()));
+    }
+    assert!(forms.iter().any(|(_, s, _)| *s != Some("the word")), "no narrow header shortened the status: {forms:?}");
+}
