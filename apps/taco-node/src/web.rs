@@ -138,81 +138,140 @@ type JoinedHook = Box<dyn Fn(&GroupState, DeviceId) + Send + Sync>;
 
 /// The pairing service with a new code after each join, so one running node can pair a browser
 /// after another. The code is in `pair.code` of the group directory and never goes over HTTP.
+/// It stops for good when this device no longer holds the current group key (it was removed):
+/// a code it made could never be accepted.
 pub struct PairHub {
-    /// The group key's secret; a `GroupKey` is not `Clone`, and each code gets its own service.
-    group_secret: [u8; 32],
+    keys: HubKeys,
     membership: Membership,
     introducer: DeviceId,
     hints: Vec<String>,
     ttl: u64,
-    current: Mutex<Arc<PairingService>>,
+    /// `None` once the hub stopped.
+    current: Mutex<Option<Arc<PairingService>>>,
     on_joined: JoinedHook,
     on_code: Box<dyn Fn(&str) + Send + Sync>,
+    on_stop: Box<dyn Fn() + Send + Sync>,
+}
+
+/// The secrets a code's service is made from; a `GroupKey` is not `Clone`, and each code gets its
+/// own service. The group key of `group.key` and this device's key: a code is served with the key
+/// of the current epoch, worked out from both when the code is made (`GroupState::group_key`).
+struct HubKeys {
+    group: [u8; 32],
+    device: [u8; 32],
+}
+
+impl HubKeys {
+    /// The key of the current epoch, or `None` when this device holds none: `group.key` is of an
+    /// earlier epoch and the last rotation left this device no share.
+    fn current(&self, state: &GroupState) -> Option<GroupKey> {
+        let held = GroupKey::from_secret_bytes(self.group);
+        state.group_key(&taco_identity::DeviceKey::from_secret_bytes(self.device), Some(&held))
+    }
+}
+
+/// What a [`PairHub`] tells the node about its code.
+pub struct PairHooks {
+    /// Each new code (the node writes the file).
+    pub on_code: Box<dyn Fn(&str) + Send + Sync>,
+    /// The hub stopped because this device holds no current key (the node removes the file).
+    pub on_stop: Box<dyn Fn() + Send + Sync>,
+    /// The new group state after a device joined (the node saves it).
+    pub on_joined: JoinedHook,
 }
 
 impl PairHub {
-    /// Starts the first code. `on_code` gets each code (it writes the file), `on_joined` the new
-    /// group state after a device joined (it saves it).
+    /// Starts the first code, or returns `None` (and makes no code) when this device holds no key of
+    /// the current epoch. `device` is this node's device key, which opens its share of a rotated
+    /// group key.
     pub fn start(
         group_key: GroupKey,
+        device: &taco_identity::DeviceKey,
         membership: Membership,
         introducer: DeviceId,
         addr: &PeerAddr,
         ttl: u64,
-        on_code: impl Fn(&str) + Send + Sync + 'static,
-        on_joined: impl Fn(&GroupState, DeviceId) + Send + Sync + 'static,
-    ) -> Arc<PairHub> {
+        hooks: PairHooks,
+    ) -> Option<Arc<PairHub>> {
         let hints = addr.to_hints();
-        let group_secret = group_key.secret_bytes();
-        let (service, _) = Self::new_service(group_secret, &membership, introducer, &hints, ttl, &on_code);
-        Arc::new(PairHub {
-            group_secret,
+        let keys = HubKeys { group: group_key.secret_bytes(), device: device.secret_bytes() };
+        let service = Self::new_service(&keys, &membership, introducer, &hints, ttl, &*hooks.on_code)?;
+        Some(Arc::new(PairHub {
+            keys,
             membership,
             introducer,
             hints,
             ttl,
-            current: Mutex::new(Arc::new(service)),
-            on_joined: Box::new(on_joined),
-            on_code: Box::new(on_code),
-        })
+            current: Mutex::new(Some(Arc::new(service))),
+            on_joined: hooks.on_joined,
+            on_code: hooks.on_code,
+            on_stop: hooks.on_stop,
+        }))
     }
 
+    /// A service with a new code, or `None` when this device holds no current key.
     fn new_service(
-        group_secret: [u8; 32],
+        keys: &HubKeys,
         membership: &Membership,
         introducer: DeviceId,
         hints: &[String],
         ttl: u64,
-        on_code: &dyn Fn(&str),
-    ) -> (PairingService, String) {
-        let group = membership.snapshot().group();
-        let pairing = Pairing::start(group, introducer, hints.to_vec(), unix_now(), ttl);
-        let code = pairing.offer().encode();
-        on_code(&code);
-        let (service, _joined) =
-            PairingService::new(GroupKey::from_secret_bytes(group_secret), membership.clone(), pairing);
-        (service, code)
+        on_code: &(dyn Fn(&str) + Send + Sync),
+    ) -> Option<PairingService> {
+        let state = membership.snapshot();
+        let key = keys.current(&state)?;
+        let pairing = Pairing::start(state.group(), introducer, hints.to_vec(), unix_now(), ttl);
+        on_code(&pairing.offer().encode());
+        Some(PairingService::new(key, membership.clone(), pairing).0)
+    }
+
+    /// Stops the hub when this device no longer holds the current group key: the code is dropped
+    /// and `on_stop` is told once. Returns whether the hub still serves a code.
+    pub fn refresh(&self) -> bool {
+        let mut current = self.current.lock().unwrap_or_else(|e| e.into_inner());
+        if current.is_some() && self.keys.current(&self.membership.snapshot()).is_none() {
+            *current = None;
+            (self.on_stop)();
+        }
+        current.is_some()
+    }
+
+    /// Checks the hub on every change of the group state, until the hub is dropped or stops.
+    pub fn watch(hub: &Arc<PairHub>) {
+        let weak = Arc::downgrade(hub);
+        let mut changes = hub.membership.changes();
+        tokio::spawn(async move {
+            while changes.changed().await.is_ok() {
+                match weak.upgrade() {
+                    Some(hub) if hub.refresh() => {}
+                    _ => break,
+                }
+            }
+        });
     }
 }
 
 impl Handler for PairHub {
     async fn handle(&self, from: DeviceId, request: Vec<u8>) -> Result<Vec<u8>, NetError> {
-        let service = self.current.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let stopped = || NetError::Identity(taco_identity::IdentityError::NotCurrentKey);
+        if !self.refresh() {
+            return Err(stopped());
+        }
+        let service = self.current.lock().unwrap_or_else(|e| e.into_inner()).clone().ok_or_else(stopped)?;
         let known_before = self.membership.snapshot().members().map(|m| m.len()).unwrap_or(0);
         let answer = service.handle(from, request).await?;
         let state = self.membership.snapshot();
         if state.members().map(|m| m.len()).unwrap_or(0) > known_before {
             // The code worked once; the next browser needs a new one.
             (self.on_joined)(&state, from);
-            let (next, _) = Self::new_service(
-                self.group_secret,
-                &self.membership,
-                self.introducer,
-                &self.hints,
-                self.ttl,
-                &*self.on_code,
-            );
-            *self.current.lock().unwrap_or_else(|e| e.into_inner()) = Arc::new(next);
+            let next =
+                Self::new_service(&self.keys, &self.membership, self.introducer, &self.hints, self.ttl, &*self.on_code);
+            let mut current = self.current.lock().unwrap_or_else(|e| e.into_inner());
+            let stops = next.is_none() && current.is_some();
+            *current = next.map(Arc::new);
+            if stops {
+                (self.on_stop)();
+            }
         }
         Ok(answer)
     }
@@ -323,6 +382,8 @@ pub fn serve_static(listener: TcpListener, root: PathBuf) -> io::Result<std::thr
 pub struct AttachContext<'a> {
     pub group_dir: &'a GroupDir,
     pub group_key: Option<GroupKey>,
+    /// This node's device key, which opens its share of a rotated group key.
+    pub device: taco_identity::DeviceKey,
     pub membership: Membership,
     pub me: DeviceId,
     /// The node's own address, which the pairing code carries.
@@ -339,31 +400,47 @@ pub fn attach(server: ServerBuilder, web: &WebConfig, cx: AttachContext<'_>) -> 
     let mut server = server.service(WORKSPACE_ALPN, service);
     let _ = LSP_ALPN;
     if let Some(ttl) = web.pair_ttl {
-        match cx.group_key {
+        let code_file = cx.group_dir.path().join("pair.code");
+        // A code left from an earlier run is of no use: a new one is made, or none.
+        let _ = fs::remove_file(&code_file);
+        let state = cx.membership.snapshot();
+        let held = cx.group_key.or_else(|| state.group_key(&cx.device, None));
+        let had_key = held.is_some();
+        let current = held.filter(|key| state.group_key(&cx.device, Some(key)).is_some());
+        match current {
             Some(group_key) => {
-                let code_file = cx.group_dir.path().join("pair.code");
-                let (log_code, log_joined) = (cx.log.clone(), cx.log.clone());
+                let (log_code, log_stop, log_joined) = (cx.log.clone(), cx.log.clone(), cx.log.clone());
+                let stop_file = code_file.clone();
                 let dir = GroupDir::new(cx.group_dir.path());
-                let hub = PairHub::start(
-                    group_key,
-                    cx.membership,
-                    cx.me,
-                    &cx.addr,
-                    ttl,
-                    move |code| {
+                let hooks = PairHooks {
+                    on_code: Box::new(move |code| {
                         // The code is a secret for `ttl` seconds: a file only the owner reads.
                         let _ = write_private(&code_file, code);
                         log_code.say(format!("web: pairing code written to {}", code_file.display()));
-                    },
-                    move |state, device| {
+                    }),
+                    on_stop: Box::new(move || {
+                        let _ = fs::remove_file(&stop_file);
+                        log_stop.say(
+                            "web: pairing stopped: this device no longer holds the current group key (it was \
+                             removed from the group)",
+                        );
+                    }),
+                    on_joined: Box::new(move |state, device| {
                         if let Err(e) = dir.save_state(state) {
                             log_joined.say(format!("web: could not save group.state: {e}"));
                         }
                         log_joined.say(format!("web: device {} joined the group", device.short()));
-                    },
-                );
-                server = server.open_service(PAIR_ALPN, hub);
+                    }),
+                };
+                if let Some(hub) = PairHub::start(group_key, &cx.device, cx.membership, cx.me, &cx.addr, ttl, hooks) {
+                    PairHub::watch(&hub);
+                    server = server.open_service(PAIR_ALPN, hub);
+                }
             }
+            None if had_key || state.key_epoch() > 0 => cx.log.say(
+                "web: this node holds no key of the current epoch (it was removed from the group), so it cannot pair \
+                 a browser",
+            ),
             None => cx.log.say("web: this node has no group.key, so it cannot pair a browser"),
         }
     }
@@ -467,6 +544,55 @@ mod tests {
         assert_eq!(ws.write(Path::new("/etc/x"), b"").unwrap_err().kind(), io::ErrorKind::InvalidInput);
         assert_eq!(ws.read(Path::new("missing")).unwrap_err().kind(), io::ErrorKind::NotFound);
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn a_removed_device_stops_pairing_and_makes_no_code_again() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use taco_identity::DeviceKey;
+        let k0 = GroupKey::generate();
+        let (a, me) = (DeviceKey::generate(), DeviceKey::generate());
+        let mut state = GroupState::create(&k0, &a, "desk-a", 1).unwrap();
+        state.add_device(&k0, me.id(), "laptop", 2).unwrap();
+        let membership = Membership::new(state.clone());
+        let addr = PeerAddr::from_hints(me.id(), &["addr=192.0.2.7:4433".into()]);
+        let (codes, stops) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let hooks = || {
+            let (codes, stops) = (codes.clone(), stops.clone());
+            PairHooks {
+                on_code: Box::new(move |_| {
+                    codes.fetch_add(1, Ordering::SeqCst);
+                }),
+                on_stop: Box::new(move || {
+                    stops.fetch_add(1, Ordering::SeqCst);
+                }),
+                on_joined: Box::new(|_, _| {}),
+            }
+        };
+        let held = || GroupKey::from_secret_bytes(k0.secret_bytes());
+        let hub = PairHub::start(held(), &me, membership.clone(), me.id(), &addr, 300, hooks()).expect("a code");
+        PairHub::watch(&hub);
+        assert_eq!(codes.load(Ordering::SeqCst), 1);
+        assert!(hub.refresh());
+
+        // a removes this device; the state reaches it, and the hub stops by itself, once.
+        let mut at_a = state;
+        at_a.remove_device(&a, &k0, me.id(), 3).unwrap();
+        membership.update(|s| s.merge(&at_a)).unwrap();
+        for _ in 0..200 {
+            if stops.load(Ordering::SeqCst) > 0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(stops.load(Ordering::SeqCst), 1);
+        assert!(!hub.refresh());
+        assert_eq!(stops.load(Ordering::SeqCst), 1, "told once");
+        let refused = hub.handle(DeviceKey::generate().id(), b"anything".to_vec()).await;
+        assert!(matches!(refused, Err(NetError::Identity(taco_identity::IdentityError::NotCurrentKey))));
+        // Started again with the old group.key, it makes no code at all.
+        assert!(PairHub::start(held(), &me, membership, me.id(), &addr, 300, hooks()).is_none());
+        assert_eq!(codes.load(Ordering::SeqCst), 1);
     }
 
     #[cfg(unix)]

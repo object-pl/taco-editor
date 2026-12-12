@@ -189,8 +189,25 @@ async fn group_remove_on_the_command_line_is_taken_over_by_the_running_node() {
     assert!(lines.iter().any(|l| l.starts_with("tablet") && l.contains(&b_id.to_hex())), "{lines:?}");
     assert!(dir.removable("desk-a").is_err());
     assert!(dir.removable("phone").is_err());
+    let removed_at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
     let removed = dir.remove(&b_id.short()).unwrap();
     assert_eq!(removed.name, "tablet");
+    // `group list` still shows the tablet, after the members, marked as removed with the date.
+    let lines = dir.member_lines().unwrap();
+    let today = || {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+        taco_session::clock::date_of(now as i64)
+    };
+    let last = lines.last().unwrap();
+    // The date of the removal; at midnight UTC the day may have turned since.
+    assert!(
+        [today(), taco_session::clock::date_of(i64::try_from(removed_at).unwrap())]
+            .iter()
+            .any(|d| last == &format!("tablet (removed {d})  {}  {}", b_id.short(), b_id.to_hex())),
+        "{lines:?}"
+    );
+    assert!(!lines.iter().any(|l| l.starts_with("tablet  ")), "{lines:?}");
+    assert_eq!(GroupDir::new(&dirs[0]).load().unwrap().state.key_epoch(), 1, "the key was replaced");
 
     // The running node takes the file over: it drops the tablet and refuses it, and its own saves keep the removal.
     wait_for("the node still lists the tablet", || !lists(&node_a, "tablet")).await;

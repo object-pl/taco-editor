@@ -67,8 +67,10 @@ counted from the next day that is clean.
    Show state" says what the session is doing.
 
 To remove a device (the weekly check below): on the desktop open the Group panel (Ctrl+Alt+G), select the
-tablet's row and press "Remove <name> from group...", read the confirmation and press "Remove from group". On
-the tablet choose "Leave this group", then pair it as above; it joins under a new key.
+tablet's row and press "Remove <name> from group...", read the confirmation and press "Remove from group". The
+node log of the desktop says "the group key was replaced (epoch N)", and the log of every other device that is
+on says "a new key was taken over (epoch N)" within seconds. On the tablet choose "Leave this group", then pair
+it as above; it joins under a new key and gets the key of the new epoch.
 
 ## Every day
 

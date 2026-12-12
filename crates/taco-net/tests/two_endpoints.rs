@@ -163,7 +163,7 @@ async fn removing_a_device_ends_its_request_in_progress_at_once() {
     tokio::time::timeout(Duration::from_secs(10), started.recv()).await.expect("the request arrived");
 
     // The desktop removes the tablet: the open connection is closed, the request ends with a refusal.
-    a.membership.update(|s| s.remove_device(&a.key, b_key.id(), unix_now())).unwrap();
+    a.membership.update(|s| s.remove_device(&a.key, &a.group_key, b_key.id(), unix_now())).unwrap();
     let ended = tokio::time::timeout(Duration::from_secs(5), call).await.expect("the call ended at once").unwrap();
     let err = ended.unwrap_err();
     match err {

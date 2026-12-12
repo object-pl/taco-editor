@@ -26,13 +26,15 @@ taco-node: the node process of a Taco group
                                                       add a device (on the device that created the group),
                                                       then copy DIR/group.state to the new device
   taco-node id     --group-dir DIR                    print this device's id
-  taco-node group list --group-dir DIR                the devices of the group: name, short id, whole id
+  taco-node group list --group-dir DIR                the devices of the group: name, short id, whole id;
+                                                      then the removed ones, marked (removed YYYY-MM-DD)
   taco-node group remove NAME|ID --group-dir DIR [--yes]
                                                       remove another device from the group: this device
-                                                      signs its revocation into DIR/group.state, which a
-                                                      node running on DIR takes over within a second and
-                                                      gives to the other devices. Asks first unless --yes.
-                                                      The device comes back only by pairing again.
+                                                      signs its revocation and a new group key into
+                                                      DIR/group.state, which a node running on DIR takes
+                                                      over within a second and gives to the other devices.
+                                                      Asks first unless --yes. The device comes back only
+                                                      by pairing again.
   taco-node run    --group-dir DIR [options]          host the node
 
 run options:

@@ -41,13 +41,16 @@ Hover, completion and go to definition are not wired in the page yet; the `Sessi
 
 The first visit shows a form for a pairing code. Start the node with `--web-pair-secs N` and it writes
 a code that works N seconds to `pair.code` in its group directory (a new code after each join; the
-code is not served over HTTP). The page makes a device key with `crypto.getRandomValues`, signs a join
+code is not served over HTTP). A node removed from the group stops pairing: it deletes `pair.code`, makes
+no new code and says so in its log, because it no longer holds the current group key and a join through
+it could never be accepted. The page makes a device key with `crypto.getRandomValues`, signs a join
 request with it and gets the group state and the group key sealed to that key. Both are kept in
 `localStorage` (`taco.device`, `taco.group-key`, `taco.group-state`, `taco.node`); the device key is
 never sent anywhere, and every request after pairing is authenticated by it at the transport. A link
 `https://node.example/?code=taco-pair:1:...` pairs without typing and removes the code from the address
-bar. Removing the browser's device from the group ("Remove from group..." in the Group panel, or
-`taco-node group remove NAME|ID` on a node) closes its connection and refuses its key from then on.
+bar. Removing the browser's device from the group ("Remove {name} from group..." in the Group panel, or
+`taco-node group remove NAME|ID` on a node) closes its connection, refuses its key from then on and
+replaces the group key, so the copy in the browser's `localStorage` no longer counts.
 Clearing the site data in the browser forgets the key, and the page asks for a new code.
 
 ## Serving it

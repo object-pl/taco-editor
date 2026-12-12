@@ -15,6 +15,8 @@ pub enum IdentityError {
     NotMember,
     #[error("device is revoked")]
     Revoked,
+    #[error("this device does not hold the current group key")]
+    NotCurrentKey,
     #[error("device is already in the list")]
     AlreadyMember,
     #[error("pairing code expired")]

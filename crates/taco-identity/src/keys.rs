@@ -111,8 +111,12 @@ impl fmt::Debug for DeviceKey {
     }
 }
 
-/// The secret key of a group. Every device in the group holds it, so any device can add or
-/// revoke devices. `Debug` prints nothing of it.
+/// The secret key of a group. Every device in the group holds it, so any device can add
+/// devices. `Debug` prints nothing of it.
+///
+/// The first group key names the group: its [`id`](Self::id) is the [`GroupId`]. A rotation
+/// (`GroupState::remove_device`) replaces the key and keeps the id, so the key of a later epoch
+/// is compared by [`public`](Self::public), not by `id`.
 pub struct GroupKey(SigningKey);
 
 impl GroupKey {
@@ -128,8 +132,15 @@ impl GroupKey {
         self.0.to_bytes()
     }
 
+    /// The id of the group this key starts. Equal to [`public`](Self::public); for a key that came
+    /// from a rotation it is not the id of its group.
     pub fn id(&self) -> GroupId {
         GroupId(self.0.verifying_key().to_bytes())
+    }
+
+    /// The public half, which verifies what this key signs.
+    pub fn public(&self) -> [u8; 32] {
+        self.0.verifying_key().to_bytes()
     }
 }
 
