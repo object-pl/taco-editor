@@ -46,7 +46,8 @@ request with it and gets the group state and the group key sealed to that key. B
 `localStorage` (`taco.device`, `taco.group-key`, `taco.group-state`, `taco.node`); the device key is
 never sent anywhere, and every request after pairing is authenticated by it at the transport. A link
 `https://node.example/?code=taco-pair:1:...` pairs without typing and removes the code from the address
-bar. Revoking the device on a node (`taco-node` group commands) ends its access at the next request.
+bar. Removing the browser's device from the group ("Remove from group..." in the Group panel, or
+`taco-node group remove NAME|ID` on a node) closes its connection and refuses its key from then on.
 Clearing the site data in the browser forgets the key, and the page asks for a new code.
 
 ## Serving it

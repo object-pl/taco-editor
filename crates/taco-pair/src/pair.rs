@@ -58,8 +58,8 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use taco_identity::{
-    DeviceEntry, DeviceId, DeviceKey, GroupKey, GroupState, JoinGrant, JoinRequest, MachineHint, Pairing, PairingOffer,
-    Signed,
+    DeviceEntry, DeviceId, DeviceKey, GroupKey, GroupState, IdentityError, JoinGrant, JoinRequest, MachineHint,
+    Pairing, PairingOffer, Signed,
 };
 
 use crate::identity::{GroupDir, Identity, unix_now};
@@ -579,12 +579,45 @@ type PathResult = (String, io::Result<Vec<u8>>);
 
 /// [`join_from`] with the paths chosen. The paths of the code run at the same time; the first grant
 /// is kept. A path that fails does not hold up the others, and the error names every path tried.
+///
+/// A device whose key the group refuses (it was removed from the group, or it left and is still
+/// listed) makes a new key and asks once more with the same code: a refused request leaves the code
+/// usable, and the introducer may ask whether the new key replaces the old entry of this machine.
 pub fn join_with(
     dir: &GroupDir,
     code: &str,
     name: &str,
     options: &JoinOptions,
     hint: impl FnOnce(&taco_identity::GroupId) -> Option<MachineHint>,
+) -> io::Result<usize> {
+    let machine = PairingOffer::decode(code).ok().and_then(|offer| hint(&offer.group));
+    match join_once(dir, code, name, options, machine) {
+        Err(e) if key_refused(&e) && dir.has_device() && !dir.has_group() => {
+            dir.renew_device()?;
+            join_once(dir, code, name, options, machine)
+        }
+        other => other,
+    }
+}
+
+/// Whether the introducer refused this device's key itself: revoked, or already in the list.
+fn key_refused(e: &io::Error) -> bool {
+    let text = e.to_string();
+    text.starts_with(REFUSED)
+        && [IdentityError::Revoked.to_string(), IdentityError::AlreadyMember.to_string()]
+            .iter()
+            .any(|why| text.ends_with(why.as_str()))
+}
+
+/// The start of the error of a request the introducer answered with a refusal.
+const REFUSED: &str = "the other device refused: ";
+
+fn join_once(
+    dir: &GroupDir,
+    code: &str,
+    name: &str,
+    options: &JoinOptions,
+    machine: Option<MachineHint>,
 ) -> io::Result<usize> {
     if dir.has_group() {
         return Err(bad("this device is already in a group; joining another would replace its keys and device list. \
@@ -612,7 +645,7 @@ pub fn join_with(
         return Err(bad("the code has no address of the other device"));
     }
     let device: DeviceKey = dir.ensure_device()?;
-    let request = offer.join_request_from(&device, name, hint(&offer.group)).map_err(|e| bad(e.to_string()))?;
+    let request = offer.join_request_from(&device, name, machine).map_err(|e| bad(e.to_string()))?;
     let request_frame =
         offer.seal_request(&request.to_bytes().map_err(|e| bad(e.to_string()))?).map_err(|e| bad(e.to_string()))?;
 
@@ -685,7 +718,7 @@ pub fn join_with(
         }
     }
     if let Some(message) = refusal {
-        return Err(bad(format!("the other device refused: {message}")));
+        return Err(bad(format!("{REFUSED}{message}")));
     }
     Err(io::Error::new(io::ErrorKind::NotConnected, format!("{UNREACHABLE}\n{}", failures.join("; "))))
 }

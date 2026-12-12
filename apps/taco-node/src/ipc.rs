@@ -187,6 +187,11 @@ enum Op {
     Rename {
         name: String,
     },
+    /// Remove another device from the group (`device` is its whole id). A node of an earlier version
+    /// answers with an error.
+    Remove {
+        device: String,
+    },
     AgentsNodes,
     /// The request follows as a bytes frame; the answer is a response and a bytes frame.
     AgentsCall {
@@ -704,6 +709,13 @@ fn serve_connection(
         Op::Rename { name } => match hub.services() {
             Ok(s) => match s.group.rename(&name) {
                 Ok(()) => respond_ok(&mut stream, json!({})),
+                Err(e) => respond_err(&mut stream, &e),
+            },
+            Err(reason) => respond_err(&mut stream, &reason),
+        },
+        Op::Remove { device } => match hub.services() {
+            Ok(s) => match s.group.remove(&device) {
+                Ok(name) => respond_ok(&mut stream, json!({ "name": name })),
                 Err(e) => respond_err(&mut stream, &e),
             },
             Err(reason) => respond_err(&mut stream, &reason),
@@ -1567,6 +1579,17 @@ impl GroupConnector for IpcGroup {
     fn rename(&self, name: &str) -> Result<(), String> {
         let result =
             self.client.open(&Op::Rename { name: name.to_owned() }, None, None).map(|_| ()).map_err(|e| e.to_string());
+        self.cache.lock().unwrap_or_else(|e| e.into_inner()).at = None;
+        result
+    }
+
+    fn remove(&self, device: &str) -> Result<String, String> {
+        let result = self
+            .client
+            .open(&Op::Remove { device: device.to_owned() }, None, None)
+            .map(|(_, v)| v.get("name").and_then(Value::as_str).unwrap_or_default().to_owned())
+            .map_err(|e| e.to_string());
+        // The next look at the group must not show the removed device.
         self.cache.lock().unwrap_or_else(|e| e.into_inner()).at = None;
         result
     }

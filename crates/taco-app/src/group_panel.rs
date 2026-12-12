@@ -43,6 +43,8 @@ pub(crate) struct GroupPanel {
     /// Actions (a task, a shell, a language server) whose "connecting..." was already said in the
     /// status bar, so that it is said once and not at every look at the group.
     said_connecting: BTreeSet<String>,
+    /// When `group.state` of the identity folder was last taken in (its time and size).
+    state_seen: Option<(std::time::SystemTime, u64)>,
 }
 
 /// The id of a device's row; its name alone is not unique in a group.
@@ -290,6 +292,7 @@ impl App {
         let shown = self.panel_open(cx, crate::panels::Panel::Group);
         self.group.next_poll = now + if shown { POLL_SHOWN } else { POLL_HIDDEN };
         cx.request_frame_at(self.group.next_poll);
+        self.take_in_group_state();
         let view = connector.view();
         if self.group.view.as_ref() == Some(&view) {
             return;
@@ -307,6 +310,26 @@ impl App {
         }
         self.group.view = Some(view);
         cx.notify();
+    }
+
+    /// The node saves every change of the device list to `group.state` (a device removed here or
+    /// on another device, a name, a pairing). The editor's own session signs and encrypts with the
+    /// state it loaded, so a changed file is merged into it: a removed device is not a recipient of
+    /// the next session document. A merge only adds what verifies; a file of another group changes nothing.
+    fn take_in_group_state(&mut self) {
+        let (Some(identity), Some(dir)) = (&self.identity, &self.host.identity) else { return };
+        let path = dir.join("group.state");
+        let Ok(meta) = std::fs::metadata(&path) else { return };
+        let stamp = meta.modified().ok().map(|m| (m, meta.len()));
+        if stamp.is_none() || stamp == self.group.state_seen {
+            return;
+        }
+        let Some(disk) = std::fs::read(&path).ok().and_then(|b| taco_identity::GroupState::from_bytes(&b).ok()) else {
+            return;
+        };
+        let shared = identity.state();
+        let _ = shared.write().unwrap_or_else(|e| e.into_inner()).merge(&disk);
+        self.group.state_seen = stamp;
     }
 
     /// `(online, total)` once the group has been read and is non-empty.
@@ -408,18 +431,29 @@ impl App {
         let rename = button(cx, Id::new("group-rename"), "Rename this device", ButtonKind::Secondary, move |cx| {
             send(cx, q, Msg::Command("device.rename"))
         });
-        col.child(list).child(div().h(1.0).bg(t.line).no_shrink()).child(
-            div()
-                .row()
-                .items_center()
-                .justify_between()
-                .gap(8.0)
-                .px(12.0)
-                .py(6.0)
-                .no_shrink()
-                .child(rename)
-                .child(leave),
-        )
+        // Another device of the list is selected: it can be removed. The name is in the button, so that
+        // the person (and a screen reader) knows which device the confirmation will be about.
+        let remove = self.selected_device(cx).filter(|d| !d.this && !d.device.is_empty()).map(|d| {
+            let label = format!("Remove {} from group...", d.name);
+            button(cx, Id::new("group-remove"), &label, ButtonKind::Secondary, move |cx| {
+                send(cx, q, Msg::Command("group.remove"))
+            })
+        });
+        let footer = div()
+            .row()
+            .items_center()
+            .justify_between()
+            .gap(8.0)
+            .px(12.0)
+            .py(6.0)
+            .no_shrink()
+            .child(rename)
+            .child(leave);
+        let mut col = col.child(list).child(div().h(1.0).bg(t.line).no_shrink());
+        if let Some(remove) = remove {
+            col = col.child(div().row().px(12.0).pt(6.0).no_shrink().child(remove));
+        }
+        col.child(footer)
     }
 
     /// The devices that are being connected to now, by the last look at the group: a connection that
@@ -458,6 +492,22 @@ impl App {
     /// The way to leave the group, when the host has one.
     pub(crate) fn group_connector(&self) -> Option<Arc<dyn GroupConnector>> {
         self.group.connector.clone()
+    }
+
+    /// The device whose row (or a line under it) is selected in the panel's list.
+    pub(crate) fn selected_device(&self, cx: &Cx) -> Option<DeviceView> {
+        let tree = self.group.tree.as_ref()?;
+        let selected = cx.read(tree, |s| s.selected.clone())?;
+        let row = selected.split('/').next().unwrap_or_default();
+        self.group.view.as_ref()?.devices.iter().find(|d| key(d) == row).cloned()
+    }
+
+    /// A device was removed from the group: it leaves the list now, before the next look at the group.
+    pub(crate) fn forget_device(&mut self, device: &str) {
+        if let Some(view) = &mut self.group.view {
+            view.devices.retain(|d| d.device != device);
+        }
+        self.group.next_poll = 0.0;
     }
 
     /// This device is out of its group: the panel forgets the devices it showed, so that it offers

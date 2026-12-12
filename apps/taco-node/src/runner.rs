@@ -360,6 +360,9 @@ fn report_of(finished: Option<Finished>, elapsed: Duration) -> RunReport {
 /// Renames this device in the group; true when the name changed.
 pub type RenameFn = Arc<dyn Fn(&str) -> Result<bool, String> + Send + Sync>;
 
+/// Removes another device from the group (named by its whole id); the name it had.
+pub type RemoveFn = Arc<dyn Fn(&str) -> Result<String, String> + Send + Sync>;
+
 /// What a running node offers to the code that hosts it (the tray, a test): its state, the
 /// tasks it runs, the language servers, and the transports to reach other nodes.
 pub struct NodeHandles {
@@ -372,6 +375,9 @@ pub struct NodeHandles {
     pub membership: Membership,
     /// Renames this device in the group (and in `machine.toml`); true when the name changed.
     pub rename: RenameFn,
+    /// Removes another device from the group: a revocation signed by this device, saved to
+    /// `group.state` and carried to the others by the hello.
+    pub remove: RemoveFn,
     pub peers: PeerBook,
     pub net: ContractNet<Wire>,
     /// The calling transport of the language server service.
@@ -417,7 +423,6 @@ pub async fn run_with(
     let group_id = loaded.state.group();
     let shared_state = Arc::new(std::sync::RwLock::new(loaded.state.clone()));
     let membership = Membership::new(loaded.state.clone());
-    let group_state = loaded.state.clone();
     let device_secret = loaded.device.secret_bytes();
 
     let mut net_config = NetConfig::default().with_relay(config.relay.clone()).with_paths(config.paths);
@@ -497,9 +502,19 @@ pub async fn run_with(
         let live = shared_state.clone();
         let dir = GroupDir::new(config.group_dir.path());
         let log = log.clone();
+        let on_disk = membership.clone();
         GroupLink::new(membership.clone()).on_change(move |state| {
-            let _ = live.write().unwrap_or_else(|e| e.into_inner()).merge(state);
-            match dir.save_state(state) {
+            // What another process wrote meanwhile (`taco-node group remove`, a pairing in the editor)
+            // is taken in first, so that saving the merged list does not write over it.
+            let mut state = state.clone();
+            if let Ok(bytes) = std::fs::read(dir.path().join("group.state"))
+                && let Ok(disk) = taco_identity::GroupState::from_bytes(&bytes)
+                && state.merge(&disk).is_ok()
+            {
+                let _ = on_disk.merge(&disk);
+            }
+            let _ = live.write().unwrap_or_else(|e| e.into_inner()).merge(&state);
+            match dir.save_state(&state) {
                 Ok(()) => log.say("group.state: a device list from another node was taken over"),
                 Err(e) => log.say(format!("group.state: not saved: {e}")),
             }
@@ -601,6 +616,37 @@ pub async fn run_with(
     let known_book = peers.clone();
     pace.boost(taco_net::presence::BOOST);
     let _gossip = net.spawn_paced_gossip();
+    // "Remove from group": a revocation signed by this device. The server closes the removed
+    // device's connections and the watch below spreads the list (see `membership_watch`).
+    let remove: RemoveFn = {
+        let membership = membership.clone();
+        let live = shared_state.clone();
+        let dir = GroupDir::new(config.group_dir.path());
+        let key = taco_identity::DeviceKey::from_secret_bytes(device_secret);
+        let log = log.clone();
+        Arc::new(move |device: &str| {
+            let target: DeviceId = device.trim().parse().map_err(|_| format!("`{device}` is not a device id"))?;
+            if target == me {
+                return Err("this device cannot remove itself; use Leave this group".to_owned());
+            }
+            let name = membership.snapshot().name_of(&target).unwrap_or_else(|| target.short());
+            membership.update(|s| s.remove_device(&key, target, taco_pair::identity::unix_now())).map_err(
+                |e| match e {
+                    taco_identity::IdentityError::Revoked => format!("{name} was removed from the group already"),
+                    taco_identity::IdentityError::NotMember => {
+                        format!("{} is not a device of this group", target.short())
+                    }
+                    other => other.to_string(),
+                },
+            )?;
+            let state = membership.snapshot();
+            let _ = live.write().unwrap_or_else(|e| e.into_inner()).merge(&state);
+            dir.save_state(&state).map_err(|e| format!("the removal was not saved: {e}"))?;
+            log.say(format!("removed `{name}` ({}) from the group", target.short()));
+            Ok(name)
+        })
+    };
+    let _membership_watch = membership_watch(&membership, &cache, &pace, &log);
     let (announce_tx, mut announce_rx) = mpsc::unbounded_channel::<AnnounceRequest>();
     let output_now: Arc<Mutex<OutputSink>> = Arc::new(Mutex::new(config.output.clone()));
     let running: Arc<Mutex<BTreeMap<TaskId, RunningTask>>> = Arc::default();
@@ -613,6 +659,7 @@ pub async fn run_with(
             cache: cache.clone(),
             membership: membership.clone(),
             rename,
+            remove,
             peers,
             net: net.clone(),
             lsp_wire,
@@ -653,7 +700,6 @@ pub async fn run_with(
         let group_dir = GroupDir::new(config.group_dir.path());
         let live_membership = membership.clone();
         let live_state = shared_state.clone();
-        let state = group_state.clone();
         let poll = config.peers_poll;
         let (own_node, first_addr) = (node.clone(), addr.clone());
         tokio::spawn(async move {
@@ -662,12 +708,21 @@ pub async fn run_with(
             let mut from_remote: Vec<PeerAddr> = Vec::new();
             let mut last_poll = None::<std::time::Instant>;
             let mut last_publish = None::<std::time::Instant>;
+            // The device list the last publish was encrypted for.
+            let mut published_for: Option<Vec<u8>> = None;
             let mut state_file = StateFile::default();
             loop {
                 if let Some(remote) = &remote_peers {
+                    // The device list as it is now, not as it was at the start: the blob is encrypted to the
+                    // devices it admits, so a device removed meanwhile cannot read what is written after.
+                    if live_membership.snapshot().to_bytes().ok() != published_for {
+                        last_publish = None;
+                    }
                     if last_publish.is_none_or(|t| t.elapsed() >= Duration::from_secs(120)) {
                         last_publish = Some(std::time::Instant::now());
-                        let (remote, state, own) = (remote.clone(), state.clone(), last_own.clone());
+                        let state = live_membership.snapshot();
+                        published_for = state.to_bytes().ok();
+                        let (remote, own) = (remote.clone(), last_own.clone());
                         let result = tokio::task::spawn_blocking(move || {
                             let key = taco_identity::DeviceKey::from_secret_bytes(device_secret);
                             remote.publish(&key, &state, own, unix_secs())
@@ -684,7 +739,7 @@ pub async fn run_with(
                     }
                     if last_poll.is_none_or(|t| t.elapsed() >= poll) {
                         last_poll = Some(std::time::Instant::now());
-                        let (remote, state) = (remote.clone(), state.clone());
+                        let (remote, state) = (remote.clone(), live_membership.snapshot());
                         match tokio::task::spawn_blocking(move || {
                             remote.peers(&taco_identity::DeviceKey::from_secret_bytes(device_secret), &state)
                         })
@@ -1289,8 +1344,43 @@ mod tests {
     }
 }
 
-/// Watches `group.state` for a copy written by another process (the editor's pairing). A file
-/// that is half written does not parse and is looked at again on the next pass.
+/// Stops a task when dropped.
+struct AbortOnDrop(tokio::task::JoinHandle<()>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+/// Follows the device list, however it changed (removed here, written to `group.state` by
+/// `taco-node group remove`, merged from another node): what gossip said about a device the group
+/// no longer admits is forgotten, so that no task or language server is placed on it and the
+/// panel does not list it, and the gossip is quick for a while, so that the hello carries the new
+/// list to the other devices within seconds and not at the next idle round.
+fn membership_watch(
+    membership: &Membership,
+    cache: &Arc<GossipCache>,
+    pace: &Arc<Pace>,
+    log: &crate::log::Logger,
+) -> AbortOnDrop {
+    let (membership, cache, pace, log) = (membership.clone(), cache.clone(), pace.clone(), log.clone());
+    let mut changes = membership.changes();
+    AbortOnDrop(tokio::spawn(async move {
+        while changes.changed().await.is_ok() {
+            for heard in cache.entries() {
+                if !membership.admits(&heard.device) {
+                    cache.forget(&heard.device);
+                    log.say(format!("group: {} is not in the group any more", heard.device.short()));
+                }
+            }
+            pace.boost(taco_net::presence::BOOST);
+        }
+    }))
+}
+
+/// Watches `group.state` for a copy written by another process (the editor's pairing, `taco-node
+/// group remove`). A file that is half written does not parse and is looked at again on the next pass.
 #[derive(Default)]
 struct StateFile {
     seen: Option<(std::time::SystemTime, u64)>,

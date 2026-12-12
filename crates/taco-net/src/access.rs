@@ -3,34 +3,56 @@
 use std::sync::{Arc, RwLock};
 
 use taco_identity::{DeviceId, GroupState, IdentityError};
+use tokio::sync::watch;
 
 /// A clonable handle on the current [`GroupState`]. The server asks it on every connection
 /// and every request, so a revocation takes effect for connections that are already open.
+/// Every change that alters the state is counted, and [`changes`](Self::changes) follows the
+/// count: the server closes the open connections of a device that is no longer admitted, and the
+/// node forgets what gossip said about it.
 #[derive(Clone)]
-pub struct Membership(Arc<RwLock<GroupState>>);
+pub struct Membership {
+    state: Arc<RwLock<GroupState>>,
+    changed: Arc<watch::Sender<u64>>,
+}
 
 impl Membership {
     pub fn new(state: GroupState) -> Self {
-        Self(Arc::new(RwLock::new(state)))
+        Self { state: Arc::new(RwLock::new(state)), changed: Arc::new(watch::Sender::new(0)) }
     }
 
     pub fn admits(&self, device: &DeviceId) -> bool {
-        self.0.read().expect("group state lock").admits(device)
+        self.state.read().expect("group state lock").admits(device)
     }
 
     /// A copy of the current state, for saving or for answering a pairing.
     pub fn snapshot(&self) -> GroupState {
-        self.0.read().expect("group state lock").clone()
+        self.state.read().expect("group state lock").clone()
     }
 
-    /// Changes the state in place, for example to add or revoke a device.
+    /// Changes the state in place, for example to add or revoke a device. The followers of
+    /// [`changes`](Self::changes) are told when the encoded state differs afterwards.
     pub fn update<R>(&self, change: impl FnOnce(&mut GroupState) -> R) -> R {
-        change(&mut self.0.write().expect("group state lock"))
+        let (result, differs) = {
+            let mut state = self.state.write().expect("group state lock");
+            let before = state.to_bytes().ok();
+            let result = change(&mut state);
+            (result, state.to_bytes().ok() != before)
+        };
+        if differs {
+            self.changed.send_modify(|n| *n += 1);
+        }
+        result
     }
 
     /// Takes in a state received from a peer. Nothing changes if it does not verify.
     pub fn merge(&self, other: &GroupState) -> Result<(), IdentityError> {
         self.update(|state| state.merge(other))
+    }
+
+    /// Follows the changes: the receiver sees a new value after every change of the state.
+    pub fn changes(&self) -> watch::Receiver<u64> {
+        self.changed.subscribe()
     }
 }
 
@@ -52,5 +74,23 @@ mod tests {
         assert!(seen_by_server.admits(&b.id()));
         membership.update(|s| s.revoke(&a, b.id(), 3)).unwrap();
         assert!(!seen_by_server.admits(&b.id()));
+    }
+
+    #[test]
+    fn a_change_is_announced_and_a_merge_that_brings_nothing_is_not() {
+        let gk = GroupKey::generate();
+        let a = DeviceKey::generate();
+        let b = DeviceKey::generate();
+        let mut state = GroupState::create(&gk, &a, "a", 1).unwrap();
+        state.add_device(&gk, b.id(), "b", 2).unwrap();
+        let membership = Membership::new(state.clone());
+        let mut changes = membership.changes();
+        membership.merge(&state).unwrap();
+        assert!(!changes.has_changed().unwrap(), "the same state again is no change");
+        membership.clone().update(|s| s.revoke(&a, b.id(), 3)).unwrap();
+        assert!(changes.has_changed().unwrap());
+        changes.mark_unchanged();
+        let _ = membership.update(|s| s.revoke(&DeviceKey::generate(), a.id(), 4));
+        assert!(!changes.has_changed().unwrap(), "a refused change is no change");
     }
 }

@@ -37,6 +37,10 @@ impl GroupConnector for NodeGroupConnector {
     fn rename(&self, name: &str) -> Result<(), String> {
         (self.handles.rename)(name).map(|_| ())
     }
+
+    fn remove(&self, device: &str) -> Result<String, String> {
+        (self.handles.remove)(device)
+    }
 }
 
 /// The app (or the editor windows of a desktop) went to the background or came back. The node says so in
@@ -111,6 +115,7 @@ fn from_heard(h: &NodeHandles, name: &str, heard: &Heard) -> DeviceView {
     let state: &NodeState = &heard.state;
     let mut d = DeviceView::named(name);
     d.id = heard.device.short();
+    d.device = heard.device.to_hex();
     d.online = heard.online;
     // Idle: the connection sleeps, or the device said it went to the background.
     d.idle = heard.online && (heard.presence == Presence::Idle || state.caps.background());
@@ -133,13 +138,15 @@ pub fn group_view(h: &NodeHandles) -> GroupView {
         let agent = h.agent.lock().unwrap_or_else(|e| e.into_inner());
         (agent.state.clone(), agent.settings.clone(), agent.paused)
     };
-    let members = h.membership.snapshot().members().unwrap_or_default();
+    let group_state = h.membership.snapshot();
+    let members = group_state.members().unwrap_or_default();
     // The group's record of a device's name (its own, signed by it) is newer than the name in its gossip,
     // which it announced when its node started.
     let this_name = members.iter().find(|m| m.id == h.device).map_or(h.name.clone(), |m| m.name.clone());
     let mut this = DeviceView::named(&this_name);
     this.this = true;
     this.id = h.device.short();
+    this.device = h.device.to_hex();
     this.online = true;
     this.asleep = own_state.asleep;
     this.paused = paused;
@@ -174,20 +181,30 @@ pub fn group_view(h: &NodeHandles) -> GroupView {
             None => {
                 let mut d = DeviceView::named(&m.name);
                 d.id = m.id.short();
+                d.device = m.id.to_hex();
                 d.connecting = h.dials.connecting(&m.id);
                 d.failure = h.net.last_failure(&m.id);
                 d
             }
         })
         .collect();
-    // A node that answers but is not in the list (the list is older than the gossip) is shown too.
+    // A node that answers but is not in the list (the list is older than the gossip) is shown too;
+    // one that was removed from the group is not.
     for e in &heard {
-        if e.device != h.device && !members.iter().any(|m| m.id == e.device) {
+        if e.device != h.device && !members.iter().any(|m| m.id == e.device) && !group_state.is_revoked(&e.device) {
             others.push(from_heard(h, &e.state.id.0, e));
         }
     }
     others.sort_by(|a, b| a.name.cmp(&b.name));
     let mut devices = vec![this];
     devices.extend(others);
-    GroupView { group: h.group.chars().take(8).collect(), devices, notes: Vec::new() }
+    let mut notes = Vec::new();
+    if group_state.is_revoked(&h.device) {
+        notes.push(
+            "Another device removed this one from the group: the others no longer answer it. To use the group again, \
+             choose \"Leave this group\" here, then pair this device again with a code from a device of the group."
+                .to_owned(),
+        );
+    }
+    GroupView { group: h.group.chars().take(8).collect(), devices, notes }
 }

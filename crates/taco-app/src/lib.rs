@@ -72,7 +72,8 @@ pub use panels::{LayoutPreset, Panel, default_layout, layout_from_json, layout_t
 pub use phone::{PHONE_SHORT_SIDE, SWIPE_DISTANCE, SWIPE_EDGE, SWIPE_SLOPE, SwipeTracker, is_phone};
 pub use present::{PresentMsg, session_tab_id};
 pub use session_app::{
-    Dialog, PREPARING, PairDialog, PairStarter, PairState, Phase, RestoreSummary, SessionAction, SessionSlot,
+    Dialog, PREPARING, PairDialog, PairStarter, PairState, Phase, RemoveDialog, RestoreSummary, SessionAction,
+    SessionSlot,
 };
 pub use settings::{AgentOpenPages, AgentUiControl};
 pub use tab_menu::{CloseConfirm, TabMenuTarget, TabMsg};

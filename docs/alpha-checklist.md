@@ -66,6 +66,10 @@ counted from the next day that is clean.
 3. Check: the tray tooltip of the desktop counts the new peer, and "Session:
    Show state" says what the session is doing.
 
+To remove a device (the weekly check below): on the desktop open the Group panel (Ctrl+Alt+G), select the
+tablet's row and press "Remove <name> from group...", read the confirmation and press "Remove from group". On
+the tablet choose "Leave this group", then pair it as above; it joins under a new key.
+
 ## Every day
 
 Write the day's result in the log at the end of the day: clean, or what fell back to another tool. Items

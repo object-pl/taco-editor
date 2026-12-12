@@ -28,6 +28,10 @@ pub struct DeviceView {
     pub name: String,
     /// The first characters of the device id.
     pub id: String,
+    /// The whole device id (hex), which "Remove from group" names. Empty where it is not known
+    /// (a node of an earlier version, a device heard by gossip only).
+    #[serde(default)]
+    pub device: String,
     /// The device the editor runs on.
     pub this: bool,
     pub form_factor: Option<String>,
@@ -74,6 +78,7 @@ impl DeviceView {
         DeviceView {
             name: name.to_owned(),
             id: String::new(),
+            device: String::new(),
             this: false,
             form_factor: None,
             online: false,
@@ -157,6 +162,15 @@ pub trait GroupConnector: Send + Sync {
     /// devices take it over. Where the connector cannot do it the answer says so.
     fn rename(&self, _name: &str) -> Result<(), String> {
         Err("this device cannot be renamed from here".to_owned())
+    }
+
+    /// Removes another device from the group: the node signs a revocation of `device` (the whole id,
+    /// [`DeviceView::device`]) with this device's key, saves the list and the other devices take it
+    /// over. The removed device loses its connections at once and comes back only by pairing again.
+    /// Returns the name the device had. It may take a moment, so callers do not ask on the UI
+    /// thread. Where the connector cannot do it the answer says so.
+    fn remove(&self, _device: &str) -> Result<String, String> {
+        Err("devices cannot be removed from here".to_owned())
     }
 }
 

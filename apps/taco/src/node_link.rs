@@ -315,6 +315,10 @@ impl GroupConnector for Handle {
     fn rename(&self, name: &str) -> Result<(), String> {
         self.0.with(|s| s.group.rename(name)).unwrap_or_else(|| Err(NO_GROUP.to_owned()))
     }
+
+    fn remove(&self, device: &str) -> Result<String, String> {
+        self.0.with(|s| s.group.remove(device)).unwrap_or_else(|| Err(NO_GROUP.to_owned()))
+    }
 }
 
 impl TaskLauncher for Handle {

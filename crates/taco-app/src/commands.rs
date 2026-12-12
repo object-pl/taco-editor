@@ -162,6 +162,7 @@ pub const COMMANDS: &[Command] = &[
     c!("device.pair", "Device: Pair a device (QR code)", None),
     c!("device.join", "Device: Join a group (scan or type the pairing code)", None),
     c!("group.leave", "Group: Leave this group", None),
+    c!("group.remove", "Group: Remove the selected device from the group", None),
     c!("device.rename", "Device: Rename this device", None),
     c!("theme.choose", "Theme: Choose theme", None),
     c!("theme.set", "Theme: Set theme", None),
@@ -271,6 +272,7 @@ pub fn is_destructive_command(id: &str) -> bool {
         "file.delete"
             | "folder.remove"
             | "group.leave"
+            | "group.remove"
             | "device.pair"
             | "device.join"
             | "device.rename"
