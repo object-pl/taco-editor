@@ -172,7 +172,17 @@ byte they exchange goes through the proxy. A marker string is planted in a devic
 task output chunks, and the recording must not contain it; a control scenario finds the same
 marker in plain text through the same kind of proxy. The scenarios on who may connect use real
 `taco-net` nodes on loopback, the remote scenarios open both session store adapters. What each
-path uses is in `docs/security.md`.
+path uses is in `docs/security.md`. Pairing through a relay uses the same kind of relay in the test
+process, and the joining device's `lan=` address is replaced by a closed port, so the only way to
+the introducer is the relay.
+
+### Devices of a group
+
+`tests/acceptance/src/group_steps.rs` adds the steps of `group_devices.feature`: three real nodes of
+one group (`taco_node_runner::node::Node`) on loopback without a relay, the editor of one of them with
+that node's group connector, and the `taco-node` binary (`TACO_NODE_BIN`, else the one beside the test
+binaries, built on demand). Whether a node admits a device is checked with a call under that device's
+key from an endpoint of the test.
 
 ### Two devices
 

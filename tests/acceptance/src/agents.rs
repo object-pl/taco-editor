@@ -86,7 +86,7 @@ fn git(dir: &Path, args: &[&str]) -> String {
 
 /// A binary of the workspace: the one `var` names, else the one beside the test binaries, built on
 /// demand with the cargo that runs the tests.
-fn built_binary(var: &str, package: &str, bin: &str) -> PathBuf {
+pub(crate) fn built_binary(var: &str, package: &str, bin: &str) -> PathBuf {
     if let Some(p) = std::env::var_os(var) {
         return PathBuf::from(p);
     }

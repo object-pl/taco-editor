@@ -12,6 +12,7 @@ pub mod browser;
 pub mod browser_steps;
 pub mod driver;
 pub mod encrypted;
+pub mod group_steps;
 pub mod headless;
 pub mod internet;
 pub mod multi;

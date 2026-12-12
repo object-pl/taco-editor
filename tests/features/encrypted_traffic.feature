@@ -21,6 +21,14 @@ Feature: Encrypted traffic between machines
     And the recording of the pairing does not contain the marker
     And the recording of the pairing does not contain any part of the code
 
+  Scenario: Pairing through a relay is encrypted when the local network path is unreachable
+    Given a device shows a pairing code through a relay that runs in the test and on the local network
+    When a new device named after the marker pairs while the local network path is unreachable
+    Then the pairing succeeds and both devices list each other
+    And the recording of the pairing holds the relay's plain http request
+    And the recording of the pairing carries at least 200 bytes in each direction
+    And the recording of the pairing does not contain the marker
+
   Scenario: Someone who knows only the address of the pairing port gets no answer
     Given a device shows a pairing code on the local network
     When a stranger sends a join request in the clear to the pairing port

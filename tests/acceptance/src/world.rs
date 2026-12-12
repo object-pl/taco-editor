@@ -99,6 +99,8 @@ pub struct TacoWorld {
     pub nodes: Option<crate::tasks_steps::Nodes>,
     /// The nodes, the repository and the agent of an agent scenario (phase 8).
     pub agents: Option<crate::agents::Rig>,
+    /// The nodes and folders of the group devices scenarios.
+    pub group: Option<crate::group_steps::GroupScene>,
     /// The recordings, nodes and remotes of the encrypted traffic scenarios.
     pub secure: Box<crate::encrypted::Secure>,
     /// The `key=value` lines of the last run of `scripts/internet-check.sh`.
@@ -129,6 +131,7 @@ impl World for TacoWorld {
             web: None,
             nodes: None,
             agents: None,
+            group: None,
             secure: Default::default(),
             internet: Default::default(),
             spoken: None,
