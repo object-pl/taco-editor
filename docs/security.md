@@ -412,6 +412,12 @@ deletes the file. A requester that needs the result, the editor during a pairing
 `group.state` holds it, at most five seconds. A request is not signed, so a file put into the inbox can do
 nothing that a process of the person's own account could not do in that folder anyway.
 
+Inside a running node several tasks change the state: a hello, the remote's lists, the inbox, a removal from
+the editor, a rename, a browser pairing. Each write of `group.state` takes the live state under one lock and
+saves it, and the inbox is applied to the live state itself, under its write lock, inside the same lock. So no
+write puts back a state older than one written before it; before this, the inbox changed a copy taken before
+a hello and could save it over the list of the next epoch the hello had just brought.
+
 Every save writes `group.state.tmp`, syncs it, renames it over `group.state`, and on Unix syncs the folder.
 On Windows a rename onto a file another process holds open fails; the writer tries again ten times, 50 ms
 apart, and otherwise keeps the old file and logs the error. The writer saves `group.state` before it answers a
@@ -591,6 +597,7 @@ The security review of the built code (PR 132), attacks by a stolen member devic
 | R's keys add one another in a cycle (K1 adds K2, K2 adds K1), so each has an adder that is not ticked; the old rule ticked a device only when every adder was ticked, so the cycle passed into later lists and a removal of R left it | A device is ticked when no chain of adders links it to a root outside the targets; the editor and `taco-node group remove` both use it. Tests: `keys_that_add_each_other_in_a_cycle_are_ticked_with_the_thief`, `a_member_whose_adders_are_gone_is_not_ticked`. |
 | Any counting `Add` with `browser: true` marked a device as a browser for good, so R could stop an honest laptop pairing and void the devices it paired | A device is a browser only when every counting `Add` says so (Adding a device). The first adder's mark alone was the other choice; R can be first by an earlier round or a lower hash, so it was not taken. Test: `an_add_by_the_thief_does_not_make_a_laptop_a_browser`. |
 | A chain of 1024 `Add` entries costs about N³ on every merge and load, under the write lock `admits()` needs | The entries are indexed by author and the members computed once per message; signatures are checked in the author's round. Measured in a debug build on the development machine: merge 88.5 s and load 90.7 s before, 6.6 s and 6.6 s after, of which 6.4 s are the 1024 signature checks of dependencies built without optimisation. A message is read for at most 20 lists, 2048 `Add` entries and 2048 records. Test: `a_chain_of_adds_as_long_as_the_epoch_allows_is_taken_in_quickly`. |
+| The node's inbox changed a copy of the state taken before a hello and saved it, over the list of the next epoch the hello had saved meanwhile | Every write of `group.state` in the node goes through one writer that saves the live state under a lock, and the inbox is applied to the live state under its write lock (Where the state lives). Test: `the_inbox_and_a_hello_both_end_in_the_file` (taco-node), which lines the two writers up on the lock. |
 
 ### Tests
 

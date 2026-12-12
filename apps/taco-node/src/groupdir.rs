@@ -29,9 +29,10 @@
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 use taco_identity::{DeviceId, DeviceKey, GroupState, RecoveryCode, RecoveryKey};
-use taco_net::{PeerAddr, RelayChoice};
+use taco_net::{Membership, PeerAddr, RelayChoice};
 use taco_pair::writer::{self, Change, WriterLock};
 
 #[derive(Debug)]
@@ -64,6 +65,45 @@ pub struct RemovalPlan {
 
 /// A device that has not heard the group for this long warns before a removal.
 pub const STALE_AFTER_SECS: u64 = 7 * 24 * 3600;
+
+/// Every write of `group.state` by a running node. Each write takes the live state under one lock
+/// and saves it, so a write never puts back a state older than one an earlier write saved. The
+/// inbox is applied to the live state itself, under its write lock, inside the same lock: a list
+/// that a hello brought in meanwhile is in the state the inbox changes and saves.
+#[derive(Clone)]
+pub struct StateWriter {
+    path: PathBuf,
+    membership: Membership,
+    lock: Arc<Mutex<()>>,
+}
+
+impl StateWriter {
+    pub fn new(path: &Path, membership: Membership) -> Self {
+        Self { path: path.to_owned(), membership, lock: Arc::new(Mutex::new(())) }
+    }
+
+    /// Saves the live state and returns what it saved.
+    pub fn save(&self) -> io::Result<GroupState> {
+        let _one = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        let state = self.membership.snapshot();
+        GroupDir::new(&self.path).save_state(&state)?;
+        Ok(state)
+    }
+
+    /// Applies the requests of the other processes (`taco_pair::writer::process_inbox`, which saves
+    /// before it answers each) to the live state. Returns the state when it changed.
+    pub fn process_inbox(&self, key: &DeviceKey, now: u64) -> Option<GroupState> {
+        let _one = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        let changed = self.membership.update(|state| writer::process_inbox(&self.path, state, key, now));
+        changed.then(|| self.membership.snapshot())
+    }
+
+    /// Holds the lock: for a test that lines up the writers.
+    #[cfg(test)]
+    fn hold(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.lock.lock().unwrap()
+    }
+}
 
 fn bad(message: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message.into())
@@ -463,6 +503,62 @@ mod tests {
         assert!(lines.last().unwrap().contains(&tablet.to_hex()), "{lines:?}");
         assert!(a.remove_with(code.key(), &[a.device_id().unwrap()]).is_err(), "not this device");
         let _ = fs::remove_dir_all(a.path());
+    }
+
+    /// Review point 5: a pairing request waits in the inbox while a hello brings the list of the
+    /// next epoch. Both writers wait for the lock; whichever goes first, `group.state` ends with the
+    /// list and the paired device. The old loop changed a copy taken before the hello and could
+    /// save it over the list.
+    #[test]
+    fn the_inbox_and_a_hello_both_end_in_the_file() {
+        let d = GroupDir::new(temp("writers"));
+        let (_, code) = d.init_with_code("desk").unwrap();
+        let tablet = DeviceKey::generate().id();
+        d.enroll(tablet, "tablet").unwrap();
+        let loaded = d.load().unwrap();
+        let membership = Membership::new(loaded.state.clone());
+        let files = StateWriter::new(d.path(), membership.clone());
+
+        // The list of epoch 2, signed elsewhere, removes the tablet.
+        let mut elsewhere = loaded.state.clone();
+        elsewhere.remove_with_code(&code.key(), &[tablet], unix_now()).unwrap();
+        let lists = elsewhere.member_lists();
+
+        // A pairing in the editor asks the node to add a phone.
+        let phone = DeviceKey::generate().id();
+        let path = d.path().to_owned();
+        let ask = std::thread::spawn(move || {
+            let change = Change::Add { device: phone, name: "phone".into(), machine: None, browser: false };
+            writer::submit(&path, &change, std::time::Duration::from_secs(20))
+        });
+        let inbox = d.path().join(writer::INBOX_DIR);
+        while !fs::read_dir(&inbox).is_ok_and(|e| e.flatten().any(|f| f.path().extension().is_some_and(|x| x == "req")))
+        {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+
+        let held = files.hold();
+        let inbox_writer = {
+            let (files, key) = (files.clone(), DeviceKey::from_secret_bytes(loaded.device.secret_bytes()));
+            std::thread::spawn(move || files.process_inbox(&key, unix_now()))
+        };
+        // The hello: the list is taken into the live state, then saved.
+        assert!(membership.update(|s| s.merge_member_lists(&lists)).unwrap());
+        let hello_writer = {
+            let files = files.clone();
+            std::thread::spawn(move || files.save())
+        };
+        drop(held);
+        assert!(inbox_writer.join().unwrap().is_some());
+        hello_writer.join().unwrap().unwrap();
+        ask.join().unwrap().unwrap();
+
+        let on_disk = d.read_state().unwrap();
+        assert_eq!(on_disk.epoch(), 2);
+        assert!(!on_disk.admits(&tablet), "the list is in the file");
+        assert!(on_disk.admits(&phone), "the paired device is in the file");
+        assert!(membership.snapshot().admits(&phone) && !membership.admits(&tablet));
+        let _ = fs::remove_dir_all(d.path());
     }
 
     #[test]

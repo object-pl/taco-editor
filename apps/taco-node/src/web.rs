@@ -24,7 +24,7 @@ use taco_net::{
 };
 use taco_node::Workspace;
 
-use crate::groupdir::GroupDir;
+use crate::groupdir::{GroupDir, StateWriter};
 use crate::log::Logger;
 
 /// How the node serves the browser.
@@ -367,6 +367,8 @@ pub struct AttachContext<'a> {
     /// This node's device key: it signs the `Add` of each browser that pairs.
     pub device: Arc<DeviceKey>,
     pub membership: Membership,
+    /// Every write of `group.state` by the node.
+    pub files: StateWriter,
     /// The node's own address, which the pairing code carries.
     pub addr: PeerAddr,
     pub log: &'a Logger,
@@ -386,7 +388,7 @@ pub fn attach(server: ServerBuilder, web: &WebConfig, cx: AttachContext<'_>) -> 
         let _ = fs::remove_file(&code_file);
         let (log_code, log_stop, log_joined) = (cx.log.clone(), cx.log.clone(), cx.log.clone());
         let stop_file = code_file.clone();
-        let dir = GroupDir::new(cx.group_dir.path());
+        let files = cx.files.clone();
         let hooks = PairHooks {
             on_code: Box::new(move |code| {
                 // The code is a secret for `ttl` seconds: a file only the owner reads.
@@ -397,9 +399,9 @@ pub fn attach(server: ServerBuilder, web: &WebConfig, cx: AttachContext<'_>) -> 
                 let _ = fs::remove_file(&stop_file);
                 log_stop.say("web: pairing stopped: this device is not a member of the group any more");
             }),
-            on_joined: Box::new(move |state, device| {
+            on_joined: Box::new(move |_, device| {
                 // The node holds the writer lock, so it writes the file itself.
-                if let Err(e) = dir.save_state(state) {
+                if let Err(e) = files.save() {
                     log_joined.say(format!("web: could not save group.state: {e}"));
                 }
                 log_joined.say(format!("web: device {} joined the group", device.short()));

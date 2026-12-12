@@ -428,6 +428,8 @@ pub async fn run_with(
     let group_id = loaded.state.group();
     let shared_state = Arc::new(std::sync::RwLock::new(loaded.state.clone()));
     let membership = Membership::new(loaded.state.clone());
+    // Every write of group.state goes through it, so none puts back an older state.
+    let state_writer = crate::groupdir::StateWriter::new(config.group_dir.path(), membership.clone());
     let device_secret = loaded.device.secret_bytes();
 
     let mut net_config = NetConfig::default().with_relay(config.relay.clone()).with_paths(config.paths);
@@ -505,15 +507,14 @@ pub async fn run_with(
     }
     let group_link = {
         let live = shared_state.clone();
-        let dir = GroupDir::new(config.group_dir.path());
+        let files = state_writer.clone();
         let log = log.clone();
-        let on_disk = membership.clone();
         GroupLink::new(membership.clone()).on_change(move |state| {
             // This node holds the writer lock, so the file holds nothing the live state lacks: the
-            // other processes change it through the inbox, which the loop below merges.
+            // other processes change it through the inbox, which the loop below applies.
             let _ = live.write().unwrap_or_else(|e| e.into_inner()).merge(state);
-            match dir.save_state(&on_disk.snapshot()) {
-                Ok(()) => log.say("group.state: a device list from another node was taken over"),
+            match files.save() {
+                Ok(_) => log.say("group.state: a device list from another node was taken over"),
                 Err(e) => log.say(format!("group.state: not saved: {e}")),
             }
         })
@@ -523,7 +524,7 @@ pub async fn run_with(
     let announce_name: RenameFn = {
         let membership = membership.clone();
         let live = shared_state.clone();
-        let dir = GroupDir::new(config.group_dir.path());
+        let files = state_writer.clone();
         let key = taco_identity::DeviceKey::from_secret_bytes(device_secret);
         let log = log.clone();
         Arc::new(move |name: &str| {
@@ -532,9 +533,8 @@ pub async fn run_with(
                 .map_err(|e| e.to_string())?;
             if changed {
                 // The node holds the writer lock from its start, so it writes the file itself.
-                let state = membership.snapshot();
+                let state = files.save().map_err(|e| e.to_string())?;
                 let _ = live.write().unwrap_or_else(|e| e.into_inner()).merge(&state);
-                dir.save_state(&state).map_err(|e| e.to_string())?;
                 log.say(format!("this device is called `{}` in the group now", taco_identity::clean_name(name)));
             }
             Ok(changed)
@@ -577,6 +577,7 @@ pub async fn run_with(
             group_dir: &config.group_dir,
             device: Arc::new(taco_identity::DeviceKey::from_secret_bytes(device_secret)),
             membership: membership.clone(),
+            files: state_writer.clone(),
             addr: addr.clone(),
             log: &log,
         };
@@ -620,25 +621,25 @@ pub async fn run_with(
     let remove: RemoveFn = {
         let membership = membership.clone();
         let live = shared_state.clone();
-        let dir = GroupDir::new(config.group_dir.path());
+        let files = state_writer.clone();
         let log = log.clone();
         Arc::new(move |lists: &[u8]| {
-            let before = membership.snapshot();
             let lists = taco_identity::MemberLists::from_bytes(lists).map_err(|e| e.to_string())?;
-            let changed = membership
-                .update(|s| s.merge_member_lists(&lists))
-                .map_err(|e| format!("the signed list was refused: {e}"))?;
+            let (before, changed) = membership.update(|s| {
+                let before = s.clone();
+                (before, s.merge_member_lists(&lists))
+            });
+            let changed = changed.map_err(|e| format!("the signed list was refused: {e}"))?;
             if !changed {
                 return Err("the signed list removes nothing this node did not know".to_owned());
             }
-            let state = membership.snapshot();
+            let state = files.save().map_err(|e| format!("the removal was not saved: {e}"))?;
             if !state.admits(&me) {
                 // The person removed this device: it is a member no more, and nothing is saved
                 // that would keep it (the group's list says so wherever it goes).
                 log.say("this device was removed from the group by the signed list");
             }
             let _ = live.write().unwrap_or_else(|e| e.into_inner()).merge(&state);
-            dir.save_state(&state).map_err(|e| format!("the removal was not saved: {e}"))?;
             let names: Vec<String> = before
                 .members()
                 .unwrap_or_default()
@@ -708,6 +709,7 @@ pub async fn run_with(
         let (own_node, first_addr) = (node.clone(), addr.clone());
         let inbox_key = taco_identity::DeviceKey::from_secret_bytes(device_secret);
         let heard_cache = cache.clone();
+        let files = state_writer.clone();
         tokio::spawn(async move {
             let mut last_seen_mark = None::<std::time::Instant>;
             let mut last_known: Vec<PeerAddr> = Vec::new();
@@ -775,8 +777,8 @@ pub async fn run_with(
                             Ok(Ok((true, state))) => {
                                 let _ = live_membership.merge(&state);
                                 let _ = live_state.write().unwrap_or_else(|e| e.into_inner()).merge(&state);
-                                match group_dir.save_state(&live_membership.snapshot()) {
-                                    Ok(()) => log.say("member lists: a newer list from the remote was taken in"),
+                                match files.save() {
+                                    Ok(_) => log.say("member lists: a newer list from the remote was taken in"),
                                     Err(e) => log.say(format!("group.state: not saved: {e}")),
                                 }
                             }
@@ -788,10 +790,9 @@ pub async fn run_with(
                 }
                 // The requests of the other processes: a pairing in the editor or the tray, an
                 // `enroll`, member lists signed with the recovery code by `taco-node group remove`.
-                // process_inbox writes group.state before it answers each.
-                let mut next = live_membership.snapshot();
-                if taco_pair::writer::process_inbox(group_dir.path(), &mut next, &inbox_key, unix_secs()) {
-                    let _ = live_membership.merge(&next);
+                // They are applied to the live state under its write lock, and group.state is
+                // written before each is answered, under the lock of every write of the file.
+                if let Some(next) = files.process_inbox(&inbox_key, unix_secs()) {
                     let _ = live_state.write().unwrap_or_else(|e| e.into_inner()).merge(&next);
                     log.say("group.state: a change from another process on this device was taken in");
                 }
