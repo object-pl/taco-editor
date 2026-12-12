@@ -61,6 +61,9 @@ pub struct RemovalPlan {
     pub added_since: Vec<(DeviceId, String)>,
     /// Set when this device may not have the newest state of the group.
     pub behind: Option<String>,
+    /// This device would leave with the targets (it was added only by devices that leave). It is
+    /// left out of them: a device leaves the group itself, with "Leave this group".
+    pub this_device_stays: bool,
 }
 
 /// A device that has not heard the group for this long warns before a removal.
@@ -289,16 +292,20 @@ impl GroupDir {
     /// the group for a week or more, so that its list may miss newer devices.
     pub fn plan_removal(&self, query: &str, only: bool) -> io::Result<RemovalPlan> {
         let entry = self.removable(query)?;
+        let me = self.device_id()?;
         let state = self.read_state()?;
         let named = |id: DeviceId| (id, state.name_of(&id).unwrap_or_else(|| id.short()));
         let mut targets = vec![(entry.id, entry.name)];
+        let mut this_device_stays = false;
         if !only {
-            targets.extend(state.descendants(&[entry.id]).into_iter().map(named));
+            let descendants = state.descendants(&[entry.id]);
+            this_device_stays = descendants.contains(&me);
+            targets.extend(descendants.into_iter().filter(|id| *id != me).map(named));
         }
         let added_since = state
             .added_since_list()
             .into_iter()
-            .filter(|id| !targets.iter().any(|(t, _)| t == id))
+            .filter(|id| *id != me && !targets.iter().any(|(t, _)| t == id))
             .map(named)
             .collect();
         let now = unix_now();
@@ -309,7 +316,7 @@ impl GroupDir {
             }
             Some(_) => None,
         };
-        Ok(RemovalPlan { targets, added_since, behind })
+        Ok(RemovalPlan { targets, added_since, behind, this_device_stays })
     }
 
     /// Removes `targets` with the recovery key: signs the member list of the next epoch on the state
@@ -559,6 +566,35 @@ mod tests {
         assert!(on_disk.admits(&phone), "the paired device is in the file");
         assert!(membership.snapshot().admits(&phone) && !membership.admits(&tablet));
         let _ = fs::remove_dir_all(d.path());
+    }
+
+    /// Review point 6: this device was added only by the device being removed. It is not among the
+    /// targets, the plan says that it stays, and the removal goes through.
+    #[test]
+    fn a_removal_plan_leaves_this_device_out() {
+        let x = GroupDir::new(temp("plan-x"));
+        let me = GroupDir::new(temp("plan-me"));
+        let (x_id, code) = x.init_with_code("old laptop").unwrap();
+        let me_id = me.new_device().unwrap();
+        x.enroll(me_id, "desk").unwrap();
+        let phone = DeviceKey::generate().id();
+        x.enroll(phone, "phone").unwrap();
+        fs::copy(x.path().join("group.state"), me.path().join("group.state")).unwrap();
+
+        let plan = me.plan_removal(&x_id.to_hex(), false).unwrap();
+        let targets: Vec<DeviceId> = plan.targets.iter().map(|(id, _)| *id).collect();
+        assert_eq!(targets, [x_id, phone]);
+        assert!(plan.this_device_stays);
+        assert!(plan.added_since.iter().all(|(id, _)| *id != me_id));
+        let removed = me.remove_with(code.key(), &targets).unwrap();
+        assert_eq!(removed.devices.len(), 2);
+        assert!(me.load().unwrap().state.admits(&me_id));
+
+        // Without the device of this directory among the descendants the plan says nothing of it.
+        let other = DeviceKey::generate().id();
+        me.enroll(other, "tablet").unwrap();
+        assert!(!me.plan_removal(&other.to_hex(), false).unwrap().this_device_stays);
+        let _ = (fs::remove_dir_all(x.path()), fs::remove_dir_all(me.path()));
     }
 
     #[test]

@@ -44,6 +44,12 @@ fn group(args: &Args) -> Result<(), String> {
                 let why = if i == 0 { "" } else { "  (added only by a device that leaves)" };
                 println!("  [x] {name}  {}{why}", id.short());
             }
+            if plan.this_device_stays {
+                println!(
+                    "This device was added only by a device that leaves. It stays: a device leaves the group \
+                     itself (Leave this group in the editor), or the recovery code removes it on another device."
+                );
+            }
             if !plan.added_since.is_empty() {
                 println!("Added since the last list signed with the recovery code, and staying:");
                 for (id, name) in &plan.added_since {

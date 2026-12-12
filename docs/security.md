@@ -559,7 +559,9 @@ the app and with `taco-node` only.
 descendants), the devices added since the last list and the warning of a device that is behind, asks for
 `yes` (`--yes` skips it), and reads the code from the terminal without echo, or one line from standard input
 with `--recovery-code-stdin` (scripts and tests). Without a terminal and without that switch it refuses.
-`taco-node group list` prints the removed devices after the members under "Removed with the recovery code:",
+The device it runs on is never among the devices that leave, as in the window: when it is a descendant of
+the named device, the command says that it stays and that a device leaves the group itself (or is removed with
+the code on another device). `taco-node group list` prints the removed devices after the members under "Removed with the recovery code:",
 each with the date of the list that removed it (from #131, `c7167fc`).
 
 ### The attacks of the three reviews
