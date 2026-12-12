@@ -38,6 +38,7 @@ Feature: The recovery code of a group
     Then the command fails and its error contains "shown only on a terminal"
     And the empty group folder holds no group
 
+  @unix_host
   Scenario: taco-node init writes the code to a new file that only its owner can read
     Given an empty group folder
     When "taco-node init --name studio" runs on the empty group folder with --recovery-code-file "studio-code.txt"
@@ -45,6 +46,13 @@ Feature: The recovery code of a group
     And the file "studio-code.txt" holds the recovery code of the group in the folder
     And the output of the command does not hold the words of the code
     And on Unix, only the owner can read or write the file "studio-code.txt"
+
+  @windows_host
+  Scenario: taco-node init on Windows refuses a code file and creates no group
+    Given an empty group folder
+    When "taco-node init --name studio" runs on the empty group folder with --recovery-code-file "studio-code.txt"
+    Then the command fails and its error contains "recovery code on a terminal only"
+    And the empty group folder holds no group
 
   Scenario: taco-node init does not write the code over a file that exists
     Given an empty group folder
