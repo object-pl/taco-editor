@@ -452,7 +452,8 @@ fn count_adds(
 }
 
 /// Cuts the `added_by` of list members so that the list names at most [`MAX_LIST_ADDERS`] adders:
-/// every member keeps its first `k`, with `k` as large as fits, and never less than [`MAX_ADDERS`]
+/// every member keeps its first `k` in the order of `GroupState::adder_rank`, with `k` as large as
+/// fits, and never less than [`MAX_ADDERS`]
 /// since a list has at most [`MAX_MEMBERS`] members. A member with at most `k` adders keeps all.
 fn cut_adders(members: &mut [ListMember]) {
     let total = |k: usize| members.iter().map(|m| m.added_by.len().min(k)).sum::<usize>();
@@ -780,6 +781,12 @@ impl GroupState {
         // The adders a list carries are the members that stay; one that leaves or left adds no
         // chain to a root (`descendants`).
         let stays = |id: &DeviceId| self.admits(id) && !targets.contains(id);
+        let rank = self.adder_rank();
+        let adders = |m: &DeviceEntry| {
+            let mut kept: Vec<DeviceId> = m.added_by.iter().copied().filter(|a| stays(a)).collect();
+            kept.sort_by_key(|a| rank.get(a).copied().unwrap_or((true, u64::MAX, usize::MAX)));
+            kept
+        };
         let mut members: Vec<ListMember> = self
             .view
             .members
@@ -787,7 +794,7 @@ impl GroupState {
             .filter(|m| stays(&m.id))
             .map(|m| ListMember {
                 id: m.id,
-                added_by: m.added_by.iter().copied().filter(|a| stays(a)).collect(),
+                added_by: adders(m),
                 browser: self.browser_mark(m, &stays),
                 added_at: m.added_at,
             })
@@ -828,6 +835,42 @@ impl GroupState {
         };
         self.take(self.lists_only(vec![Signed::sign(recovery, &list)?]), true)?;
         Ok(())
+    }
+
+    /// The order in which a new list names the adders of a member, so that [`cut_adders`] keeps the
+    /// first: devices of the list before devices added since, then those nearer a root (fewer adders
+    /// between them and a member none of whose adders is a member), then the order of the members.
+    /// None of it follows from the hash of an entry, which its author can choose.
+    fn adder_rank(&self) -> HashMap<DeviceId, (bool, u64, usize)> {
+        let members = &self.view.members;
+        let mut children: HashMap<DeviceId, Vec<DeviceId>> = HashMap::new();
+        let mut depth: HashMap<DeviceId, u64> = HashMap::new();
+        let mut queue: std::collections::VecDeque<DeviceId> = std::collections::VecDeque::new();
+        for m in members {
+            let mut root = true;
+            for a in m.added_by.iter().filter(|a| self.view.index.contains_key(a)) {
+                children.entry(*a).or_default().push(m.id);
+                root = false;
+            }
+            if root {
+                depth.insert(m.id, 0);
+                queue.push_back(m.id);
+            }
+        }
+        while let Some(d) = queue.pop_front() {
+            let next = depth[&d] + 1;
+            for c in children.get(&d).into_iter().flatten() {
+                if !depth.contains_key(c) {
+                    depth.insert(*c, next);
+                    queue.push_back(*c);
+                }
+            }
+        }
+        members
+            .iter()
+            .enumerate()
+            .map(|(i, m)| (m.id, (m.since_list, depth.get(&m.id).copied().unwrap_or(u64::MAX), i)))
+            .collect()
     }
 
     /// The browser mark a new list writes for `m`. A device of the list keeps the list's mark. For a

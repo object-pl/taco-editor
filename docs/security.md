@@ -342,7 +342,12 @@ dropped from every copy.
 
 The lists carry who added each device without a limit per device, at most 8192 adders in a list in all. When
 more would be written, the code cuts the longest `added_by` to its first adders, never below four per device,
-and the adders of a device are only the members that stay.
+and the adders of a device are only the members that stay. The list names the adders of a device in an order
+no hash decides: devices of the list before devices added since, then those with fewer adders between them
+and a root, then the order of the members. A thief's keys are at least one step further from a root than the
+thief, so they cannot push an honest adder at the thief's distance or nearer out of the cut by grinding hashes.
+What stays: keys of R that a person kept in a list, at the same distance as an honest adder and earlier in the
+members, come before it.
 
 All `Add` entries of one device count, one per author, so the record of who added a device does not depend on
 which entry arrived first. The state is a function of the lists and entries held: a higher epoch replaces the
@@ -724,6 +729,7 @@ The third security review of PR 132:
 
 | Finding | In this design |
 |---------|----------------|
+| The cut to 8192 adders kept the first adders in the order of priority and hash, which R sets by grinding: an honest adder could be cut and the device then left with R | The list orders the adders of a device by whether they are devices of the list, their distance from a root and their place among the members (Which `Add` entries count). Test: `cutting_the_adders_keeps_the_honest_one_whatever_the_hashes`. |
 | Without `--yes` the question "Type yes" read the first line of the piped code into a plain `String` | `--recovery-code-stdin` without `--yes` is refused before anything is read. Test: `the_code_on_standard_input_needs_yes`. |
 | The code read through `io::stdin()` left a copy in the 8 KiB buffer of standard input, which nothing overwrites | Standard input is read through a duplicate of descriptor 0, with no buffer of the standard library (Copies of the words in memory). Test: `standard_input_is_read_without_the_buffer_of_the_standard_library`, which puts a pipe on descriptor 0 and counts allocations of 8 KiB. |
 

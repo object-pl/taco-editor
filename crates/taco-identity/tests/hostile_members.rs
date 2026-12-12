@@ -5,8 +5,8 @@
 
 use taco_identity::{
     Add, DeviceId, DeviceKey, DeviceRecord, GroupState, ListMember, MAX_ADDERS, MAX_ADDS_PER_AUTHOR,
-    MAX_ADDS_PER_EPOCH, MAX_LISTS_PER_EPOCH, MAX_MEMBERS, MAX_NAME_CHARS, MAX_REMOVAL_LISTS, MAX_REMOVED,
-    MAX_STATE_BYTES, MachineHint, MemberList, RawState, RecoveryKey, Signed,
+    MAX_ADDS_PER_EPOCH, MAX_LIST_ADDERS, MAX_LISTS_PER_EPOCH, MAX_MEMBERS, MAX_NAME_CHARS, MAX_REMOVAL_LISTS,
+    MAX_REMOVED, MAX_STATE_BYTES, MachineHint, MemberList, MemberLists, RawState, RecoveryKey, Signed,
 };
 
 fn group() -> (RecoveryKey, DeviceKey, GroupState) {
@@ -266,6 +266,55 @@ fn the_thief_cannot_make_a_browser_a_full_device_in_the_list() {
     let by_b = DeviceKey::generate();
     state.merge_bytes(&raw(&state, vec![browser_add(&state, &b, by_b.id(), false)], Vec::new())).unwrap();
     assert!(!state.admits(&by_b.id()), "a browser adds nobody");
+}
+
+/// Review 3, point 15: the list of epoch 2 holds A, an honest H, R, 1023 keys R added and other
+/// devices, 8172 adders in all. H pairs a phone P; all 1023 keys sign `Add(P)` with hashes ground
+/// below H's. The next list has more than 8192 adders to write and cuts P to its first ones. Before
+/// the fix they were the first by hash, R's keys: H was cut, and P left with R as "added only by" it.
+#[test]
+fn cutting_the_adders_keeps_the_honest_one_whatever_the_hashes() {
+    let code = RecoveryKey::generate();
+    let a = DeviceKey::generate();
+    let mut state = GroupState::create(&code, &a, "desktop", 100).unwrap();
+    let (h, r) = (DeviceKey::generate(), DeviceKey::generate());
+    let keys: Vec<DeviceKey> = (0..MAX_ADDS_PER_EPOCH - 1).map(|_| DeviceKey::generate()).collect();
+    let others: Vec<DeviceId> = (0..MAX_MEMBERS - 1 - 1026).map(|_| DeviceKey::generate().id()).collect();
+    let member = |id: DeviceId, added_by: Vec<DeviceId>| ListMember { id, added_by, browser: false, added_at: 100 };
+    let mut members = vec![member(a.id(), vec![]), member(h.id(), vec![a.id()]), member(r.id(), vec![a.id()])];
+    members.extend(keys.iter().map(|k| member(k.id(), vec![r.id()])));
+    let seven: Vec<DeviceId> = [a.id(), h.id(), r.id()].into_iter().chain(keys[..4].iter().map(|k| k.id())).collect();
+    members.extend(others.iter().map(|o| member(*o, seven.clone())));
+    let total: usize = members.iter().map(|m| m.added_by.len()).sum();
+    assert!(total <= MAX_LIST_ADDERS && total + MAX_ADDS_PER_EPOCH > MAX_LIST_ADDERS, "{total}");
+    let list = MemberList {
+        group: code.id(),
+        epoch: 2,
+        members,
+        removed: Vec::new(),
+        removed_unlisted: Vec::new(),
+        recovery: Vec::new(),
+        written_at: 200,
+    };
+    let lists =
+        MemberLists { group: code.id(), lists: vec![Signed::sign(&code, &list).unwrap()], removals: Vec::new() };
+    assert!(state.merge_member_lists(&lists).unwrap());
+    assert_eq!(state.members().unwrap().len(), MAX_MEMBERS - 1);
+
+    let p = DeviceKey::generate().id();
+    let honest = ground_add(&state, &h, p, false, |hash| hash[0] >= 0xf0);
+    let below = honest.hash();
+    let mut entries: Vec<Signed<Add>> =
+        keys.iter().map(|k| ground_add(&state, k, p, false, |hash| *hash < below)).collect();
+    entries.push(honest);
+    assert!(state.merge_bytes(&raw(&state, entries, Vec::new())).unwrap());
+    assert_eq!(state.member(&p).unwrap().added_by.len(), MAX_ADDS_PER_EPOCH, "every entry counts");
+
+    state.remove_with_code(&code, &[others[0]], 300).unwrap();
+    let kept = state.member(&p).unwrap().added_by;
+    assert!(kept.len() < MAX_ADDS_PER_EPOCH, "the list cut P's adders: {}", kept.len());
+    assert!(kept.contains(&h.id()), "H stays an adder of P");
+    assert!(!state.descendants(&[r.id()]).contains(&p), "P does not leave with R");
 }
 
 /// R adds 32 keys and each key adds 31 devices, in one message: the epoch is full. Returns R and
