@@ -95,7 +95,11 @@ async fn a_node_announces_its_own_name_and_a_rename_is_kept_and_shown_by_the_oth
     })
     .await;
     // The group list that a saved still has the name the group signed; the name is b's own record.
-    assert!(GroupDir::new(&a_dir).load().unwrap().state.name_of(&b_id).as_deref() == Some("Fake Tab S9"));
+    // The node shows the name before it has written the file, so the file is waited for too.
+    wait_for("a does not save b's own name", || {
+        GroupDir::new(&a_dir).load().ok().and_then(|g| g.state.name_of(&b_id)).as_deref() == Some("Fake Tab S9")
+    })
+    .await;
 
     // "Rename this device" on c: announced, and kept in machine.toml for the next start.
     let connector = node_c.group_connector();

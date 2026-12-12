@@ -427,7 +427,8 @@ fn approval_request_shows_inline_and_allow_sends_signed_decision() {
     assert!(!decided[0].1.is_empty(), "decision bytes must be signed");
     // Approval card clears from the chat, and the Agents panel header shows a concise summary
     // ("allowed: run a shell command") rather than the raw shell command text.
-    assert!(h.tree().find(Role::Button, "Allow once").is_none());
+    // The decision can reach the agent before the next frame clears the card.
+    h.until("approval card cleared", |h| h.tree().find(Role::Button, "Allow once").is_none());
     h.until("header status shows concise allowed summary", |h| {
         h.tree().by_role(Role::Status).into_iter().any(|n| {
             n.label().is_some_and(|l| l.starts_with("Agent status"))
