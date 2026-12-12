@@ -150,6 +150,28 @@ fn the_file_of_init_on_standard_input_removes_a_device() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// Review 3, point 16: without `--yes` the question "Type yes" and
+/// `--recovery-code-stdin` would read the same input, and the answer would be the first line of the
+/// code. The two together are refused before anything is read, and nothing is removed.
+#[test]
+fn the_code_on_standard_input_needs_yes() {
+    let dir = temp("needs-yes");
+    let group = dir.join("group");
+    let g = group.to_str().unwrap();
+    let file = dir.join("code.txt");
+    assert!(run(&["init", "--group-dir", g, "--name", "desk", "--recovery-code-file", file.to_str().unwrap()], "").0);
+    let tablet = taco_identity::DeviceKey::generate().id();
+    assert!(run(&["enroll", "--group-dir", g, "--device", &tablet.to_hex(), "--name", "tablet"], "").0);
+    let text = std::fs::read_to_string(&file).unwrap();
+    let (ok, out, err) = run(&["group", "remove", "tablet", "--group-dir", g, "--recovery-code-stdin"], &text);
+    assert!(!ok, "{out}");
+    assert!(err.contains("--recovery-code-stdin") && err.contains("--yes"), "{err}");
+    assert!(!out.contains("Type yes"), "nothing is asked: {out}");
+    let (_, list, _) = run(&["group", "list", "--group-dir", g], "");
+    assert!(!list.contains("Removed"), "{list}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 #[test]
 fn group_remove_without_a_terminal_and_without_the_switch_asks_for_none() {
     let dir = temp("noterm");

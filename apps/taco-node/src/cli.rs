@@ -36,7 +36,8 @@ taco-node: the node process of a Taco group
   taco-node group remove NAME|ID --group-dir DIR [--only] [--yes] [--recovery-code-stdin]
                                                       remove a device with the recovery code, typed hidden
                                                       (or all of standard input, up to 4 KiB: the file
-                                                      init wrote works as it is). The devices that
+                                                      init wrote works as it is; needs --yes, since the
+                                                      question reads the same input). The devices that
                                                       only it added go with it unless --only. The signed
                                                       list goes to DIR/group.state, through the node
                                                       when one runs on DIR, and from there to the other

@@ -38,6 +38,13 @@ fn group(args: &Args) -> Result<(), String> {
             Ok(())
         }
         ["remove", query] => {
+            // The question and the code would read the same input: the answer would be a line of the
+            // code, kept in a plain string.
+            if switch(args, "recovery-code-stdin") && !switch(args, "yes") {
+                return Err("--recovery-code-stdin reads standard input, where the question \"Type yes\" would \
+                            read its answer too; give --yes with it"
+                    .to_owned());
+            }
             let plan = dir.plan_removal(query, switch(args, "only")).map_err(io)?;
             println!("These devices leave the group:");
             for (i, (id, name)) in plan.targets.iter().enumerate() {

@@ -651,7 +651,8 @@ the app and with `taco-node` only.
 descendants), the devices added since the last list and the warning of a device that is behind, asks for
 `yes` (`--yes` skips it), and reads the code from the terminal without echo, or all of standard input up to
 4 KiB with `--recovery-code-stdin` (scripts and tests), so `< code.txt` with the file of `init` works. Without
-a terminal and without that switch it refuses. Every reader of the code (this command, the window, the tray's
+a terminal and without that switch it refuses. `--recovery-code-stdin` needs `--yes`: otherwise the question
+would read its answer from the same input, the first line of the code, into a plain string. Every reader of the code (this command, the window, the tray's
 check) leaves out marks of numbering, a number with a dot ("1.", "12."), when the mark is the number of the
 word after it, so a code copied with its numbers is read. A mark out of order is an error that names the
 word ("the number before word 3 is not 3"); a number without a dot is a word that is not on the list.
@@ -711,6 +712,12 @@ The second security review of PR 132:
 | Not an attack: the old laptop X added this desk D and D added a phone P. Removing X on D left D out of the targets, but P stayed ticked as "added only by a device that leaves" and went into the removed devices for good | The removal plan of `taco-node` and the window of the editor count the descendants with this device as a root that stays (`GroupState::descendants_keeping`), so what it paired stays too. Tests: `a_removal_plan_leaves_the_devices_this_one_paired` (taco-node), `the_remove_dialog_keeps_the_devices_this_one_paired` (taco-app). |
 | One `Add` without the browser mark from any full member, R included, made a browser a full device, and the next use of the code wrote that into the list | The list takes the marks of the authors that stay only (Changes of membership). Within the epoch the mark is still the AND of every counting entry, as point 3 needs; what R gains there is a browser that pairs, which R can do itself. Test: `the_thief_cannot_make_a_browser_a_full_device_in_the_list`. |
 | The 4096 removed devices were a budget for the life of the group, and every list carried all of them. R fills an epoch with 1024 keys (32 keys of 32), up to 2048 members; removing R with them added up to 2047 ids. After two or three such incidents the code refused ("create it again"), and removing R alone left its keys as full members | Devices only `Add` entries brought in go into `removed_unlisted` of the list that removes them, which later lists do not carry (Removed devices). Test: `removing_a_thief_with_its_keys_again_and_again_does_not_use_up_the_removals`: five incidents, over 4096 devices, every removal goes through, and the keys of the first stay out after their old entries are replayed, a member tries to add one, and two lists signed meanwhile on a device that had not seen the removal name them as members. |
+
+The third security review of PR 132:
+
+| Finding | In this design |
+|---------|----------------|
+| Without `--yes` the question "Type yes" read the first line of the piped code into a plain `String` | `--recovery-code-stdin` without `--yes` is refused before anything is read. Test: `the_code_on_standard_input_needs_yes`. |
 
 ### Tests
 
