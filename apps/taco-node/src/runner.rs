@@ -424,6 +424,9 @@ pub async fn run_with(
     let shared_state = Arc::new(std::sync::RwLock::new(loaded.state.clone()));
     let membership = Membership::new(loaded.state.clone());
     let device_secret = loaded.device.secret_bytes();
+    // The secret of group.key. The key of the current epoch is worked out from it and the state at
+    // the moment it is needed (`GroupState::group_key`), so a rotation is followed without a restart.
+    let held_group_secret = loaded.group_key.as_ref().map(|k| k.secret_bytes());
 
     let mut net_config = NetConfig::default().with_relay(config.relay.clone()).with_paths(config.paths);
     if let Some(bind) = config.bind {
@@ -577,6 +580,7 @@ pub async fn run_with(
         let cx = crate::web::AttachContext {
             group_dir: &config.group_dir,
             group_key: loaded.group_key.as_ref().map(|k| taco_identity::GroupKey::from_secret_bytes(k.secret_bytes())),
+            device: taco_identity::DeviceKey::from_secret_bytes(device_secret),
             membership: membership.clone(),
             me,
             addr: addr.clone(),
@@ -616,8 +620,9 @@ pub async fn run_with(
     let known_book = peers.clone();
     pace.boost(taco_net::presence::BOOST);
     let _gossip = net.spawn_paced_gossip();
-    // "Remove from group": a revocation signed by this device. The server closes the removed
-    // device's connections and the watch below spreads the list (see `membership_watch`).
+    // "Remove from group": a revocation signed by this device and a new group key, in one step
+    // (`GroupState::remove_device`). The server closes the removed device's connections and the
+    // watch below spreads the list and the new key (see `membership_watch`).
     let remove: RemoveFn = {
         let membership = membership.clone();
         let live = shared_state.clone();
@@ -630,19 +635,32 @@ pub async fn run_with(
                 return Err("this device cannot remove itself; use Leave this group".to_owned());
             }
             let name = membership.snapshot().name_of(&target).unwrap_or_else(|| target.short());
-            membership.update(|s| s.remove_device(&key, target, taco_pair::identity::unix_now())).map_err(
-                |e| match e {
+            let held = held_group_secret.map(taco_identity::GroupKey::from_secret_bytes);
+            let epoch = membership
+                .update(|s| {
+                    // A device removed already is named as such even when this one has no key.
+                    if s.is_revoked(&target) && s.list().is_ok_and(|l| l.devices.iter().any(|d| d.id == target)) {
+                        return Err(taco_identity::IdentityError::Revoked);
+                    }
+                    let group_key =
+                        s.group_key(&key, held.as_ref()).ok_or(taco_identity::IdentityError::NotCurrentKey)?;
+                    s.remove_device(&key, &group_key, target, taco_pair::identity::unix_now()).map(|_| s.key_epoch())
+                })
+                .map_err(|e| match e {
                     taco_identity::IdentityError::Revoked => format!("{name} was removed from the group already"),
                     taco_identity::IdentityError::NotMember => {
                         format!("{} is not a device of this group", target.short())
                     }
+                    taco_identity::IdentityError::NotCurrentKey => crate::groupdir::NO_KEY_TO_REMOVE.to_owned(),
                     other => other.to_string(),
-                },
-            )?;
+                })?;
             let state = membership.snapshot();
             let _ = live.write().unwrap_or_else(|e| e.into_inner()).merge(&state);
             dir.save_state(&state).map_err(|e| format!("the removal was not saved: {e}"))?;
-            log.say(format!("removed `{name}` ({}) from the group", target.short()));
+            log.say(format!(
+                "removed `{name}` ({}) from the group; the group key was replaced (epoch {epoch})",
+                target.short()
+            ));
             Ok(name)
         })
     };

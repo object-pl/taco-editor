@@ -229,8 +229,12 @@ impl JoinGrant {
         let secret = decrypt_with_device(device, &self.sealed_group_key)?;
         let secret: [u8; 32] = secret.try_into().map_err(|_| IdentityError::Malformed("group key length"))?;
         let group_key = GroupKey::from_secret_bytes(secret);
-        if &group_key.id() != expected || &self.state.group() != expected {
+        if &self.state.group() != expected {
             return Err(IdentityError::WrongGroup);
+        }
+        // The key of the current epoch: the group id for a group whose key never changed.
+        if !self.state.is_current_key(&group_key) {
+            return Err(IdentityError::NotCurrentKey);
         }
         self.state.list()?;
         if !self.state.admits(&device.id()) {
@@ -258,7 +262,13 @@ impl Pairing {
     }
 
     /// The checks every request goes through, in the order a stranger meets them. Changes nothing.
-    fn check(&self, group_key: &GroupKey, request: &Signed<JoinRequest>, now: u64) -> Result<JoinRequest> {
+    fn check(
+        &self,
+        group_key: &GroupKey,
+        state: &GroupState,
+        request: &Signed<JoinRequest>,
+        now: u64,
+    ) -> Result<JoinRequest> {
         if self.used {
             return Err(IdentityError::AlreadyUsed);
         }
@@ -269,8 +279,11 @@ impl Pairing {
         if request.signer() != body.device.as_bytes() {
             return Err(IdentityError::WrongSigner);
         }
-        if body.group != self.offer.group || group_key.id() != self.offer.group {
+        if body.group != self.offer.group || state.group() != self.offer.group {
             return Err(IdentityError::WrongGroup);
+        }
+        if !state.is_current_key(group_key) {
+            return Err(IdentityError::NotCurrentKey);
         }
         if !constant_time_eq(&body.token, &self.offer.token) {
             return Err(IdentityError::BadToken);
@@ -289,7 +302,7 @@ impl Pairing {
         request: &Signed<JoinRequest>,
         now: u64,
     ) -> Result<JoinCandidate> {
-        let body = self.check(group_key, request, now)?;
+        let body = self.check(group_key, state, request, now)?;
         let same_machine =
             body.machine.and_then(|hint| state.same_machine(&hint, &[body.device, self.offer.introducer]));
         Ok(JoinCandidate { device: body.device, name: body.name, machine: body.machine, same_machine })
@@ -305,7 +318,7 @@ impl Pairing {
         request: &Signed<JoinRequest>,
         now: u64,
     ) -> Result<JoinGrant> {
-        let body = self.check(group_key, request, now)?;
+        let body = self.check(group_key, state, request, now)?;
         let mut updated = state.clone();
         updated.add_device_from(group_key, body.device, &body.name, body.machine, now)?;
         self.grant(group_key, state, updated, body.device)
@@ -323,7 +336,7 @@ impl Pairing {
         old: DeviceId,
         now: u64,
     ) -> Result<JoinGrant> {
-        let body = self.check(group_key, request, now)?;
+        let body = self.check(group_key, state, request, now)?;
         if introducer.id() != self.offer.introducer {
             return Err(IdentityError::WrongSigner);
         }
@@ -423,6 +436,24 @@ mod tests {
         let (their_key, their_state) = grant.open(&joiner, &offer.group).unwrap();
         assert_eq!(their_key.id(), group_key.id());
         assert!(their_state.admits(&joiner.id()));
+    }
+
+    #[test]
+    fn after_a_rotation_the_new_key_pairs_and_the_old_one_does_not() {
+        let (group_key, device, mut state, mut pairing) = introducer();
+        let tablet = DeviceKey::generate();
+        state.add_device(&group_key, tablet.id(), "tablet", 1001).unwrap();
+        let new_key = state.remove_device(&device, &group_key, tablet.id(), 1002).unwrap();
+        let joiner = DeviceKey::generate();
+        let request = pairing.offer().join_request(&joiner, "tablet").unwrap();
+        // The old key enrolls nobody, and the refusal leaves the code usable.
+        assert!(matches!(pairing.accept(&group_key, &mut state, &request, 1010), Err(IdentityError::NotCurrentKey)));
+        let grant = pairing.accept(&new_key, &mut state, &request, 1010).unwrap();
+        let grant = JoinGrant::from_bytes(&grant.to_bytes().unwrap()).unwrap();
+        let (key, theirs) = grant.open(&joiner, &group_key.id()).unwrap();
+        assert_eq!(key.public(), new_key.public(), "the grant carries the key of the current epoch");
+        assert!(theirs.admits(&joiner.id()) && !theirs.admits(&tablet.id()));
+        assert_eq!(theirs.key_epoch(), 1);
     }
 
     fn grant_for(joiner: &DeviceKey) -> (GroupKey, DeviceKey, JoinGrant) {

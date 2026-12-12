@@ -3,15 +3,22 @@
 //! The device list is signed with the group key. A revocation is signed with the key of a
 //! device that is in the list and not revoked itself, so the entry says who revoked whom.
 //! A revoked device stays revoked: adding the same key again is refused.
+//!
+//! Removing a device also replaces the group key ([`KeyRotation`]), because the removed device
+//! holds the old one. The group id stays: it is the public key of the first group key and the
+//! anchor of the chain of rotations. Each rotation is an epoch; only a device list signed with the
+//! key of the current epoch counts, and the devices a rotation removes stay removed. The new key is
+//! sealed to each device that stays, inside the rotation, so it travels with the state.
 
 use std::collections::HashSet;
 
 use serde::{Deserialize, Serialize};
 
+use crate::crypt::{decrypt_with_device, encrypt_to_devices};
 use crate::error::{IdentityError, Result};
 use crate::keys::{DeviceId, DeviceKey, GroupId, GroupKey};
 use crate::machine::MachineHint;
-use crate::signed::{Document, Signed};
+use crate::signed::{Document, Signed, sign_raw, verify_raw};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeviceEntry {
@@ -96,8 +103,82 @@ impl Document for Message {
     const CONTEXT: &'static str = "taco/message/1";
 }
 
-/// The device list and the revocations of one group, checked on every load and merge.
+/// The new group key sealed (age) to one device that stays after a rotation.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeyShare {
+    pub device: DeviceId,
+    pub sealed: Vec<u8>,
+}
+
+/// A change of the group key. Signed with the device key of `by` and endorsed with the key it
+/// replaces (`previous`). `parent` is the device list as `by` held it, signed with `previous`; the
+/// list of the new epoch is the same list one version higher, signed with `next`.
 #[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct KeyRotation {
+    pub group: GroupId,
+    /// 1 for the first rotation of a group.
+    pub epoch: u64,
+    pub previous: [u8; 32],
+    pub next: [u8; 32],
+    pub by: DeviceId,
+    /// The devices this rotation takes out for good: every device revoked when it was made.
+    pub removed: Vec<DeviceId>,
+    pub parent: Signed<DeviceList>,
+    pub shares: Vec<KeyShare>,
+    /// For display; nothing is ordered by it.
+    pub at: u64,
+}
+
+impl Document for KeyRotation {
+    const CONTEXT: &'static str = "taco/key-rotation/1";
+}
+
+/// The context of the old key's signature over a rotation.
+const ENDORSEMENT: &str = "taco/key-rotation-endorsement/1";
+
+/// A rotation as the state keeps it: signed by the device, endorsed by the old group key.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct RotationRecord {
+    rotation: Signed<KeyRotation>,
+    endorsement: Vec<u8>,
+}
+
+impl RotationRecord {
+    fn same(&self, other: &RotationRecord) -> bool {
+        self.endorsement == other.endorsement && self.rotation.to_bytes().ok() == other.rotation.to_bytes().ok()
+    }
+}
+
+/// A device that the group no longer admits, with the time of its removal.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RemovedDevice {
+    pub entry: DeviceEntry,
+    /// When it was removed (unix seconds), as the device that removed it wrote it.
+    pub at: u64,
+}
+
+/// Two rotations of the same epoch that each remove the other's signer. The state keeps the one
+/// it held; see `docs/security.md`, "Rotating the group key".
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RotationConflict {
+    pub epoch: u64,
+    pub kept_by: DeviceId,
+    pub refused_by: DeviceId,
+}
+
+/// What the chain of rotations says, worked out when the state is loaded or changed.
+#[derive(Clone, Debug, Default)]
+struct Epoch {
+    /// The public key the current device list must be signed with.
+    key: [u8; 32],
+    /// The devices removed by a rotation, for good.
+    gone: Vec<DeviceId>,
+}
+
+/// The device list and the revocations of one group, checked on every load and merge. Decoding
+/// (also inside a grant) checks the chain of rotations and works out the current key.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(try_from = "EncodedState")]
 pub struct GroupState {
     group: GroupId,
     list: Signed<DeviceList>,
@@ -107,6 +188,52 @@ pub struct GroupState {
     names: Vec<Signed<NameRecord>>,
     /// Machine records, at most one per device (the newest), sorted by device. After the names for
     /// the same reason: an earlier node ignores them (and drops them when it saves the state).
+    machines: Vec<Signed<MachineRecord>>,
+    /// The rotations of the group key, the first one first. Last in the encoding.
+    rotations: Vec<RotationRecord>,
+    #[serde(skip)]
+    epoch: Epoch,
+    /// The last competing rotation this state refused because both removed each other's signer.
+    #[serde(skip)]
+    conflict: Option<RotationConflict>,
+}
+
+/// The encoding of [`GroupState`], without what is worked out from it.
+#[derive(Deserialize)]
+struct EncodedState {
+    group: GroupId,
+    list: Signed<DeviceList>,
+    revocations: Vec<Signed<Revocation>>,
+    names: Vec<Signed<NameRecord>>,
+    machines: Vec<Signed<MachineRecord>>,
+    rotations: Vec<RotationRecord>,
+}
+
+impl TryFrom<EncodedState> for GroupState {
+    type Error = IdentityError;
+
+    fn try_from(e: EncodedState) -> Result<Self> {
+        let epoch = GroupState::check_chain(e.group, &e.rotations)?.0;
+        Ok(GroupState {
+            group: e.group,
+            list: e.list,
+            revocations: e.revocations,
+            names: e.names,
+            machines: e.machines,
+            rotations: e.rotations,
+            epoch,
+            conflict: None,
+        })
+    }
+}
+
+/// The encoding before rotations existed.
+#[derive(Deserialize)]
+struct MachinedState {
+    group: GroupId,
+    list: Signed<DeviceList>,
+    revocations: Vec<Signed<Revocation>>,
+    names: Vec<Signed<NameRecord>>,
     machines: Vec<Signed<MachineRecord>>,
 }
 
@@ -142,6 +269,9 @@ impl GroupState {
             revocations: Vec::new(),
             names: Vec::new(),
             machines: Vec::new(),
+            rotations: Vec::new(),
+            epoch: Epoch { key: *group.as_bytes(), gone: Vec::new() },
+            conflict: None,
         })
     }
 
@@ -149,38 +279,99 @@ impl GroupState {
         self.group
     }
 
+    /// The number of rotations of the group key: 0 for a group whose key never changed.
+    pub fn key_epoch(&self) -> u64 {
+        self.rotations.len() as u64
+    }
+
+    /// Whether `key` is the group key of the current epoch.
+    pub fn is_current_key(&self, key: &GroupKey) -> bool {
+        key.public() == self.epoch.key
+    }
+
+    /// The last competing rotation this state refused because both rotations removed each other's
+    /// signer, if a merge met one since the state was loaded.
+    pub fn rotation_conflict(&self) -> Option<&RotationConflict> {
+        self.conflict.as_ref()
+    }
+
+    /// Checks the chain of rotations from the group id and works out the current key and the
+    /// devices removed for good. Each rotation is signed by its `by`, endorsed by the key it
+    /// replaces, made by a device of its parent list that it does not remove and that no earlier
+    /// rotation removed, and numbered in order.
+    fn check_chain(group: GroupId, records: &[RotationRecord]) -> Result<(Epoch, Vec<KeyRotation>)> {
+        let mut key = *group.as_bytes();
+        let mut gone: Vec<DeviceId> = Vec::new();
+        let mut bodies = Vec::with_capacity(records.len());
+        for (i, record) in records.iter().enumerate() {
+            let rotation = record.rotation.verify()?;
+            if record.rotation.signer() != rotation.by.as_bytes() {
+                return Err(IdentityError::WrongSigner);
+            }
+            if rotation.group != group {
+                return Err(IdentityError::WrongGroup);
+            }
+            if rotation.epoch != i as u64 + 1 || rotation.previous != key {
+                return Err(IdentityError::Malformed("key rotation out of order"));
+            }
+            verify_raw(&key, ENDORSEMENT, record.rotation.body(), &record.endorsement)?;
+            let parent = rotation.parent.verify_from(&key)?;
+            if parent.group != group {
+                return Err(IdentityError::WrongGroup);
+            }
+            let by = rotation.by;
+            if !parent.devices.iter().any(|d| d.id == by) || rotation.removed.contains(&by) || gone.contains(&by) {
+                return Err(IdentityError::NotMember);
+            }
+            GroupId::from_bytes(rotation.next)?;
+            gone.extend(rotation.removed.iter().copied().filter(|d| !gone.contains(d)).collect::<Vec<_>>());
+            key = rotation.next;
+            bodies.push(rotation);
+        }
+        Ok((Epoch { key, gone }, bodies))
+    }
+
     /// The verified device list.
     pub fn list(&self) -> Result<DeviceList> {
-        let list = self.list.verify_from(self.group.as_bytes())?;
+        let list = self.list.verify_from(&self.epoch.key)?;
         if list.group != self.group {
             return Err(IdentityError::WrongGroup);
         }
         Ok(list)
     }
 
-    /// The revocations that count: signed by a member who was not revoked at that point.
-    fn effective_revocations(&self, list: &DeviceList) -> Vec<Revocation> {
+    /// The revocations that count, with their signers: signed by a member who was not revoked at
+    /// that point and whom no rotation removed. Within an epoch they are taken in the order of their
+    /// times; a device a rotation removed signs nothing that counts, whatever time it writes.
+    fn effective_revocations(&self, list: &DeviceList) -> Vec<(Revocation, [u8; 32])> {
         let mut candidates: Vec<(Revocation, [u8; 32])> = self
             .revocations
             .iter()
             .filter_map(|signed| Some((signed.verify().ok()?, *signed.signer())))
-            .filter(|(rev, _)| rev.group == self.group)
+            .filter(|(rev, signer)| rev.group == self.group && !self.epoch.gone.iter().any(|g| g.as_bytes() == signer))
             .collect();
         candidates.sort_by_key(|(rev, _)| rev.at);
-        let mut accepted: Vec<Revocation> = Vec::new();
+        let mut accepted: Vec<(Revocation, [u8; 32])> = Vec::new();
         for (rev, signer) in candidates {
             let is_member = list.devices.iter().any(|d| d.id.as_bytes() == &signer);
-            let signer_revoked = accepted.iter().any(|a| a.device.as_bytes() == &signer);
+            let signer_revoked = accepted.iter().any(|(a, _)| a.device.as_bytes() == &signer);
             if is_member && !signer_revoked {
-                accepted.push(rev);
+                accepted.push((rev, signer));
             }
         }
         accepted
     }
 
+    /// The devices that are out: removed by a rotation or revoked.
+    fn revoked(&self, list: &DeviceList) -> HashSet<DeviceId> {
+        let mut out: HashSet<DeviceId> = self.epoch.gone.iter().copied().collect();
+        out.extend(self.effective_revocations(list).into_iter().map(|(r, _)| r.device));
+        out
+    }
+
     pub fn is_revoked(&self, id: &DeviceId) -> bool {
         match self.list() {
-            Ok(list) => self.effective_revocations(&list).iter().any(|r| &r.device == id),
+            Ok(list) => self.revoked(&list).contains(id),
             Err(_) => true,
         }
     }
@@ -188,18 +379,40 @@ impl GroupState {
     /// Whether a node accepts a connection or a signed entry from this device.
     pub fn admits(&self, id: &DeviceId) -> bool {
         match self.list() {
-            Ok(list) => {
-                list.devices.iter().any(|d| &d.id == id)
-                    && !self.effective_revocations(&list).iter().any(|r| &r.device == id)
-            }
+            Ok(list) => list.devices.iter().any(|d| &d.id == id) && !self.revoked(&list).contains(id),
             Err(_) => false,
         }
+    }
+
+    /// The devices of the list that the group no longer admits, in list order, with the time of
+    /// the revocation (or of the rotation that removed them, when no revocation counts).
+    pub fn removed_devices(&self) -> Vec<RemovedDevice> {
+        let Ok(list) = self.list() else { return Vec::new() };
+        let revocations = self.effective_revocations(&list);
+        let rotations = Self::check_chain(self.group, &self.rotations).map(|(_, b)| b).unwrap_or_default();
+        let revoked = self.revoked(&list);
+        list.devices
+            .into_iter()
+            .filter(|d| revoked.contains(&d.id))
+            .map(|mut entry| {
+                let at = revocations
+                    .iter()
+                    .find(|(r, _)| r.device == entry.id)
+                    .map(|(r, _)| r.at)
+                    .or_else(|| rotations.iter().find(|r| r.removed.contains(&entry.id)).map(|r| r.at))
+                    .unwrap_or(0);
+                if let Some(name) = self.own_name(&entry.id) {
+                    entry.name = name;
+                }
+                RemovedDevice { entry, at }
+            })
+            .collect()
     }
 
     /// The devices a node accepts, in list order.
     pub fn members(&self) -> Result<Vec<DeviceEntry>> {
         let list = self.list()?;
-        let revoked: HashSet<DeviceId> = self.effective_revocations(&list).into_iter().map(|r| r.device).collect();
+        let revoked = self.revoked(&list);
         Ok(list
             .devices
             .into_iter()
@@ -253,8 +466,8 @@ impl GroupState {
 
     /// Adds a device and signs the new list with the group key.
     pub fn add_device(&mut self, group_key: &GroupKey, id: DeviceId, name: &str, now: u64) -> Result<()> {
-        if group_key.id() != self.group {
-            return Err(IdentityError::WrongGroup);
+        if !self.is_current_key(group_key) {
+            return Err(IdentityError::NotCurrentKey);
         }
         let mut list = self.list()?;
         if self.is_revoked(&id) {
@@ -274,7 +487,7 @@ impl GroupState {
         let signed = self
             .machines
             .iter()
-            .find(|s| s.verify_from(self.group.as_bytes()).is_ok_and(|r| &r.device == id && r.group == self.group))?;
+            .find(|s| s.verify_from(&self.epoch.key).is_ok_and(|r| &r.device == id && r.group == self.group))?;
         signed.verify().ok().map(|r| r.hint)
     }
 
@@ -291,8 +504,8 @@ impl GroupState {
 
     /// Records, with the group key, the machine a member is on. A newer record replaces an older one.
     pub fn record_machine(&mut self, group_key: &GroupKey, id: DeviceId, hint: MachineHint, now: u64) -> Result<()> {
-        if group_key.id() != self.group {
-            return Err(IdentityError::WrongGroup);
+        if !self.is_current_key(group_key) {
+            return Err(IdentityError::NotCurrentKey);
         }
         if !self.list()?.devices.iter().any(|d| d.id == id) {
             return Err(IdentityError::NotMember);
@@ -366,18 +579,124 @@ impl GroupState {
         Ok(())
     }
 
-    /// Removes another member from the group: `by`, an admitted device, signs the revocation of
-    /// `target`. A device does not remove itself this way (it leaves the group), and a device
-    /// that is removed already is not removed twice. The key of `target` stays out for good: the
-    /// machine returns only with a new key, by pairing again.
-    pub fn remove_device(&mut self, by: &DeviceKey, target: DeviceId, now: u64) -> Result<()> {
+    /// Removes another member from the group in one step: `by`, an admitted device, signs the
+    /// revocation of `target`, and the group key is replaced by a new one ([`rotate`](Self::rotate)),
+    /// which the removed device cannot read. `group_key` is the current key (see
+    /// [`group_key`](Self::group_key)). A device does not remove itself this way (it leaves the
+    /// group), and a device that is removed already is not removed twice. The key of `target`
+    /// stays out for good: the machine returns only with a new key, by pairing again. Returns the
+    /// new group key; nothing changes when a step fails.
+    pub fn remove_device(
+        &mut self,
+        by: &DeviceKey,
+        group_key: &GroupKey,
+        target: DeviceId,
+        now: u64,
+    ) -> Result<GroupKey> {
         if target == by.id() {
             return Err(IdentityError::Malformed("this device leaves the group instead of removing itself"));
         }
         if self.is_revoked(&target) {
             return Err(IdentityError::Revoked);
         }
-        self.revoke(by, target, now)
+        if !self.is_current_key(group_key) {
+            return Err(IdentityError::NotCurrentKey);
+        }
+        let mut next = self.clone();
+        next.revoke(by, target, now)?;
+        let key = next.rotate(by, group_key, now)?;
+        *self = next;
+        Ok(key)
+    }
+
+    /// Replaces the group key: a new key, the device list signed with it one version higher, the
+    /// machine records signed again with it, and the new key sealed to every member. Every device
+    /// that is revoked now is removed for good. `by` must be admitted and `group_key` the current
+    /// key. Returns the new key; nothing changes when a step fails.
+    pub fn rotate(&mut self, by: &DeviceKey, group_key: &GroupKey, now: u64) -> Result<GroupKey> {
+        if !self.is_current_key(group_key) {
+            return Err(IdentityError::NotCurrentKey);
+        }
+        if !self.admits(&by.id()) {
+            return Err(IdentityError::NotMember);
+        }
+        let parent = self.list()?;
+        let revoked = self.revoked(&parent);
+        let removed: Vec<DeviceId> = parent
+            .devices
+            .iter()
+            .map(|d| d.id)
+            .filter(|id| revoked.contains(id) && !self.epoch.gone.contains(id))
+            .collect();
+        let next = GroupKey::generate();
+        let shares = self
+            .members()?
+            .iter()
+            .map(|d| Ok(KeyShare { device: d.id, sealed: encrypt_to_devices(&[d.id], &next.secret_bytes())? }))
+            .collect::<Result<Vec<_>>>()?;
+        let rotation = KeyRotation {
+            group: self.group,
+            epoch: self.key_epoch() + 1,
+            previous: self.epoch.key,
+            next: next.public(),
+            by: by.id(),
+            removed,
+            parent: self.list.clone(),
+            shares,
+            at: now,
+        };
+        let signed = Signed::sign(by, &rotation)?;
+        let endorsement = sign_raw(group_key, ENDORSEMENT, signed.body());
+        let mut state = self.clone();
+        state.rotations.push(RotationRecord { rotation: signed, endorsement });
+        let mut list = parent;
+        list.version += 1;
+        state.list = Signed::sign(&next, &list)?;
+        let mut machines = Vec::with_capacity(self.machines.len());
+        for record in self.machines.iter().filter_map(|s| s.verify_from(&self.epoch.key).ok()) {
+            machines.push(Signed::sign(&next, &record)?);
+        }
+        state.machines = machines;
+        state.epoch = Self::check_chain(state.group, &state.rotations)?.0;
+        state.list()?;
+        *self = state;
+        Ok(next)
+    }
+
+    /// The group key of the current epoch for `device`: `held` when it is that key (the key of
+    /// `group.key`, or of the grant), else this device's share of the last rotation, decrypted and
+    /// checked against the key the rotation names. `None` for a device that has neither: one
+    /// enrolled by hand before any rotation, or one the last rotation left out.
+    pub fn group_key(&self, device: &DeviceKey, held: Option<&GroupKey>) -> Option<GroupKey> {
+        if let Some(key) = held
+            && self.is_current_key(key)
+        {
+            return Some(GroupKey::from_secret_bytes(key.secret_bytes()));
+        }
+        let rotation = self.rotations.last()?.rotation.verify().ok()?;
+        let share = rotation.shares.iter().find(|s| s.device == device.id())?;
+        let secret: [u8; 32] = decrypt_with_device(device, &share.sealed).ok()?.try_into().ok()?;
+        let key = GroupKey::from_secret_bytes(secret);
+        self.is_current_key(&key).then_some(key)
+    }
+
+    /// Rotates once more when a device that `me` revoked holds a share of the current key: what is
+    /// left after two members rotated at the same time and the other rotation won (see
+    /// [`merge`](Self::merge)), or after a replacement during pairing. Only the device that signed
+    /// the revocation does it, so the group rotates once. Returns the new key when it rotated.
+    pub fn follow_up(&mut self, me: &DeviceKey, held: Option<&GroupKey>, now: u64) -> Result<Option<GroupKey>> {
+        let Some(record) = self.rotations.last() else { return Ok(None) };
+        let rotation = record.rotation.verify()?;
+        let list = self.list()?;
+        let mine = self
+            .effective_revocations(&list)
+            .into_iter()
+            .any(|(r, signer)| &signer == me.id().as_bytes() && rotation.shares.iter().any(|s| s.device == r.device));
+        if !mine || !self.admits(&me.id()) {
+            return Ok(None);
+        }
+        let key = self.group_key(me, held).ok_or(IdentityError::NotCurrentKey)?;
+        self.rotate(me, &key, now).map(Some)
     }
 
     /// The member a person means by `query`: its whole id, the first characters of the id (at least
@@ -409,16 +728,62 @@ impl GroupState {
         }
     }
 
-    /// Takes in what another copy of the state knows: the higher list version and every
-    /// revocation. Returns an error and changes nothing if `other` does not verify.
+    /// Which of two rotations of the same epoch a node keeps, `mine` being the one it holds: theirs
+    /// when it removes the signer of mine and mine does not remove its signer (mine came from a
+    /// device that was being removed); mine when it removes their signer (theirs came from a device
+    /// mine removed, also when each removes the other); otherwise the smaller (signer, new key), the
+    /// same choice on every node.
+    fn prefer_theirs(mine: &KeyRotation, theirs: &KeyRotation) -> bool {
+        if theirs.removed.contains(&mine.by) && !mine.removed.contains(&theirs.by) {
+            return true;
+        }
+        if mine.removed.contains(&theirs.by) {
+            return false;
+        }
+        (theirs.by.as_bytes(), theirs.next) < (mine.by.as_bytes(), mine.next)
+    }
+
+    /// Takes in what another copy of the state knows. The chain of rotations: a longer chain that
+    /// extends this one is taken; at a fork the rules of [`prefer_theirs`](Self::prefer_theirs)
+    /// decide. The device list: theirs when it is of the same chain and epoch and has a higher
+    /// version; a list signed with an earlier key is ignored. Every revocation, and the name and
+    /// machine records that are valid in the result. Returns an error and changes nothing if
+    /// `other` does not verify.
     pub fn merge(&mut self, other: &GroupState) -> Result<()> {
         if other.group != self.group {
             return Err(IdentityError::WrongGroup);
         }
-        let their_list = other.list()?;
+        let (their_epoch, their_chain) = Self::check_chain(other.group, &other.rotations)?;
+        let their_list = other.list.verify_from(&their_epoch.key)?;
+        if their_list.group != self.group {
+            return Err(IdentityError::WrongGroup);
+        }
+        let (_, my_chain) = Self::check_chain(self.group, &self.rotations)?;
         let mine = self.list()?;
+        let common = self.rotations.iter().zip(&other.rotations).take_while(|(a, b)| a.same(b)).count();
         let mut merged = self.clone();
-        if their_list.version > mine.version {
+        let take_theirs = if common == self.rotations.len() {
+            other.rotations.len() > common
+        } else if common == other.rotations.len() {
+            false
+        } else {
+            let (m, t) = (&my_chain[common], &their_chain[common]);
+            let theirs = Self::prefer_theirs(m, t);
+            let mutual = m.removed.contains(&t.by) && t.removed.contains(&m.by);
+            if mutual {
+                merged.conflict = Some(RotationConflict { epoch: m.epoch, kept_by: m.by, refused_by: t.by });
+            }
+            theirs
+        };
+        if take_theirs {
+            merged.rotations = other.rotations.clone();
+            merged.list = other.list.clone();
+            merged.epoch = their_epoch;
+            // Machine records signed with the key this state had do not count under the new one.
+            let key = merged.epoch.key;
+            merged.machines.retain(|s| s.verify_from(&key).is_ok());
+        } else if common == self.rotations.len() && common == other.rotations.len() && their_list.version > mine.version
+        {
             merged.list = other.list.clone();
         }
         for signed in &other.revocations {
@@ -457,9 +822,11 @@ impl GroupState {
                 merged.put_name(signed.clone());
             }
         }
-        // Machine records: signed by the group key, for a device of the merged list, newer than the one held.
+        // Machine records: signed by the current group key, for a device of the merged list, newer
+        // than the one held. Records of an earlier epoch (from a device that has not heard of the
+        // rotation) are skipped.
         for signed in &other.machines {
-            let record = signed.verify_from(self.group.as_bytes())?;
+            let Ok(record) = signed.verify_from(&merged.epoch.key) else { continue };
             if record.group != self.group {
                 return Err(IdentityError::WrongGroup);
             }
@@ -502,34 +869,37 @@ impl GroupState {
         postcard::to_stdvec(self).map_err(|e| IdentityError::Encoding(e.to_string()))
     }
 
-    /// Decodes and verifies. A state whose list or revocations do not verify is refused.
+    /// Decodes and verifies. A state whose chain of rotations, list, records or revocations do not
+    /// verify is refused.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
-        let state: Self = match postcard::from_bytes(bytes) {
+        let earlier = |group, list, revocations, names, machines| Self {
+            group,
+            list,
+            revocations,
+            names,
+            machines,
+            rotations: Vec::new(),
+            epoch: Epoch::default(),
+            conflict: None,
+        };
+        let mut state: Self = match postcard::from_bytes(bytes) {
             Ok(state) => state,
-            Err(_) => match postcard::from_bytes::<NamedState>(bytes) {
-                Ok(old) => Self {
-                    group: old.group,
-                    list: old.list,
-                    revocations: old.revocations,
-                    names: old.names,
-                    machines: Vec::new(),
-                },
-                Err(_) => {
-                    let old: LegacyState =
-                        postcard::from_bytes(bytes).map_err(|_| IdentityError::Malformed("group state"))?;
-                    Self {
-                        group: old.group,
-                        list: old.list,
-                        revocations: old.revocations,
-                        names: Vec::new(),
-                        machines: Vec::new(),
+            Err(_) => match postcard::from_bytes::<MachinedState>(bytes) {
+                Ok(old) => earlier(old.group, old.list, old.revocations, old.names, old.machines),
+                Err(_) => match postcard::from_bytes::<NamedState>(bytes) {
+                    Ok(old) => earlier(old.group, old.list, old.revocations, old.names, Vec::new()),
+                    Err(_) => {
+                        let old: LegacyState =
+                            postcard::from_bytes(bytes).map_err(|_| IdentityError::Malformed("group state"))?;
+                        earlier(old.group, old.list, old.revocations, Vec::new(), Vec::new())
                     }
-                }
+                },
             },
         };
+        state.epoch = Self::check_chain(state.group, &state.rotations)?.0;
         state.list()?;
         for signed in &state.machines {
-            let record = signed.verify_from(state.group.as_bytes())?;
+            let record = signed.verify_from(&state.epoch.key)?;
             if record.group != state.group {
                 return Err(IdentityError::WrongGroup);
             }
@@ -654,12 +1024,17 @@ mod tests {
     fn a_member_removes_another_but_not_itself_and_not_twice() {
         let mut s = setup();
         let mut elsewhere = s.state.clone();
-        assert!(matches!(s.state.remove_device(&s.a, s.a.id(), 300), Err(IdentityError::Malformed(_))));
-        s.state.remove_device(&s.a, s.b.id(), 300).unwrap();
+        let gk = &s.group_key;
+        assert!(matches!(s.state.remove_device(&s.a, gk, s.a.id(), 300), Err(IdentityError::Malformed(_))));
+        let new_key = s.state.remove_device(&s.a, gk, s.b.id(), 300).unwrap();
         assert!(!s.state.admits(&s.b.id()));
-        assert!(matches!(s.state.remove_device(&s.a, s.b.id(), 301), Err(IdentityError::Revoked)));
+        assert!(matches!(s.state.remove_device(&s.a, &new_key, s.b.id(), 301), Err(IdentityError::Revoked)));
         let stranger = DeviceKey::generate();
-        assert!(matches!(s.state.remove_device(&s.a, stranger.id(), 302), Err(IdentityError::NotMember)));
+        assert!(matches!(s.state.remove_device(&s.a, &new_key, stranger.id(), 302), Err(IdentityError::NotMember)));
+        // The old key no longer removes anyone.
+        let c = DeviceKey::generate();
+        s.state.add_device(&new_key, c.id(), "laptop", 303).unwrap();
+        assert!(matches!(s.state.remove_device(&s.a, gk, c.id(), 304), Err(IdentityError::NotCurrentKey)));
         // The removal travels with a merge, like any revocation.
         elsewhere.merge(&s.state).unwrap();
         assert!(!elsewhere.admits(&s.b.id()));
@@ -678,7 +1053,7 @@ mod tests {
         let err = s.state.find_member("tablet").unwrap_err();
         assert!(err.contains("fits 2 devices"), "{err}");
         // A removed member is not found any more.
-        s.state.remove_device(&s.a, twin.id(), 300).unwrap();
+        s.state.remove_device(&s.a, &s.group_key, twin.id(), 300).unwrap();
         assert_eq!(s.state.find_member("tablet").unwrap().id, s.b.id());
     }
 
@@ -851,12 +1226,14 @@ mod name_tests {
         at_a.record_machine(&gk, b.id(), tablet, 210).unwrap();
         at_b.merge(&at_a).unwrap();
         assert_eq!(at_b.machine_of(&b.id()), Some(tablet));
-        // A record signed by a device key, or for another group's key, does not load.
+        // A record signed by a device key, or for another group's key, does not load, and a merge skips
+        // it (as it skips a record of an earlier epoch).
         let forged = MachineRecord { group: at_a.group, device: a.id(), hint: tablet, at: 1 };
         let mut bad = at_a.clone();
         bad.machines.push(Signed::sign(&a, &forged).unwrap());
         assert!(GroupState::from_bytes(&bad.to_bytes().unwrap()).is_err());
-        assert!(at_b.merge(&bad).is_err());
+        at_b.merge(&bad).unwrap();
+        assert_eq!(at_b.machine_of(&a.id()), None);
     }
 
     #[test]
@@ -889,5 +1266,285 @@ mod name_tests {
             names: Vec<Signed<NameRecord>>,
         }
         assert_eq!(postcard::from_bytes::<Earlier>(&bytes).unwrap().names.len(), 1);
+    }
+}
+
+#[cfg(test)]
+mod rotation_tests {
+    use super::*;
+
+    /// `desk-a`, `tablet` (the device that will be removed) and `laptop-c`, all with the first key.
+    struct Group {
+        gk: GroupKey,
+        a: DeviceKey,
+        b: DeviceKey,
+        c: DeviceKey,
+        state: GroupState,
+    }
+
+    fn group() -> Group {
+        let gk = GroupKey::generate();
+        let (a, b, c) = (DeviceKey::generate(), DeviceKey::generate(), DeviceKey::generate());
+        let mut state = GroupState::create(&gk, &a, "desk-a", 100).unwrap();
+        state.add_device(&gk, b.id(), "tablet", 110).unwrap();
+        state.add_device(&gk, c.id(), "laptop-c", 120).unwrap();
+        Group { gk, a, b, c, state }
+    }
+
+    /// What the removed tablet can make from its own copy and the old key: a list a few versions
+    /// higher that adds a key of its own.
+    fn forged_list(g: &Group, from: &GroupState) -> (GroupState, DeviceKey) {
+        let mut forged = from.clone();
+        let own = DeviceKey::generate();
+        forged.add_device(&g.gk, own.id(), "tablet-2", 400).unwrap();
+        for _ in 0..5 {
+            let filler = DeviceKey::generate();
+            forged.add_device(&g.gk, filler.id(), "filler", 401).unwrap();
+        }
+        (forged, own)
+    }
+
+    fn round_trip(state: &GroupState) -> GroupState {
+        GroupState::from_bytes(&state.to_bytes().unwrap()).unwrap()
+    }
+
+    #[test]
+    fn a_removal_rotates_the_key_and_only_the_devices_that_stay_can_read_it() {
+        let mut g = group();
+        let at_c_before = g.state.clone();
+        let new_key = g.state.remove_device(&g.a, &g.gk, g.b.id(), 300).unwrap();
+        assert_eq!(g.state.key_epoch(), 1);
+        assert_eq!(g.state.group(), g.gk.id(), "the group id stays");
+        assert_ne!(new_key.public(), g.gk.public());
+        assert!(g.state.is_current_key(&new_key) && !g.state.is_current_key(&g.gk));
+        assert!(!g.state.admits(&g.b.id()) && g.state.admits(&g.a.id()) && g.state.admits(&g.c.id()));
+
+        // c reads its share from the state it takes over; it never needed a new grant.
+        let mut at_c = at_c_before;
+        at_c.merge(&round_trip(&g.state)).unwrap();
+        let for_c = at_c.group_key(&g.c, Some(&g.gk)).expect("c has a share");
+        assert_eq!(for_c.public(), new_key.public());
+        // The removed tablet has the old key and no share.
+        assert!(at_c.group_key(&g.b, Some(&g.gk)).is_none());
+        assert!(round_trip(&g.state).group_key(&g.b, None).is_none());
+        // a keeps working with the key it holds.
+        assert_eq!(g.state.group_key(&g.a, Some(&new_key)).unwrap().public(), new_key.public());
+    }
+
+    #[test]
+    fn a_list_signed_with_the_old_key_is_ignored_after_the_rotation() {
+        let mut g = group();
+        let at_b = g.state.clone();
+        let at_c = g.state.clone();
+        g.state.remove_device(&g.a, &g.gk, g.b.id(), 300).unwrap();
+        let (forged, own) = forged_list(&g, &at_b);
+        assert!(forged.list().unwrap().version > g.state.list().unwrap().version);
+
+        // a, which removed the tablet, ignores the list.
+        let mut at_a = g.state.clone();
+        at_a.merge(&forged).unwrap();
+        assert!(!at_a.admits(&own.id()) && !at_a.admits(&g.b.id()));
+        assert_eq!(at_a.to_bytes().unwrap(), g.state.to_bytes().unwrap(), "nothing of it is kept");
+
+        // c was offline. Hearing of the rotation first, it ignores the list as well.
+        let mut first_rotation = at_c.clone();
+        first_rotation.merge(&g.state).unwrap();
+        first_rotation.merge(&forged).unwrap();
+        assert!(!first_rotation.admits(&own.id()) && !first_rotation.admits(&g.b.id()));
+
+        // Reached by the tablet first, c admits the new key until the rotation arrives, then not.
+        let mut first_forged = at_c;
+        first_forged.merge(&forged).unwrap();
+        assert!(first_forged.admits(&own.id()), "the window before c hears of the rotation");
+        first_forged.merge(&g.state).unwrap();
+        assert!(!first_forged.admits(&own.id()) && !first_forged.admits(&g.b.id()));
+        assert_eq!(first_forged.key_epoch(), 1);
+        assert!(first_forged.group_key(&g.c, None).is_some());
+        // And c, now on the new epoch, does not pass the list on.
+        at_a.merge(&first_forged).unwrap();
+        assert!(!at_a.admits(&own.id()));
+        assert_eq!(at_a.list().unwrap(), g.state.list().unwrap());
+        assert_eq!(at_a.key_epoch(), 1);
+    }
+
+    #[test]
+    fn a_rotation_made_by_the_removed_device_with_the_old_key_loses() {
+        let mut g = group();
+        let at_b = g.state.clone();
+        let at_c = g.state.clone();
+        g.state.remove_device(&g.a, &g.gk, g.b.id(), 300).unwrap();
+        // The tablet rotates on its own copy with the old key and adds a key of its own.
+        let mut theirs = at_b;
+        let its_key = theirs.rotate(&g.b, &g.gk, 310).unwrap();
+        let own = DeviceKey::generate();
+        theirs.add_device(&its_key, own.id(), "tablet-2", 311).unwrap();
+        assert_eq!(theirs.key_epoch(), 1);
+
+        // a keeps its rotation: the other one was signed by a device it removed.
+        let mut at_a = g.state.clone();
+        at_a.merge(&theirs).unwrap();
+        assert!(!at_a.admits(&own.id()));
+        assert!(at_a.group_key(&g.a, None).is_some());
+        assert!(at_a.rotation_conflict().is_none());
+
+        // c heard the tablet first and followed it; the rotation of a replaces it when it arrives.
+        let mut at_c = at_c;
+        at_c.merge(&theirs).unwrap();
+        assert!(at_c.admits(&own.id()));
+        at_c.merge(&g.state).unwrap();
+        assert!(!at_c.admits(&own.id()) && !at_c.admits(&g.b.id()));
+        assert_eq!(at_c.list().unwrap(), g.state.list().unwrap());
+        assert_eq!(at_c.group_key(&g.c, None).unwrap().public(), g.state.group_key(&g.c, None).unwrap().public());
+        // The tablet's key does not read the share of the winning rotation.
+        assert!(at_c.group_key(&g.b, Some(&its_key)).is_none());
+    }
+
+    #[test]
+    fn two_rotations_that_remove_each_others_signer_keep_the_one_held_and_say_so() {
+        let mut g = group();
+        let at_b = g.state.clone();
+        g.state.remove_device(&g.a, &g.gk, g.b.id(), 300).unwrap();
+        let mut theirs = at_b;
+        theirs.remove_device(&g.b, &g.gk, g.a.id(), 1).unwrap();
+        let mut at_a = g.state.clone();
+        at_a.merge(&theirs).unwrap();
+        assert!(at_a.admits(&g.a.id()) && !at_a.admits(&g.b.id()), "a keeps its own rotation");
+        let conflict = at_a.rotation_conflict().unwrap();
+        assert_eq!((conflict.kept_by, conflict.refused_by), (g.a.id(), g.b.id()));
+        // Both orders: a node that held the tablet's rotation keeps it (the case of docs/security.md).
+        let mut held = theirs.clone();
+        held.merge(&g.state).unwrap();
+        assert!(!held.admits(&g.a.id()));
+        assert_eq!(held.rotation_conflict().unwrap().kept_by, g.b.id());
+    }
+
+    #[test]
+    fn a_backdated_revocation_by_a_removed_device_counts_for_nothing() {
+        let mut g = group();
+        g.state.remove_device(&g.a, &g.gk, g.b.id(), 300).unwrap();
+        let mut forged = g.state.clone();
+        let backdated = Revocation { group: g.state.group(), device: g.a.id(), at: 1 };
+        forged.revocations.push(Signed::sign(&g.b, &backdated).unwrap());
+        let mut at_c = g.state.clone();
+        at_c.merge(&forged).unwrap();
+        assert!(at_c.admits(&g.a.id()) && !at_c.admits(&g.b.id()));
+        assert!(round_trip(&at_c).admits(&g.a.id()));
+    }
+
+    #[test]
+    fn two_members_removing_two_devices_at_once_end_with_one_key_that_neither_removed_device_holds() {
+        let mut g = group();
+        let (d, e) = (DeviceKey::generate(), DeviceKey::generate());
+        g.state.add_device(&g.gk, d.id(), "phone-d", 130).unwrap();
+        g.state.add_device(&g.gk, e.id(), "phone-e", 131).unwrap();
+        let mut at_a = g.state.clone();
+        let mut at_c = g.state.clone();
+        let key_a = at_a.remove_device(&g.a, &g.gk, d.id(), 300).unwrap();
+        let key_c = at_c.remove_device(&g.c, &g.gk, e.id(), 300).unwrap();
+        let (left, right) = (at_a.clone(), at_c.clone());
+        at_a.merge(&right).unwrap();
+        at_c.merge(&left).unwrap();
+        assert_eq!(at_a.epoch.key, at_c.epoch.key, "both choose the same rotation");
+        assert_eq!(at_a.list().unwrap(), at_c.list().unwrap());
+        for state in [&at_a, &at_c] {
+            assert!(!state.admits(&d.id()) && !state.admits(&e.id()));
+        }
+        // The device whose rotation lost rotates once more; the other one does nothing.
+        let mut followed = 0;
+        for (state, me, held) in [(&mut at_a, &g.a, &key_a), (&mut at_c, &g.c, &key_c)] {
+            if state.follow_up(me, Some(held), 400).unwrap().is_some() {
+                followed += 1;
+                assert_eq!(state.key_epoch(), 2);
+                assert!(state.group_key(&d, None).is_none() && state.group_key(&e, None).is_none());
+            }
+        }
+        assert_eq!(followed, 1);
+        let (left, right) = (at_a.clone(), at_c.clone());
+        at_a.merge(&right).unwrap();
+        at_c.merge(&left).unwrap();
+        assert_eq!(at_a.key_epoch(), 2);
+        assert_eq!(at_a.epoch.key, at_c.epoch.key);
+        assert_eq!(at_a.list().unwrap(), at_c.list().unwrap());
+        assert!(at_a.follow_up(&g.a, Some(&key_a), 401).unwrap().is_none());
+        assert!(at_c.follow_up(&g.c, Some(&key_c), 401).unwrap().is_none());
+    }
+
+    #[test]
+    fn a_rotation_that_does_not_verify_is_refused() {
+        let mut g = group();
+        g.state.remove_device(&g.a, &g.gk, g.b.id(), 300).unwrap();
+        // An endorsement by another key.
+        let mut bad = g.state.clone();
+        let body = bad.rotations[0].rotation.body().to_vec();
+        bad.rotations[0].endorsement = sign_raw(&GroupKey::generate(), ENDORSEMENT, &body);
+        assert!(GroupState::from_bytes(&bad.to_bytes().unwrap()).is_err());
+        let mut at_c = group().state;
+        assert!(at_c.merge(&bad).is_err());
+        // A rotation signed by a device that is not in the list.
+        let mut stranger_made = group();
+        let outsider = DeviceKey::generate();
+        let list = stranger_made.state.list.clone();
+        let rotation = KeyRotation {
+            group: stranger_made.state.group(),
+            epoch: 1,
+            previous: stranger_made.gk.public(),
+            next: GroupKey::generate().public(),
+            by: outsider.id(),
+            removed: vec![],
+            parent: list,
+            shares: vec![],
+            at: 1,
+        };
+        let signed = Signed::sign(&outsider, &rotation).unwrap();
+        let endorsement = sign_raw(&stranger_made.gk, ENDORSEMENT, signed.body());
+        stranger_made.state.rotations.push(RotationRecord { rotation: signed, endorsement });
+        assert!(matches!(
+            GroupState::check_chain(stranger_made.state.group(), &stranger_made.state.rotations),
+            Err(IdentityError::NotMember)
+        ));
+    }
+
+    #[test]
+    fn machine_records_follow_the_key_and_the_encoding_survives() {
+        let mut g = group();
+        let hint = MachineHint::derive(&g.gk.id(), "fake-laptop").unwrap();
+        g.state.record_machine(&g.gk, g.c.id(), hint, 150).unwrap();
+        let new_key = g.state.remove_device(&g.a, &g.gk, g.b.id(), 300).unwrap();
+        assert_eq!(g.state.machine_of(&g.c.id()), Some(hint));
+        assert!(g.state.record_machine(&g.gk, g.c.id(), hint, 301).is_err());
+        g.state.record_machine(&new_key, g.c.id(), hint, 302).unwrap();
+        let back = round_trip(&g.state);
+        assert_eq!(back.key_epoch(), 1);
+        assert_eq!(back.machine_of(&g.c.id()), Some(hint));
+        assert_eq!(
+            back.removed_devices().iter().map(|r| (r.entry.name.as_str(), r.at)).collect::<Vec<_>>(),
+            [("tablet", 300)]
+        );
+    }
+
+    #[test]
+    fn a_state_of_the_encoding_before_rotations_still_loads() {
+        let g = group();
+        #[derive(Serialize)]
+        struct Old<'a> {
+            group: GroupId,
+            list: &'a Signed<DeviceList>,
+            revocations: &'a Vec<Signed<Revocation>>,
+            names: &'a Vec<Signed<NameRecord>>,
+            machines: &'a Vec<Signed<MachineRecord>>,
+        }
+        let s = &g.state;
+        let bytes = postcard::to_stdvec(&Old {
+            group: s.group,
+            list: &s.list,
+            revocations: &s.revocations,
+            names: &s.names,
+            machines: &s.machines,
+        })
+        .unwrap();
+        let loaded = GroupState::from_bytes(&bytes).unwrap();
+        assert_eq!(loaded.key_epoch(), 0);
+        assert_eq!(loaded.members().unwrap().len(), 3);
+        assert!(loaded.is_current_key(&g.gk));
     }
 }

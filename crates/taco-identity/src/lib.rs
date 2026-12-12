@@ -24,7 +24,8 @@ pub mod signed;
 
 pub use error::IdentityError;
 pub use group::{
-    DeviceEntry, DeviceList, GroupState, MAX_NAME_CHARS, MachineRecord, Message, NameRecord, Revocation, clean_name,
+    DeviceEntry, DeviceList, GroupState, KeyRotation, KeyShare, MAX_NAME_CHARS, MachineRecord, Message, NameRecord,
+    RemovedDevice, Revocation, RotationConflict, clean_name,
 };
 pub use keys::{DeviceId, DeviceKey, GroupId, GroupKey};
 pub use machine::MachineHint;

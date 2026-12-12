@@ -81,6 +81,11 @@ impl<T: Document> Signed<T> {
         &self.signer
     }
 
+    /// The encoded body the signature covers, for a second signature over the same bytes.
+    pub(crate) fn body(&self) -> &[u8] {
+        &self.body
+    }
+
     /// Checks the signature against the signer named in the document and returns the body.
     /// The caller still has to decide whether that signer is allowed to sign this document.
     pub fn verify(&self) -> Result<T> {

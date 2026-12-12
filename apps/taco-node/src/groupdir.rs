@@ -25,6 +25,10 @@ use std::path::{Path, PathBuf};
 use taco_identity::{DeviceId, DeviceKey, GroupKey, GroupState};
 use taco_net::{PeerAddr, RelayChoice};
 
+/// Why a device without the current group key cannot remove another one.
+pub const NO_KEY_TO_REMOVE: &str = "this device does not hold the group key, so it cannot replace it when it removes a \
+     device: remove the device from a device that joined with a pairing code or that created the group";
+
 #[derive(Debug)]
 pub struct GroupDir {
     path: PathBuf,
@@ -33,8 +37,17 @@ pub struct GroupDir {
 /// What a group directory holds, loaded.
 pub struct Loaded {
     pub device: DeviceKey,
+    /// The key of `group.key`, which may be of an earlier epoch; see [`current_group_key`](Self::current_group_key).
     pub group_key: Option<GroupKey>,
     pub state: GroupState,
+}
+
+impl Loaded {
+    /// The group key of the current epoch: `group.key` while the group has not rotated since it was
+    /// written, else this device's share of the last rotation.
+    pub fn current_group_key(&self) -> Option<GroupKey> {
+        self.state.group_key(&self.device, self.group_key.as_ref())
+    }
 }
 
 fn bad(message: impl Into<String>) -> io::Error {
@@ -145,8 +158,9 @@ impl GroupDir {
     /// Adds a device to the group. Only the device that holds `group.key` can do it.
     pub fn enroll(&self, device: DeviceId, name: &str) -> io::Result<()> {
         let loaded = self.load()?;
-        let group_key =
-            loaded.group_key.ok_or_else(|| bad("this directory has no group.key: enroll on the introducer"))?;
+        let group_key = loaded
+            .current_group_key()
+            .ok_or_else(|| bad("this directory has no group.key: enroll on the introducer"))?;
         let mut state = loaded.state;
         state.add_device(&group_key, device, name, unix_now()).map_err(|e| bad(e.to_string()))?;
         self.save_state(&state)
@@ -177,14 +191,17 @@ impl GroupDir {
         Ok(entry)
     }
 
-    /// Removes another device from the group: this device signs the revocation and the new state is
-    /// written to `group.state` in one step (a file beside it, then a rename), so that a node running
-    /// on this directory never reads half of it. The node takes it over within a second.
+    /// Removes another device from the group: this device signs the revocation and replaces the
+    /// group key in the same step (`GroupState::remove_device`), and the new state is written to
+    /// `group.state` at once (a file beside it, then a rename), so that a node running on this
+    /// directory never reads half of it. The node takes it over within a second. A directory without
+    /// the current group key (a device enrolled by hand before any rotation) cannot remove.
     pub fn remove(&self, query: &str) -> io::Result<taco_identity::DeviceEntry> {
         let entry = self.removable(query)?;
         let loaded = self.load()?;
+        let key = loaded.current_group_key().ok_or_else(|| bad(NO_KEY_TO_REMOVE))?;
         let mut state = loaded.state;
-        state.remove_device(&loaded.device, entry.id, unix_now()).map_err(|e| bad(e.to_string()))?;
+        state.remove_device(&loaded.device, &key, entry.id, unix_now()).map_err(|e| bad(e.to_string()))?;
         let bytes = state.to_bytes().map_err(|e| bad(e.to_string()))?;
         let tmp = self.file("group.state.tmp");
         fs::write(&tmp, bytes)?;

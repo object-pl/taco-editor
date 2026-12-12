@@ -181,7 +181,9 @@ impl HostOptions {
 /// sealed answer out. The code works once, so the paths share it.
 pub(crate) struct Exchange {
     offer: PairingOffer,
-    group_key: GroupKey,
+    /// The key of `group.key`. The key a request is answered with is worked out from it and the
+    /// state at that moment, so a rotation while the code is shown is followed.
+    held_key: Option<GroupKey>,
     device_key: DeviceKey,
     state: Arc<RwLock<GroupState>>,
     dir: GroupDir,
@@ -219,7 +221,14 @@ impl Exchange {
         let mut pairing = self.pairing.lock().unwrap_or_else(|e| e.into_inner());
         let answers = self.answers.lock().unwrap_or_else(|e| e.into_inner());
         let asker = Asker { enabled: &self.ask, questions: &self.questions, answers: &answers, stop: &self.stop };
-        let answer = serve(&request, &self.group_key, &self.device_key, &self.state, &self.dir, &mut pairing, &asker);
+        let current =
+            self.state.read().unwrap_or_else(|e| e.into_inner()).group_key(&self.device_key, self.held_key.as_ref());
+        let answer = match &current {
+            Some(group_key) => {
+                serve(&request, group_key, &self.device_key, &self.state, &self.dir, &mut pairing, &asker)
+            }
+            None => Err(bad("this device no longer holds the group key")),
+        };
         let reply = match &answer {
             Ok((grant, _)) => [&[1u8][..], grant].concat(),
             Err(e) => [&[0u8][..], e.to_string().as_bytes()].concat(),
@@ -261,8 +270,9 @@ impl PairHost {
     /// Starts the paths `options` names. A path that cannot start is left out of the code and
     /// named by [`unavailable`](Self::unavailable); only when none starts is this an error.
     pub fn start_with(identity: &Identity, options: &HostOptions) -> io::Result<PairHost> {
-        let group_key =
-            identity.group_key().ok_or_else(|| bad("this device has no group key to enroll others with"))?;
+        if identity.group_key().is_none() {
+            return Err(bad("this device has no group key to enroll others with"));
+        }
         let stop = Arc::new(AtomicBool::new(false));
         let mut hints = Vec::new();
         let mut unavailable = Vec::new();
@@ -313,7 +323,7 @@ impl PairHost {
         let ask = Arc::new(AtomicBool::new(false));
         let exchange = Arc::new(Exchange {
             offer,
-            group_key,
+            held_key: identity.held_group_key(),
             device_key: identity.device_key(),
             state: identity.state(),
             dir: identity.dir().clone(),

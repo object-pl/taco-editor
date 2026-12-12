@@ -231,7 +231,8 @@ impl GroupDir {
     /// this through [`crate::pair`]; tests and scripts use this one.
     pub fn enroll(&self, device: DeviceId, name: &str) -> io::Result<()> {
         let loaded = self.load()?;
-        let group_key = loaded.group_key().ok_or_else(|| bad("this folder has no group.key"))?;
+        let group_key =
+            loaded.group_key().ok_or_else(|| bad("this folder holds no key of the group's current epoch"))?;
         let mut state = loaded.state.read().unwrap_or_else(|e| e.into_inner()).clone();
         state.add_device(&group_key, device, name, unix_now()).map_err(|e| bad(e.to_string()))?;
         self.save_state(&state)
@@ -289,7 +290,17 @@ impl Identity {
         DeviceKey::from_secret_bytes(self.secret)
     }
 
+    /// The group key of the current epoch: the key of `group.key` while the group has not rotated
+    /// since it was written, else this device's share of the last rotation in the group state
+    /// (`GroupState::group_key`). `None` for a device that holds neither.
     pub fn group_key(&self) -> Option<GroupKey> {
+        let held = self.group_key_secret.map(GroupKey::from_secret_bytes);
+        self.state.read().unwrap_or_else(|e| e.into_inner()).group_key(&self.device_key(), held.as_ref())
+    }
+
+    /// The secret of `group.key` as it was loaded, for resolving the current key later against a
+    /// state that may have rotated meanwhile.
+    pub(crate) fn held_group_key(&self) -> Option<GroupKey> {
         self.group_key_secret.map(GroupKey::from_secret_bytes)
     }
 

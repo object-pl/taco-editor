@@ -1905,8 +1905,10 @@ impl App {
                         "{name} loses access to the sessions, the agents and the tasks of the group, and to the \
                          address list on the remote: this device signs a revocation, the other devices take it \
                          over when they next hear from this one, and every node closes the connections {name} \
-                         has open. What {name} already holds stays there: files it synchronised and the group key. \
-                         To bring it back, pair it again with a new code; its old key stays out for good.",
+                         has open. The group key is replaced in the same step and the other devices take the new \
+                         one over by themselves, so the key {name} holds stops counting. What {name} already \
+                         holds stays there, such as the files it synchronised. To bring it back, pair it again \
+                         with a new code; its old key stays out for good.",
                         name = r.name
                     ),
                 ));

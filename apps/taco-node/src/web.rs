@@ -139,8 +139,7 @@ type JoinedHook = Box<dyn Fn(&GroupState, DeviceId) + Send + Sync>;
 /// The pairing service with a new code after each join, so one running node can pair a browser
 /// after another. The code is in `pair.code` of the group directory and never goes over HTTP.
 pub struct PairHub {
-    /// The group key's secret; a `GroupKey` is not `Clone`, and each code gets its own service.
-    group_secret: [u8; 32],
+    keys: HubKeys,
     membership: Membership,
     introducer: DeviceId,
     hints: Vec<String>,
@@ -150,11 +149,29 @@ pub struct PairHub {
     on_code: Box<dyn Fn(&str) + Send + Sync>,
 }
 
+/// The secrets a code's service is made from; a `GroupKey` is not `Clone`, and each code gets its
+/// own service. The group key of `group.key` and this device's key: a code is served with the key
+/// of the current epoch, worked out from both when the code is made (`GroupState::group_key`).
+struct HubKeys {
+    group: [u8; 32],
+    device: [u8; 32],
+}
+
+impl HubKeys {
+    fn current(&self, state: &GroupState) -> GroupKey {
+        let held = GroupKey::from_secret_bytes(self.group);
+        state.group_key(&taco_identity::DeviceKey::from_secret_bytes(self.device), Some(&held)).unwrap_or(held)
+    }
+}
+
 impl PairHub {
     /// Starts the first code. `on_code` gets each code (it writes the file), `on_joined` the new
-    /// group state after a device joined (it saves it).
+    /// group state after a device joined (it saves it). `device` is this node's device key, which
+    /// opens its share of a rotated group key.
+    #[allow(clippy::too_many_arguments)]
     pub fn start(
         group_key: GroupKey,
+        device: &taco_identity::DeviceKey,
         membership: Membership,
         introducer: DeviceId,
         addr: &PeerAddr,
@@ -163,10 +180,10 @@ impl PairHub {
         on_joined: impl Fn(&GroupState, DeviceId) + Send + Sync + 'static,
     ) -> Arc<PairHub> {
         let hints = addr.to_hints();
-        let group_secret = group_key.secret_bytes();
-        let (service, _) = Self::new_service(group_secret, &membership, introducer, &hints, ttl, &on_code);
+        let keys = HubKeys { group: group_key.secret_bytes(), device: device.secret_bytes() };
+        let (service, _) = Self::new_service(&keys, &membership, introducer, &hints, ttl, &on_code);
         Arc::new(PairHub {
-            group_secret,
+            keys,
             membership,
             introducer,
             hints,
@@ -178,19 +195,18 @@ impl PairHub {
     }
 
     fn new_service(
-        group_secret: [u8; 32],
+        keys: &HubKeys,
         membership: &Membership,
         introducer: DeviceId,
         hints: &[String],
         ttl: u64,
         on_code: &dyn Fn(&str),
     ) -> (PairingService, String) {
-        let group = membership.snapshot().group();
-        let pairing = Pairing::start(group, introducer, hints.to_vec(), unix_now(), ttl);
+        let state = membership.snapshot();
+        let pairing = Pairing::start(state.group(), introducer, hints.to_vec(), unix_now(), ttl);
         let code = pairing.offer().encode();
         on_code(&code);
-        let (service, _joined) =
-            PairingService::new(GroupKey::from_secret_bytes(group_secret), membership.clone(), pairing);
+        let (service, _joined) = PairingService::new(keys.current(&state), membership.clone(), pairing);
         (service, code)
     }
 }
@@ -204,14 +220,8 @@ impl Handler for PairHub {
         if state.members().map(|m| m.len()).unwrap_or(0) > known_before {
             // The code worked once; the next browser needs a new one.
             (self.on_joined)(&state, from);
-            let (next, _) = Self::new_service(
-                self.group_secret,
-                &self.membership,
-                self.introducer,
-                &self.hints,
-                self.ttl,
-                &*self.on_code,
-            );
+            let (next, _) =
+                Self::new_service(&self.keys, &self.membership, self.introducer, &self.hints, self.ttl, &*self.on_code);
             *self.current.lock().unwrap_or_else(|e| e.into_inner()) = Arc::new(next);
         }
         Ok(answer)
@@ -323,6 +333,8 @@ pub fn serve_static(listener: TcpListener, root: PathBuf) -> io::Result<std::thr
 pub struct AttachContext<'a> {
     pub group_dir: &'a GroupDir,
     pub group_key: Option<GroupKey>,
+    /// This node's device key, which opens its share of a rotated group key.
+    pub device: taco_identity::DeviceKey,
     pub membership: Membership,
     pub me: DeviceId,
     /// The node's own address, which the pairing code carries.
@@ -339,13 +351,14 @@ pub fn attach(server: ServerBuilder, web: &WebConfig, cx: AttachContext<'_>) -> 
     let mut server = server.service(WORKSPACE_ALPN, service);
     let _ = LSP_ALPN;
     if let Some(ttl) = web.pair_ttl {
-        match cx.group_key {
+        match cx.group_key.or_else(|| cx.membership.snapshot().group_key(&cx.device, None)) {
             Some(group_key) => {
                 let code_file = cx.group_dir.path().join("pair.code");
                 let (log_code, log_joined) = (cx.log.clone(), cx.log.clone());
                 let dir = GroupDir::new(cx.group_dir.path());
                 let hub = PairHub::start(
                     group_key,
+                    &cx.device,
                     cx.membership,
                     cx.me,
                     &cx.addr,
