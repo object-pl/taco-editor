@@ -268,6 +268,63 @@ fn the_thief_cannot_make_a_browser_a_full_device_in_the_list() {
     assert!(!state.admits(&by_b.id()), "a browser adds nobody");
 }
 
+/// R adds 32 keys and each key adds 31 devices, in one message: the epoch is full. Returns R and
+/// every device that leaves with it.
+fn flood(state: &mut GroupState, a: &DeviceKey) -> (DeviceKey, Vec<DeviceId>) {
+    let r = add(state, a, "stolen laptop");
+    let keys: Vec<DeviceKey> = (0..MAX_ADDS_PER_AUTHOR).map(|_| DeviceKey::generate()).collect();
+    let mut entries: Vec<Signed<Add>> = keys.iter().map(|k| signed_add(state, &r, k.id(), "k")).collect();
+    for k in &keys {
+        entries.extend((1..MAX_ADDS_PER_AUTHOR).map(|_| signed_add(state, k, DeviceKey::generate().id(), "k")));
+    }
+    state.merge_bytes(&raw(state, entries, Vec::new())).unwrap();
+    let mut targets = state.descendants(&[r.id()]);
+    targets.push(r.id());
+    assert!(targets.len() >= MAX_ADDS_PER_EPOCH - 2, "{}", targets.len());
+    (r, targets)
+}
+
+/// Review 2, point 12: R fills an epoch with keys and the code removes R with them, five times: more
+/// than 4096 devices in all. Every removal goes through. The keys of the first incident do not come
+/// back: their old `Add` entries are of an old epoch, the list that removed them is held as long as it
+/// is the only one that does, a member's new `Add` for one is refused, and a list signed meanwhile on
+/// a device that had not seen the removal, which names them as members, does not bring them in.
+#[test]
+fn removing_a_thief_with_its_keys_again_and_again_does_not_use_up_the_removals() {
+    let (code, a, mut state) = group();
+    // X first: an honest `Add` after the flood would push one of R's keys out of the full epoch.
+    let x = add(&mut state, &a, "old phone");
+    let (_, first) = flood(&mut state, &a);
+    let old_adds = state.raw().adds;
+    let mut stale = state.clone();
+    state.remove_with_code(&code, &first, 300).expect("the code removes the thief and its keys");
+
+    // Another device typed the code at the same time for X, then once more, without the list above:
+    // both of its lists name R's keys as members.
+    stale.remove_with_code(&code, &[x.id()], 301).unwrap();
+    let y = add(&mut stale, &a, "old tablet");
+    stale.remove_with_code(&code, &[y.id()], 302).unwrap();
+    assert!(stale.admits(&first[0]));
+    state.merge_member_lists(&stale.member_lists()).unwrap();
+    assert_eq!(state.epoch(), 3);
+    assert!(first.iter().all(|k| !state.admits(k)), "the list that removed them is held");
+    assert!(!state.admits(&x.id()) && !state.admits(&y.id()));
+
+    let mut removed = first.len() + 2;
+    for round in 0..4 {
+        let (_, targets) = flood(&mut state, &a);
+        state.remove_with_code(&code, &targets, 400 + round).expect("the code removes the thief and its keys");
+        removed += targets.len();
+    }
+    assert!(removed > MAX_REMOVED, "{removed}");
+
+    assert!(first.iter().all(|k| state.is_removed(k) && !state.admits(k)));
+    assert!(!state.merge_bytes(&raw(&state, old_adds, Vec::new())).unwrap(), "an Add of an old epoch is dropped");
+    assert!(state.add_device(&a, first[1], "again", 500).is_err(), "a member cannot add a removed key");
+    let loaded = GroupState::from_bytes(&state.to_bytes().unwrap()).unwrap();
+    assert!(first.iter().all(|k| loaded.is_removed(k) && !loaded.admits(k)));
+}
+
 /// An `Add` signed with the first `at` from 0 whose hash `keep` accepts: what a thief does to put its
 /// entries before an honest one, or what the test does to put the honest one late.
 fn ground_add(
@@ -390,6 +447,9 @@ fn the_largest_possible_state_fits_the_limit() {
             .map(|n| ListMember { id: device(n), added_by: adders.clone(), browser: true, added_at: u64::MAX })
             .collect(),
         removed: (0..MAX_REMOVED as u32).map(|n| device(1_000_000 + n)).collect(),
+        // Members and unlisted removed devices are at most MAX_MEMBERS together, and a member takes
+        // more bytes than an id, so the list is largest with every place a member.
+        removed_unlisted: Vec::new(),
         recovery: Vec::new(),
         written_at: u64::MAX,
     };

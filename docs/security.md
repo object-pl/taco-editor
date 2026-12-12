@@ -289,8 +289,8 @@ by the code can admit a passkey without a new group.
 
 - the member lists of the highest epoch, signed by the recovery key (one, or up to four when the code was used
   on several devices at once). A list holds the group id, the epoch number, each member as its device id, the
-  ids of the devices that added it and whether it is a browser, the ids of the devices removed so far, the
-  further recovery keys (empty) and the time it was written (for display). It holds no names and no machine
+  ids of the devices that added it and whether it is a browser, the ids of the removed devices (those removed
+  so far that a list named, and those this list removes that no list named), the further recovery keys (empty) and the time it was written (for display). It holds no names and no machine
   hints, so it can lie on the session remote in clear;
 - lists of lower epochs that remove a device no other held list removes (at most 16);
 - the `Add` entries of the highest epoch, each signed by the device key of a member: the group id, the epoch,
@@ -303,8 +303,8 @@ by the code can admit a passkey without a new group.
 
 The members follow from these in four steps:
 
-1. Removed: every device that an authentic list of any epoch removes. The set only grows, and it applies to
-   every later epoch, whichever list is the newest.
+1. Removed: every device that an authentic list held removes. It applies to every later epoch, whichever list
+   is the newest (Removed devices).
 2. Base: the highest epoch e with an authentic list, and the devices in every list of epoch e, less the
    removed ones.
 3. Added: an `Add` of epoch e counts when its signature verifies, its author is a member and not a browser,
@@ -350,6 +350,25 @@ base and the `Add` entries of a lower one, a list of any epoch can only add to t
 within an epoch more `Add` entries can only add members. Two devices that hold the same lists and entries
 compute the same members, whatever the order of arrival. Two devices that hold different entries over the
 budget agree once they have exchanged them, because the lowest hashes win on both.
+
+#### Removed devices
+
+A list removes devices in two fields. `removed` holds the removed devices that a list named as members; each
+list carries them into the next, at most 4096 over the life of a group. `removed_unlisted` holds the devices
+this list removes that no held list names: devices only `Add` entries brought in since the previous list.
+Later lists do not carry them, so the keys a thief adds, up to 1024 an epoch and up to 2047 with one removal,
+use up nothing of the 4096, and the code removes R with all its keys as often as R comes back.
+
+Such a device does not come back. Its `Add` entries are of an old epoch and count for nothing. A member's new
+`Add` for it is refused while the list that removed it is held, and that list is held, among the 16 removal
+lists, as long as no other held list removes the device. A list of the same epoch signed on a device that had
+not seen the removal names the device as a member; the base is the devices in every list of the epoch, and the
+removing list does not name it, so it stays out, and from then on the list that names it makes the next list
+the code signs carry it in `removed`. The limit: after 16 newer removal lists the list may be dropped, and then
+a member could pair the old key again as a new device. The key is R's, so that is no more than R pairing a new
+key, which needs a member to accept the pairing. A device named in a list counts against the 4096 when it is
+removed, so R uses that budget only through keys the person kept with the code; each such removal of up to
+1024 keys takes two uses of the code.
 
 ### Changes of membership
 
@@ -410,13 +429,14 @@ budget agree once they have exchanged them, because the lowest hashes win on bot
   when the device it adds is removed, when it is held, or when its name is not the
   name the group would keep (`clean_name`: no control characters, trimmed, at most 64 characters). The budget
   of step 4 is applied after the check, so a forged entry cannot use up an author's budget.
-- A group holds at most 2048 members, a list names at most 8192 adders, and at most 4096 devices are removed
-  over the life of a group. An `Add` that would bring a member beyond the first limit does not count, the code
-  refuses a removal beyond the third, and a list beyond any of them is not taken (the code never signs one).
+- A group holds at most 2048 members, a list names at most 8192 adders and at most 2048 members and unlisted
+  removed devices together, and at most 4096 devices that a list named are removed over the life of a group
+  (Removed devices). An `Add` that would bring a member beyond the first limit does not count, the code
+  refuses a removal beyond the last, and a list beyond any of them is not taken (the code never signs one).
   With these limits and those of step 4, the largest state a device can hold encodes to about 10.6 MiB, nine tenths of it the 20 lists; the test
   `the_largest_possible_state_fits_the_limit` builds it. The limit on an encoded state is 12 MiB, below the
   16 MiB of a network message, so a device always loads its own `group.state` and every member takes it. A
-  group that reaches 4096 removed devices is created again.
+  group that reaches 4096 removed devices that lists named is created again.
 - An encoded state over 12 MiB is refused whole. An `Add` over a budget is dropped and the rest of the state
   is taken.
 - One message is read for at most 20 lists, 2048 `Add` entries and 2048 records, which is what a held state
@@ -690,6 +710,7 @@ The second security review of PR 132:
 | R and three of its keys are devices of the list. M pairs a phone H; R signs `Add(H, browser)` from all four keys with hashes ground below M's entry. The limit of four adders a device dropped M's entry from every copy, so H was a browser added only by R's keys and left with R. The same entries could take the last places of the epoch or of the 2048 members | No limit on adders per device; the epoch and member limits take entries by priority, so the first entry of every device of the list counts whatever others sign (Which `Add` entries count). Tests: `keys_of_the_thief_do_not_push_out_the_add_of_an_honest_member`, `a_flood_of_the_thief_does_not_use_up_the_epoch_for_an_honest_member`, `a_list_cuts_the_longest_adders_first`. |
 | Not an attack: the old laptop X added this desk D and D added a phone P. Removing X on D left D out of the targets, but P stayed ticked as "added only by a device that leaves" and went into the removed devices for good | The removal plan of `taco-node` and the window of the editor count the descendants with this device as a root that stays (`GroupState::descendants_keeping`), so what it paired stays too. Tests: `a_removal_plan_leaves_the_devices_this_one_paired` (taco-node), `the_remove_dialog_keeps_the_devices_this_one_paired` (taco-app). |
 | One `Add` without the browser mark from any full member, R included, made a browser a full device, and the next use of the code wrote that into the list | The list takes the marks of the authors that stay only (Changes of membership). Within the epoch the mark is still the AND of every counting entry, as point 3 needs; what R gains there is a browser that pairs, which R can do itself. Test: `the_thief_cannot_make_a_browser_a_full_device_in_the_list`. |
+| The 4096 removed devices were a budget for the life of the group, and every list carried all of them. R fills an epoch with 1024 keys (32 keys of 32), up to 2048 members; removing R with them added up to 2047 ids. After two or three such incidents the code refused ("create it again"), and removing R alone left its keys as full members | Devices only `Add` entries brought in go into `removed_unlisted` of the list that removes them, which later lists do not carry (Removed devices). Test: `removing_a_thief_with_its_keys_again_and_again_does_not_use_up_the_removals`: five incidents, over 4096 devices, every removal goes through, and the keys of the first stay out after their old entries are replayed, a member tries to add one, and two lists signed meanwhile on a device that had not seen the removal name them as members. |
 
 ### Tests
 

@@ -81,8 +81,14 @@ pub struct MemberList {
     pub group: GroupId,
     pub epoch: u64,
     pub members: Vec<ListMember>,
-    /// Every device removed so far, in any epoch.
+    /// The devices removed so far, in any epoch, that a list named as members. Each list carries them
+    /// into the next one, at most [`MAX_REMOVED`].
     pub removed: Vec<DeviceId>,
+    /// The devices this list removes that no list named: devices `Add` entries brought in since the
+    /// previous list. Later lists do not carry them, so a thief's keys use up nothing of
+    /// [`MAX_REMOVED`]; this list is held as long as it is the only one that removes one of them
+    /// (docs/security.md, "Removed devices"). With the members, at most [`MAX_MEMBERS`].
+    pub removed_unlisted: Vec<DeviceId>,
     /// Further recovery public keys (a passkey in a later round). Empty in this version.
     pub recovery: Vec<[u8; 32]>,
     /// When it was written (for display).
@@ -91,6 +97,13 @@ pub struct MemberList {
 
 impl Document for MemberList {
     const CONTEXT: &'static str = "taco/member-list/1";
+}
+
+impl MemberList {
+    /// Every device the list removes: the carried ones and its own unlisted ones.
+    pub fn all_removed(&self) -> impl Iterator<Item = &DeviceId> {
+        self.removed.iter().chain(&self.removed_unlisted)
+    }
 }
 
 /// A member's statement that a device joins the group in this epoch.
@@ -227,7 +240,7 @@ impl View {
         let removals: Vec<MemberList> = stored.removals.iter().filter_map(|s| s.peek().ok()).collect();
         let mut removed: BTreeMap<DeviceId, u64> = BTreeMap::new();
         for list in lists.iter().chain(&removals) {
-            for d in &list.removed {
+            for d in list.all_removed() {
                 let at = removed.entry(*d).or_insert(list.written_at);
                 *at = (*at).min(list.written_at);
             }
@@ -521,6 +534,7 @@ impl GroupState {
             epoch: 1,
             members: vec![ListMember { id: first.id(), added_by: Vec::new(), browser: false, added_at: now }],
             removed: Vec::new(),
+            removed_unlisted: Vec::new(),
             recovery: Vec::new(),
             written_at: now,
         };
@@ -782,16 +796,33 @@ impl GroupState {
             return Err(IdentityError::Malformed("a group keeps at least one device"));
         }
         cut_adders(&mut members);
-        let mut removed: BTreeSet<DeviceId> = self.view.removed.keys().copied().collect();
-        removed.extend(targets.iter().copied());
+        // A removed device comes back only through a list that names it as a member, so the list
+        // carries the removed devices some held list names, and the ones carried so far. A device
+        // only `Add` entries brought in is removed by this list alone (`removed_unlisted`).
+        let held: Vec<MemberList> =
+            self.stored.lists.iter().chain(&self.stored.removals).filter_map(|s| s.peek().ok()).collect();
+        let named: HashSet<DeviceId> = held.iter().flat_map(|l| l.members.iter().map(|m| m.id)).collect();
+        let mut removed: BTreeSet<DeviceId> = held.iter().flat_map(|l| l.removed.iter().copied()).collect();
+        removed.extend(self.view.removed.keys().copied().filter(|d| named.contains(d)));
+        let mut removed_unlisted: BTreeSet<DeviceId> = BTreeSet::new();
+        for t in targets {
+            if named.contains(t) {
+                removed.insert(*t);
+            } else {
+                removed_unlisted.insert(*t);
+            }
+        }
         if removed.len() > MAX_REMOVED {
-            return Err(IdentityError::Malformed("the group has removed as many devices as it may; create it again"));
+            return Err(IdentityError::Malformed(
+                "the group has removed as many listed devices as it may; create it again",
+            ));
         }
         let list = MemberList {
             group: self.group(),
             epoch: self.epoch() + 1,
             members,
             removed: removed.into_iter().collect(),
+            removed_unlisted: removed_unlisted.into_iter().collect(),
             recovery: Vec::new(),
             written_at: now,
         };
@@ -887,14 +918,14 @@ impl GroupState {
             // The code never signs a list beyond the limits, so one that is comes from nowhere.
             if body.group != group
                 || body.members.is_empty()
-                || body.members.len() > MAX_MEMBERS
+                || body.members.len() + body.removed_unlisted.len() > MAX_MEMBERS
                 || body.members.iter().map(|m| m.added_by.len()).sum::<usize>() > MAX_LIST_ADDERS
                 || body.removed.len() > MAX_REMOVED
             {
                 continue;
             }
             let top = self.view.epoch;
-            let new_removal = body.removed.iter().any(|d| !self.view.removed.contains_key(d));
+            let new_removal = body.all_removed().any(|d| !self.view.removed.contains_key(d));
             // Of the lists of the top epoch the lowest hashes stay, whatever order they come in.
             let fits = body.epoch > top
                 || (body.epoch == top
@@ -991,8 +1022,13 @@ impl GroupState {
         let extra: Vec<Signed<MemberList>> = lists.iter().skip(MAX_LISTS_PER_EPOCH).cloned().collect();
         lists.truncate(MAX_LISTS_PER_EPOCH);
         self.stored.lists = lists;
-        let mut covered: HashSet<DeviceId> =
-            self.stored.lists.iter().filter_map(|s| s.peek().ok()).flat_map(|l| l.removed).collect();
+        let mut covered: HashSet<DeviceId> = self
+            .stored
+            .lists
+            .iter()
+            .filter_map(|s| s.peek().ok())
+            .flat_map(|l| l.all_removed().copied().collect::<Vec<_>>())
+            .collect();
         let mut candidates: Vec<(u64, [u8; 32], Signed<MemberList>, MemberList)> = self
             .stored
             .removals
@@ -1009,8 +1045,8 @@ impl GroupState {
             if self.stored.removals.len() >= MAX_REMOVAL_LISTS {
                 break;
             }
-            if body.removed.iter().any(|d| !covered.contains(d)) {
-                covered.extend(body.removed.iter().copied());
+            if body.all_removed().any(|d| !covered.contains(d)) {
+                covered.extend(body.all_removed().copied());
                 self.stored.removals.push(signed);
             }
         }

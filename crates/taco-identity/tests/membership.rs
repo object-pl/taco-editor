@@ -312,6 +312,7 @@ fn a_hostile_blob_on_the_remote_changes_nothing() {
         epoch: 9,
         members: vec![taco_identity::ListMember { id: x.id(), added_by: vec![], browser: false, added_at: 1 }],
         removed: vec![],
+        removed_unlisted: vec![],
         recovery: vec![],
         written_at: 1,
     };

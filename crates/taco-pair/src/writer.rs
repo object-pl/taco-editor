@@ -399,7 +399,15 @@ mod tests {
             .map(|id| ListMember { id, added_by: vec![key.id()], browser: false, added_at: 2 })
             .collect();
         let removed = vec![DeviceKey::generate().id()];
-        let list = MemberList { group: code.id(), epoch: 2, members, removed, recovery: Vec::new(), written_at: 3 };
+        let list = MemberList {
+            group: code.id(),
+            epoch: 2,
+            members,
+            removed,
+            removed_unlisted: Vec::new(),
+            recovery: Vec::new(),
+            written_at: 3,
+        };
         let lists =
             MemberLists { group: code.id(), lists: vec![Signed::sign(&code, &list).unwrap()], removals: Vec::new() };
         let bytes = lists.to_bytes().unwrap();
