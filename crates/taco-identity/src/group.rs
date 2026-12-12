@@ -474,7 +474,7 @@ impl GroupState {
     }
 
     /// The member, other than those in `except`, whose machine hint is `hint`. When several are,
-    /// the one added last. The introducer asks this of a device that joins: "is that you again?".
+    /// the one added last. The pairing dialog names it when a device of the same machine joins.
     pub fn same_machine(&self, hint: &MachineHint, except: &[DeviceId]) -> Option<DeviceEntry> {
         self.view
             .members

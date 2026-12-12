@@ -42,12 +42,17 @@ Hover, completion and go to definition are not wired in the page yet; the `Sessi
 The first visit shows a form for a pairing code. Start the node with `--web-pair-secs N` and it writes
 a code that works N seconds to `pair.code` in its group directory (a new code after each join; the
 code is not served over HTTP). The page makes a device key with `crypto.getRandomValues`, signs a join
-request with it and gets the group state and the group key sealed to that key. Both are kept in
-`localStorage` (`taco.device`, `taco.group-key`, `taco.group-state`, `taco.node`); the device key is
+request with it and gets the group state, with an `Add` of the browser that the node signed with its
+device key. The grant carries no secret of the group. The page keeps the device key, the group state
+and the node's address in `localStorage` (`taco.device`, `taco.group-state`, `taco.node`); a
+`taco.group-key` left by a version before round ten is deleted at the next pairing. The device key is
 never sent anywhere, and every request after pairing is authenticated by it at the transport. A link
 `https://node.example/?code=taco-pair:1:...` pairs without typing and removes the code from the address
-bar. Removing the browser's device from the group ("Remove from group..." in the Group panel, or
-`taco-node group remove NAME|ID` on a node) closes its connection and refuses its key from then on.
+bar. The browser joins as a member marked as a browser: it pairs no other device and takes no recovery
+code, so its Group panel has no remove button. Removing the browser's device from the group ("Remove
+{name} from group..." in the Group panel of the app, for example "Remove browser from group...", or
+`taco-node group remove NAME|ID` on a node) takes the recovery code, closes its connection and refuses
+its key from then on.
 Clearing the site data in the browser forgets the key, and the page asks for a new code.
 
 ## Serving it
@@ -86,7 +91,8 @@ Checked from outside the LAN on 2026-12-02 (`scripts/internet-check.sh browser`,
 VPS, reached over the internet, with `--web-workspace` and `--web-pair-secs` and no port opened for it on the VPS, the bundle served from `127.0.0.1` on the laptop, and headless Chromium there as the client. The page
 paired with the code, reached the node through the public relay of the iroh project (`wss`), opened `src/main.rs`, typed into it,
 saved (the file on the VPS had the text) and showed the two problems rust-analyzer on the VPS reported. The node needed
-`group.key` in its group directory to pair a browser, since joining adds a device to the signed list. Headless Firefox needs a
+`group.key` in its group directory to pair a browser, since joining added a device to the signed list; that check ran
+before round ten, and a node now pairs a browser with an `Add` signed by its device key. Headless Firefox needs a
 display for WebGL and the laptop had none, so only Chromium ran. The company relay (`docs/relay.md`) is not exposed yet; the
 page's behaviour with it is the same code path (a relay URL in the code) and was not run.
 

@@ -7,9 +7,9 @@
 //! `/etc/machine-id`) together with the group id. The raw identifier never leaves the device, and
 //! because the group id is part of the hash, the same machine has a different hint in every group.
 //!
-//! The hint is a hint. It proves nothing and authorizes nothing: it only makes the introducer ask
-//! whether an earlier entry is the same device. The introducer decides, and the decision is an
-//! ordinary revocation by an admitted device.
+//! The hint is a hint. It proves nothing and authorizes nothing: it only lets the pairing dialog
+//! name the earlier entry of the same machine. That entry stays until a list signed with the
+//! recovery code removes it.
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};

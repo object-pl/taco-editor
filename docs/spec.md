@@ -48,7 +48,7 @@ Rustaco pozostaje osobnym projektem i modułem do wyświetlania i edycji tekstu.
 | `taco-exec` | model zadania, PTY i ConPTY, strumienie wyjścia, zdarzenia testów | Command |
 | `taco-agents` | adapter ACP, skrzynka zgód | Adapter, Observer |
 | `taco-net` | transport iroh, katalog peerów, wybór drogi połączenia | Strategy, Decorator, Proxy |
-| `taco-identity` | klucze, grupa urządzeń, podpisy, szyfrowanie, unieważnianie | |
+| `taco-identity` | klucze, grupa urządzeń, kod odzyskiwania, podpisy, szyfrowanie | |
 | `taco-policy` | twarde ograniczenia, polityki projektów, etykiety maszyn | Chain of Responsibility |
 
 Ten sam binarny węzeł (`taco-node`) działa na każdej maszynie. Role (runner, host agentów, posiadacz sesji) wynikają z licytacji, a nie z instalacji.
@@ -99,7 +99,7 @@ Sesja to stan pracy jednego użytkownika w jednym repozytorium: treść plików 
 
 ### 6.1 Referencje w gicie
 
-Stan sesji leży w ukrytych referencjach zdalnego repozytorium, w przestrzeni grupy urządzeń (`<grupa>` to skrót klucza publicznego grupy):
+Stan sesji leży w ukrytych referencjach zdalnego repozytorium, w przestrzeni grupy urządzeń (`<grupa>` to identyfikator grupy, klucz publiczny odzyskiwania zapisany szesnastkowo):
 
 | Referencja | Zawartość |
 |---|---|
@@ -107,6 +107,7 @@ Stan sesji leży w ukrytych referencjach zdalnego repozytorium, w przestrzeni gr
 | `refs/taco/<grupa>/wip/<gałąź>` | łańcuch migawek: commit z pełnym stanem katalogu roboczego i niezapisanymi buforami, rodzicem jest poprzednia migawka lub `HEAD` |
 | `refs/taco/<grupa>/session` | stan UI jako JSON z odwołaniem do migawki, szyfrowany do kluczy urządzeń grupy |
 | `refs/taco/<grupa>/peers` | podpisana lista urządzeń grupy z ich adresami iroh, zaszyfrowana (age) do urządzeń grupy |
+| `refs/taco/<grupa>/members` | listy członków podpisane kluczem odzyskiwania, jawne (identyfikatory urządzeń, bez nazw i adresów); każdy węzeł scala je ze swoimi i zapisuje sumę |
 
 Prawdziwy commit użytkownika zeruje łańcuch migawek na nowym `HEAD`. Gałęzie i historia projektu pozostają bez zmian.
 
@@ -223,13 +224,13 @@ A2A (komunikacja między agentami) jest poza etapem 1.
 
 ### 11.1 Grupa urządzeń zamiast konta
 
-- Pierwsze urządzenie tworzy grupę: generuje klucz główny grupy. Użytkownik nie widzi kluczy.
-- Kolejne urządzenie dołącza przez zeskanowanie kodu QR z urządzenia, które już należy do grupy.
-- Lista urządzeń jest dokumentem podpisanym kluczem grupy. Klucz urządzenia jest jednocześnie jego identyfikatorem w iroh.
-- Zgubione urządzenie usuwa się z dowolnego innego. Unieważnienie jest podpisanym wpisem. Węzły sprawdzają listę unieważnień przed przyjęciem połączenia, a lease trzymany przez unieważnione urządzenie traci ważność.
-- Usuwanie: w panelu Group zaznacza się wiersz urządzenia i wybiera "Remove from group..." (w palecie "Group: Remove the selected device from the group"), na węźle bez okna `taco-node group remove NAZWA|ID`. Okno potwierdzenia podaje nazwę, skrócony identyfikator i czas ostatniego kontaktu oraz mówi, że urządzenie traci dostęp do sesji, agentów, zadań i listy adresów. Unieważnienie podpisuje urządzenie, które usuwa, i rozchodzi się w hello jak każda zmiana listy. Węzeł, który je ma, od razu zamyka otwarte połączenia usuniętego klucza, nic mu nie wysyła i szyfruje listę adresów już tylko do pozostałych urządzeń. Własnego urządzenia się nie usuwa, tylko opuszcza grupę ("Leave this group"). Tray nie ma listy urządzeń, więc nie ma tam tej akcji.
-- Usunięte urządzenie zachowuje to, co dostało wcześniej, w tym klucz grupy. Wraca tylko z nowym kluczem urządzenia: po "Leave this group" dołącza kodem jak nowe, a stary klucz zostaje unieważniony na stałe. Przy zgubionym lub skradzionym urządzeniu potrzebny jest nowy klucz grupy, którego wymiany w miejscu jeszcze nie ma; szczegóły w `docs/security.md`, "Removing a device".
-- Nie ma frazy odzyskiwania. Kod żyje w gicie, więc utrata wszystkich urządzeń oznacza utratę stanu sesji i niewypchniętych migawek, a nie kodu. Użytkownik tworzy wtedy nową grupę.
+- Pierwsze urządzenie tworzy grupę: generuje kod odzyskiwania (12 angielskich słów z listy BIP-39) i pokazuje go raz. W edytorze robi to okno "Recovery code of the new group", które "Pair a device" otwiera na urządzeniu bez grupy, w trayu okno polecenia "Create a group on this device", a `taco-node init` wypisuje kod tylko na terminal albo zapisuje go do nowego pliku z prawami 0600 (`--recovery-code-file PLIK`). Z kodu wynika klucz odzyskiwania, a jego klucz publiczny jest identyfikatorem grupy. Żadne urządzenie nie przechowuje kodu ani klucza. Innych kluczy użytkownik nie widzi.
+- Kolejne urządzenie dołącza przez zeskanowanie kodu QR z dowolnego urządzenia grupy, które nie jest przeglądarką. To urządzenie podpisuje swoim kluczem urządzenia wpis `Add` nowego urządzenia; `taco-node enroll` robi to samo na każdym takim członku.
+- Lista członków jest dokumentem podpisanym kluczem odzyskiwania. Między dwoma użyciami kodu dochodzą do niej urządzenia z wpisów `Add`. Klucz urządzenia jest jednocześnie jego identyfikatorem w iroh. Urządzenie zmienia własną nazwę rekordem podpisanym własnym kluczem, bez kodu.
+- Zgubione urządzenie usuwa się kodem odzyskiwania z dowolnego innego urządzenia, które nie jest przeglądarką. Nie ma unieważnień podpisanych kluczami urządzeń: usunięcie jest nową listą członków (kolejną epoką) podpisaną kluczem odzyskiwania. Węzły przyjmują połączenie tylko od członków, a lease trzymany przez usunięte urządzenie traci ważność.
+- Usuwanie: w panelu Group zaznacza się wiersz urządzenia i wybiera "Remove {nazwa} from group..." (przycisk nazywa urządzenie, np. "Remove tablet from group..."; w palecie "Group: Remove the selected device from the group"), na węźle bez okna `taco-node group remove NAZWA|ID [--only] [--yes] [--recovery-code-stdin]`, które czyta kod bez echa. Okno wymienia usuwane urządzenie i zaznaczone urządzenia, które dodało tylko ono, wyróżnia urządzenia dodane od ostatniej listy podpisanej kodem, ostrzega, gdy to urządzenie nie słyszało grupy od tygodnia, i przyjmuje kod w ukrytym polu. `taco-node group list` wypisuje członków, a po nich wiersz "Removed with the recovery code:" i każde usunięte urządzenie z datą; panel pokazuje tylko członków. Lista podpisana kodem rozchodzi się w hello i przez `refs/taco/<grupa>/members` na zdalnym repozytorium. Węzeł, który ją ma, od razu zamyka otwarte połączenia usuniętego klucza, nic mu nie wysyła i szyfruje listę adresów już tylko do pozostałych urządzeń. Własnego urządzenia się nie usuwa, tylko opuszcza grupę ("Leave this group"). Tray nie ma listy urządzeń, więc nie ma tam tej akcji. Przeglądarka nie przyjmuje kodu i nie pokazuje przycisku usuwania.
+- Usunięte urządzenie zachowuje to, co dostało wcześniej (odszyfrowane dokumenty sesji i listy adresów), ale nie trzyma niczego, co zmienia skład grupy. Wraca tylko z nowym kluczem urządzenia, przez ponowne parowanie. Maszyna, która paruje się ponownie, dostaje nowy klucz i dołącza jako nowe urządzenie; okno parowania podaje wcześniejszy wpis tej samej maszyny, a ten wpis zostaje w grupie, dopóki kod go nie usunie. Dopóki kod nie zostanie użyty, skradzione urządzenie jest członkiem i może dodawać własne klucze. Szczegóły w `docs/security.md`, "Membership signed by device keys and the recovery key".
+- Kod odzyskiwania służy tylko do usuwania urządzeń i nie odtwarza stanu. Bez kodu grupa działa dalej, ale żadnego urządzenia nie da się z niej usunąć; wyjściem jest wtedy nowa grupa. Kod źródłowy żyje w gicie, więc utrata wszystkich urządzeń oznacza utratę stanu sesji i niewypchniętych migawek, a nie kodu źródłowego. Użytkownik tworzy wtedy nową grupę. Grupy z wersji sprzed rundy dziesiątej (katalog z `group.key`) nie są przenoszone i trzeba je utworzyć od nowa.
 
 ### 11.2 Ochrona danych w repozytorium
 

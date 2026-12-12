@@ -119,8 +119,8 @@ redirect to `http://`. The `git` binary follows redirects by its own rules.
 addresses and ports of each), encrypted with age to every device the group admits at the time of
 writing. Each node publishes its own record every two minutes and reads the list every five
 seconds. A publish decrypts the current blob, replaces the node's own record, encrypts the list
-again to the devices of the signed list as it is now, and updates the ref conditionally; a node
-revoked later cannot read what was written after its revocation.
+again to the devices of the signed list as it is now, and updates the ref conditionally; a device
+removed later cannot read what was written after its removal.
 
 What the git host sees: that the ref exists, the size of the blob (862 bytes in the internet check: three devices, two records) and when it
 changes. Whoever can write to the remote can still delete the ref or replace
@@ -143,19 +143,21 @@ and as bytes), with the same list unencrypted as the control.
 
 ### Removing a device
 
-A device is removed from another device of the group: "Remove from group..." in the Group panel (select
-the device's row first; the palette command is "Group: Remove the selected device from the group") or
-`taco-node group remove NAME|ID --group-dir DIR` (`taco-node group list` prints the names and ids). Both
-ask first and name the device. The device that removes signs a revocation of the other key with its own
-key (`GroupState::remove_device`) and saves it to `group.state`; a node running on that folder takes a
-file written by `taco-node group remove` over within a second. A device does not remove itself: it
-leaves ("Leave this group"), which deletes its own membership files and tells nobody.
+Removing a device takes the recovery code of the group (see Membership signed by device keys and the
+recovery key below). In the Group panel the person selects the device's row and presses "Remove {name}
+from group..." ("Remove tablet from group..."; the palette command is "Group: Remove the selected device
+from the group"). On a node without a window the command is `taco-node group remove NAME|ID --group-dir
+DIR`, and `taco-node group list` prints the names, the ids and the devices removed so far. Both name what
+leaves and ask for the code. The editor or the command signs the member list of the next epoch with the
+key derived from the code and hands it to the writer of the folder, the running node when there is one;
+the node never sees the code. A device does not remove itself: it leaves ("Leave this group"), which
+deletes its own membership files and tells nobody.
 
-The revocation travels like every change of the device list: in the hello the nodes exchange, merged by
-each node that hears it and saved to its `group.state`. After a removal the node gossips at the active
-pace for 30 seconds, so the other devices that are online have it within seconds. A device that is
-offline takes it over when it next talks to a device that has it. From the moment a node has the
-revocation:
+The list travels like every change of membership: in the hello the nodes exchange, merged by each node
+that hears it and saved to its `group.state`, and through `refs/taco/<group>/members` on the remote.
+After a change the node gossips at the active pace for 30 seconds, so the other devices that are online
+have it within seconds. A device that is offline takes it over when it next talks to a device that has
+it or reads the remote. From the moment a node has the list:
 
 - It refuses the removed key on a new connection and on each request of an open one, and it closes the
   connections it holds with that key, served and called, at once (code 403, reason `removed from the
@@ -171,35 +173,28 @@ revocation:
   a lease or a snapshot signed by the removed key no longer verifies.
 
 `a_removal_reaches_a_third_device_the_removed_one_is_refused_and_pairs_again` (`apps/taco-node/tests/group_remove.rs`)
-removes a device on one of three nodes and checks that the third node saves the revocation, that both nodes
+removes a device on one of three nodes and checks that the third node saves the list, that both nodes
 refuse the removed key, and that the same machine pairs again.
 
 What the removed device still has:
 
-- Everything it received before the removal: the files and snapshots it fetched, the session documents and
-  peer lists it decrypted, and the group key. Every paired device holds the group key (the grant seals it to
-  the new device). Taco cannot take any of this back.
+- Everything it received before the removal: the files and snapshots it fetched, and the session documents
+  and peer lists it decrypted. Taco cannot take any of this back. It holds no secret of the group: there is
+  no group key, and no device holds the recovery key.
 - Access to the session remote, if its git credentials work there: the remote is a git server with its own
   accounts, and the snapshots on it are plain git objects (see Session remote). Change the token of the
   remote when the device is lost.
-- A device that has not heard of the removal yet (offline at the time) still admits it, until it talks to a
-  device that has the revocation.
+- A device that has not heard of the removal yet (offline at the time) still admits it, until it gets the
+  list from a member or from the remote.
 
-The group key is the open end. The device list is signed with the group key and a merge takes the list
-with the higher version, so a removed device can sign a list that adds a new key of its own. Every node
-refuses it on the connection, so the list has to reach the group through a member. The way in is a member
-that is offline when the removal is made and that the removed device reaches first: that member takes the
-new list, admits the new key, and passes both on to the others. The revocation of the old key stays in
-force; the new key is a new device. For the routine case (a tablet removed and paired again by its owner)
-this is no risk. For a lost or stolen device it is, and the remedy is a new group key: a new group created
-on one device, and the others paired into it. Rotating the key of a group in place (a new key, the list
-signed again, the key sealed to each remaining device, the refs of the group moved to the new group id)
-is not built yet.
+A removed device can sign `Add` entries with its own key, but a device outside the list is not a member, so
+its entries are dropped before their signatures are checked. What it added before the removal is described
+under What a stolen device can do before the code is typed.
 
 A removed machine comes back only with a new key. "Join a group" on it, after "Leave this group", is
-refused under the old key (`device is revoked`) and asks once more under a new key with the same code: a
-refused request leaves the code usable. The introducer adds it as a new device, or replaces the entry of
-the same machine when the person says so.
+refused under the old key (`device was removed from the group`) and asks once more under a new key with
+the same code: a refused request leaves the code usable. The introducer adds it as a new device, and the
+pairing dialog names the earlier entry of the same machine, which stays until the code removes it.
 
 ### Relay
 
@@ -236,11 +231,11 @@ proxy or a tunnel in front of a loopback port).
 
 ## Membership signed by device keys and the recovery key
 
-Status: the design of round ten. The code follows it in later commits; until it lands, "Removing a device"
-above describes what runs.
+Status: built in round ten. The places where the code does less than this design are marked "Not built
+yet".
 
-In develop the device list is signed with the group key, which every device that was ever paired holds,
-removed ones included. A removed device can sign a list that adds a new key of its own, and the list reaches
+Before round ten the device list was signed with the group key, which every device that was ever paired holds,
+removed ones included. A removed device could sign a list that adds a new key of its own, and the list reached
 the group through a member that has not heard of the removal. Round nine (#131) replaced the group key on each
 removal, and the first draft of round ten (`1296e76`) let devices remove each other through a causal log with
 witnesses. Reviews broke both, for one reason: a removed device kept something that could change membership,
@@ -301,8 +296,10 @@ by the code can admit a passkey without a new group.
 - the `Add` entries of the highest epoch, each signed by the device key of a member: the group id, the epoch,
   the new device's id, its name and machine hint as the request gave them, and whether it joined from a
   browser;
-- one record per member, signed by that member: its name and its machine hint. A device signs one as soon as it
-  has joined. Until it arrives, the name of the `Add` is shown, and after a new epoch, the short id.
+- one record per member, signed by that member: its name and its machine hint. The creator signs one with
+  the group; every other device's node signs one when it first starts in the group (the name announced at
+  start, when the device has no record yet). Until it arrives, the name of the `Add` is shown, and after a new
+  epoch, the short id.
 
 The members follow from these in four steps:
 
@@ -344,13 +341,14 @@ budget agree once they have exchanged them, because the lowest hashes win on bot
   previous list, or the authors of the counting `Add` entries), and adds the removed ones to the removed
   devices. A device the list does not name is not a member in epoch e+1, whether it was removed by name or
   not heard of.
-- Before it signs, the window asks the device's node for the newest state of the group (a hello to the members
-  it reaches) and waits for it up to ten seconds. When no member answered, or the last contact is older than
-  ten minutes, the window says when the device last heard from the group and that the list may miss devices
-  paired since; the person can sign all the same. A list signed on a device several epochs behind is of a
-  lower epoch than the group's: it adds nobody, and the devices it removes are removed all the same (step 1).
+- The node notes in `group.seen` when it last heard another member (at most once every ten minutes). The window
+  and `taco-node group remove` read it before the code is typed: when it is missing or older than seven days,
+  they say when the device last heard from the group and that the list may miss devices paired since; the
+  person can sign all the same. A list signed on a device several epochs behind is of a lower epoch than the
+  group's: it adds nobody, and the devices it removes are removed all the same (step 1). Not built yet: asking
+  the members for the newest state and waiting for it up to ten seconds before signing.
 - A machine that pairs again gets an `Add` as a new device. Its old entry stays until it is removed with the
-  code; the pairing dialog says that the old entry is still in the group and offers to remove it.
+  code; the pairing dialog names the old entry and says that the recovery code removes it.
 - "Leave this group" deletes the device's own files, as now. Its entry stays until it is removed with the code.
 
 ### Reading a list and an `Add`
@@ -397,8 +395,8 @@ nothing that a process of the person's own account could not do in that folder a
 
 Every save writes `group.state.tmp`, syncs it, renames it over `group.state`, and on Unix syncs the folder.
 On Windows a rename onto a file another process holds open fails; the writer tries again ten times, 50 ms
-apart, and otherwise keeps the old file and logs the error. In develop the editor and the node both write
-`group.state`, the editor with a plain `fs::write`, and both sign name records with the same device key.
+apart, and otherwise keeps the old file and logs the error. The writer saves `group.state` before it answers a
+request, so a pairing that asked through the inbox grants the new device from the saved state.
 
 The state travels:
 
@@ -457,10 +455,10 @@ dialog shows the short id, the devices that added it and the last contact next t
 ### Races
 
 - An honest member pairs a device in epoch e while the list of e+1, signed elsewhere, is on its way. The new
-  device is not in that list and is out once the member has it. The member says so: "{name} was paired after
-  the group was changed with the recovery code on another device, and is not in the group; pair it again". The
-  `Add` is not carried into the new epoch by itself, because a carried `Add` could bring back the very device a
-  removal meant to drop.
+  device is not in that list and is out once the member has it. The `Add` is not carried into the new epoch by
+  itself, because a carried `Add` could bring back the very device a removal meant to drop. Not built yet: the
+  member saying so ("{name} was paired after the group was changed with the recovery code on another device,
+  and is not in the group; pair it again"); today the new device drops out of the panel without a word.
 - Two lists of one epoch: the intersection, and the removed devices of both for every later epoch.
 - A list of epoch e+1 and an `Add` of epoch e arrive in any order: the result is the list of e+1 either way.
 - A list signed on a device two epochs behind: it removes what it names, and the members stay those of the
@@ -481,16 +479,18 @@ typed into a browser on someone else's computer.
 
 ### Interface
 
-Creating a group (the Group panel of the editor, and `taco-node` creating a group folder) shows the code once,
-in a window of its own. It shows the 12 words numbered in three columns, says that the code removes devices and
-that Taco does not keep it, and asks for it to be written down. "Continue" needs the tick "I have written down
-the recovery code" and then two of the words, chosen at random, typed back. Closing the window earlier asks
-once more and says that without the code no device can be removed. There is no copy button: a clipboard
-history keeps what it gets.
+Creating a group shows the code once, in a window of its own: in the editor, "Pair a device" on a device in no
+group opens "Recovery code of the new group" first; in the tray, "Create a group on this device" opens the same
+kind of window (`taco-tray code-window`). The window shows the 12 words numbered in three rows of four, says
+that the code removes devices and that Taco does not keep it, and asks for it to be written down. The group is
+created from the code shown only when the person confirms; closing the window or "Cancel" creates no group,
+and the code is gone with it. In the editor "Create the group" needs the tick "I have written the 12 words
+down" and two of the words, chosen at random, typed back; the tray asks for the confirmation only. There is no
+copy button: a clipboard history keeps what it gets.
 
-The words are not in the accessibility tree at first. A label says that the window shows the recovery code of
-12 words and that a screen reader gets them after "Read the words aloud". That button puts each word into the
-tree as a label with its number ("word 3: absorb") until the window closes or "Hide the words" is pressed. The
+The words are drawn as text without an accessibility node. The group that holds them is named "Recovery code,
+12 words" and says that "Read the words aloud" puts them into the tree. That button gives the group the words
+as its value ("1 abandon, 2 ability, ...") until the window closes or the button is pressed again. The
 compromise: with the words in the tree, every client of UI Automation on Windows and every accessibility
 service on Android can read them, not only the screen reader the person chose. Without them, a person who
 cannot see the screen gets no code. The window keeps them out until the person asks and says why.
@@ -502,30 +502,38 @@ into a log.
 
 "Remove {name} from group..." in the Group panel opens a window with:
 
-- the devices that leave: the selected one, ticked, and its descendants through all epochs, ticked, each with
-  its short id, the devices that added it and its last contact;
-- the devices that stay, with those added since the previous list marked;
-- a field "Recovery code", hidden like a password with a "Show" switch. The words are checked while they are
-  typed: a word that is not on the list ("word 5 is not on the list"), a wrong checksum ("a word is wrong"),
-  and a code of another group ("this code belongs to another group"). On Android the field asks the keyboard
-  for no suggestions and no learning, where the keyboard honours it.
+- the devices that leave: the selected one, ticked, and its descendants through all epochs, ticked (they can
+  be unticked), each with its short id, the devices that added it and its last contact;
+- the devices added since the previous list, in a marked box, unticked, so that they can be removed in the
+  same step;
+- the warning of a device that has not heard the group for a week (see Changes of membership);
+- a field "Recovery code", drawn as dots with a "Show the words" switch. The words are checked while they are
+  typed: the number of words recognized, a word that is not on the list, a wrong checksum, and a code of another
+  group ("This is not the recovery code of this group"). Not built yet: asking the Android keyboard for no
+  suggestions and no learning.
 
 The field is a widget of its own, not the editor's text field: its text lives in a buffer of 256 bytes
 allocated when the window opens (`Zeroizing`), it keeps no undo history, and it never grows, so no copy of the
-code is left behind in freed memory. Its value is never in the accessibility tree, also after "Show": the tree
-has the name "Recovery code", the role of a password field and the number of words typed. "Remove" is enabled
-when the code checks out. The key is derived, used and erased off the UI thread, and the buffer is erased
-afterwards and when the window closes. The list goes to the writer of the folder. The window then says how
-many devices have the list and that the others refuse the removed ones when the list reaches them. Each error
-is a label next to the field, each device is a check box named after the device, and the whole window works
-from the keyboard. Copies the operating system makes (an input method, a keyboard that learns) are outside
-Taco's reach.
+code is left behind in freed memory. Copy and cut do nothing in it. Its value is never in the accessibility
+tree, also after "Show the words": the tree has the name "Recovery code", the role of a password field and the
+number of words recognized. "Remove N devices" is enabled when the code checks out. The words are checked on
+the UI thread as they are typed, which derives the key once to compare it with the group id (well under a
+millisecond); the key that signs is derived, used and erased on a thread of its own. The buffer is erased when
+the removal starts and when the window closes, so after a failure the code is typed again. The list goes to
+the node, which saves it and spreads it. The status bar then names the removed devices and says that the
+others refuse them once the list reaches them. Each error is a label, each device is a check box named after
+the device, and the whole window works from the keyboard. Copies the operating system makes (an input method,
+a keyboard that learns) are outside Taco's reach.
 
-The browser does not take the code: devices are removed in the app and with `taco-node` only.
+The browser does not take the code: it shows no "Remove ... from group..." button, and devices are removed in
+the app and with `taco-node` only.
 
-`taco-node group remove NAME|ID --group-dir DIR` reads the code from the terminal without echo, or from
-standard input with `--recovery-code-stdin` (scripts and tests). `taco-node group list` prints the removed
-devices after the members, each with the date of the list that removed it (from #131, `c7167fc`).
+`taco-node group remove NAME|ID --group-dir DIR` prints the devices that leave (`--only` keeps the
+descendants), the devices added since the last list and the warning of a device that is behind, asks for
+`yes` (`--yes` skips it), and reads the code from the terminal without echo, or one line from standard input
+with `--recovery-code-stdin` (scripts and tests). Without a terminal and without that switch it refuses.
+`taco-node group list` prints the removed devices after the members under "Removed with the recovery code:",
+each with the date of the list that removed it (from #131, `c7167fc`).
 
 ### The attacks of the three reviews
 
