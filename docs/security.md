@@ -234,6 +234,218 @@ altered on the way could read that key. The node warns in its log when `--web-li
 loopback address. For use beyond one trusted network, serve the bundle over https (a reverse
 proxy or a tunnel in front of a loopback port).
 
+## Membership signed by device keys
+
+Status: the design of round ten. The code follows it in later commits; until it lands, "Removing a device"
+above describes what runs.
+
+In develop the device list is a document signed with the group key, and every device that was ever paired
+holds that key, removed ones included. A removed device can sign a list that adds a new key of its own, and the
+list reaches the group through a member that has not heard of the removal. Round nine (#131, closed without
+merging) replaced the group key on every removal. Two reviews still found a way round it each time, because
+every earlier epoch left a key that could sign membership. The cause is a secret that every past member
+shares. In this design no shared secret signs membership. Every change is an entry signed by the device key of
+a member, and a removal voids what the removed device signed outside the state the removal rests on.
+
+### Threat model
+
+The removed device R:
+
+- holds its own device key and every secret it ever held: the group key, the keys of any earlier epoch, the
+  session documents and peer lists it decrypted;
+- may run a changed program: it signs any entry, picks as parents any entries it knows, writes any time into
+  any field, repeats entries and holds others back;
+- may reach a member that was offline at the removal before that member hears of it, and keep talking to it
+  until it does;
+- may be one of several removed devices in one hand (a laptop and a tablet stolen together).
+
+Out of scope, as before: a member's key in someone else's hands while the device is still a member (whoever
+holds a member's key is a member), and a member that is malicious itself.
+
+### The membership log
+
+Membership is a set of entries. An entry names the group, the hashes of its parent entries and one action, and
+is signed by the device key of its author. Its hash is SHA-256 over a context string and the signed bytes. The
+parents are the heads of the log at the author when it wrote the entry, so the entries form a causal graph, as
+the changes of a session document do. Entry x is before entry y when x is in the past of y (reachable through
+parents); two entries are concurrent when neither is before the other. A device's entries form a chain: each
+one has the author's previous entry in its past.
+
+| Action | Written by | Effect |
+|--------|------------|--------|
+| `Create` | the first device of a new group | Root of the log: the first device, its name and machine hint. Signed also by a key pair made for this one entry, whose public key is the group id; the secret is not stored, so no second `Create` can name the group. In a log that holds an `Import`, a `Create` counts for nothing: in a group from develop every member holds the secret of the group id. |
+| `Import` | a device of a group from develop | Root of the log: the legacy state its author held (see Migration). |
+| `Add` | the introducer, at pairing | A new device id, its name and machine hint. |
+| `Remove` | the device that removes | A device id. The target is out for good: an `Add` of a removed key has no effect. |
+| `Replace` | the introducer, when a machine pairs again | A `Remove` of the old id and an `Add` of the new one, which takes the old name and the machine hint. |
+| `Rename` | the device itself | Its new name. A device renames only itself. |
+| `Seen` | every member | No change of membership. A device writes one after it merged entries that change membership, with its heads as parents. The rules below read from it what each device knew when it learnt of a removal. |
+| `Checkpoint` | any member | The state at its parents (see Size and cost). |
+
+No time written by an author decides anything. Entries keep a time for display only (the panel, `taco-node
+group list`). Machine records and names, signed in develop with the group key and by the device itself, move
+into `Add`, `Replace`, `Create` and `Rename`.
+
+### Which entries count
+
+The rules compute the state from the set of entries alone. Two devices that hold the same entries compute the
+same members, in any order of arrival.
+
+1. Authority. An entry counts only if its author is a member in the state of the entry's past: a `Create`,
+   `Import`, `Add` or `Replace` that counts and lies in that past added the author, and no removal that counts
+   lies in that past.
+2. A removal voids its target's entries. When A removes R in entry r, every entry R signed outside the past of
+   r is void: entries concurrent with r and entries after it, whatever time they carry. What rests on a void
+   entry falls with it: a device added only by a void entry was never a member, so its own entries have no
+   authority, and so on down.
+3. A device's chain does not fork. A device that signed two concurrent entries forked its own chain, and its
+   entries from the fork on are void. An honest device never forks, because its next entry always has its
+   last one in its past. The rule stops a removed device from choosing parents older than its own last entry,
+   that is, older than its last `Seen`: R cannot claim it never saw what it acknowledged.
+4. Counter-removals. A counter-removal of r (A removes R) is a removal of A signed by R, or by a device whose
+   authority rests on an entry of R that r voids, and concurrent with r. By rule 2, r voids it and it voids r.
+   Rule 5 decides between them.
+5. Witnesses decide a counter-removal. The witnesses of a removal r are the devices that are members in the
+   state of r's past, other than its author and its target, and other than devices removed later. The removal
+   is settled when every witness has an entry with r in its past. The first such entry of each witness, its
+   past, and r with its own past make up settled(r). The removal r beats a concurrent removal y when r is
+   settled and y is outside settled(r): no witness had y when it learnt of r. Between a removal r and a
+   counter-removal y:
+   - r beats y and y does not beat r: y is void and r stands;
+   - in every other case both stand. A and R are both out, and each removal voids the concurrent entries of
+     the other's author, as rule 2 says.
+6. Every other conflict of concurrent removals is resolved by the smallest consistent labelling of the
+   entries (the grounded labelling of an argument graph). Where it decides nothing, as in a circle of
+   concurrent removals (A removes B, B removes C, C removes A), each removal in the circle stands and every
+   device in it is out. Entries that are not removals count only when the labelling says they count.
+
+#### Two removals at once, and what a removed device can still do
+
+R signs a removal of A, the device that removed it, with parents from before r. The two entries look exactly
+like an honest mutual removal of two devices that were out of touch. No rule that reads only the graph tells
+them apart. If one removal won by something the authors control (a hash, a time, the age of a key), R would
+win half of the time. If both removals stood but voided nothing, R's other entries concurrent with r, an `Add`
+of a new key of its own among them, would stand as well. So the graph alone gives "both stand and both void".
+The other members give the asymmetry: they write `Seen` entries, and a backdated counter-removal arrives after
+they have learnt of r.
+
+- With at least one witness online: the witnesses hear of r first and write a `Seen`. A counter-removal that
+  comes later is outside settled(r). It does not settle itself, because no witness takes an entry of R once R
+  is out. So r beats it, and it is void. R keeps nothing and takes out nobody.
+- Through a member M that was offline at the removal: R reaches M first, M takes the counter-removal while R is
+  still a member in its view, and writes a `Seen` over it. When M later learns of r, its first entry with r in
+  the past holds the counter-removal, so neither removal beats the other and both stand. A is out, together
+  with A's entries concurrent with the counter-removal. By rule 3 those are the entries A wrote after R's last
+  `Seen`: the removal of R and any device A paired since. Those devices and A pair again from another member.
+  R stays out, and anything R added is void.
+- In a group of two, a removal has no witnesses. A removal and a counter-removal each beat the other, so both
+  stand. The thief of the only other device can take A out with it, and A starts a new group (Leave this
+  group, then create one). The removal dialog in a group of two says so.
+- Two honest members that remove each other while out of touch: with witnesses, the removal the witnesses
+  learnt of first wins. When the witnesses disagree, or there are none, both devices are out, and each of
+  them pairs again from a device that is still in.
+
+What R cannot do in any case: remove a device other than one that removed it (such a removal is not a
+counter-removal and rule 2 voids it), add a device, or keep itself in. The single exception is a circle of
+concurrent removals under rule 6: a device that removed A while A was removing R is out together with both.
+
+Until M hears of r, M admits R and whatever R added, as an offline member admits a removed device today.
+
+### What the group key is for after the change
+
+| Use in develop | After the change |
+|----------------|------------------|
+| Signs the device list | Nothing. An `Import` carries the last list signed with it, once. |
+| Signs machine records | Nothing: the hint is part of `Add`, `Replace` and `Create`, signed by the introducer. |
+| Group id (its public key) | Stays the id: `refs/taco/<group>/`, the pairing code, the machine hint. A new group still makes a key pair for its id, signs its `Create` with it once and keeps no secret. A hash of the `Create` would bind the id to the root as well, but the `Create` carries a machine hint, which is derived from the id. |
+| Pairing checks `group_key.id()` against the code | The check uses the group id of the log. |
+| The grant seals it to the new device | Only during the transition version below, for an older joining device whose `JoinGrant::open` needs it and for the legacy list. After that the grant carries no group key and nodes delete `group.key`. |
+| Browser pairing on the node (`PairHub` in `taco-node` `web.rs`) | Signs with the device key; the node offers no code while it is not a member (from #131, `1f56d93`, with membership in place of the key). |
+
+### Migration of groups from develop
+
+A device of the new version that holds a develop state and no log writes an `Import` the first time it starts:
+the signed list, the revocations, the names and the machine records it holds, verified as develop verifies
+them, signed with its device key. The `Import` counts as a set of entries at the root of the log: an `Add` by
+its author of every device of the list, and a `Remove` for every revocation, signed by that revocation's own
+signer. A revocation is thus a removal by its signer at the root, concurrent with everything, and rules 2 to 6
+apply to it with no regard to its time. A legacy revocation by R of A, backdated in develop, now leaves both out
+when A also revoked R, where in develop it left R in.
+
+Two nodes that import at once write two roots. Both count: the members are the union of their lists, the
+revocations of both apply, and an `Import` whose author is out under the rules adds nobody. A node that
+imports late, after another root reached it, adds nothing new, because its list is a subset of the union. A
+removed device that writes its own `Import` later, with a forged list or a forged revocation, signs an entry
+concurrent with its own removal: rule 2 voids its list, and a forged revocation of its remover is a
+counter-removal, which the witnesses settled long before.
+
+What migration cannot repair: a list forged with the group key that reached a node before the node imported.
+Its new key is in that node's list and enters the union, as it entered develop. After the update, check the
+device list and remove keys that nobody paired.
+
+After an `Import` exists, a node reads no legacy list again. For one version, older nodes in the same group are
+served as follows:
+
+- An older node reads the state and ignores the log, which follows the machine records in the encoding (an
+  older reader stops after the fields it knows, as with names and machine records before).
+- A new node that holds `group.key` writes, after each change of the log, a legacy list with the members of the
+  log under a version above any it holds, and a legacy revocation for each removal it signed. An older node
+  follows the group through that list and stays as exposed as in develop.
+- A device paired on an older node is not a member for the new ones. Pair from an updated device.
+- A legacy revocation signed by a device that is a member of the log takes its target out on the new nodes too,
+  without voiding entries. A legacy revocation by a non-member is dropped before its signature is checked.
+
+The version after it drops the legacy list, the legacy revocations and `group.key`.
+
+### Size and cost
+
+The log grows with every change and every `Seen`. An attacker's data costs little before it is refused:
+
+- An incoming entry whose author no entry in its past added is dropped before its signature is checked.
+  Entries are taken in the order of their parents, so a key that a dropped entry would add is unknown as well.
+- An incoming entry whose author is removed in the receiver's state is dropped before its signature is checked,
+  unless it lies in the past of an incoming entry signed by a current member (a member that took it while
+  the author was still a member). The witness rule needs no other entries of removed devices.
+- Limits: 4096 entries after the last final checkpoint, 512 of them by one author, 64 parents per entry, 1 MiB
+  for the encoded log. A state over a limit is refused as a whole, as a state that does not verify is now.
+- The state is computed once per merge that adds entries and is kept. `admits()` looks the device up in it and
+  verifies nothing. The revocations by unknown keys that develop keeps and verifies on every `admits()` are no
+  longer stored.
+
+A member writes a `Checkpoint` when the log has 256 entries after the last final one. The checkpoint is final
+when every member of its state has an entry with the checkpoint in its past, and the first such entry of each
+member has no entry concurrent with the checkpoint in its past. At most one of two concurrent checkpoints can
+be final: one of each member's two first entries comes first and does not hold the other. Once a checkpoint is
+final, nothing in its past can change, and a node replaces that past by the checkpoint's state: members,
+removed keys, names, machine hints. Entries concurrent with a final checkpoint are refused on arrival. A node
+prunes on a checkpoint only after computing its state from its own entries, and a device that joins gets the
+log from its introducer from the last final checkpoint on. A member that stays offline holds back every
+checkpoint. Its removal releases them, because a device removed later does not count among the witnesses.
+
+### The attacks of the reviews of #131
+
+| Attack | After the change |
+|--------|------------------|
+| develop: a removed device signs a list with the group key that adds a new key of its own, through a member that was offline at the removal | The group key signs nothing that counts. R's `Add` of a new key is concurrent with r and void (rule 2); entries signed by that key have no authority. M admits the new key until it hears of r, as it admits R. |
+| #131, first review, hole 1: a device removed in a later epoch forks the chain at an earlier epoch with that epoch's key, removes the signer of that epoch and wins on every node through an offline member | There are no epochs. R's removal of a device that did not remove it is void (rule 2). A removal of its remover is a counter-removal: void when a witness learnt of r first, otherwise both out (rule 5). |
+| #131, first review, hole 2: after a replacement in a group that never rotated, or as the target of the losing remover of two concurrent removals, a revoked device backdates a revocation of its revoker and signs a list under the current key | Times decide nothing, and there is no list to sign. A replacement is a `Remove`, and the backdated revocation is a counter-removal (rule 5). Two concurrent removals of one device both stand; there is no losing remover. |
+| #131, first review: `docs/security.md` promises more than the code does | This section lists what stays possible: a counter-removal through an offline member, the group of two, a list forged before the import, and the window before an offline member hears of a removal. The tests below check each claim. |
+| #131, first review: `HubKeys::current` in `web.rs` falls back to the old key on a removed device | The hub signs with the device key and makes no code while the device is not a member. |
+| #131, second review: a removed device signs a list of an older epoch that adds a new key, and that key signs a competing rotation that wins through an offline member | R's `Add` is void, so the new key has no authority. Its removal of A is a counter-removal by proxy (rule 4): void when a witness learnt of r first, otherwise both out. The new key is not a member in any case. |
+| #131, second review: a superseded record signed by such a key removes any member for good and makes every later `rotate()` fail | A removal by a key without authority is void, and nothing rotates. Only a counter-removal of R's remover can stand, under rule 5. |
+| #131, second review: a device that is out but still holds the current key adds a planted key through a list of a higher version before the follow-up | Versions outrank nothing. Entries of R after or concurrent with r are void, whenever they arrive. |
+| develop, second review: revocations signed by keys outside the list are kept and verified on every `admits()` | Dropped before verification; `admits()` verifies nothing. |
+
+### Tests
+
+Each attack above gets a test that runs it against develop's `GroupState`, where the attack succeeds, and
+against the log, where it fails. The attacks on the rotation of #131 have no rotation to run against in
+develop; their tests run the develop form of the same step (a list signed with the group key, a backdated
+revocation). Further tests: two concurrent removals with a witness, with split witnesses and without
+witnesses; a member that was offline at a removal and is reached by the removed device first; the import of a
+develop state, two imports at once and a forged import; the limits, with a hostile state of the maximum size,
+and the time and signature checks a merge spends on it.
+
 ## Not covered
 
 - Traffic metadata: device ids at the relay, packet sizes and timing, and the size and the times of
