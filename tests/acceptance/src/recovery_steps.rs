@@ -416,6 +416,7 @@ step!(forge_members_ref, |w, a| {
             ListMember { id: added.id(), added_by: vec![r.keys[by].id()], browser: false, added_at: 3 },
         ],
         removed: vec![r.keys[target].id()],
+        removed_unlisted: Vec::new(),
         recovery: Vec::new(),
         written_at: 3,
     };
