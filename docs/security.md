@@ -507,7 +507,9 @@ ticks, for removal, the descendants of the device being removed through all epoc
 chain of adders links to a root outside the devices being removed. A root is a member none of whose adders is
 a member: the first device, a device the code put in, a device whose adders were removed earlier. Keys of R
 that add only one another, in a chain or in a cycle (K1 adds K2 and K2 adds K1), reach no root and are
-ticked. A device that some other device added as well is not ticked, and the window shows both who added it. Every such window also marks the devices added since the
+ticked. A device that some other device added as well is not ticked, and the window shows both who added it.
+The device where the code is typed counts as a root for this: it does not remove itself, so it is not ticked,
+and neither is any device it links to, even when the device being removed added it. Every such window also marks the devices added since the
 previous list, whichever device is being removed, so that a person who uses the code for D sees R's new keys
 there.
 
@@ -678,6 +680,7 @@ The second security review of PR 132:
 | Attack | In this design |
 |--------|----------------|
 | R and three of its keys are devices of the list. M pairs a phone H; R signs `Add(H, browser)` from all four keys with hashes ground below M's entry. The limit of four adders a device dropped M's entry from every copy, so H was a browser added only by R's keys and left with R. The same entries could take the last places of the epoch or of the 2048 members | No limit on adders per device; the epoch and member limits take entries by priority, so the first entry of every device of the list counts whatever others sign (Which `Add` entries count). Tests: `keys_of_the_thief_do_not_push_out_the_add_of_an_honest_member`, `a_flood_of_the_thief_does_not_use_up_the_epoch_for_an_honest_member`, `a_list_cuts_the_longest_adders_first`. |
+| Not an attack: the old laptop X added this desk D and D added a phone P. Removing X on D left D out of the targets, but P stayed ticked as "added only by a device that leaves" and went into the removed devices for good | The removal plan of `taco-node` and the window of the editor count the descendants with this device as a root that stays (`GroupState::descendants_keeping`), so what it paired stays too. Tests: `a_removal_plan_leaves_the_devices_this_one_paired` (taco-node), `the_remove_dialog_keeps_the_devices_this_one_paired` (taco-app). |
 
 ### Tests
 

@@ -1384,6 +1384,61 @@ fn audit_dialog(h: &Harness, what: &str, closes_without_dialog: usize) {
 const NOT_HEARD: &str = "This device has not heard another device of the group yet. A list signed now may miss \
                          devices added elsewhere since.";
 
+/// Review 2, point 13: the old laptop X made the group and added this desk and a tablet; the desk
+/// added a phone. Removing X ticks the tablet, and neither the desk nor the phone the desk paired.
+#[test]
+fn the_remove_dialog_keeps_the_devices_this_one_paired() {
+    use taco_identity::{DeviceKey, GroupState, RecoveryCode};
+    let device = plain_device("remove-subtree");
+    let code = RecoveryCode::from_entropy([0x3c; 16]);
+    let desk = device.identity().ensure_device().unwrap();
+    let (x, phone, tablet, vm) =
+        (DeviceKey::generate(), DeviceKey::generate(), DeviceKey::generate(), DeviceKey::generate());
+    let mut state = GroupState::create(&code.key(), &x, "fake-old-laptop", 10).unwrap();
+    state.add_device(&x, desk.id(), "desk", 11).unwrap();
+    state.add_device(&desk, phone.id(), "fake-phone", 12).unwrap();
+    state.add_device(&x, tablet.id(), "fake-tablet", 12).unwrap();
+    state.add_device(&x, vm.id(), "old-vm", 12).unwrap();
+    for (key, name) in [(&desk, "desk"), (&phone, "fake-phone"), (&tablet, "fake-tablet")] {
+        state.describe_self(key, name, None, 13).unwrap();
+    }
+    // A use of the code puts everyone else into the list, so nothing is "added since".
+    state.remove_with_code(&code.key(), &[vm.id()], 14).unwrap();
+    device.identity().save_state(&state).unwrap();
+    let views = [x.id(), desk.id(), phone.id(), tablet.id()]
+        .into_iter()
+        .map(|id| {
+            let mut d = taco_node::group::DeviceView::named(&state.name_of(&id).unwrap());
+            d.id = id.short();
+            d.device = id.to_hex();
+            d.this = id == desk.id();
+            d.online = d.this;
+            d.last_seen_secs = (!d.this).then_some(130);
+            d
+        })
+        .collect();
+    let connector = Recording {
+        state: Mutex::new(state),
+        devices: Mutex::new(views),
+        sent: Arc::new(Mutex::new(Vec::new())),
+        hold: None,
+        refuse: false,
+    };
+    let (mut h, _folder) = open_plain(&device);
+    h.app.set_group_connector(Arc::new(connector));
+    h.key("ctrl-alt-g");
+    h.wait("the group panel to read the group", 5, |h| h.ui.rect_of(Id::new("group-rename")).is_some());
+
+    open_remove_for(&mut h, "fake-old-laptop", x.id());
+    let Some(Dialog::Remove(r)) = &h.app.dialog else { unreachable!() };
+    let listed: Vec<_> = r.entries.iter().map(|e| (e.id, e.reason)).collect();
+    assert_eq!(
+        listed,
+        [(x.id(), taco_app::RemoveReason::Selected), (tablet.id(), taco_app::RemoveReason::AddedByLeaving)],
+        "the phone this desk paired is not in the list"
+    );
+}
+
 #[test]
 fn the_remove_dialog_lists_what_leaves_and_what_was_added_since_the_last_list() {
     let Removal { mut h, group, sent, .. } = open_removal("remove-lists", false, None);

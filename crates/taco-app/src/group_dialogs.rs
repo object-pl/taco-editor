@@ -484,10 +484,10 @@ impl App {
         };
         let me = self.own_device_id();
         let mut entries = vec![self.remove_entry(&state, target, RemoveReason::Selected)];
-        for id in state.descendants(&[target]) {
-            if Some(id) != me {
-                entries.push(self.remove_entry(&state, id, RemoveReason::AddedByLeaving));
-            }
+        // This device stays, and so do the devices it links to (review 2, point 13).
+        let keep: Vec<DeviceId> = me.into_iter().collect();
+        for id in state.descendants_keeping(&[target], &keep) {
+            entries.push(self.remove_entry(&state, id, RemoveReason::AddedByLeaving));
         }
         for id in state.added_since_list() {
             if Some(id) != me && !entries.iter().any(|e| e.id == id) {

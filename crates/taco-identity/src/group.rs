@@ -589,6 +589,13 @@ impl GroupState {
     /// device whose adders were removed earlier. A member that a device outside the targets added
     /// as well stays; keys that only add each other, in a chain or a cycle, leave.
     pub fn descendants(&self, targets: &[DeviceId]) -> Vec<DeviceId> {
+        self.descendants_keeping(targets, &[])
+    }
+
+    /// [`descendants`](Self::descendants) where the members in `keep` stay whoever added them, and
+    /// so do the devices they link to: the device a person removes from is one, since it does not
+    /// remove itself, and neither do the devices it paired.
+    pub fn descendants_keeping(&self, targets: &[DeviceId], keep: &[DeviceId]) -> Vec<DeviceId> {
         let targets: HashSet<DeviceId> = targets.iter().copied().collect();
         let members = &self.view.members;
         let mut children: HashMap<DeviceId, Vec<DeviceId>> = HashMap::new();
@@ -600,7 +607,7 @@ impl GroupState {
                 children.entry(*a).or_default().push(m.id);
                 root = false;
             }
-            if root && !targets.contains(&m.id) && reached.insert(m.id) {
+            if (root || keep.contains(&m.id)) && !targets.contains(&m.id) && reached.insert(m.id) {
                 queue.push(m.id);
             }
         }

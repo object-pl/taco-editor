@@ -46,8 +46,9 @@ fn group(args: &Args) -> Result<(), String> {
             }
             if plan.this_device_stays {
                 println!(
-                    "This device was added only by a device that leaves. It stays: a device leaves the group \
-                     itself (Leave this group in the editor), or the recovery code removes it on another device."
+                    "This device was added only by a device that leaves. It stays, and so do the devices it \
+                     paired: a device leaves the group itself (Leave this group in the editor), or the recovery \
+                     code removes it on another device."
                 );
             }
             if !plan.added_since.is_empty() {

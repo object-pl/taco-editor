@@ -298,9 +298,10 @@ impl GroupDir {
         let mut targets = vec![(entry.id, entry.name)];
         let mut this_device_stays = false;
         if !only {
-            let descendants = state.descendants(&[entry.id]);
-            this_device_stays = descendants.contains(&me);
-            targets.extend(descendants.into_iter().filter(|id| *id != me).map(named));
+            // This device stays, and with it the devices it links to: the descendants are counted
+            // with it as a root.
+            this_device_stays = state.descendants(&[entry.id]).contains(&me);
+            targets.extend(state.descendants_keeping(&[entry.id], &[me]).into_iter().map(named));
         }
         let added_since = state
             .added_since_list()
@@ -594,6 +595,35 @@ mod tests {
         let other = DeviceKey::generate().id();
         me.enroll(other, "tablet").unwrap();
         assert!(!me.plan_removal(&other.to_hex(), false).unwrap().this_device_stays);
+        let _ = (fs::remove_dir_all(x.path()), fs::remove_dir_all(me.path()));
+    }
+
+    /// Review 2, point 13: the old laptop X added this desk D, and D added a phone P. Removing X from
+    /// D leaves D and everything D paired: P is neither a target nor a device that "leaves".
+    #[test]
+    fn a_removal_plan_leaves_the_devices_this_one_paired() {
+        let x = GroupDir::new(temp("plan-sub-x"));
+        let me = GroupDir::new(temp("plan-sub-me"));
+        let (x_id, code) = x.init_with_code("old laptop").unwrap();
+        let me_id = me.new_device().unwrap();
+        x.enroll(me_id, "desk").unwrap();
+        fs::copy(x.path().join("group.state"), me.path().join("group.state")).unwrap();
+        let phone = DeviceKey::generate().id();
+        me.enroll(phone, "phone").unwrap();
+        // X pairs a tablet of its own; this desk hears of it.
+        let by_x = DeviceKey::generate().id();
+        x.enroll(by_x, "x's tablet").unwrap();
+        let mut state = me.read_state().unwrap();
+        state.merge_bytes(&fs::read(x.path().join("group.state")).unwrap()).unwrap();
+        fs::write(me.path().join("group.state"), state.to_bytes().unwrap()).unwrap();
+
+        let plan = me.plan_removal(&x_id.to_hex(), false).unwrap();
+        let targets: Vec<DeviceId> = plan.targets.iter().map(|(id, _)| *id).collect();
+        assert_eq!(targets, [x_id, by_x], "the phone this desk paired stays");
+        assert!(plan.this_device_stays);
+        me.remove_with(code.key(), &targets).unwrap();
+        let after = me.load().unwrap().state;
+        assert!(after.admits(&me_id) && after.admits(&phone));
         let _ = (fs::remove_dir_all(x.path()), fs::remove_dir_all(me.path()));
     }
 
