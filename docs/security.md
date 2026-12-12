@@ -143,10 +143,13 @@ and as bytes), with the same list unencrypted as the control.
 
 ### Removing a device
 
-A device is removed from another device of the group: "Remove from group..." in the Group panel (select
-the device's row first; the palette command is "Group: Remove the selected device from the group") or
-`taco-node group remove NAME|ID --group-dir DIR` (`taco-node group list` prints the names and ids). Both
-ask first and name the device. The device that removes signs a revocation of the other key with its own
+A device is removed from another device of the group: in the Group panel, select the device's row and press
+"Remove {name} from group..." (the button names the device, for example "Remove tablet from group..."; the
+palette command is "Group: Remove the selected device from the group"), or run
+`taco-node group remove NAME|ID --group-dir DIR`. `taco-node group list` prints the members (name, short id,
+whole id, this device marked "(this device)") and after them the removed devices, each marked
+"(removed YYYY-MM-DD)" with the date of the revocation in UTC; the panel lists members only. Both ways ask
+first and name the device. The device that removes signs a revocation of the other key with its own
 key (`GroupState::remove_device`) and saves it to `group.state`; a node running on that folder takes a
 file written by `taco-node group remove` over within a second. A device does not remove itself: it
 leaves ("Leave this group"), which deletes its own membership files and tells nobody.

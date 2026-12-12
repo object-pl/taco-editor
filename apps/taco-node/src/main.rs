@@ -37,7 +37,8 @@ fn group(args: &Args) -> Result<(), String> {
             println!(
                 "Remove {} ({}) from the group? It loses access to the sessions, the agents and the tasks of the \
                  group and to the address list on the remote; a node running here closes its connections and gives \
-                 the new list to the other devices. To come back it pairs again with a new code.",
+                 the new list to the other devices. The group key is replaced in the same step and the other \
+                 devices take the new one over by themselves. To come back it pairs again with a new code.",
                 entry.name,
                 entry.id.short()
             );

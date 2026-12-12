@@ -167,17 +167,24 @@ impl GroupDir {
     }
 
     /// The devices of the group as `taco-node group list` prints them: one line each, this device
-    /// marked, with the short id the panel shows and the whole id.
+    /// marked, with the short id the panel shows and the whole id. The devices removed from the group
+    /// follow, each marked `(removed YYYY-MM-DD)` with the date of its removal (UTC); they cannot be
+    /// removed again, and their old key never comes back.
     pub fn member_lines(&self) -> io::Result<Vec<String>> {
         let loaded = self.load()?;
         let me = loaded.device.id();
         let members = loaded.state.members().map_err(|e| bad(e.to_string()))?;
+        let removed = loaded.state.removed_devices();
         Ok(members
             .iter()
             .map(|d| {
                 let this = if d.id == me { " (this device)" } else { "" };
                 format!("{}{this}  {}  {}", d.name, d.id.short(), d.id.to_hex())
             })
+            .chain(removed.iter().map(|r| {
+                let when = taco_session::clock::date_of(i64::try_from(r.at).unwrap_or(i64::MAX));
+                format!("{} (removed {when})  {}  {}", r.entry.name, r.entry.id.short(), r.entry.id.to_hex())
+            }))
             .collect())
     }
 
