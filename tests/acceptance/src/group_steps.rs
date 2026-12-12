@@ -17,6 +17,14 @@
 //! | `When "taco-node group list" runs on the group folder of "a"` | the binary with `--group-dir` of "a" |
 //! | `When "taco-node group remove b --yes --recovery-code-stdin" runs on the group folder of "a" with the recovery code on standard input` | the same, with the code of the group and a line break written to its standard input |
 //! | `When I type the recovery code of the group into the password input "Recovery code"` | clicks the field and types the 12 words the group was created with |
+//! | `When I type the recovery code of another group into the password input "Recovery code"` / `... with the recovery code of another group on standard input` | a code made for the step, valid but of no group of the scenario |
+//! | `Given "b" has added a device "d" that "a" knows of` | a key made for "d", added with an `Add` of "b" (through the node of "b"); waits until `group.state` of "a" admits it |
+//! | `Then the device "d" is ticked to leave` / `is not ticked to leave` / `When I untick the device "d"` | the check box whose label starts with "d, " |
+//! | `Then the dialog says "x"` | the text of the dialog holds it |
+//! | `Then the button "x" is not enabled` | the button is there and disabled |
+//! | `Then the group of "a" is still at epoch 1` | `group.state` of "a" |
+//! | `Then the command fails and its error contains "x"` | exit status and stderr |
+//! | `Then the output of the command lists "b" under "Removed with the recovery code:" and not among the members` | the short id of "b" only after that heading |
 //! | `Then the command succeeds and its output contains "x"` / `the output of the command names "b" with its short id` | exit status and stdout |
 //! | `Then "a" refuses "b" because it is not a member of the group` / `within 20 seconds "a" refuses ...` | a call with "b"'s key ends with `NetError::Refused` "not a member of the group" |
 //! | `Then "a" answers "b"` | a call with "b"'s key is handled: `Ok` or the node's own error answer |
@@ -57,6 +65,8 @@ pub struct GroupScene {
     joined: Option<Result<usize, String>>,
     /// The recovery code the first device created the group with, as its 12 words.
     code: String,
+    /// Devices without a node or a folder, added by a device of the scene: name and key.
+    extra: Vec<(String, DeviceKey)>,
     dirs: Vec<TempDir>,
 }
 
@@ -71,6 +81,9 @@ impl GroupScene {
 
     /// The device key a device holds now (a device that paired again holds a new one).
     fn key(&self, name: &str) -> DeviceKey {
+        if let Some((_, key)) = self.extra.iter().find(|(n, _)| n == name) {
+            return DeviceKey::from_secret_bytes(key.secret_bytes());
+        }
         self.dir(name).ensure_device().expect("the device key")
     }
 
@@ -207,6 +220,7 @@ step!(three_nodes, |w, a| {
         output: None,
         joined: None,
         code,
+        extra: Vec::new(),
         dirs,
     });
 });
@@ -243,13 +257,19 @@ step!(dialog_names_device, |w, a| {
     });
 });
 
-/// Runs `taco-node` with `args` and `--group-dir dir`, standard output and error in pipes, and
-/// `input` on standard input (an empty one when `None`).
-fn run_node_command(args: &str, dir: &std::path::Path, input: Option<&str>) -> (bool, String, String) {
+/// Runs `taco-node` with `args`, `extra` and `--group-dir dir`, standard output and error in pipes,
+/// and `input` on standard input (an empty one when `None`).
+pub(crate) fn run_node_command(
+    args: &str,
+    extra: &[std::ffi::OsString],
+    dir: &std::path::Path,
+    input: Option<&str>,
+) -> (bool, String, String) {
     use std::io::Write as _;
     use std::process::Stdio;
     let mut child = Command::new(taco_node())
         .args(args.split_whitespace())
+        .args(extra)
         .arg("--group-dir")
         .arg(dir)
         .stdin(Stdio::piped())
@@ -273,23 +293,121 @@ fn run_node_command(args: &str, dir: &std::path::Path, input: Option<&str>) -> (
 
 step!(run_taco_node, |w, a| {
     let dir = scene(w).dir(&a[1]).path().to_owned();
-    scene(w).output = Some(run_node_command(&a[0], &dir, None));
+    scene(w).output = Some(run_node_command(&a[0], &[], &dir, None));
 });
 
 step!(run_taco_node_with_code, |w, a| {
     let (dir, code) = (scene(w).dir(&a[1]).path().to_owned(), scene(w).code.clone());
-    scene(w).output = Some(run_node_command(&a[0], &dir, Some(&format!("{code}\n"))));
+    scene(w).output = Some(run_node_command(&a[0], &[], &dir, Some(&format!("{code}\n"))));
+});
+
+/// A valid recovery code of a group that no device of the scenario is in.
+fn code_of_another_group() -> String {
+    taco_identity::RecoveryCode::generate().to_text().to_string()
+}
+
+step!(run_taco_node_with_other_code, |w, a| {
+    let dir = scene(w).dir(&a[1]).path().to_owned();
+    let code = code_of_another_group();
+    scene(w).output = Some(run_node_command(&a[0], &[], &dir, Some(&format!("{code}\n"))));
+});
+
+/// The last `taco-node` run of the scenario: of the recovery code scenarios, else of the group's.
+pub(crate) fn last_output(w: &mut TacoWorld) -> (bool, String, String) {
+    if let Some(out) = w.recovery.as_ref().and_then(|r| r.output.clone()) {
+        return out;
+    }
+    w.group.as_ref().and_then(|g| g.output.clone()).expect("a taco-node run")
+}
+
+step!(command_fails_with, |w, a| {
+    let (ok, stdout, stderr) = last_output(w);
+    assert!(!ok, "taco-node succeeded:\n{stdout}\n{stderr}");
+    assert!(stderr.contains(&a[0]), "the error output of taco-node lacks {:?}:\n{stderr}", a[0]);
+});
+
+step!(type_other_code, |w, a| {
+    let code = code_of_another_group();
+    w.eventually(&format!("the {} {:?}", a[0], a[1]), |t| t.find(&a[0], &a[1]).map(|_| ()));
+    w.driver().act(&Target::find(&a[0], &a[1]), ActionKind::Click).expect("click the field");
+    w.driver().text(&code).expect("type the code");
+});
+
+step!(has_added_device, |w, a| {
+    let (by, name, knows) = (a[0].clone(), a[1].clone(), a[2].clone());
+    let key = DeviceKey::generate();
+    let id = key.id();
+    scene(w).dir(&by).enroll(id, &name).unwrap_or_else(|e| panic!("{by} adds {name}: {e}"));
+    scene(w).extra.push((name.clone(), key));
+    let dir = scene(w).dir(&knows);
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        if dir.read_state().is_ok_and(|s| s.admits(&id)) {
+            return;
+        }
+        if Instant::now() >= deadline {
+            panic!("{knows} did not learn within 30 seconds that {by} added {name}");
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+});
+
+/// The check box of a device in the dialog of a removal: its label starts with the name.
+fn device_box<'t>(t: &'t taco_automation::TreeSnapshot, name: &str) -> Option<&'t taco_automation::protocol::NodeInfo> {
+    let prefix = format!("{name}, ");
+    t.by_role("check box").into_iter().find(|n| n.label.as_deref().is_some_and(|l| l.starts_with(&prefix)))
+}
+
+step!(device_ticked, |w, a| {
+    let (name, want) = (a[0].clone(), if a[1] == "is" { "true" } else { "false" });
+    w.eventually(&format!("the check box of {name:?} toggled {want}"), |t| {
+        device_box(t, &name).filter(|n| n.toggled.as_deref() == Some(want)).map(|_| ())
+    });
+});
+
+step!(untick_device, |w, a| {
+    let name = a[0].clone();
+    let id = w.eventually(&format!("the check box of {name:?}"), |t| device_box(t, &name).map(|n| n.id.clone()));
+    w.driver().act(&Target::id(id), ActionKind::Click).expect("untick");
+});
+
+step!(dialog_says, |w, a| {
+    let want = a[0].clone();
+    w.eventually(&format!("a dialog that says {want:?}"), |t| dialog_text(t).filter(|x| x.contains(&want)).map(|_| ()));
+});
+
+step!(button_not_enabled, |w, a| {
+    let label = a[0].clone();
+    w.eventually(&format!("the button {label:?}, not enabled"), |t| {
+        t.find("button", &label).filter(|n| n.disabled).map(|_| ())
+    });
+});
+
+step!(still_at_epoch, |w, a| {
+    let want: u64 = a[1].parse().expect("an epoch");
+    let state = scene(w).dir(&a[0]).read_state().expect("the group state");
+    assert_eq!(state.epoch(), want, "the epoch of the group of {}", a[0]);
+});
+
+step!(lists_removed, |w, a| {
+    let heading = "Removed with the recovery code:";
+    let short = scene(w).key(&a[0]).id().short();
+    let (ok, stdout, stderr) = last_output(w);
+    assert!(ok, "taco-node failed:\n{stdout}\n{stderr}");
+    let (members, removed) = stdout.split_once(heading).unwrap_or_else(|| panic!("no {heading:?} in:\n{stdout}"));
+    assert!(!members.contains(&short), "{} ({short}) is listed among the members:\n{stdout}", a[0]);
+    assert!(removed.lines().any(|l| l.contains(&short)), "{} ({short}) is not listed as removed:\n{stdout}", a[0]);
 });
 
 step!(type_recovery_code, |w, a| {
     let code = scene(w).code.clone();
-    w.eventually(&format!("the {} {:?}", &a[0], &a[1]), |t| t.find(&a[0], &a[1]).map(|_| ()));
+    w.eventually(&format!("the {} {:?}", a[0], a[1]), |t| t.find(&a[0], &a[1]).map(|_| ()));
     w.driver().act(&Target::find(&a[0], &a[1]), ActionKind::Click).expect("click the field");
     w.driver().text(&code).expect("type the code");
 });
 
 step!(command_output_contains, |w, a| {
-    let (ok, stdout, stderr) = scene(w).output.clone().expect("a taco-node run");
+    let (ok, stdout, stderr) = last_output(w);
     assert!(ok, "taco-node failed:\n{stdout}\n{stderr}");
     assert!(stdout.contains(&a[0]), "the output of taco-node lacks {:?}:\n{stdout}", a[0]);
 });
@@ -378,6 +496,26 @@ pub fn add(c: cucumber::step::Collection<TacoWorld>) -> cucumber::step::Collecti
             run_taco_node_with_code,
         ),
         (r#"^I type the recovery code of the group into the (.+?) "([^"]+)"$"#.into(), type_recovery_code),
+        (r#"^I type the recovery code of another group into the (.+?) "([^"]+)"$"#.into(), type_other_code),
+        (
+            format!(
+                r#"^"taco-node ([^"]+)" (?:runs|ran) on the group folder of {n} with the recovery code of another group on standard input$"#
+            ),
+            run_taco_node_with_other_code,
+        ),
+        (r#"^the command fails and its error contains "([^"]+)"$"#.into(), command_fails_with),
+        (format!(r"^{n} has added a device {n} that {n} knows of$"), has_added_device),
+        (format!(r"^the device {n} (is|is not) ticked to leave$"), device_ticked),
+        (format!(r"^I untick the device {n}$"), untick_device),
+        (format!(r"^the dialog says {n}$"), dialog_says),
+        (format!(r"^the button {n} is not enabled$"), button_not_enabled),
+        (format!(r"^the group of {n} is still at epoch (\d+)$"), still_at_epoch),
+        (
+            format!(
+                r#"^the output of the command lists {n} under "Removed with the recovery code:" and not among the members$"#
+            ),
+            lists_removed,
+        ),
         (r#"^the command succeeds and its output contains "([^"]+)"$"#.into(), command_output_contains),
         (format!(r"^the output of the command names {n} with its short id$"), command_names_device),
         (format!(r"^{n} refuses {n} because it is not a member of the group$"), refuses),
