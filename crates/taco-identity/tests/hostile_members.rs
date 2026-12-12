@@ -187,6 +187,58 @@ fn a_member_whose_adders_are_gone_is_not_ticked() {
     assert!(state.descendants(&[other.id()]).is_empty());
 }
 
+fn browser_add(state: &GroupState, by: &DeviceKey, device: DeviceId, browser: bool) -> Signed<Add> {
+    let add =
+        Add { group: state.group(), epoch: state.epoch(), device, name: "x".into(), machine: None, browser, at: 1 };
+    Signed::sign(by, &add).unwrap()
+}
+
+/// Review point 3: R signs an `Add` with `browser: true` for a laptop an honest member paired, once
+/// in the same round as the honest `Add` and once a round earlier. The laptop stays a full device
+/// and the devices it pairs count. A device that only browser pairings added stays a browser.
+#[test]
+fn an_add_by_the_thief_does_not_make_a_laptop_a_browser() {
+    let (code, a, mut state) = group();
+    let r = add(&mut state, &a, "stolen laptop");
+
+    // Same round: A and R are both in the first round.
+    let laptop = DeviceKey::generate();
+    let honest = browser_add(&state, &a, laptop.id(), false);
+    let forged = browser_add(&state, &r, laptop.id(), true);
+    state.merge_bytes(&raw(&state, vec![forged, honest], Vec::new())).unwrap();
+    assert!(!state.member(&laptop.id()).unwrap().browser);
+    let phone = add(&mut state, &laptop, "phone");
+    assert!(state.admits(&phone.id()));
+
+    // R a round earlier than the honest adder: the code removes another device, so R is a device of
+    // the list; N joins in round 1 and pairs L in round 2; R adds L in round 1, so L's first round
+    // is R's.
+    let x = add(&mut state, &a, "old phone");
+    state.remove_with_code(&code, &[x.id()], 300).unwrap();
+    let n = add(&mut state, &a, "node");
+    let l = DeviceKey::generate();
+    let child = DeviceKey::generate();
+    let entries = vec![
+        browser_add(&state, &n, l.id(), false),
+        browser_add(&state, &r, l.id(), true),
+        browser_add(&state, &l, child.id(), false),
+    ];
+    let mut fresh = GroupState::from_bytes(&state.to_bytes().unwrap()).unwrap();
+    fresh.merge_bytes(&raw(&state, entries, Vec::new())).unwrap();
+    assert!(!fresh.member(&l.id()).unwrap().browser);
+    assert!(fresh.admits(&child.id()), "the device L paired counts");
+    let again = GroupState::from_bytes(&fresh.to_bytes().unwrap()).unwrap();
+    assert!(again.admits(&child.id()) && !again.member(&l.id()).unwrap().browser);
+
+    // A browser pairing alone makes a browser, and its `Add` entries do not count.
+    let web = DeviceKey::generate();
+    state.merge_bytes(&raw(&state, vec![browser_add(&state, &n, web.id(), true)], Vec::new())).unwrap();
+    assert!(state.member(&web.id()).unwrap().browser);
+    let by_web = DeviceKey::generate();
+    state.merge_bytes(&raw(&state, vec![browser_add(&state, &web, by_web.id(), false)], Vec::new())).unwrap();
+    assert!(!state.admits(&by_web.id()));
+}
+
 /// Review point 1: the largest state any device can hold fits [`MAX_STATE_BYTES`]. Each part is
 /// built at its largest: every list of the top epoch and every removal list with the most members,
 /// the most adders each and the most removed devices; the most counting `Add` entries; a record of

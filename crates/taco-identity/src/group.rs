@@ -262,7 +262,8 @@ impl View {
                     if !entry.added_by.contains(&item.author) {
                         entry.added_by.push(item.author);
                     }
-                    entry.browser |= item.add.browser;
+                    // A browser only while every counting `Add` says so (count_adds).
+                    entry.browser &= item.add.browser;
                     entry.added_at = entry.added_at.min(item.add.at);
                 }
                 None => {
@@ -360,9 +361,13 @@ fn count_adds(
             *count += 1;
             if members.insert(a.device) {
                 next.insert(a.device);
-            }
-            if a.browser {
-                browsers.insert(a.device);
+                if a.browser {
+                    browsers.insert(a.device);
+                }
+            } else if !a.browser && browsers.remove(&a.device) {
+                // A device is a browser only while every counting `Add` says so. This one does
+                // not, so the device's own entries get their round now.
+                next.insert(a.device);
             }
             out.push(i);
         }

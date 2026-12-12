@@ -333,7 +333,11 @@ budget agree once they have exchanged them, because the lowest hashes win on bot
   node that pairs a browser (`PairHub`) marks the `Add` as a browser's.
 - A browser does not pair other devices, and an `Add` signed by a browser member does not count. A browser
   member is one that joined through the browser pairing of a node; the list carries the mark into later
-  epochs.
+  epochs. A device is a browser only when every `Add` of it that counts says so. A thief R that signs a
+  second `Add` with the mark for a laptop an honest member paired does not make it a browser, so R cannot stop
+  the laptop pairing or void the devices it paired. The other way round, R can sign an `Add` without the mark
+  for a browser and let it pair; that gives R nothing, since R adds devices itself. A device whose mark an
+  `Add` of a later round clears gets its own round then, so the devices it paired count.
 - A device renames itself with its own record, without the code.
 - Removing a device takes the code. The device where it is typed derives the key, signs the list of epoch e+1
   and erases the key (the key and the text of the code are overwritten in memory, `zeroize`). The list names
@@ -577,6 +581,7 @@ The security review of the built code (PR 132), attacks by a stolen member devic
 |--------|----------------|
 | `Add` entries with names of about 480 KiB, two messages each under the old limit of 512 KiB, make `group.state` too large to load; the removal window, `taco-node group remove` and a restarted node fail, so R blocks its own removal | An `Add` whose name is not the name the group keeps is dropped. The limits on members, adders and removed devices bound the largest state below the limit of 12 MiB (Reading a list and an `Add`). Tests: `adds_with_long_names_are_dropped_and_the_state_still_loads`, `a_full_epoch_of_the_longest_entries_still_loads_and_is_removed`, `the_largest_possible_state_fits_the_limit`. |
 | R's keys add one another in a cycle (K1 adds K2, K2 adds K1), so each has an adder that is not ticked; the old rule ticked a device only when every adder was ticked, so the cycle passed into later lists and a removal of R left it | A device is ticked when no chain of adders links it to a root outside the targets; the editor and `taco-node group remove` both use it. Tests: `keys_that_add_each_other_in_a_cycle_are_ticked_with_the_thief`, `a_member_whose_adders_are_gone_is_not_ticked`. |
+| Any counting `Add` with `browser: true` marked a device as a browser for good, so R could stop an honest laptop pairing and void the devices it paired | A device is a browser only when every counting `Add` says so (Adding a device). The first adder's mark alone was the other choice; R can be first by an earlier round or a lower hash, so it was not taken. Test: `an_add_by_the_thief_does_not_make_a_laptop_a_browser`. |
 
 ### Tests
 
