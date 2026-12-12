@@ -447,7 +447,10 @@ impl App {
             return;
         }
         let Some(folder) = self.host.identity.clone() else {
-            self.say("No identity folder is configured on this device");
+            self.say(
+                "This device takes no recovery code (a browser): remove the device from the editor or with \
+                 taco-node group remove on a device of the group",
+            );
             return;
         };
         let dir = GroupDir::new(folder);

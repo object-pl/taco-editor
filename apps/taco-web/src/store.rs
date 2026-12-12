@@ -2,14 +2,17 @@
 //!
 //! The device key stays in this browser: it is generated here, never sent anywhere, and every
 //! request to the node is signed with it by the transport. After pairing the page also keeps the
-//! group key and the signed device list the node granted, and the node's address from the code.
-//! Everything is text (hex and lines), so a bad value is a missing value and the page pairs again.
+//! signed group state the node granted and the node's address from the code. No secret of the
+//! group is kept: a browser is a member marked as such, it adds no device and never takes the
+//! recovery code. Everything is text (hex and lines), so a bad value is a missing value and the
+//! page pairs again.
 
 use taco_identity::DeviceId;
 use taco_net::PeerAddr;
 
 pub const KEY_DEVICE: &str = "taco.device";
-pub const KEY_GROUP_KEY: &str = "taco.group-key";
+/// Where a version before round ten kept the group key; removed at the next pairing.
+pub const KEY_GROUP_KEY_OLD: &str = "taco.group-key";
 pub const KEY_GROUP_STATE: &str = "taco.group-state";
 pub const KEY_NODE: &str = "taco.node";
 

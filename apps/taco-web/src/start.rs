@@ -107,11 +107,11 @@ async fn pair(device: &DeviceKey, code: &str) -> Result<PeerAddr, String> {
     let node = PeerAddr::from_hints(offer.introducer, &offer.hints);
     let net = bind(device, &node).await?;
     let transport = net.transport(PAIR_ALPN, RelayOnly);
-    let (group_key, state): (_, GroupState) =
-        join(&transport, &offer, device, "browser").await.map_err(|e| e.to_string())?;
+    let state: GroupState = join(&transport, &offer, device, "browser").await.map_err(|e| e.to_string())?;
     let storage = storage()?;
     let set = |key: &str, value: &str| storage.set_item(key, value).map_err(|e| format!("cannot keep {key}: {e:?}"));
-    set(store::KEY_GROUP_KEY, &store::hex(&group_key.secret_bytes()))?;
+    // A group key of a version before round ten has no use any more.
+    let _ = storage.remove_item(store::KEY_GROUP_KEY_OLD);
     set(store::KEY_GROUP_STATE, &store::hex(&state.to_bytes().map_err(|e| e.to_string())?))?;
     set(store::KEY_NODE, &store::encode_node(&node))?;
     net.close().await;

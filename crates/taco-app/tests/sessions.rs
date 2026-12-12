@@ -1444,6 +1444,21 @@ fn the_remove_dialog_lists_what_leaves_and_what_was_added_since_the_last_list() 
     assert!(sent.lock().unwrap().is_empty());
 }
 
+/// A browser has no identity folder: it takes no recovery code, so the panel offers no removal and
+/// the command opens no code field.
+#[test]
+fn a_browser_offers_no_removal_and_takes_no_code() {
+    let Removal { mut h, group, sent, .. } = open_removal("remove-browser", false, None);
+    h.app.host.identity = None;
+    h.click(Id::new("group-devices").with(format!("fake-tab-{}", group.tab.short()).as_str()));
+    assert!(h.ui.rect_of(Id::new("group-remove")).is_none(), "no Remove button in a browser");
+    h.command("group.remove");
+    assert!(h.app.dialog.is_none(), "no dialog, no code field");
+    assert!(h.status().contains("takes no recovery code"), "{}", h.status());
+    assert!(h.ui.accessibility().by_role(Role::PasswordInput).is_empty());
+    assert!(sent.lock().unwrap().is_empty());
+}
+
 #[test]
 fn the_code_field_keeps_its_words_out_of_the_tree_and_a_wrong_code_sends_nothing() {
     let Removal { mut h, group, sent, .. } = open_removal("remove-wrong", false, None);
