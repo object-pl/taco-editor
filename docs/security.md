@@ -406,9 +406,14 @@ system releases it when the process ends, also after a crash. The editor and `ta
 for one change and let it go. A process that cannot take it does not write `group.state` and signs nothing
 with the device key. It puts a request into `group.inbox/`, written next to its name and renamed: add this
 device with this name (a pairing in the editor), set my name, or take this list (signed with the code, which
-the requester may sign itself). The writer reads the inbox every second, at most 32 files of at most 64 KiB
-each (others are deleted unread), carries out each request with the checks above, saves the state and
-deletes the file. A requester that needs the result, the editor during a pairing, waits until
+the requester may sign itself). The writer reads the inbox every second, at most 32 files per round; the rest
+wait for the next round, and a requester refuses to add a request while 32 wait. A file over 12 MiB and 4 KiB
+(a request to take in any state a device can hold) is answered with an error unread. The writer carries out
+each request with the checks above, saves the state and deletes the file. The member lists of a group of 32
+devices take about 2.6 KB a list, those of 1000 devices about 78 KB; the earlier limit of 64 KiB held lists
+of about 850 devices. The editor sends a removal to its node over the local connection instead, whose frames
+are at most 16 MiB with the lists in hex: up to 8 MiB of lists, which only a group near 2048 members with
+20 lists exceeds; such a group removes with `taco-node group remove`. A requester that needs the result, the editor during a pairing, waits until
 `group.state` holds it, at most five seconds. A request is not signed, so a file put into the inbox can do
 nothing that a process of the person's own account could not do in that folder anyway.
 
@@ -441,6 +446,14 @@ from a blob whose epoch is lower than its own. A blob from before a removal was 
 as well, and its records were checked against an older list; the git host or a former holder of write access
 can put such a blob back, and members past the removal do not take it. Records of devices outside the reader's
 members are dropped in any blob, as before.
+
+The epoch of a blob is not authenticated. age encryption does not say who encrypted, and the epoch is not part
+of any signed record, so anyone who can write the ref (the git host, a former holder of write access) can
+encrypt a blob to the members, whose keys follow from the public device ids, with any epoch. A blob with a high epoch passes the epoch check. The protection is the
+member filter: the reader keeps only records signed by devices its own list admits, each record signed with
+the device key inside the encryption. A removed device's records are dropped whatever epoch the blob names.
+What a forged epoch can do is bring back older records of current members (stale addresses), which the next
+publish of each node replaces.
 
 Every node, and the browser, applies a list as soon as it has merged it in memory, before it saves it. From
 then on it refuses a device outside the members on a new connection and on each request of an open one,
@@ -623,6 +636,9 @@ The security review of the built code (PR 132), attacks by a stolen member devic
 | The node's inbox changed a copy of the state taken before a hello and saved it, over the list of the next epoch the hello had saved meanwhile | Every write of `group.state` in the node goes through one writer that saves the live state under a lock, and the inbox is applied to the live state under its write lock (Where the state lives). Test: `the_inbox_and_a_hello_both_end_in_the_file` (taco-node), which lines the two writers up on the lock. |
 | `taco-node init` made the group before the code file, so a file that could not be made left a group whose code nobody saw; on Windows the file had the folder's access list | The file is made first, with `create_new` and mode 0600; on Windows the option is refused (the code goes to a terminal). Test: `a_code_file_that_cannot_be_made_creates_no_group`. |
 | Copies of the code in memory: a lower-case copy of each typed word, the shown words copied into a string and the frame each frame, the words of `taco-node init` formatted into temporaries | Words are compared without a copy; the shown words are drawn a character to a run; `init` writes into one fixed buffer. What stays is listed under Copies of the words in memory. Tests: `reading_a_typed_code_copies_no_word`, `letters_outside_ascii_are_no_word`, `the_code_is_laid_out_in_one_buffer`. |
+| The epoch of a peer blob is not authenticated (age does not prove the author) | Described under The peer list: the protection is the filter on members' signed records. |
+| The inbox design said requests beyond 32 are deleted; the code leaves them for the next round | The design now says what the code does, which the test `the_inbox_is_limited_in_count_and_size` already checked: deleting would drop requests of the person's own processes in a burst. |
+| 64 KiB per inbox request: do the lists of 32 and more devices fit | 32 devices take about 2.6 KB a list; the limit is now 12 MiB and 4 KiB, a `Merge` of any state a device can hold. Test: `the_lists_of_a_large_group_fit_the_inbox` (1000 members, about 78 KB). |
 
 ### Tests
 

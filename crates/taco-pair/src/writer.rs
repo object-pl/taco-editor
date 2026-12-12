@@ -30,10 +30,13 @@ use taco_identity::{DeviceId, DeviceKey, GroupState, MachineHint, MemberLists};
 pub const LOCK_FILE: &str = "group.lock";
 /// The folder of requests to the writer.
 pub const INBOX_DIR: &str = "group.inbox";
-/// Most requests waiting in the inbox; a further one is refused by the requester.
+/// Most requests waiting in the inbox; a further one is refused by the requester. The writer reads
+/// at most this many per round; the rest wait for the next round.
 pub const MAX_INBOX_FILES: usize = 32;
-/// The largest request the writer reads.
-pub const MAX_REQUEST_BYTES: usize = 64 * 1024;
+/// The largest request the writer reads: a `Merge` of any state a device can hold, with room for
+/// the encoding of the request. The member lists of a group of 32 devices take about 2.6 KB a list,
+/// those of 1000 devices about 78 KB.
+pub const MAX_REQUEST_BYTES: usize = taco_identity::MAX_STATE_BYTES + 4096;
 /// How long a requester waits for the writer's answer.
 pub const ANSWER_WAIT: Duration = Duration::from_secs(5);
 /// Answers nobody collected are removed after this long.
@@ -378,6 +381,47 @@ mod tests {
         assert!(fs::read_to_string(inbox.join("zzzz.err")).unwrap().contains("too large"));
         let big = Change::Merge(vec![0; MAX_REQUEST_BYTES + 1]);
         assert!(submit(&dir, &big, Duration::from_millis(100)).is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Review point 9: the member lists of a large group, signed with the code elsewhere, fit a
+    /// request. 32 devices take about 2.6 KB a list; 1000 take about 78 KB, over the old 64 KiB.
+    #[test]
+    fn the_lists_of_a_large_group_fit_the_inbox() {
+        use taco_identity::{ListMember, MemberList, MemberLists, Signed};
+        let dir = temp("large");
+        let key = DeviceKey::generate();
+        let code = RecoveryKey::generate();
+        let mut state = GroupState::create(&code, &key, "desktop", 1).unwrap();
+        let held = state.clone();
+        let members: Vec<ListMember> = std::iter::once(key.id())
+            .chain((0..999).map(|_| DeviceKey::generate().id()))
+            .map(|id| ListMember { id, added_by: vec![key.id()], browser: false, added_at: 2 })
+            .collect();
+        let removed = vec![DeviceKey::generate().id()];
+        let list = MemberList { group: code.id(), epoch: 2, members, removed, recovery: Vec::new(), written_at: 3 };
+        let lists =
+            MemberLists { group: code.id(), lists: vec![Signed::sign(&code, &list).unwrap()], removals: Vec::new() };
+        let bytes = lists.to_bytes().unwrap();
+        assert!(bytes.len() > 64 * 1024, "{} bytes", bytes.len());
+        let writer = {
+            let dir = dir.clone();
+            std::thread::spawn(move || {
+                let started = Instant::now();
+                while started.elapsed() < Duration::from_secs(10) {
+                    if process_inbox(&dir, &mut state, &key, 4) {
+                        return state;
+                    }
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                state
+            })
+        };
+        submit(&dir, &Change::Merge(bytes), Duration::from_secs(10)).unwrap();
+        let state = writer.join().unwrap();
+        assert_eq!(state.epoch(), 2);
+        assert_eq!(state.members().unwrap().len(), 1000);
+        assert_eq!(held.epoch(), 1);
         let _ = fs::remove_dir_all(&dir);
     }
 
