@@ -665,6 +665,14 @@ pub async fn run_with(
         })
     };
     let _membership_watch = membership_watch(&membership, &cache, &pace, &log);
+    let _key_watch = key_watch(
+        &membership,
+        &shared_state,
+        GroupDir::new(config.group_dir.path()),
+        device_secret,
+        held_group_secret,
+        &log,
+    );
     let (announce_tx, mut announce_rx) = mpsc::unbounded_channel::<AnnounceRequest>();
     let output_now: Arc<Mutex<OutputSink>> = Arc::new(Mutex::new(config.output.clone()));
     let running: Arc<Mutex<BTreeMap<TaskId, RunningTask>>> = Arc::default();
@@ -1393,6 +1401,75 @@ fn membership_watch(
                 }
             }
             pace.boost(taco_net::presence::BOOST);
+        }
+    }))
+}
+
+/// Follows the group key. A state taken over from another device can bring a new key (a rotation):
+/// the log says so and whether this device's share opens. When a device that this one revoked still
+/// holds a share of the current key (two removals at the same time, or a replacement while pairing),
+/// this device rotates once more, saves the state and lets the hello carry it (`GroupState::follow_up`).
+/// A competing rotation that removed this group's signer and was refused is logged once.
+fn key_watch(
+    membership: &Membership,
+    live: &Arc<std::sync::RwLock<taco_identity::GroupState>>,
+    dir: GroupDir,
+    device_secret: [u8; 32],
+    held_group_secret: Option<[u8; 32]>,
+    log: &crate::log::Logger,
+) -> AbortOnDrop {
+    let (membership, live, log) = (membership.clone(), live.clone(), log.clone());
+    let mut changes = membership.changes();
+    AbortOnDrop(tokio::spawn(async move {
+        let key = taco_identity::DeviceKey::from_secret_bytes(device_secret);
+        let held = held_group_secret.map(taco_identity::GroupKey::from_secret_bytes);
+        let mut epoch = membership.snapshot().key_epoch();
+        let mut conflict: Option<taco_identity::RotationConflict> = None;
+        loop {
+            let followed = membership.update(|s| s.follow_up(&key, held.as_ref(), unix_secs()));
+            match followed {
+                Ok(Some(_)) => {
+                    let state = membership.snapshot();
+                    let _ = live.write().unwrap_or_else(|e| e.into_inner()).merge(&state);
+                    match dir.save_state(&state) {
+                        Ok(()) => log.say(format!(
+                            "group key: replaced again (epoch {}): a device this one removed held the key \
+                             another device chose",
+                            state.key_epoch()
+                        )),
+                        Err(e) => log.say(format!("group.state: not saved: {e}")),
+                    }
+                }
+                Ok(None) => {}
+                Err(e) => {
+                    log.say(format!("group key: a device this one removed holds it, and it was not replaced: {e}"))
+                }
+            }
+            let state = membership.snapshot();
+            if state.key_epoch() != epoch {
+                epoch = state.key_epoch();
+                let opens = state.group_key(&key, held.as_ref()).is_some();
+                log.say(if opens {
+                    format!("group key: a new key was taken over (epoch {epoch}); this device's share opens")
+                } else {
+                    format!("group key: a new key was taken over (epoch {epoch}); this device has no share of it")
+                });
+            }
+            if state.rotation_conflict() != conflict.as_ref() {
+                conflict = state.rotation_conflict().cloned();
+                if let Some(c) = &conflict {
+                    log.say(format!(
+                        "group key: refused a key rotation of epoch {} by {}, which removed {}, the device whose \
+                         rotation this device follows; a device that follows the other one has to leave and pair again",
+                        c.epoch,
+                        c.refused_by.short(),
+                        c.kept_by.short()
+                    ));
+                }
+            }
+            if changes.changed().await.is_err() {
+                break;
+            }
         }
     }))
 }

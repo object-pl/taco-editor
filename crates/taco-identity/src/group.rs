@@ -792,6 +792,10 @@ impl GroupState {
             if rev.group != self.group {
                 return Err(IdentityError::WrongGroup);
             }
+            // A device a rotation removed signs nothing that counts; it is not kept either.
+            if merged.epoch.gone.iter().any(|g| g.as_bytes() == signed.signer()) {
+                continue;
+            }
             let known = merged
                 .revocations
                 .iter()
@@ -800,9 +804,11 @@ impl GroupState {
                 merged.revocations.push(signed.clone());
             }
         }
-        // Name records: one counts when its signer is the device it names, that device is in the
-        // merged list, the name is clean, and it is newer than the one held. Others are skipped.
+        // Name records: one counts when its signer is the device it names, that device is admitted by
+        // the merged state (a removed device renames nothing), the name is clean, and it is newer than
+        // the one held. Others are skipped.
         let merged_list = merged.list()?;
+        let revoked = merged.revoked(&merged_list);
         for signed in &other.names {
             let record = signed.verify()?;
             if record.group != self.group {
@@ -810,6 +816,7 @@ impl GroupState {
             }
             let valid = record.device.as_bytes() == signed.signer()
                 && merged_list.devices.iter().any(|d| d.id == record.device)
+                && !revoked.contains(&record.device)
                 && !record.name.is_empty()
                 && clean_name(&record.name) == record.name;
             let newer = merged
@@ -1429,6 +1436,20 @@ mod rotation_tests {
         at_c.merge(&forged).unwrap();
         assert!(at_c.admits(&g.a.id()) && !at_c.admits(&g.b.id()));
         assert!(round_trip(&at_c).admits(&g.a.id()));
+    }
+
+    #[test]
+    fn a_removed_device_renames_nothing_and_its_revocations_are_not_kept() {
+        let mut g = group();
+        let mut at_b = g.state.clone();
+        g.state.remove_device(&g.a, &g.gk, g.b.id(), 300).unwrap();
+        at_b.rename_self(&g.b, "not-a-tablet", 310).unwrap();
+        at_b.revoke(&g.b, g.c.id(), 311).unwrap();
+        let mut at_a = g.state.clone();
+        at_a.merge(&at_b).unwrap();
+        assert!(at_a.admits(&g.c.id()));
+        assert_eq!(at_a.revocations.len(), 1, "only the removal of the tablet");
+        assert_eq!(at_a.removed_devices()[0].entry.name, "tablet");
     }
 
     #[test]
