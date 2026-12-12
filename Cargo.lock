@@ -8449,6 +8449,7 @@ dependencies = [
 name = "taco-node-runner"
 version = "0.0.0"
 dependencies = [
+ "libc",
  "rand 0.8.8",
  "rustaco-lsp",
  "serde",
@@ -8463,6 +8464,7 @@ dependencies = [
  "taco-session",
  "tokio",
  "windows-sys 0.61.2",
+ "zeroize",
 ]
 
 [[package]]

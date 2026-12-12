@@ -360,8 +360,9 @@ fn report_of(finished: Option<Finished>, elapsed: Duration) -> RunReport {
 /// Renames this device in the group; true when the name changed.
 pub type RenameFn = Arc<dyn Fn(&str) -> Result<bool, String> + Send + Sync>;
 
-/// Removes another device from the group (named by its whole id); the name it had.
-pub type RemoveFn = Arc<dyn Fn(&str) -> Result<String, String> + Send + Sync>;
+/// Takes member lists signed with the recovery code (`MemberLists` bytes) into the group; the names
+/// of the devices they removed.
+pub type RemoveFn = Arc<dyn Fn(&[u8]) -> Result<Vec<String>, String> + Send + Sync>;
 
 /// What a running node offers to the code that hosts it (the tray, a test): its state, the
 /// tasks it runs, the language servers, and the transports to reach other nodes.
@@ -375,8 +376,8 @@ pub struct NodeHandles {
     pub membership: Membership,
     /// Renames this device in the group (and in `machine.toml`); true when the name changed.
     pub rename: RenameFn,
-    /// Removes another device from the group: a revocation signed by this device, saved to
-    /// `group.state` and carried to the others by the hello.
+    /// Takes member lists signed with the recovery code elsewhere (the editor's window), saves them
+    /// to `group.state` and carries them to the others by the hello.
     pub remove: RemoveFn,
     pub peers: PeerBook,
     pub net: ContractNet<Wire>,
@@ -418,6 +419,10 @@ pub async fn run_with(
         let path_log = log.clone();
         taco_net::set_path_hook(move |line| path_log.say(line));
     }
+    // The node is the one writer of group.state while it runs: the editor, the tray and
+    // `taco-node group remove` send their changes to its inbox (taco_pair::writer). A pairing or a
+    // command that holds the lock for a moment is waited for.
+    let _writer_lock = config.group_dir.take_writer_lock(Duration::from_secs(10))?;
     let loaded = config.group_dir.load()?;
     let me = loaded.device.id();
     let group_id = loaded.state.group();
@@ -504,17 +509,10 @@ pub async fn run_with(
         let log = log.clone();
         let on_disk = membership.clone();
         GroupLink::new(membership.clone()).on_change(move |state| {
-            // What another process wrote meanwhile (`taco-node group remove`, a pairing in the editor)
-            // is taken in first, so that saving the merged list does not write over it.
-            let mut state = state.clone();
-            if let Ok(bytes) = std::fs::read(dir.path().join("group.state"))
-                && let Ok(disk) = taco_identity::GroupState::from_bytes(&bytes)
-                && state.merge(&disk).is_ok()
-            {
-                let _ = on_disk.merge(&disk);
-            }
-            let _ = live.write().unwrap_or_else(|e| e.into_inner()).merge(&state);
-            match dir.save_state(&state) {
+            // This node holds the writer lock, so the file holds nothing the live state lacks: the
+            // other processes change it through the inbox, which the loop below merges.
+            let _ = live.write().unwrap_or_else(|e| e.into_inner()).merge(state);
+            match dir.save_state(&on_disk.snapshot()) {
                 Ok(()) => log.say("group.state: a device list from another node was taken over"),
                 Err(e) => log.say(format!("group.state: not saved: {e}")),
             }
@@ -533,6 +531,7 @@ pub async fn run_with(
                 .update(|s| s.rename_self(&key, name, taco_pair::identity::unix_now()))
                 .map_err(|e| e.to_string())?;
             if changed {
+                // The node holds the writer lock from its start, so it writes the file itself.
                 let state = membership.snapshot();
                 let _ = live.write().unwrap_or_else(|e| e.into_inner()).merge(&state);
                 dir.save_state(&state).map_err(|e| e.to_string())?;
@@ -576,9 +575,8 @@ pub async fn run_with(
     if let Some(web) = &config.web {
         let cx = crate::web::AttachContext {
             group_dir: &config.group_dir,
-            group_key: loaded.group_key.as_ref().map(|k| taco_identity::GroupKey::from_secret_bytes(k.secret_bytes())),
+            device: Arc::new(taco_identity::DeviceKey::from_secret_bytes(device_secret)),
             membership: membership.clone(),
-            me,
             addr: addr.clone(),
             log: &log,
         };
@@ -616,34 +614,40 @@ pub async fn run_with(
     let known_book = peers.clone();
     pace.boost(taco_net::presence::BOOST);
     let _gossip = net.spawn_paced_gossip();
-    // "Remove from group": a revocation signed by this device. The server closes the removed
-    // device's connections and the watch below spreads the list (see `membership_watch`).
+    // "Remove from group": member lists the editor signed with the recovery code (the node never
+    // sees the code). The server closes the removed devices' connections and the watch below
+    // spreads the list (see `membership_watch`).
     let remove: RemoveFn = {
         let membership = membership.clone();
         let live = shared_state.clone();
         let dir = GroupDir::new(config.group_dir.path());
-        let key = taco_identity::DeviceKey::from_secret_bytes(device_secret);
         let log = log.clone();
-        Arc::new(move |device: &str| {
-            let target: DeviceId = device.trim().parse().map_err(|_| format!("`{device}` is not a device id"))?;
-            if target == me {
-                return Err("this device cannot remove itself; use Leave this group".to_owned());
+        Arc::new(move |lists: &[u8]| {
+            let before = membership.snapshot();
+            let lists = taco_identity::MemberLists::from_bytes(lists).map_err(|e| e.to_string())?;
+            let changed = membership
+                .update(|s| s.merge_member_lists(&lists))
+                .map_err(|e| format!("the signed list was refused: {e}"))?;
+            if !changed {
+                return Err("the signed list removes nothing this node did not know".to_owned());
             }
-            let name = membership.snapshot().name_of(&target).unwrap_or_else(|| target.short());
-            membership.update(|s| s.remove_device(&key, target, taco_pair::identity::unix_now())).map_err(
-                |e| match e {
-                    taco_identity::IdentityError::Revoked => format!("{name} was removed from the group already"),
-                    taco_identity::IdentityError::NotMember => {
-                        format!("{} is not a device of this group", target.short())
-                    }
-                    other => other.to_string(),
-                },
-            )?;
             let state = membership.snapshot();
+            if !state.admits(&me) {
+                // The person removed this device: it is a member no more, and nothing is saved
+                // that would keep it (the group's list says so wherever it goes).
+                log.say("this device was removed from the group by the signed list");
+            }
             let _ = live.write().unwrap_or_else(|e| e.into_inner()).merge(&state);
             dir.save_state(&state).map_err(|e| format!("the removal was not saved: {e}"))?;
-            log.say(format!("removed `{name}` ({}) from the group", target.short()));
-            Ok(name)
+            let names: Vec<String> = before
+                .members()
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|m| !state.admits(&m.id))
+                .map(|m| m.name)
+                .collect();
+            log.say(format!("removed from the group with the recovery code: {}", names.join(", ")));
+            Ok(names)
         })
     };
     let _membership_watch = membership_watch(&membership, &cache, &pace, &log);
@@ -702,7 +706,10 @@ pub async fn run_with(
         let live_state = shared_state.clone();
         let poll = config.peers_poll;
         let (own_node, first_addr) = (node.clone(), addr.clone());
+        let inbox_key = taco_identity::DeviceKey::from_secret_bytes(device_secret);
+        let heard_cache = cache.clone();
         tokio::spawn(async move {
+            let mut last_seen_mark = None::<std::time::Instant>;
             let mut last_known: Vec<PeerAddr> = Vec::new();
             let mut last_own = first_addr.clone();
             let mut from_remote: Vec<PeerAddr> = Vec::new();
@@ -739,9 +746,9 @@ pub async fn run_with(
                     }
                     if last_poll.is_none_or(|t| t.elapsed() >= poll) {
                         last_poll = Some(std::time::Instant::now());
-                        let (remote, state) = (remote.clone(), live_membership.snapshot());
+                        let (reader, state) = (remote.clone(), live_membership.snapshot());
                         match tokio::task::spawn_blocking(move || {
-                            remote.peers(&taco_identity::DeviceKey::from_secret_bytes(device_secret), &state)
+                            reader.peers(&taco_identity::DeviceKey::from_secret_bytes(device_secret), &state)
                         })
                         .await
                         {
@@ -759,9 +766,48 @@ pub async fn run_with(
                             }
                             Err(e) => log.say(format!("peer list: {e}")),
                         }
+                        // The member lists signed with the recovery code: what the remote has is
+                        // taken in, what this node has goes back.
+                        let (remote, mut state) = (remote.clone(), live_membership.snapshot());
+                        match tokio::task::spawn_blocking(move || remote.sync_members(&mut state).map(|c| (c, state)))
+                            .await
+                        {
+                            Ok(Ok((true, state))) => {
+                                let _ = live_membership.merge(&state);
+                                let _ = live_state.write().unwrap_or_else(|e| e.into_inner()).merge(&state);
+                                match group_dir.save_state(&live_membership.snapshot()) {
+                                    Ok(()) => log.say("member lists: a newer list from the remote was taken in"),
+                                    Err(e) => log.say(format!("group.state: not saved: {e}")),
+                                }
+                            }
+                            Ok(Ok((false, _))) => {}
+                            Ok(Err(e)) => log.say(format!("member lists: {e}")),
+                            Err(e) => log.say(format!("member lists: {e}")),
+                        }
                     }
                 }
-                // A device paired by the editor or by hand is written to group.state by someone else.
+                // The requests of the other processes: a pairing in the editor or the tray, an
+                // `enroll`, member lists signed with the recovery code by `taco-node group remove`.
+                // process_inbox writes group.state before it answers each.
+                let mut next = live_membership.snapshot();
+                if taco_pair::writer::process_inbox(group_dir.path(), &mut next, &inbox_key, unix_secs()) {
+                    let _ = live_membership.merge(&next);
+                    let _ = live_state.write().unwrap_or_else(|e| e.into_inner()).merge(&next);
+                    log.say("group.state: a change from another process on this device was taken in");
+                }
+                // When this device last heard another member, for the warning of the recovery code
+                // window (a list signed on a device that is behind may miss newer devices).
+                let heard = heard_cache
+                    .entries()
+                    .iter()
+                    .any(|h| h.device != me && h.age < Duration::from_secs(30) && live_membership.admits(&h.device));
+                if heard && last_seen_mark.is_none_or(|t: std::time::Instant| t.elapsed() >= Duration::from_secs(600)) {
+                    match group_dir.mark_seen(unix_secs()) {
+                        Ok(()) => last_seen_mark = Some(std::time::Instant::now()),
+                        Err(e) => log.say(format!("group.seen: {e}")),
+                    }
+                }
+                // A file written while no node held the folder (an older build) is taken in as well.
                 if let Some((next, loud)) = state_file.changed(&group_dir) {
                     let merged = live_membership.merge(&next).is_ok()
                         && live_state.write().unwrap_or_else(|e| e.into_inner()).merge(&next).is_ok();

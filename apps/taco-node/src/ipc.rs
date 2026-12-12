@@ -164,6 +164,13 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+fn from_hex(text: &str) -> Option<Vec<u8>> {
+    if !text.len().is_multiple_of(2) || !text.is_ascii() {
+        return None;
+    }
+    (0..text.len()).step_by(2).map(|i| u8::from_str_radix(&text[i..i + 2], 16).ok()).collect()
+}
+
 // ---- what is asked ----
 
 #[derive(Serialize, Deserialize)]
@@ -187,10 +194,10 @@ enum Op {
     Rename {
         name: String,
     },
-    /// Remove another device from the group (`device` is its whole id). A node of an earlier version
-    /// answers with an error.
+    /// Take member lists signed with the recovery code into the group (`lists`: the bytes of
+    /// `taco_identity::MemberLists` in hex). A node of an earlier version answers with an error.
     Remove {
-        device: String,
+        lists: String,
     },
     AgentsNodes,
     /// The request follows as a bytes frame; the answer is a response and a bytes frame.
@@ -713,12 +720,13 @@ fn serve_connection(
             },
             Err(reason) => respond_err(&mut stream, &reason),
         },
-        Op::Remove { device } => match hub.services() {
-            Ok(s) => match s.group.remove(&device) {
-                Ok(name) => respond_ok(&mut stream, json!({ "name": name })),
+        Op::Remove { lists } => match (hub.services(), from_hex(&lists)) {
+            (_, None) => respond_err(&mut stream, "the signed lists are not hex"),
+            (Ok(s), Some(bytes)) => match s.group.remove(&bytes) {
+                Ok(names) => respond_ok(&mut stream, json!({ "names": names })),
                 Err(e) => respond_err(&mut stream, &e),
             },
-            Err(reason) => respond_err(&mut stream, &reason),
+            (Err(reason), _) => respond_err(&mut stream, &reason),
         },
         Op::AgentsNodes => {
             let nodes = hub.services().map(|s| s.agents.nodes()).unwrap_or_default();
@@ -1583,13 +1591,19 @@ impl GroupConnector for IpcGroup {
         result
     }
 
-    fn remove(&self, device: &str) -> Result<String, String> {
+    fn remove(&self, lists: &[u8]) -> Result<Vec<String>, String> {
+        let lists = hex(lists);
         let result = self
             .client
-            .open(&Op::Remove { device: device.to_owned() }, None, None)
-            .map(|(_, v)| v.get("name").and_then(Value::as_str).unwrap_or_default().to_owned())
+            .open(&Op::Remove { lists }, None, None)
+            .map(|(_, v)| {
+                v.get("names")
+                    .and_then(Value::as_array)
+                    .map(|a| a.iter().filter_map(Value::as_str).map(str::to_owned).collect())
+                    .unwrap_or_default()
+            })
             .map_err(|e| e.to_string());
-        // The next look at the group must not show the removed device.
+        // The next look at the group must not show the removed devices.
         self.cache.lock().unwrap_or_else(|e| e.into_inner()).at = None;
         result
     }

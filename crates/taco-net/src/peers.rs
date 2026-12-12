@@ -91,6 +91,12 @@ pub fn peers_ref(group: &GroupId) -> String {
     format!("refs/taco/{group}/peers")
 }
 
+/// The name of the git ref that holds the member lists of a group, signed with the recovery code
+/// and in clear (`taco_identity::MemberLists`).
+pub fn members_ref(group: &GroupId) -> String {
+    format!("refs/taco/{group}/members")
+}
+
 /// The signed records of a group, at most one per device.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct PeerList {

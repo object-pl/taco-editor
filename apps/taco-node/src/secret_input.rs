@@ -1,0 +1,174 @@
+//! The recovery code on the command line: shown only on a terminal, typed without echo.
+//!
+//! `taco-node init` prints the code only when its standard output is a terminal, so that it does
+//! not end up in a log or a pipe. Otherwise it needs `--recovery-code-file FILE`, a new file only
+//! the owner can read, which the person deletes after writing the words down.
+//!
+//! `taco-node group remove` reads the code from the terminal with echo off, or one line from
+//! standard input with `--recovery-code-stdin` (scripts and tests). The text is overwritten when it
+//! is dropped.
+
+use std::fs::OpenOptions;
+use std::io::{self, BufRead, IsTerminal, Write};
+use std::path::Path;
+
+use taco_identity::RecoveryCode;
+use zeroize::Zeroizing;
+
+/// Whether standard output is a terminal a person reads.
+pub fn stdout_is_terminal() -> bool {
+    io::stdout().is_terminal()
+}
+
+/// The code as the terminal shows it: three lines of four numbered words.
+pub fn show(code: &RecoveryCode) -> Zeroizing<String> {
+    let mut out = Zeroizing::new(String::new());
+    for (i, word) in code.words().iter().enumerate() {
+        out.push_str(&format!("{:>2}. {word:<10}", i + 1));
+        if i % 4 == 3 {
+            out.push('\n');
+        }
+    }
+    out
+}
+
+/// Writes the code to a new file only the owner can read. Fails when the file exists.
+pub fn write_code_file(path: &Path, code: &RecoveryCode) -> io::Result<()> {
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(path)?;
+    file.write_all(show(code).as_bytes())?;
+    file.sync_all()
+}
+
+/// One line of standard input, overwritten when dropped.
+pub fn read_line_stdin() -> io::Result<Zeroizing<String>> {
+    let mut line = Zeroizing::new(String::with_capacity(256));
+    io::stdin().lock().read_line(&mut line)?;
+    Ok(line)
+}
+
+/// Reads a line from the terminal with echo off. Fails when standard input is not a terminal.
+pub fn read_hidden(prompt: &str) -> io::Result<Zeroizing<String>> {
+    if !io::stdin().is_terminal() {
+        return Err(io::Error::other(
+            "the recovery code is typed on a terminal; a script gives it with --recovery-code-stdin",
+        ));
+    }
+    eprint!("{prompt}");
+    io::stderr().flush()?;
+    let restore = EchoOff::new()?;
+    let line = read_line_stdin();
+    drop(restore);
+    eprintln!();
+    line
+}
+
+/// Echo of the terminal off until dropped.
+struct EchoOff {
+    #[cfg(unix)]
+    saved: libc::termios,
+    #[cfg(windows)]
+    saved: u32,
+}
+
+#[cfg(unix)]
+impl EchoOff {
+    fn new() -> io::Result<Self> {
+        // SAFETY: tcgetattr and tcsetattr on the standard input descriptor with a termios this
+        // function owns; the descriptor stays open for the life of the process.
+        unsafe {
+            let mut term: libc::termios = std::mem::zeroed();
+            if libc::tcgetattr(libc::STDIN_FILENO, &mut term) != 0 {
+                return Err(io::Error::last_os_error());
+            }
+            let saved = term;
+            term.c_lflag &= !libc::ECHO;
+            term.c_lflag |= libc::ECHONL;
+            if libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, &term) != 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(Self { saved })
+        }
+    }
+}
+
+#[cfg(unix)]
+impl Drop for EchoOff {
+    fn drop(&mut self) {
+        // SAFETY: restores the settings read in `new` on the same descriptor.
+        unsafe {
+            libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, &self.saved);
+        }
+    }
+}
+
+#[cfg(windows)]
+impl EchoOff {
+    fn new() -> io::Result<Self> {
+        use windows_sys::Win32::System::Console::{
+            ENABLE_ECHO_INPUT, GetConsoleMode, GetStdHandle, STD_INPUT_HANDLE, SetConsoleMode,
+        };
+        // SAFETY: console calls on the standard input handle of this process.
+        unsafe {
+            let handle = GetStdHandle(STD_INPUT_HANDLE);
+            let mut mode = 0u32;
+            if GetConsoleMode(handle, &mut mode) == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            if SetConsoleMode(handle, mode & !ENABLE_ECHO_INPUT) == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(Self { saved: mode })
+        }
+    }
+}
+
+#[cfg(windows)]
+impl Drop for EchoOff {
+    fn drop(&mut self) {
+        use windows_sys::Win32::System::Console::{GetStdHandle, STD_INPUT_HANDLE, SetConsoleMode};
+        // SAFETY: restores the mode read in `new` on the same handle.
+        unsafe {
+            SetConsoleMode(GetStdHandle(STD_INPUT_HANDLE), self.saved);
+        }
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
+impl EchoOff {
+    fn new() -> io::Result<Self> {
+        Err(io::Error::other("this system cannot hide what is typed; use --recovery-code-stdin"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_code_is_shown_numbered_and_written_to_a_private_file_once() {
+        let code = RecoveryCode::from_entropy([0; 16]);
+        let shown = show(&code);
+        assert!(shown.starts_with(" 1. abandon"), "{}", shown.as_str());
+        assert!(shown.contains("12. about"));
+        assert_eq!(shown.lines().count(), 3);
+        let dir = std::env::temp_dir().join(format!("taco-node-code-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("code.txt");
+        write_code_file(&file, &code).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+        }
+        assert!(write_code_file(&file, &code).is_err(), "an existing file is not overwritten");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

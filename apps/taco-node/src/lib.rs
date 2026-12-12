@@ -35,6 +35,7 @@ pub mod lsp_host;
 pub mod node;
 pub mod peerlist;
 pub mod runner;
+pub mod secret_input;
 pub mod session_host;
 pub mod shell_client;
 pub mod shell_host;

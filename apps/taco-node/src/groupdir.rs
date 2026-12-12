@@ -2,8 +2,12 @@
 //!
 //! ```text
 //! device.key    the secret of this device (hex), never printed
-//! group.key     the group's secret, only on the device that created the group
-//! group.state   the signed device list and revocations (public, safe to copy)
+//! group.state   the member lists signed with the recovery code, the `Add` entries signed by
+//!               members and the names (public, safe to copy); written only by the process that
+//!               holds group.lock (`taco_pair::writer`): the running node, else one command
+//! group.lock    the lock of that process
+//! group.inbox/  requests of the other processes to it
+//! group.seen    when the node last heard another member
 //! peers.txt     bootstrap and override: one peer per line: <device id> addr=IP:PORT [relay=URL]
 //! self.addr     this device's own line for peers.txt, written by `run`
 //! peers.known   where the other nodes were last reached, same lines; written by `run` and by the
@@ -17,13 +21,18 @@
 //!
 //! The signed peer list in `refs/taco/<group>/peers` is the source of the addresses (see
 //! `peerlist`); `peers.txt` is read as well and wins for a device that is in both.
+//!
+//! No file holds a secret of the group: the recovery code is shown once by `init` and stored
+//! nowhere. A directory of a version before round ten holds `group.key` and a `group.state` this
+//! version does not read; its group is created again.
 
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use taco_identity::{DeviceId, DeviceKey, GroupKey, GroupState};
+use taco_identity::{DeviceId, DeviceKey, GroupState, RecoveryCode, RecoveryKey};
 use taco_net::{PeerAddr, RelayChoice};
+use taco_pair::writer::{self, Change, WriterLock};
 
 #[derive(Debug)]
 pub struct GroupDir {
@@ -33,9 +42,28 @@ pub struct GroupDir {
 /// What a group directory holds, loaded.
 pub struct Loaded {
     pub device: DeviceKey,
-    pub group_key: Option<GroupKey>,
     pub state: GroupState,
 }
+
+/// What a removal with the recovery code took out: each device with the name the group showed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Removed {
+    pub devices: Vec<(DeviceId, String)>,
+}
+
+/// What `taco-node group remove` shows before it asks for the code.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RemovalPlan {
+    /// The device named, then the devices only it (or they) added.
+    pub targets: Vec<(DeviceId, String)>,
+    /// Devices added since the newest list that stay: to check that the person knows them.
+    pub added_since: Vec<(DeviceId, String)>,
+    /// Set when this device may not have the newest state of the group.
+    pub behind: Option<String>,
+}
+
+/// A device that has not heard the group for this long warns before a removal.
+pub const STALE_AFTER_SECS: u64 = 7 * 24 * 3600;
 
 fn bad(message: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message.into())
@@ -84,19 +112,26 @@ impl GroupDir {
         self.path.join(name)
     }
 
-    /// Creates a group with this device as its first member.
+    /// Creates a group with this device as its first member, for tests and scripts that do not
+    /// need the recovery code. `taco-node init` uses [`init_with_code`](Self::init_with_code).
     pub fn init(&self, device_name: &str) -> io::Result<DeviceId> {
+        self.init_with_code(device_name).map(|(id, _)| id)
+    }
+
+    /// Creates a group with this device as its first member and returns the recovery code, which
+    /// the caller shows once. Nothing about the code is written.
+    pub fn init_with_code(&self, device_name: &str) -> io::Result<(DeviceId, RecoveryCode)> {
         fs::create_dir_all(&self.path)?;
         if self.file("device.key").exists() {
             return Err(bad("the directory already holds a device"));
         }
         let device = DeviceKey::generate();
-        let group_key = GroupKey::generate();
-        let state = GroupState::create(&group_key, &device, device_name, unix_now()).map_err(|e| bad(e.to_string()))?;
+        let code = RecoveryCode::generate();
+        let state =
+            GroupState::create(&code.key(), &device, device_name, unix_now()).map_err(|e| bad(e.to_string()))?;
         write_secret(&self.file("device.key"), &device.secret_bytes())?;
-        write_secret(&self.file("group.key"), &group_key.secret_bytes())?;
         self.save_state(&state)?;
-        Ok(device.id())
+        Ok((device.id(), code))
     }
 
     /// Creates only a device key. The device is not in a group until the introducer enrolls it
@@ -118,11 +153,15 @@ impl GroupDir {
 
     pub fn load(&self) -> io::Result<Loaded> {
         let device = DeviceKey::from_secret_bytes(from_hex32(&fs::read_to_string(self.file("device.key"))?)?);
-        let group_key = match fs::read_to_string(self.file("group.key")) {
-            Ok(text) => Some(GroupKey::from_secret_bytes(from_hex32(&text)?)),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
-            Err(e) => return Err(e),
-        };
+        let state = self.read_state()?;
+        if !state.admits(&device.id()) {
+            return Err(bad("this device is not an admitted member of the group in group.state"));
+        }
+        Ok(Loaded { device, state })
+    }
+
+    /// The group state on disk, checked.
+    pub fn read_state(&self) -> io::Result<GroupState> {
         let bytes = fs::read(self.file("group.state")).map_err(|e| {
             if e.kind() == io::ErrorKind::NotFound {
                 bad("this device is not in a group yet: pair it with a device of the group (Pair a device and Join a group in the editor or the tray)")
@@ -130,41 +169,67 @@ impl GroupDir {
                 e
             }
         })?;
-        let state = GroupState::from_bytes(&bytes).map_err(|e| bad(e.to_string()))?;
-        if !state.admits(&device.id()) {
-            return Err(bad("this device is not an admitted member of the group in group.state"));
-        }
-        Ok(Loaded { device, group_key, state })
+        GroupState::from_bytes(&bytes).map_err(|e| {
+            if fs::metadata(self.file("group.key")).is_ok() {
+                bad("group.state is of a version before the recovery code; create the group again (docs/security.md)")
+            } else {
+                bad(e.to_string())
+            }
+        })
     }
 
+    /// Writes `group.state` in one step. Only the holder of the writer lock calls it.
     pub fn save_state(&self, state: &GroupState) -> io::Result<()> {
         let bytes = state.to_bytes().map_err(|e| bad(e.to_string()))?;
-        fs::write(self.file("group.state"), bytes)
+        writer::write_atomic(&self.path, "group.state", &bytes)
     }
 
-    /// Adds a device to the group. Only the device that holds `group.key` can do it.
+    /// Makes `change`: with the writer lock when no node runs on this directory, else through the
+    /// node's inbox. Returns the state after it.
+    pub fn change(&self, change: Change) -> io::Result<GroupState> {
+        taco_pair::identity::GroupDir::new(&self.path).change(change)
+    }
+
+    /// The writer lock, for the node: held for as long as it runs.
+    pub fn take_writer_lock(&self, wait: std::time::Duration) -> io::Result<WriterLock> {
+        WriterLock::take_within(&self.path, wait)?.ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "another node, the editor or the tray holds this group directory (group.lock)",
+            )
+        })
+    }
+
+    /// Adds a device to the group with an `Add` signed by this device's key. Any member that is not
+    /// a browser can.
     pub fn enroll(&self, device: DeviceId, name: &str) -> io::Result<()> {
-        let loaded = self.load()?;
-        let group_key =
-            loaded.group_key.ok_or_else(|| bad("this directory has no group.key: enroll on the introducer"))?;
-        let mut state = loaded.state;
-        state.add_device(&group_key, device, name, unix_now()).map_err(|e| bad(e.to_string()))?;
-        self.save_state(&state)
+        self.load()?;
+        self.change(Change::Add { device, name: name.to_owned(), machine: None, browser: false }).map(|_| ())
     }
 
     /// The devices of the group as `taco-node group list` prints them: one line each, this device
-    /// marked, with the short id the panel shows and the whole id.
+    /// marked, with the short id the panel shows and the whole id; then the removed devices, each
+    /// with the date of the list that removed it.
     pub fn member_lines(&self) -> io::Result<Vec<String>> {
         let loaded = self.load()?;
         let me = loaded.device.id();
         let members = loaded.state.members().map_err(|e| bad(e.to_string()))?;
-        Ok(members
+        let mut lines: Vec<String> = members
             .iter()
             .map(|d| {
                 let this = if d.id == me { " (this device)" } else { "" };
                 format!("{}{this}  {}  {}", d.name, d.id.short(), d.id.to_hex())
             })
-            .collect())
+            .collect();
+        let removed = loaded.state.removed_devices();
+        if !removed.is_empty() {
+            lines.push(String::new());
+            lines.push("Removed with the recovery code:".to_owned());
+            for (id, at) in removed {
+                lines.push(format!("  {}  {}  removed {}", id.short(), id.to_hex(), date(at)));
+            }
+        }
+        Ok(lines)
     }
 
     /// The member `query` names (see `GroupState::find_member`), when it is another device than this one.
@@ -177,19 +242,62 @@ impl GroupDir {
         Ok(entry)
     }
 
-    /// Removes another device from the group: this device signs the revocation and the new state is
-    /// written to `group.state` in one step (a file beside it, then a rename), so that a node running
-    /// on this directory never reads half of it. The node takes it over within a second.
-    pub fn remove(&self, query: &str) -> io::Result<taco_identity::DeviceEntry> {
+    /// What removing the member `query` names takes out, for the person to check before typing the
+    /// code: that device, and unless `only`, the devices all of whose adders go with it (docs/security.md,
+    /// "Removing a device"). It also names the devices added since the newest list, which a thief
+    /// may have added from a device that is not removed, and says when this device has not heard
+    /// the group for a week or more, so that its list may miss newer devices.
+    pub fn plan_removal(&self, query: &str, only: bool) -> io::Result<RemovalPlan> {
         let entry = self.removable(query)?;
+        let state = self.read_state()?;
+        let named = |id: DeviceId| (id, state.name_of(&id).unwrap_or_else(|| id.short()));
+        let mut targets = vec![(entry.id, entry.name)];
+        if !only {
+            targets.extend(state.descendants(&[entry.id]).into_iter().map(named));
+        }
+        let added_since = state
+            .added_since_list()
+            .into_iter()
+            .filter(|id| !targets.iter().any(|(t, _)| t == id))
+            .map(named)
+            .collect();
+        let now = unix_now();
+        let behind = match self.last_seen() {
+            None => Some("This device has not heard another device of the group yet.".to_owned()),
+            Some(at) if now.saturating_sub(at) >= STALE_AFTER_SECS => {
+                Some(format!("This device last heard the group on {}.", date(at)))
+            }
+            Some(_) => None,
+        };
+        Ok(RemovalPlan { targets, added_since, behind })
+    }
+
+    /// Removes `targets` with the recovery key: signs the member list of the next epoch on the state
+    /// on disk, which the node keeps current, and hands it to the writer. The key is dropped, and
+    /// with it overwritten, when this returns.
+    pub fn remove_with(&self, recovery: RecoveryKey, targets: &[DeviceId]) -> io::Result<Removed> {
         let loaded = self.load()?;
+        if targets.contains(&loaded.device.id()) {
+            return Err(bad("this is the device of this directory; it leaves the group (Leave this group) instead"));
+        }
         let mut state = loaded.state;
-        state.remove_device(&loaded.device, entry.id, unix_now()).map_err(|e| bad(e.to_string()))?;
-        let bytes = state.to_bytes().map_err(|e| bad(e.to_string()))?;
-        let tmp = self.file("group.state.tmp");
-        fs::write(&tmp, bytes)?;
-        fs::rename(&tmp, self.file("group.state"))?;
-        Ok(entry)
+        let names: Vec<(DeviceId, String)> =
+            targets.iter().map(|t| (*t, state.name_of(t).unwrap_or_else(|| t.short()))).collect();
+        state.remove_with_code(&recovery, targets, unix_now()).map_err(|e| bad(e.to_string()))?;
+        drop(recovery);
+        let lists = state.member_lists().to_bytes().map_err(|e| bad(e.to_string()))?;
+        self.change(Change::Merge(lists))?;
+        Ok(Removed { devices: names })
+    }
+
+    /// When the node last heard another member, if it ever did.
+    pub fn last_seen(&self) -> Option<u64> {
+        taco_pair::identity::GroupDir::new(&self.path).last_seen()
+    }
+
+    /// Notes that the node heard another member at `now`.
+    pub fn mark_seen(&self, now: u64) -> io::Result<()> {
+        taco_pair::identity::GroupDir::new(&self.path).mark_seen(now)
     }
 
     /// The peers in `peers.txt`. A missing file is no peers; a bad line is an error.
@@ -270,6 +378,21 @@ impl GroupDir {
     }
 }
 
+/// Unix seconds as a UTC date, `YYYY-MM-DD`.
+pub fn date(unix: u64) -> String {
+    // Days since 1970-01-01 to a civil date (H. Hinnant's algorithm).
+    let z = (unix / 86_400) as i64 + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!("{year:04}-{month:02}-{day:02}")
+}
+
 pub fn peer_line(addr: &PeerAddr) -> String {
     let mut line = addr.device.to_hex();
     for hint in addr.to_hints() {
@@ -307,11 +430,57 @@ mod tests {
         a.enroll(b_id, "second").unwrap();
         fs::copy(a.path().join("group.state"), b.path().join("group.state")).unwrap();
         let loaded = b.load().unwrap();
-        assert!(loaded.group_key.is_none());
         assert!(loaded.state.admits(&a_id) && loaded.state.admits(&b_id));
-        // Only the introducer can enroll.
-        assert!(b.enroll(DeviceKey::generate().id(), "third").is_err());
-        let _ = (fs::remove_dir_all(a.path()), fs::remove_dir_all(b.path()));
+        // Every member enrolls with its own key; a directory outside the group cannot.
+        b.enroll(DeviceKey::generate().id(), "third").unwrap();
+        assert_eq!(b.load().unwrap().state.members().unwrap().len(), 3);
+        let stranger = GroupDir::new(temp("stranger"));
+        stranger.new_device().unwrap();
+        fs::copy(a.path().join("group.state"), stranger.path().join("group.state")).unwrap();
+        assert!(stranger.enroll(DeviceKey::generate().id(), "fourth").is_err());
+        let _ = (fs::remove_dir_all(a.path()), fs::remove_dir_all(b.path()), fs::remove_dir_all(stranger.path()));
+    }
+
+    #[test]
+    fn the_recovery_code_removes_and_the_list_shows_the_removed() {
+        let a = GroupDir::new(temp("code"));
+        let (_, code) = a.init_with_code("desk").unwrap();
+        let tablet = DeviceKey::generate().id();
+        a.enroll(tablet, "tablet").unwrap();
+        // The words are in no file of the directory.
+        let words = code.to_text();
+        for f in fs::read_dir(a.path()).unwrap().flatten() {
+            let bytes = fs::read(f.path()).unwrap_or_default();
+            assert!(!bytes.windows(words.len()).any(|w| w == words.as_bytes()));
+        }
+        // A code of another group is refused before anything is signed.
+        let other = RecoveryCode::generate();
+        assert!(a.remove_with(other.key(), &[tablet]).is_err());
+        let removed = a.remove_with(code.key(), &[tablet]).unwrap();
+        assert_eq!(removed.devices, [(tablet, "tablet".to_owned())]);
+        let lines = a.member_lines().unwrap();
+        assert!(lines.iter().any(|l| l == "Removed with the recovery code:"), "{lines:?}");
+        assert!(lines.last().unwrap().contains(&tablet.to_hex()), "{lines:?}");
+        assert!(a.remove_with(code.key(), &[a.device_id().unwrap()]).is_err(), "not this device");
+        let _ = fs::remove_dir_all(a.path());
+    }
+
+    #[test]
+    fn dates_are_utc_days() {
+        assert_eq!(date(0), "1970-01-01");
+        assert_eq!(date(951_782_400), "2000-02-29");
+        assert_eq!(date(1_798_675_200), "2026-12-31");
+    }
+
+    #[test]
+    fn a_directory_of_an_earlier_version_says_to_create_the_group_again() {
+        let d = GroupDir::new(temp("earlier"));
+        d.new_device().unwrap();
+        fs::write(d.path().join("group.key"), "00".repeat(32)).unwrap();
+        fs::write(d.path().join("group.state"), [1, 2, 3]).unwrap();
+        let err = d.load().err().unwrap().to_string();
+        assert!(err.contains("create the group again"), "{err}");
+        let _ = fs::remove_dir_all(d.path());
     }
 
     #[test]

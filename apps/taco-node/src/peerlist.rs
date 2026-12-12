@@ -8,12 +8,20 @@
 //! A reader decrypts with its device key and keeps only the records that verify against the
 //! group's signed device list, so a collaborator with write access to the remote can delete the
 //! ref but cannot put an address of their own in it. A blob written unencrypted by an earlier
-//! version is still read; the next publish replaces it.
+//! version is still read; the next publish replaces it. The blob carries the epoch of its writer's
+//! member list; a reader in a later epoch takes none of its records (`ListRead::stale`), so a blob
+//! put back from before a removal changes nothing.
+//!
+//! Next to it, `refs/taco/<group>/members` holds the member lists signed with the recovery code, in
+//! clear (`taco_identity::MemberLists`). Every node merges what it reads there and writes back the
+//! union with its own. The git host or a former member with write access can delete the ref or put
+//! an older one back, which delays a removal for a device that relies on the remote; forging a
+//! list needs the code.
 
 use std::path::Path;
 
-use taco_identity::{DeviceKey, GroupId, GroupState};
-use taco_net::{PeerAddr, PeerList, peers_ref};
+use taco_identity::{DeviceKey, GroupId, GroupState, MemberLists};
+use taco_net::{PeerAddr, PeerList, members_ref, peers_ref};
 use taco_session::config::RemoteSpec;
 use taco_session::git::{Auth, GitSessionStore, Kind, Object};
 use taco_session::{RefUpdate, StoreError};
@@ -22,6 +30,7 @@ pub struct PeerRemote {
     /// Behind a lock because the node shares the remote between its threads and the stores are not `Sync`.
     store: std::sync::Mutex<Box<dyn GitSessionStore + Send>>,
     name: String,
+    members: String,
 }
 
 fn store_err(e: StoreError) -> String {
@@ -44,6 +53,8 @@ pub struct ListRead {
     /// The blob is encrypted to devices that do not include this one, which is what a device sees
     /// that joined after the last publish. The list is empty until another node publishes again.
     pub not_for_this_device: bool,
+    /// The blob was written in an earlier epoch than this device's: none of its records were taken.
+    pub stale: bool,
 }
 
 impl PeerRemote {
@@ -69,7 +80,7 @@ impl PeerRemote {
         let auth = token.map_or(Auth::None, |t| Auth::basic("taco", t.to_owned()));
         let spec = if git_cli { RemoteSpec::git_cli(url, auth, git_dir) } else { RemoteSpec::http(url, auth) };
         let store = spec.open().map_err(store_err)?;
-        Ok(Self { store: std::sync::Mutex::new(store), name: peers_ref(group) })
+        Ok(Self { store: std::sync::Mutex::new(store), name: peers_ref(group), members: members_ref(group) })
     }
 
     /// The list as it is on the remote now; empty if nobody published yet.
@@ -92,6 +103,7 @@ impl PeerRemote {
                 ignored: loaded.ignored,
                 legacy_plain: loaded.legacy_plain,
                 not_for_this_device: false,
+                stale: loaded.stale,
             }),
             Err(_) if taco_net::is_encrypted(&blob.data) => {
                 Ok(ListRead { not_for_this_device: true, ..ListRead::default() })
@@ -127,5 +139,54 @@ impl PeerRemote {
             }
         }
         Err("the peer list kept changing; gave up after 5 tries".into())
+    }
+
+    /// The member lists on the remote, if any. Lists that do not verify are dropped when they are
+    /// merged, not here.
+    pub fn member_lists(&self) -> Result<Option<MemberLists>, String> {
+        if self.store().read(&self.members).map_err(store_err)?.is_none() {
+            return Ok(None);
+        }
+        let fetched = self.store().fetch(std::slice::from_ref(&self.members), &[]).map_err(store_err)?;
+        let tip = fetched.tip(&self.members).ok_or("the member lists ref vanished")?;
+        let blob = fetched
+            .objects
+            .iter()
+            .find(|o| o.kind == Kind::Blob && o.id() == tip)
+            .ok_or("the member lists ref does not point at a blob")?;
+        MemberLists::from_bytes(&blob.data).map(Some).map_err(|e| e.to_string())
+    }
+
+    /// Takes the lists of the remote into `state` (returns whether that changed anything), then
+    /// writes the union back when the remote lacks something. A ref of another group or with lists
+    /// that do not verify is overwritten with the union, which keeps only what verifies.
+    pub fn sync_members(&self, state: &mut GroupState) -> Result<bool, String> {
+        let mut changed = false;
+        for _ in 0..5 {
+            let before = self.store().read(&self.members).map_err(store_err)?;
+            let remote = self.member_lists().unwrap_or(None);
+            let remote_bytes = remote.as_ref().and_then(|l| l.to_bytes().ok());
+            if let Some(lists) = &remote
+                && lists.group == state.group()
+            {
+                changed |= state.merge_member_lists(lists).unwrap_or(false);
+            }
+            let ours = state.member_lists().to_bytes().map_err(|e| e.to_string())?;
+            if remote_bytes.as_deref() == Some(&ours[..]) {
+                return Ok(changed);
+            }
+            let blob = Object::new(Kind::Blob, ours);
+            self.store().stage(std::slice::from_ref(&blob)).map_err(store_err)?;
+            let update = match before {
+                Some(old) => RefUpdate::update(&self.members, old, blob.id().to_vec()),
+                None => RefUpdate::create(&self.members, blob.id().to_vec()),
+            };
+            match self.store().write(&[update]) {
+                Ok(()) => return Ok(changed),
+                Err(StoreError::Conflict(_)) => {}
+                Err(e) => return Err(store_err(e)),
+            }
+        }
+        Err("the member lists kept changing; gave up after 5 tries".into())
     }
 }

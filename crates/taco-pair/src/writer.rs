@@ -213,14 +213,22 @@ pub fn submit(dir: &Path, change: &Change, wait: Duration) -> io::Result<()> {
     ))
 }
 
-/// The writer's side: applies the waiting requests to `state` and answers each. Returns whether
-/// the state changed; the caller saves it. A request that is too large or does not decode is
-/// answered with an error and removed; at most [`MAX_INBOX_FILES`] are read per call.
+/// The writer's side: applies the waiting requests to `state` and answers each. A change is
+/// written to `group.state` before its answer, so that the requester reads the state with it (a
+/// pairing grants the new device from that state). Returns whether the state changed. A request
+/// that is too large or does not decode is answered with an error and removed; at most
+/// [`MAX_INBOX_FILES`] are read per call.
 pub fn process_inbox(dir: &Path, state: &mut GroupState, key: &DeviceKey, now: u64) -> bool {
     let inbox = inbox(dir);
     let mut changed = false;
     for path in requests(&inbox).into_iter().take(MAX_INBOX_FILES) {
-        let answer = read_request(&path).and_then(|change| apply(state, key, &change, now));
+        let answer = read_request(&path).and_then(|change| apply(state, key, &change, now)).and_then(|c| {
+            if c {
+                let bytes = state.to_bytes().map_err(|e| e.to_string())?;
+                write_atomic(dir, "group.state", &bytes).map_err(|e| format!("group.state not written: {e}"))?;
+            }
+            Ok(c)
+        });
         match answer {
             Ok(c) => {
                 changed |= c;

@@ -1,0 +1,112 @@
+//! The recovery code on the command line: `init` shows it only on a terminal or writes it to a new
+//! private file, and `group remove` takes it on standard input with `--recovery-code-stdin`. The
+//! binary runs with its output in a pipe, as in a script or a log. No network; names are invented.
+
+use std::io::Write;
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
+
+const BIN: &str = env!("CARGO_BIN_EXE_taco-node");
+
+fn temp(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("taco-recovery-cli-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn run(args: &[&str], stdin: &str) -> (bool, String, String) {
+    let mut child = Command::new(BIN)
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(stdin.as_bytes()).unwrap();
+    let out = child.wait_with_output().unwrap();
+    (
+        out.status.success(),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+#[test]
+fn init_does_not_print_the_code_into_a_pipe() {
+    let dir = temp("pipe");
+    let group = dir.join("group");
+    let (ok, out, err) = run(&["init", "--group-dir", group.to_str().unwrap(), "--name", "desk"], "");
+    assert!(!ok, "{out}");
+    assert!(err.contains("only on a terminal") && err.contains("--recovery-code-file"), "{err}");
+    assert!(!group.join("device.key").exists(), "nothing was created");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn the_code_from_the_file_removes_a_device_and_a_wrong_code_does_not() {
+    let dir = temp("file");
+    let group = dir.join("group");
+    let file = dir.join("code.txt");
+    let g = group.to_str().unwrap();
+    let (ok, out, err) =
+        run(&["init", "--group-dir", g, "--name", "desk", "--recovery-code-file", file.to_str().unwrap()], "");
+    assert!(ok, "{err}");
+    assert!(out.contains("delete the file"), "{out}");
+    let words: Vec<String> = std::fs::read_to_string(&file)
+        .unwrap()
+        .split_whitespace()
+        .filter(|w| !w.ends_with('.'))
+        .map(str::to_owned)
+        .collect();
+    assert_eq!(words.len(), 12, "{words:?}");
+    assert!(!out.contains(&format!("1. {}", words[0])), "the words stay out of the output: {out}");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+    }
+    // An existing file is not written over.
+    let again = dir.join("again");
+    let (ok, _, err) =
+        run(&["init", "--group-dir", again.to_str().unwrap(), "--recovery-code-file", file.to_str().unwrap()], "");
+    assert!(!ok && err.contains("exists"), "{err}");
+
+    let tablet = taco_identity::DeviceKey::generate().id();
+    let (ok, _, err) = run(&["enroll", "--group-dir", g, "--device", &tablet.to_hex(), "--name", "tablet"], "");
+    assert!(ok, "{err}");
+
+    // A code of another group is refused and nothing changes.
+    let other = taco_identity::RecoveryCode::generate().to_text();
+    let (ok, _, err) = run(&["group", "remove", "tablet", "--group-dir", g, "--yes", "--recovery-code-stdin"], &other);
+    assert!(!ok, "a stranger's code removed a device");
+    assert!(!err.is_empty());
+    let (_, list, _) = run(&["group", "list", "--group-dir", g], "");
+    assert!(list.contains("tablet") && !list.contains("Removed"), "{list}");
+
+    // The right code removes it; the list shows it as removed.
+    let (ok, out, err) =
+        run(&["group", "remove", "tablet", "--group-dir", g, "--yes", "--recovery-code-stdin"], &words.join(" "));
+    assert!(ok, "{err}");
+    assert!(out.contains("tablet") && out.contains("is removed from the group"), "{out}");
+    assert!(!out.contains(&words.join(" ")), "the code is not echoed");
+    let (_, list, _) = run(&["group", "list", "--group-dir", g], "");
+    assert!(list.contains("Removed with the recovery code:"), "{list}");
+    assert!(list.lines().any(|l| l.contains(&tablet.to_hex()) && l.contains("removed")), "{list}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn group_remove_without_a_terminal_and_without_the_switch_asks_for_none() {
+    let dir = temp("noterm");
+    let group = dir.join("group");
+    let g = group.to_str().unwrap();
+    let file = dir.join("code.txt");
+    assert!(run(&["init", "--group-dir", g, "--recovery-code-file", file.to_str().unwrap()], "").0);
+    let tablet = taco_identity::DeviceKey::generate().id();
+    assert!(run(&["enroll", "--group-dir", g, "--device", &tablet.to_hex(), "--name", "tablet"], "").0);
+    let (ok, _, err) = run(&["group", "remove", "tablet", "--group-dir", g, "--yes"], "abandon abandon");
+    assert!(!ok);
+    assert!(err.contains("typed on a terminal"), "{err}");
+    let _ = std::fs::remove_dir_all(dir);
+}
