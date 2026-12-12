@@ -189,10 +189,17 @@ What the removed device still has:
 - A device that has not heard of the removal yet (offline at the time) still admits it, until it talks to a
   device that has the revocation. In that window the removed device can hand it a device list signed with
   the old key; the list counts there until the rotation arrives and is dropped then (see below).
+- On such a device, also a rotation of its own made with an old key. When that rotation removes a device
+  that signed a rotation the group made later, the device that took it keeps it and drops out of the group
+  (the worst case, under Rotating the group key).
 
-What it no longer has: a group key that counts. The new key is sealed only to the devices that stay, a list
-signed with the old key is ignored by every device that has the rotation, and nothing the removed device
-signs after its removal (a revocation, a new name, a list, a rotation of its own) is kept by them.
+What it no longer has: a group key that counts on a device that has heard of its removal. The new key is
+sealed only to the devices that stay, a list signed with an old key is ignored by every device that has the
+rotation, and nothing the removed device signs (a revocation, a new name, a list, a rotation of its own, at
+any epoch and with any time on it) is kept by them.
+
+A node that the removal leaves without the current key also stops pairing browsers: it removes `pair.code`
+and makes no new code, since no code it makes could be accepted (`web.rs`, `PairHub`).
 
 Before round nine the group key was the open end: a removed device could sign, with the key it kept, a list
 with a higher version that added a new key of its own, and a member that was offline at the removal would
@@ -221,7 +228,8 @@ of the current epoch, not against the name. The git host and the relay keep seei
 | `epoch` | 1 for the first rotation, then 2, 3, ... |
 | `previous`, `next` | the public key it replaces and the public key of the new group key |
 | `by` | the device that rotates |
-| `removed` | the devices this rotation takes out for good: the device being removed and any device revoked earlier |
+| `removed` | the devices this rotation takes out for good: the device being removed, any device revoked earlier, and any device a superseded rotation removed (below) |
+| `revocations` | for each device of `removed`, a revocation of it signed by a device of `parent` that no earlier rotation removed |
 | `parent` | the device list as `by` held it, signed by `previous` |
 | `shares` | the new secret, sealed (age) to each device that stays, one share per device |
 | `at` | the time, for display only |
@@ -233,7 +241,11 @@ the group id itself.
 
 **Who may sign it.** The group key alone is not enough, because the removed device has it. A rotation is
 taken only when `by` is in `parent`, is not in its own `removed`, and is not removed by an earlier rotation
-of the chain. The removed device can still sign a rotation with its own device key and the old group key;
+of the chain, and when each device it removes has a revocation in `revocations` signed by a device of
+`parent` that no earlier rotation removed. A node also refuses a rotation, at a fork or as an extension
+of its chain, that a device it holds as gone signed. The revocation rule does not stop a device that was a
+member at that epoch, since it can sign the revocation itself; it makes every removal name the device that
+asked for it. The removed device can still sign a rotation with its own device key and a group key it held;
 what keeps that rotation out is the rule for competing rotations below.
 
 **What changes with the epoch.**
@@ -241,9 +253,17 @@ what keeps that rotation out is the rule for competing rotations below.
 - A device list counts only when it is signed by the key of the current epoch. A list signed by an earlier key
   is ignored, whatever its version: this closes the way in described above.
 - A device that a rotation removes stays removed. Its revocations are not kept and its name records do not
-  count, so a backdated revocation signed by it changes nothing (before, the order of revocations was the
-  order of their own timestamps, which the signer chooses, and a removed device could revoke the device
-  that removed it with a time before its own removal).
+  count.
+- The time on a revocation plays no part. A revocation counts when its signer is in the list, is not removed
+  for good, and every revocation of the signer was signed either by the device it revokes or by a device
+  that a counted revocation puts out. A revoked device therefore revokes nobody except the device that
+  revoked it, whatever time it writes, and two devices that revoke each other are both out. Until round
+  nine the revocations were taken in the order of their times, which the signer chooses, and a revoked
+  device could revoke the device that revoked it with an earlier time and stay in.
+- A revocation is only a short step. Every way Taco revokes a device (removing it, replacing it at pairing)
+  rotates in the same step, and a device that is out with no rotation behind it (a revocation from a node of
+  an earlier version, or the target of a superseded rotation) makes every admitted device that holds the
+  current key rotate once more (`GroupState::follow_up`, started by the node on every change of the state).
 - Machine records count only under the current key; the rotation signs the existing ones again.
 
 **How a device gets the new key.** The shares travel inside the group state, so the new key goes wherever
@@ -258,26 +278,43 @@ node log says when a new key is taken over ("group key: a new key was taken over
 share opens"). `group.key` on disk keeps the key the device was given; the current key is worked out from
 it and the share whenever it is needed (`GroupState::group_key`).
 
-**Competing rotations.** Two rotations of the same epoch from the same chain: a node that holds X and hears
-of Y
+**Competing rotations.** Two chains that agree up to some epoch and then part. A node compares the two
+branches from the first epoch where they differ to their ends, not only their first rotations, because a
+device removed in a later epoch held the keys of the earlier ones and can start a branch at any of them.
+A node that holds branch X and hears of branch Y
 
-1. takes Y when Y removes the signer of X and X does not remove the signer of Y (X came from a device that
-   was itself being removed);
-2. keeps X when X removes the signer of Y; this covers the removed device that rotates with the old key;
-3. when neither removes the signer of the other (two members removed two different devices at the same time),
-   takes the one with the smaller pair (signer id, new key), the same on every node. The losing rotation's
-   revocations still count, and the node of the device that signed it rotates once more on top of the
-   winner (`GroupState::follow_up`), so that a device it removed does not keep the winner's key.
+1. keeps X when a rotation of X removes a device that signed a rotation of Y, at the fork or later, or when
+   the node holds a signer of Y as gone. This covers the removed device that rotates with an old key: X
+   removed it, in the epoch of the fork or after it;
+2. takes Y when the same holds the other way round, and takes a longer chain that extends its own unless
+   rule 1 refuses it;
+3. when both hold, keeps X and logs the conflict ("group key: refused a key rotation of epoch N by ...");
+4. when neither holds (two members removed two different devices at the same time), takes the branch whose
+   first rotation has the smaller pair (signer id, new key), the same on every node, and keeps the first
+   rotation of the other branch as superseded. A superseded rotation is checked like a rotation of the chain
+   and must have lost on the order alone; what it removed is gone for good at once, so the device it removed
+   signs nothing that counts from then on. That device still holds a share of the winner's key, so every
+   admitted device that holds the key rotates once more on top of the winner (`GroupState::follow_up`).
+   When several do it at the same time, their rotations meet under rule 4 again and remove the same devices.
 
-The case the rules cannot decide is a removed device that rotates with the old key, removes the device that
-removed it, and reaches a member that was offline before any other member does: both rotations remove each
-other's signer, and that member keeps the one it heard first. It then follows a key the removed device holds
-and refuses the device that removed it; the other devices refuse the removed device and its new keys as
-before. The node log of every device that meets both rotations names the refused one ("group key: refused a
-key rotation of epoch N by ..."). That member is visible as one that no longer connects to the others, and
-it has to leave and pair again. This needs a modified Taco on the removed device, its old key admitted on
-that member, and that member's address. A rotation of the removed device that does not remove the device
-that removed it loses everywhere (case 1 on the member that followed it first).
+**The worst case that remains.** A device removed in epoch N held the keys of epochs before N. With a
+modified Taco it can start a branch at an earlier epoch K and remove there a device that signed a rotation
+of the group after K. A device that never heard of epoch N, and that the removed device reaches before any
+other device of the group does, takes that branch under rule 2, since it has no reason to refuse it. When it
+later hears of the group's chain, each branch removes a signer of the other, and under rule 3 it keeps the
+branch it holds. It then follows a key the removed device holds and is refused by the rest of the group. Its
+log and the logs of the devices that meet both branches name the refused rotation, the device no longer
+connects to the others, and it has to leave and pair again. This needs a modified Taco on the removed device,
+a device of the group that has not heard of the removal and still admits the removed key, and that device's
+address. Every device that heard of epoch N first refuses the branch, whatever epoch it starts at
+(`a_device_removed_in_a_later_epoch_cannot_fork_the_chain_at_an_earlier_one`). A branch of the removed
+device that removes no signer of the group's chain loses everywhere under rule 1.
+
+A smaller window of the same kind follows two removals at the same time. Between the merge that supersedes
+one rotation and the follow-up rotation, which takes seconds when the devices are online, the device the
+superseded rotation removed holds a share of the current key. A device that has heard of the superseded
+rotation refuses any rotation it signs; a device that has not may take one, and then meets the follow-up
+under rule 3.
 
 **Removing a device** signs the revocation and the rotation in one step, in the Group panel and in
 `taco-node group remove`; the confirmation says so in one sentence. It is not a separate action or an
@@ -286,9 +323,10 @@ one share per device and nothing from the person. A device that does not hold th
 device enrolled by hand with `taco-node enroll` before any rotation, which got no grant) cannot rotate and
 is refused with a message that names the devices that can; after the first rotation every device that stays
 has a share. A device that joins again from the machine of an earlier one (the replacement asked about
-during pairing) is revoked without a rotation, as the person confirms it is the same machine, which
-deleted its membership files when it left. When the group has rotated before, the old key holds a share of
-the current key, and the node of the introducer rotates once more right after.
+during pairing) replaces the group key too, also in a group whose key never changed: the old device key is
+revoked, the new one added and the key rotated in one step (`GroupState::replace_device`), and the grant
+carries the new key. Until round nine a replacement only revoked the old key, which kept a group key that
+counted and could sign a list or a backdated revocation of the introducer.
 
 **Limits.**
 
@@ -296,6 +334,12 @@ the current key, and the node of the introducer rotates once more right after.
   connection between the two, is in the list of the old epoch only. When the rotation reaches the
   introducer, that list is replaced by the list of the rotation and the new device falls out; it pairs
   again. The node logs "this device has no share of it" on such a device.
+- Of a branch that loses under rule 4 only its first rotation is kept as superseded. The removals of its
+  later rotations are not final at once; their revocations travel with the state, and the follow-up rotation
+  makes them final.
+- Two devices that revoke each other with no rotation between are both out, so a revoked device that has
+  not been removed by a rotation yet can take the device that revoked it out with it. Taco itself never
+  leaves such a revocation standing for longer than the follow-up takes.
 - A state with rotations is not read by an earlier version (the list does not verify against the group id),
   and a grant of this version is not read by an earlier joining device. Every device of a group needs this
   version before the first removal.
@@ -303,8 +347,19 @@ the current key, and the node of the introducer rotates once more right after.
 **Tests.** `crates/taco-identity/src/group.rs` (`rotation_tests`): the shares, a list of the old key on the
 remover and on a member that was offline (in both orders), a rotation of the removed device with the old key,
 two rotations removing each other's signer, a backdated revocation, a rename by the removed device, two
-removals at the same time and the follow-up, a chain that does not verify, the machine records and the
-encoding before rotations. `pairing.rs`: pairing under the new key and not under the old one.
+removals at the same time and the follow-up, a chain that does not verify (also a removal no revocation
+covers), the machine records and the encoding before rotations. Added after the review of round nine: a
+device removed in epoch 2 that starts a branch at epoch 0 with a member offline
+(`a_device_removed_in_a_later_epoch_cannot_fork_the_chain_at_an_earlier_one`, which also fixes the worst
+case above), a replaced device that backdates a revocation of the introducer and signs a list with the first
+key (`a_device_replaced_at_pairing_cannot_backdate_its_way_back_or_sign_a_list`), the target of a losing
+removal that backdates a revocation of its remover
+(`the_device_the_losing_removal_named_cannot_stop_the_follow_up_by_backdating`), the same device extending
+the chain with its share or bringing a lost rotation of its own
+(`the_device_a_losing_rotation_removed_cannot_extend_the_chain_or_bring_its_own_lost_rotation`), and the
+rule for revocations without times (`revocations_count_by_who_signed_them_not_by_their_times`). `pairing.rs`:
+pairing under the new key and not under the old one, and a replacement that rotates. `web.rs`: a removed
+node stops pairing browsers (`a_removed_device_stops_pairing_and_makes_no_code_again`).
 `apps/taco-node/tests/group_rotation.rs`, nodes on loopback: the rotation on three nodes, a node that was
 off at the removal, a list of the old key from the removed device that reaches the offline node first, a
 rotation of the removed device with the old key, and the removed machine pairing again from a node that
