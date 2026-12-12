@@ -155,7 +155,10 @@ async fn a_joined_node_finds_the_introducer_and_a_third_peer_and_both_find_it() 
     wait_for("a does not hear b", || g.a.net.members().len() == 3).await;
     // c took in the device list that has b, saved it, and now answers b.
     wait_for("c does not admit b", || g.c.membership.admits(&g.b_key.id())).await;
-    assert!(!g.c.saved.lock().unwrap().is_empty(), "c saved the new device list");
+    wait_for("c did not save the new device list", || {
+        g.c.saved.lock().unwrap().iter().any(|s| s.admits(&g.b_key.id()))
+    })
+    .await;
     wait_for("c does not hear b", || g.c.net.members().len() == 3).await;
     assert!(g.c.book.get(&g.b_key.id()).is_some());
 }
@@ -245,7 +248,11 @@ async fn a_device_that_renames_itself_is_renamed_on_every_node_without_the_recov
     .await;
     let after = a.membership.snapshot();
     assert_eq!((after.epoch(), after.members().unwrap().len()), (1, members_before), "membership stays");
-    assert!(!a.saved.lock().unwrap().is_empty(), "a saved the state with the name");
+    // The save follows the change of the state, so it is waited for as well.
+    wait_for("a did not save the state with the name", || {
+        a.saved.lock().unwrap().iter().any(|s| s.name_of(&b_id).as_deref() == Some("Fake Tab S9"))
+    })
+    .await;
     assert_eq!(c.membership.snapshot().name_of(&c_id).as_deref(), Some("tablet"), "the other tablet keeps its own");
 
     // c renames itself later: both names are in the group, each from its own device.
