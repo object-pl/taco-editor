@@ -56,10 +56,10 @@ use crate::world::TacoWorld;
 // ---------------------------------------------------------------------------------------------
 // Small tools
 
-struct TempDir(PathBuf);
+pub(crate) struct TempDir(PathBuf);
 
 impl TempDir {
-    fn new(tag: &str) -> TempDir {
+    pub(crate) fn new(tag: &str) -> TempDir {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let n = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
         let k = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -68,7 +68,7 @@ impl TempDir {
         TempDir(dir)
     }
 
-    fn path(&self) -> &Path {
+    pub(crate) fn path(&self) -> &Path {
         &self.0
     }
 }
@@ -230,11 +230,11 @@ impl PairRelay {
     }
 }
 
-type Chosen = Strategy;
+pub(crate) type Chosen = Strategy;
 
 /// The path a node calls over: the relay only (no other address is dialed), or whatever is known.
 #[derive(Clone, Copy)]
-enum Strategy {
+pub(crate) enum Strategy {
     Relay,
     Any,
 }
@@ -248,7 +248,7 @@ impl PathStrategy for Strategy {
     }
 }
 
-type Net = ContractNet<Reconnecting<Compressed<Logged<taco_net::IrohTransport<Chosen>>>>>;
+pub(crate) type Net = ContractNet<Reconnecting<Compressed<Logged<taco_net::IrohTransport<Chosen>>>>>;
 
 struct Mains;
 impl PowerProbe for Mains {
@@ -258,11 +258,11 @@ impl PowerProbe for Mains {
 }
 
 /// A node of a group: an endpoint, the server that checks the device list, and the way to send.
-struct Side {
+pub(crate) struct Side {
     key: DeviceKey,
     node: Node,
     membership: Membership,
-    net: Net,
+    pub(crate) net: Net,
     received: mpsc::UnboundedReceiver<TaskOutput>,
     _server: ServerHandle,
 }
@@ -273,7 +273,7 @@ impl Side {
     }
 }
 
-async fn make_side(
+pub(crate) async fn make_side(
     name: &'static str,
     key: DeviceKey,
     state: GroupState,
@@ -310,12 +310,12 @@ async fn make_side(
     Side { key, node, membership, net, received, _server: server }
 }
 
-fn chunk(marker: &str, seq: u64) -> TaskOutput {
+pub(crate) fn chunk(marker: &str, seq: u64) -> TaskOutput {
     let text = format!("$ cargo test\r\nsrc/secret.rs:42: let token = \"{marker}\";\r\ntest result: ok\r\n");
     TaskOutput { task: TaskId(7), node: NodeId("sender".into()), seq, bytes: text.into_bytes() }
 }
 
-fn group_of(keys: &[(&DeviceKey, &str)]) -> (GroupKey, GroupState) {
+pub(crate) fn group_of(keys: &[(&DeviceKey, &str)]) -> (GroupKey, GroupState) {
     let gk = GroupKey::generate();
     let mut state = GroupState::create(&gk, keys[0].0, keys[0].1, 1).unwrap();
     for (key, name) in &keys[1..] {
@@ -325,13 +325,13 @@ fn group_of(keys: &[(&DeviceKey, &str)]) -> (GroupKey, GroupState) {
 }
 
 /// A value that is dropped with its runtime entered: an endpoint spawns tasks when it goes.
-struct Entered<T> {
+pub(crate) struct Entered<T> {
     value: std::mem::ManuallyDrop<T>,
     handle: tokio::runtime::Handle,
 }
 
 impl<T> Entered<T> {
-    fn new(value: T, rt: &Runtime) -> Self {
+    pub(crate) fn new(value: T, rt: &Runtime) -> Self {
         Self { value: std::mem::ManuallyDrop::new(value), handle: rt.handle().clone() }
     }
 }
@@ -627,7 +627,7 @@ step!(code_still_pairs, |w, a| {
 // ---------------------------------------------------------------------------------------------
 // Task output between nodes over a relay on plain http
 
-fn runtime() -> Runtime {
+pub(crate) fn runtime() -> Runtime {
     tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().expect("a runtime")
 }
 

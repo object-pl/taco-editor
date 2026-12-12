@@ -167,7 +167,7 @@ fn tasks_toml() -> String {
     }
 }
 
-fn node_config(dir: &Path, name: &str, port: u16, machine: &str) -> RunConfig {
+pub(crate) fn node_config(dir: &Path, name: &str, port: u16, machine: &str) -> RunConfig {
     let mut c = RunConfig::new(GroupDir::new(dir), name);
     c.bind = Some(format!("127.0.0.1:{port}").parse().expect("an address"));
     c.relay = RelayChoice::None;

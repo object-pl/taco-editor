@@ -120,6 +120,26 @@ impl HeadlessDriver {
         d
     }
 
+    /// The editor with the connectors of a node of its own (the group panel's device list among them).
+    pub fn start_with_connectors(
+        folder: &Path,
+        host: taco_app::HostPaths,
+        connectors: taco_app::Connectors,
+    ) -> HeadlessDriver {
+        let specs = vec![WorkspaceSpec::local(folder).expect("the project folder")];
+        let shell = taco_app::new_shell_with(false, specs, host, connectors);
+        let mut d = HeadlessDriver {
+            profile: Profile { name: "headless", files: true },
+            shell,
+            platform: Box::new(HeadlessWebPlatform::new()),
+            window: HeadlessWindow::default(),
+            now: 0.0,
+            renderer: None,
+        };
+        d.frames(SETTLE);
+        d
+    }
+
     /// The editor with the way to the agents of the group, as a device that has a node of its own has.
     pub fn start_with_agents(
         folder: &Path,
