@@ -11,7 +11,8 @@
 //! devices that counting `Add` entries add. Which entries count is fixed by their authors and their
 //! hashes, never by the order in which they arrived.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -23,7 +24,7 @@ use crate::signed::{Document, Signed};
 
 /// `Add` entries of one author that count in one epoch: the ones with the lowest hashes.
 pub const MAX_ADDS_PER_AUTHOR: usize = 32;
-/// `Add` entries that count in one epoch, taken by the round of their author, then by hash.
+/// `Add` entries that count in one epoch, taken by their priority, then by hash (`count_adds`).
 pub const MAX_ADDS_PER_EPOCH: usize = 1024;
 /// Lists of the highest epoch kept (the code typed on several devices at once).
 pub const MAX_LISTS_PER_EPOCH: usize = 4;
@@ -32,9 +33,12 @@ pub const MAX_REMOVAL_LISTS: usize = 16;
 /// Members a group holds at most: `Add` entries stop counting when the list devices and the devices
 /// they added reach it, and a list with more is not taken.
 pub const MAX_MEMBERS: usize = 2048;
-/// Adders a member keeps: the counting `Add` entries of one device, and the `added_by` of a list
-/// member. A list member with more is not taken.
+/// Adders every member of a list keeps at least. The counting `Add` entries of one device are not
+/// limited; a list holds at most [`MAX_LIST_ADDERS`] adders in all, and the code cuts the longest
+/// `added_by` first, never below this.
 pub const MAX_ADDERS: usize = 4;
+/// Adders a list names in all, over every member. A list with more is not taken.
+pub const MAX_LIST_ADDERS: usize = MAX_ADDERS * MAX_MEMBERS;
 /// Devices a group removes over its life. The code refuses a removal beyond it, and a list that
 /// names more is not taken.
 pub const MAX_REMOVED: usize = 4096;
@@ -213,7 +217,7 @@ impl View {
     }
 
     /// The members from stored items, where the `Add` entries with a hash in `unchecked` are not
-    /// verified yet. Such an entry is verified when its author's round comes and only then, so an
+    /// verified yet. Such an entry is verified when its author becomes a member and only then, so an
     /// entry whose author never becomes a member costs no verification.
     fn compute_checking(stored: &RawState, unchecked: &HashSet<[u8; 32]>) -> View {
         let group = stored.group;
@@ -248,7 +252,6 @@ impl View {
                     added_by.push(*a);
                 }
             }
-            added_by.truncate(MAX_ADDERS);
             members.push(DeviceEntry {
                 id: m.id,
                 name: String::new(),
@@ -329,14 +332,20 @@ impl View {
     }
 }
 
-/// The `Add` entries that count, in the order they are applied: round by round from the base
-/// devices, within an author the [`MAX_ADDS_PER_AUTHOR`] lowest hashes, within a round by hash,
-/// at most [`MAX_ADDS_PER_EPOCH`] in all, at most [`MAX_ADDERS`] for one device, and none that
-/// would bring a new device once the group has [`MAX_MEMBERS`]. `valid` is asked about an entry
-/// when its author's round comes, before it takes a place in the author's budget.
+/// The `Add` entries that count, in the order they are applied. Each entry has a priority: the
+/// depth of its author (0 for a device of the list, else one more than the depth of the author of
+/// the entry that brought it in) plus its place among the author's own entries by hash (1 for the
+/// lowest). An author has at most [`MAX_ADDS_PER_AUTHOR`] entries, one per device. Entries count
+/// by priority, then by hash, at most [`MAX_ADDS_PER_EPOCH`] in all, and none that would bring a
+/// new device once the group has [`MAX_MEMBERS`]. A device may have any number of adders.
 ///
-/// The entries are indexed by author once, so each entry is looked at in one round only: the cost
-/// is linear in the entries (and a sort), however long the chain of rounds.
+/// No other limit drops an entry, and the epoch and member limits reach the entries of an author
+/// only after everything of a lower priority: the first entry of every device of the list has
+/// priority 1, whatever any other device signs (docs/security.md, "Which `Add` entries count").
+///
+/// `valid` is asked about an entry when its author becomes a member that is not a browser, before
+/// the entry takes a place in the author's budget. The entries are indexed by author once and each
+/// passes the heap once: the cost is the entries times a logarithm, however long a chain of authors.
 fn count_adds(
     group: GroupId,
     epoch: u64,
@@ -345,6 +354,31 @@ fn count_adds(
     adds: &[AddItem],
     valid: &mut dyn FnMut(usize) -> bool,
 ) -> Vec<usize> {
+    type Heap = BinaryHeap<Reverse<(u64, [u8; 32], usize)>>;
+    /// Puts the entries of a member that adds into the heap. An author comes here once, or a second
+    /// time when its browser mark is cleared; then none of its entries was looked at before.
+    fn open(
+        author: DeviceId,
+        depth: u64,
+        by_author: &mut HashMap<DeviceId, Vec<usize>>,
+        adds: &[AddItem],
+        valid: &mut dyn FnMut(usize) -> bool,
+        heap: &mut Heap,
+    ) {
+        let Some(mut own) = by_author.remove(&author) else { return };
+        own.sort_by_key(|&i| adds[i].hash);
+        let mut seen: HashSet<DeviceId> = HashSet::new();
+        for i in own {
+            if seen.len() >= MAX_ADDS_PER_AUTHOR {
+                break;
+            }
+            if !seen.contains(&adds[i].add.device) && valid(i) {
+                seen.insert(adds[i].add.device);
+                heap.push(Reverse((depth + seen.len() as u64, adds[i].hash, i)));
+            }
+        }
+    }
+
     let base_ids: HashSet<DeviceId> = base.iter().map(|m| m.id).collect();
     let mut by_author: HashMap<DeviceId, Vec<usize>> = HashMap::new();
     for (i, item) in adds.iter().enumerate() {
@@ -358,62 +392,58 @@ fn count_adds(
             by_author.entry(item.author).or_default().push(i);
         }
     }
-    let mut members = base_ids.clone();
+    let mut members = base_ids;
     let mut browsers: HashSet<DeviceId> = base.iter().filter(|m| m.browser).map(|m| m.id).collect();
-    let mut frontier: Vec<DeviceId> = base.iter().map(|m| m.id).collect();
-    let mut adders: HashMap<DeviceId, usize> = HashMap::new();
+    let mut depth: HashMap<DeviceId, u64> = base.iter().map(|m| (m.id, 0)).collect();
+    let mut heap: Heap = BinaryHeap::new();
+    for m in base.iter().filter(|m| !m.browser) {
+        open(m.id, 0, &mut by_author, adds, valid, &mut heap);
+    }
     let mut out: Vec<usize> = Vec::new();
-    while !frontier.is_empty() && out.len() < MAX_ADDS_PER_EPOCH {
-        let mut round: Vec<usize> = Vec::new();
-        for author in &frontier {
-            if browsers.contains(author) {
-                continue;
-            }
-            // An author is in the frontier once, or a second time when its browser mark was
-            // cleared, and then none of its entries was looked at before.
-            let Some(mut own) = by_author.remove(author) else { continue };
-            own.sort_by_key(|&i| adds[i].hash);
-            let mut seen: HashSet<DeviceId> = HashSet::new();
-            for i in own {
-                if seen.len() >= MAX_ADDS_PER_AUTHOR {
-                    break;
-                }
-                if !seen.contains(&adds[i].add.device) && valid(i) {
-                    seen.insert(adds[i].add.device);
-                    round.push(i);
-                }
-            }
+    while let Some(Reverse((_, _, i))) = heap.pop() {
+        if out.len() >= MAX_ADDS_PER_EPOCH {
+            break;
         }
-        round.sort_by_key(|&i| adds[i].hash);
-        let mut next: HashSet<DeviceId> = HashSet::new();
-        for i in round {
-            if out.len() >= MAX_ADDS_PER_EPOCH {
-                break;
-            }
-            let a = &adds[i].add;
-            if !members.contains(&a.device) && members.len() >= MAX_MEMBERS {
-                continue;
-            }
-            let count = adders.entry(a.device).or_insert(0);
-            if *count >= MAX_ADDERS {
-                continue;
-            }
-            *count += 1;
-            if members.insert(a.device) {
-                next.insert(a.device);
-                if a.browser {
-                    browsers.insert(a.device);
-                }
-            } else if !a.browser && browsers.remove(&a.device) {
-                // A device is a browser only while every counting `Add` says so. This one does
-                // not, so the device's own entries get their round now.
-                next.insert(a.device);
-            }
-            out.push(i);
+        let a = &adds[i].add;
+        if !members.contains(&a.device) && members.len() >= MAX_MEMBERS {
+            continue;
         }
-        frontier = next.into_iter().collect();
+        out.push(i);
+        if members.insert(a.device) {
+            let d = depth[&adds[i].author] + 1;
+            depth.insert(a.device, d);
+            if a.browser {
+                browsers.insert(a.device);
+            } else {
+                open(a.device, d, &mut by_author, adds, valid, &mut heap);
+            }
+        } else if !a.browser && browsers.remove(&a.device) {
+            // A device is a browser only while every counting `Add` says so. This one does not, so
+            // the device's own entries come in now.
+            open(a.device, depth[&a.device], &mut by_author, adds, valid, &mut heap);
+        }
     }
     out
+}
+
+/// Cuts the `added_by` of list members so that the list names at most [`MAX_LIST_ADDERS`] adders:
+/// every member keeps its first `k`, with `k` as large as fits, and never less than [`MAX_ADDERS`]
+/// since a list has at most [`MAX_MEMBERS`] members. A member with at most `k` adders keeps all.
+fn cut_adders(members: &mut [ListMember]) {
+    let total = |k: usize| members.iter().map(|m| m.added_by.len().min(k)).sum::<usize>();
+    let longest = members.iter().map(|m| m.added_by.len()).max().unwrap_or(0);
+    if total(longest) <= MAX_LIST_ADDERS {
+        return;
+    }
+    // `total` grows with `k`; the largest `k` that fits lies in [MAX_ADDERS, longest).
+    let (mut low, mut high) = (MAX_ADDERS, longest);
+    while low + 1 < high {
+        let mid = (low + high) / 2;
+        if total(mid) <= MAX_LIST_ADDERS { low = mid } else { high = mid }
+    }
+    for m in members {
+        m.added_by.truncate(low);
+    }
 }
 
 /// The members of one group, checked on every load and merge.
@@ -714,16 +744,25 @@ impl GroupState {
         if targets.is_empty() || targets.iter().any(|t| !self.admits(t)) {
             return Err(IdentityError::NotMember);
         }
-        let members: Vec<ListMember> = self
+        // The adders a list carries are the members that stay; one that leaves or left adds no
+        // chain to a root (`descendants`).
+        let stays = |id: &DeviceId| self.admits(id) && !targets.contains(id);
+        let mut members: Vec<ListMember> = self
             .view
             .members
             .iter()
-            .filter(|m| !targets.contains(&m.id))
-            .map(|m| ListMember { id: m.id, added_by: m.added_by.clone(), browser: m.browser, added_at: m.added_at })
+            .filter(|m| stays(&m.id))
+            .map(|m| ListMember {
+                id: m.id,
+                added_by: m.added_by.iter().copied().filter(|a| stays(a)).collect(),
+                browser: m.browser,
+                added_at: m.added_at,
+            })
             .collect();
         if members.is_empty() {
             return Err(IdentityError::Malformed("a group keeps at least one device"));
         }
+        cut_adders(&mut members);
         let mut removed: BTreeSet<DeviceId> = self.view.removed.keys().copied().collect();
         removed.extend(targets.iter().copied());
         if removed.len() > MAX_REMOVED {
@@ -793,7 +832,7 @@ impl GroupState {
         )
     }
 
-    /// The core of every change. Lists first, then `Add` entries in rounds, then records. When
+    /// The core of every change. Lists first, then `Add` entries, then records. When
     /// `checked` is false, every item is checked before it is kept, and the cheap checks (group,
     /// epoch, author) come before the signature. When true, the items come from a `GroupState`
     /// or were signed here.
@@ -817,7 +856,7 @@ impl GroupState {
             if body.group != group
                 || body.members.is_empty()
                 || body.members.len() > MAX_MEMBERS
-                || body.members.iter().any(|m| m.added_by.len() > MAX_ADDERS)
+                || body.members.iter().map(|m| m.added_by.len()).sum::<usize>() > MAX_LIST_ADDERS
                 || body.removed.len() > MAX_REMOVED
             {
                 continue;
@@ -851,7 +890,7 @@ impl GroupState {
         }
 
         // `Add` entries. The cheap checks here; the signature of an entry is checked when its
-        // author's round comes (`count_adds`), so an entry whose author an entry of the same message
+        // author becomes a member (`count_adds`), so an entry whose author an entry of the same message
         // adds is checked after that one, and an entry whose author never becomes a member is not
         // checked at all. One computation for the whole message.
         let held_adds: HashSet<[u8; 32]> = self.stored.adds.iter().map(Signed::hash).collect();
@@ -1140,6 +1179,35 @@ mod tests {
         // A rename keeps the hint.
         state.rename_self(&s.b, "tablet 2", 301).unwrap();
         assert_eq!(state.machine_of(&s.b.id()), Some(hint));
+    }
+
+    /// Review 2, point 11: a list over the total of adders cuts the longest `added_by` first, keeps
+    /// the first adders of each, and leaves a member with few adders as it is.
+    #[test]
+    fn a_list_cuts_the_longest_adders_first() {
+        // Ids from a small pool: the cut looks at counts and order only.
+        let pool: Vec<DeviceId> = (0..16).map(|_| DeviceKey::generate().id()).collect();
+        let member = |n: usize, adders: usize| ListMember {
+            id: pool[n % 16],
+            added_by: (0..adders).map(|a| pool[(n + a) % 16]).collect(),
+            browser: false,
+            added_at: 0,
+        };
+        let mut few: Vec<ListMember> = (0..10).map(|n| member(n, 3)).collect();
+        let before = few.clone();
+        cut_adders(&mut few);
+        assert_eq!(few, before);
+
+        let mut many: Vec<ListMember> = (0..MAX_MEMBERS - 1).map(|n| member(n, 2)).collect();
+        many.push(member(7, MAX_LIST_ADDERS));
+        let first = many.last().unwrap().added_by[..10].to_vec();
+        cut_adders(&mut many);
+        let total: usize = many.iter().map(|m| m.added_by.len()).sum();
+        assert!(total <= MAX_LIST_ADDERS, "{total}");
+        assert!(many[..MAX_MEMBERS - 1].iter().all(|m| m.added_by.len() == 2), "the short ones stay");
+        let long = &many.last().unwrap().added_by;
+        assert_eq!(long.len(), MAX_LIST_ADDERS - 2 * (MAX_MEMBERS - 1));
+        assert_eq!(long[..10], first[..]);
     }
 
     #[test]

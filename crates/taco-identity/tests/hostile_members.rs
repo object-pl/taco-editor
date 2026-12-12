@@ -239,6 +239,106 @@ fn an_add_by_the_thief_does_not_make_a_laptop_a_browser() {
     assert!(!state.admits(&by_web.id()));
 }
 
+/// An `Add` signed with the first `at` from 0 whose hash `keep` accepts: what a thief does to put its
+/// entries before an honest one, or what the test does to put the honest one late.
+fn ground_add(
+    state: &GroupState,
+    by: &DeviceKey,
+    device: DeviceId,
+    browser: bool,
+    keep: impl Fn(&[u8; 32]) -> bool,
+) -> Signed<Add> {
+    (0u64..)
+        .map(|at| {
+            let add = Add {
+                group: state.group(),
+                epoch: state.epoch(),
+                device,
+                name: "x".into(),
+                machine: None,
+                browser,
+                at,
+            };
+            Signed::sign(by, &add).unwrap()
+        })
+        .find(|s| keep(&s.hash()))
+        .unwrap()
+}
+
+/// The two orders the entries can come in end in the same state, and in both the honest `Add` of
+/// `m` for `h` counts, `h` is a full device, and removing `r` does not tick `h`.
+fn honest_add_counts_in_either_order(
+    before: &GroupState,
+    honest: Signed<Add>,
+    thief: Vec<Signed<Add>>,
+    m: DeviceId,
+    h: DeviceId,
+    r: DeviceId,
+) {
+    let mut first = before.clone();
+    assert!(first.merge_bytes(&raw(before, vec![honest.clone()], Vec::new())).unwrap());
+    assert!(first.admits(&h));
+    first.merge_bytes(&raw(before, thief.clone(), Vec::new())).unwrap();
+    let mut second = before.clone();
+    second.merge_bytes(&raw(before, thief, Vec::new())).unwrap();
+    second.merge_bytes(&raw(before, vec![honest], Vec::new())).unwrap();
+    assert_eq!(first.to_bytes().unwrap(), second.to_bytes().unwrap(), "the order of arrival does not matter");
+    for state in [&first, &second] {
+        let entry = state.member(&h).unwrap();
+        assert!(entry.added_by.contains(&m), "the honest Add still counts: {:?}", entry.added_by);
+        assert!(!entry.browser, "the thief's Add entries do not make the phone a browser");
+        assert!(!state.descendants(&[r]).contains(&h), "the phone does not leave with the thief");
+    }
+}
+
+/// Review 2, point 11: an earlier use of the code kept R and three of its keys, so all four are
+/// devices of the list. An honest member M pairs a phone H; R signs `Add(H, browser)` from all four
+/// keys with hashes below the hash of M's entry. Before the fix the four took every place a device
+/// had for its adders and M's entry was dropped from every copy.
+#[test]
+fn keys_of_the_thief_do_not_push_out_the_add_of_an_honest_member() {
+    let (code, a, mut state) = group();
+    let r = add(&mut state, &a, "stolen laptop");
+    let keys: Vec<DeviceKey> = (0..3).map(|n| add(&mut state, &r, &format!("k{n}"))).collect();
+    let m = add(&mut state, &a, "desk");
+    let x = add(&mut state, &a, "old phone");
+    state.remove_with_code(&code, &[x.id()], 300).unwrap();
+    for k in keys.iter().chain([&r, &m]) {
+        assert!(!state.member(&k.id()).unwrap().since_list, "a device of the list");
+    }
+
+    let h = DeviceKey::generate().id();
+    let honest = ground_add(&state, &m, h, false, |hash| hash[0] >= 0xc0);
+    let below = honest.hash();
+    let thief: Vec<Signed<Add>> =
+        keys.iter().chain([&r]).map(|k| ground_add(&state, k, h, true, |hash| *hash < below)).collect();
+    honest_add_counts_in_either_order(&state, honest, thief, m.id(), h, r.id());
+}
+
+/// Review 2, point 11: R and 32 keys are devices of the list, and the keys sign 1024 `Add` entries for
+/// new devices, all with hashes below the hash of M's entry, enough to fill the epoch. M's entry
+/// still counts.
+#[test]
+fn a_flood_of_the_thief_does_not_use_up_the_epoch_for_an_honest_member() {
+    let (code, a, mut state) = group();
+    let r = add(&mut state, &a, "stolen laptop");
+    let keys: Vec<DeviceKey> = (0..MAX_ADDS_PER_AUTHOR).map(|n| add(&mut state, &r, &format!("k{n}"))).collect();
+    let m = add(&mut state, &a, "desk");
+    let x = add(&mut state, &a, "old phone");
+    state.remove_with_code(&code, &[x.id()], 300).unwrap();
+
+    let h = DeviceKey::generate().id();
+    let honest = ground_add(&state, &m, h, false, |hash| hash[0] >= 0xf0);
+    let below = honest.hash();
+    let thief: Vec<Signed<Add>> = keys
+        .iter()
+        .flat_map(|k| (0..MAX_ADDS_PER_AUTHOR).map(move |_| (k, DeviceKey::generate().id())))
+        .map(|(k, d)| ground_add(&state, k, d, false, |hash| *hash < below))
+        .collect();
+    assert_eq!(thief.len(), MAX_ADDS_PER_EPOCH);
+    honest_add_counts_in_either_order(&state, honest, thief, m.id(), h, r.id());
+}
+
 /// Review point 1: the largest state any device can hold fits [`MAX_STATE_BYTES`]. Each part is
 /// built at its largest: every list of the top epoch and every removal list with the most members,
 /// the most adders each and the most removed devices; the most counting `Add` entries; a record of

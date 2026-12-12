@@ -308,13 +308,41 @@ The members follow from these in four steps:
 2. Base: the highest epoch e with an authentic list, and the devices in every list of epoch e, less the
    removed ones.
 3. Added: an `Add` of epoch e counts when its signature verifies, its author is a member and not a browser,
-   and the device it adds is not removed. The `Add` entries are taken in rounds: first those of the base
-   devices, then those of the devices the first round added, and so on.
-4. Budget: of the `Add` entries of one author that pass step 3, the 32 with the lowest hashes count. All
-   counting entries of an epoch are at most 1024, taken in order of the round of their author, then of their
-   hash. An entry outside the budget is not kept. The budget belongs to the time between two uses of the code:
-   a new list starts a new epoch, and every author starts again from zero. The creator of the group has its
-   own 32, apart from the devices it added.
+   and the device it adds is not removed. An author's entries come in when the author becomes such a member.
+4. Budget: of the `Add` entries of one author that pass step 3, the 32 with the lowest hashes count, one per
+   device. All counting entries of an epoch are at most 1024, and no entry that brings a new device counts
+   once the group has 2048 members. Both limits take the entries in order of priority, then of hash (Which
+   `Add` entries count). An entry outside the budget is not kept. The budget belongs to the time between two
+   uses of the code: a new list starts a new epoch, and every author starts again from zero. The creator of
+   the group has its own 32, apart from the devices it added.
+
+#### Which `Add` entries count
+
+The priority of an entry is the depth of its author plus its place among the author's own entries by hash. A
+device of the list has depth 0; a device an `Add` brought in has the depth of that entry's author plus one.
+So the first entry of a device of the list has priority 1, its second priority 2, and the first entry of a
+device it paired priority 2. A device may have any number of adders: no limit on adders drops an entry.
+
+A limit on a shared budget has to drop some entry once more entries arrive than it holds, and whether an
+entry counts cannot depend on what arrived first, or two devices would disagree for good. So no rule keeps
+every entry that counted before others arrived. This rule makes the entries a thief R can sign reach an honest
+entry only by number at lower priorities. Each key of the list has one entry of priority 1, and a key R adds
+in the epoch has a depth one higher than its adder's. With B devices in the list, every device of the list has
+its first entry counted while B is at most 1024, whatever R signs, and its k-th entry while fewer than 1024
+entries of the whole group have a priority below k plus the device's depth. Of R's keys only those in the list
+start at depth 0, and each of them is a key the person kept at an earlier use of the code. A device paired in
+this epoch by a device of the list has depth 1, and its own first entry has priority 2.
+
+What is left: R's keys in the list can still fill the epoch with entries of higher priority, so that an
+honest device stops pairing for this epoch (the pairing ends with `Budget`). Removing R with the code starts a
+new epoch without R and without its keys (What a stolen device can do). Before this rule the entries were
+taken in rounds, then by hash, and a device kept at most four adders: four keys of R in the list, with hashes
+ground below the hash of an honest `Add`, took every place of the device it named and the honest entry was
+dropped from every copy.
+
+The lists carry who added each device without a limit per device, at most 8192 adders in a list in all. When
+more would be written, the code cuts the longest `added_by` to its first adders, never below four per device,
+and the adders of a device are only the members that stay.
 
 All `Add` entries of one device count, one per author, so the record of who added a device does not depend on
 which entry arrived first. The state is a function of the lists and entries held: a higher epoch replaces the
@@ -336,8 +364,8 @@ budget agree once they have exchanged them, because the lowest hashes win on bot
   epochs. A device is a browser only when every `Add` of it that counts says so. A thief R that signs a
   second `Add` with the mark for a laptop an honest member paired does not make it a browser, so R cannot stop
   the laptop pairing or void the devices it paired. The other way round, R can sign an `Add` without the mark
-  for a browser and let it pair; that gives R nothing, since R adds devices itself. A device whose mark an
-  `Add` of a later round clears gets its own round then, so the devices it paired count.
+  for a browser and let it pair; that gives R nothing, since R adds devices itself. A device whose mark a
+  later `Add` clears has its own entries come in then, so the devices it paired count.
 - A device renames itself with its own record, without the code.
 - Removing a device takes the code. The device where it is typed derives the key, signs the list of epoch e+1
   and erases the key (the key and the text of the code are overwritten in memory, `zeroize`). The list names
@@ -370,12 +398,12 @@ budget agree once they have exchanged them, because the lowest hashes win on bot
   name the other removed device again; step 1 keeps it out, because the other list of epoch e+1 still
   removes it.
 - An `Add` is dropped before its signature is checked when its epoch is not the current one, when its author
-  is not a member (`Add` entries are taken in rounds, so an `Add` by a device that an `Add` in the same message
-  adds is checked after it), when the device it adds is removed, when it is held, or when its name is not the
+  is not a member (an `Add` by a device that an `Add` in the same message adds is checked after that one),
+  when the device it adds is removed, when it is held, or when its name is not the
   name the group would keep (`clean_name`: no control characters, trimmed, at most 64 characters). The budget
   of step 4 is applied after the check, so a forged entry cannot use up an author's budget.
-- A group holds at most 2048 members, a member keeps at most four adders, and at most 4096 devices are removed
-  over the life of a group. An `Add` that would bring a member beyond either limit does not count, the code
+- A group holds at most 2048 members, a list names at most 8192 adders, and at most 4096 devices are removed
+  over the life of a group. An `Add` that would bring a member beyond the first limit does not count, the code
   refuses a removal beyond the third, and a list beyond any of them is not taken (the code never signs one).
   With these limits and those of step 4, the largest state a device can hold encodes to about 10.6 MiB, nine tenths of it the 20 lists; the test
   `the_largest_possible_state_fits_the_limit` builds it. The limit on an encoded state is 12 MiB, below the
@@ -386,8 +414,8 @@ budget agree once they have exchanged them, because the lowest hashes win on bot
 - One message is read for at most 20 lists, 2048 `Add` entries and 2048 records, which is what a held state
   carries at most; the rest of it is not read. So an attacker who is a member can make a device check at most
   about 4100 signatures per message.
-- The `Add` entries of a message are indexed by author once and each is looked at in its author's round
-  only, with its signature checked there; the members are computed once per message. A chain of 1024 `Add`
+- The `Add` entries of a message are indexed by author once and each is looked at once, when its author
+  becomes a member, with its signature checked there; the members are computed once per message. A chain of 1024 `Add`
   entries (R adds K1, K1 adds K2, and so on) costs 1024 signature checks and about 0.2 s more in a debug build.
   Before this, every round computed the members again and every computation scanned every entry once per
   round: about 85 s for the same chain, under the write lock `admits()` waits for.
@@ -621,7 +649,7 @@ Two reviews of #131 and the review of the first draft of this round (`1296e76`):
 | `1296e76`: a fork of an author's chain voids the `Add` entries it signed earlier | There are no chains. An `Add` stands for its epoch, whatever else its author signs. |
 | `1296e76`: the `Import` signed by a holder of the group key is a way in | No migration and no `Import`; groups from develop are created again. |
 | `1296e76`: old revocations come back to life | There are no revocations. A removal is in a list signed with the code, and the removed devices of every list of every epoch stay removed (step 1), also when a newer list leaves one out. |
-| `1296e76`: an offline member is flooded until a limit splits the group for good | The budget is per author and applied after the signature check, so a flooding device uses up its own 32 and, through the keys it adds, part of the 1024 of the epoch. Which entries count is fixed by their hashes, so two members that exchanged their entries agree. Until the next list, honest members added in later rounds than the flood can fall outside the 1024; the list starts a new epoch. |
+| `1296e76`: an offline member is flooded until a limit splits the group for good | The budget is per author and applied after the signature check, so a flooding device uses up its own 32 and, through the keys it adds, part of the 1024 of the epoch. Which entries count is fixed by their priority and their hashes, so two members that exchanged their entries agree. Until the next list, honest entries of a higher priority than the flood can fall outside the 1024; the first entry of each device of the list always counts (Which `Add` entries count), and the list starts a new epoch. |
 | `1296e76`: the result depends on the order of arrival | The members are a function of the held lists and entries (The group state). Nodes that hold different entries differ until a hello brings them together, as before. |
 | `1296e76`: two writers sign with one device key | One writer per folder, by a lock; other processes send unsigned requests through `group.inbox/`; atomic saves. |
 | `1296e76`: the costs as described were not the costs of the rules | The costs here are those of the rules above: one verification per list that adds something, one per `Add` that passed the checks before it, one per newer record of a member, within one message. The tests count them on a hostile state of the maximum size. |
@@ -636,7 +664,7 @@ The security review of the built code (PR 132), attacks by a stolen member devic
 | `Add` entries with names of about 480 KiB, two messages each under the old limit of 512 KiB, make `group.state` too large to load; the removal window, `taco-node group remove` and a restarted node fail, so R blocks its own removal | An `Add` whose name is not the name the group keeps is dropped. The limits on members, adders and removed devices bound the largest state below the limit of 12 MiB (Reading a list and an `Add`). Tests: `adds_with_long_names_are_dropped_and_the_state_still_loads`, `a_full_epoch_of_the_longest_entries_still_loads_and_is_removed`, `the_largest_possible_state_fits_the_limit`. |
 | R's keys add one another in a cycle (K1 adds K2, K2 adds K1), so each has an adder that is not ticked; the old rule ticked a device only when every adder was ticked, so the cycle passed into later lists and a removal of R left it | A device is ticked when no chain of adders links it to a root outside the targets; the editor and `taco-node group remove` both use it. Tests: `keys_that_add_each_other_in_a_cycle_are_ticked_with_the_thief`, `a_member_whose_adders_are_gone_is_not_ticked`. |
 | Any counting `Add` with `browser: true` marked a device as a browser for good, so R could stop an honest laptop pairing and void the devices it paired | A device is a browser only when every counting `Add` says so (Adding a device). The first adder's mark alone was the other choice; R can be first by an earlier round or a lower hash, so it was not taken. Test: `an_add_by_the_thief_does_not_make_a_laptop_a_browser`. |
-| A chain of 1024 `Add` entries costs about N³ on every merge and load, under the write lock `admits()` needs | The entries are indexed by author and the members computed once per message; signatures are checked in the author's round. Measured in a debug build on the development machine: merge 88.5 s and load 90.7 s before, 6.6 s and 6.6 s after, of which 6.4 s are the 1024 signature checks of dependencies built without optimisation. A message is read for at most 20 lists, 2048 `Add` entries and 2048 records. Test: `a_chain_of_adds_as_long_as_the_epoch_allows_is_taken_in_quickly`. |
+| A chain of 1024 `Add` entries costs about N³ on every merge and load, under the write lock `admits()` needs | The entries are indexed by author and the members computed once per message; an entry's signature is checked when its author becomes a member. Measured in a debug build on the development machine: merge 88.5 s and load 90.7 s before, 6.6 s and 6.6 s after, of which 6.4 s are the 1024 signature checks of dependencies built without optimisation. A message is read for at most 20 lists, 2048 `Add` entries and 2048 records. Test: `a_chain_of_adds_as_long_as_the_epoch_allows_is_taken_in_quickly`. |
 | The node's inbox changed a copy of the state taken before a hello and saved it, over the list of the next epoch the hello had saved meanwhile | Every write of `group.state` in the node goes through one writer that saves the live state under a lock, and the inbox is applied to the live state under its write lock (Where the state lives). Test: `the_inbox_and_a_hello_both_end_in_the_file` (taco-node), which lines the two writers up on the lock. |
 | `taco-node init` made the group before the code file, so a file that could not be made left a group whose code nobody saw; on Windows the file had the folder's access list | The file is made first, with `create_new` and mode 0600; on Windows the option is refused (the code goes to a terminal). Test: `a_code_file_that_cannot_be_made_creates_no_group`. |
 | Copies of the code in memory: a lower-case copy of each typed word, the shown words copied into a string and the frame each frame, the words of `taco-node init` formatted into temporaries | Words are compared without a copy; the shown words are drawn a character to a run; `init` writes into one fixed buffer. What stays is listed under Copies of the words in memory. Tests: `reading_a_typed_code_copies_no_word`, `letters_outside_ascii_are_no_word`, `the_code_is_laid_out_in_one_buffer`. |
@@ -644,6 +672,12 @@ The security review of the built code (PR 132), attacks by a stolen member devic
 | The inbox design said requests beyond 32 are deleted; the code leaves them for the next round | The design now says what the code does, which the test `the_inbox_is_limited_in_count_and_size` already checked: deleting would drop requests of the person's own processes in a burst. |
 | 64 KiB per inbox request: do the lists of 32 and more devices fit | 32 devices take about 2.6 KB a list; the limit is now 12 MiB and 4 KiB, a `Merge` of any state a device can hold. Test: `the_lists_of_a_large_group_fit_the_inbox` (1000 members, about 78 KB). |
 | From the acceptance tests: the file of `taco-node init` is numbered (" 1. word") in three lines, the reader of the code took "1." for a word, and `--recovery-code-stdin` read one line, so the file could not remove a device | Marks of numbering are left out when they carry the number of the next word; a mark out of order is `CodeError::Numbering`; standard input is read whole up to 4 KiB. Tests: `a_numbered_code_gives_the_same_key`, `a_mark_out_of_order_or_a_bare_number_is_refused`, `a_mark_being_typed_is_no_problem_yet`, `the_code_on_standard_input_is_read_whole_up_to_4_kib`, `the_file_of_init_on_standard_input_removes_a_device`. |
+
+The second security review of PR 132:
+
+| Attack | In this design |
+|--------|----------------|
+| R and three of its keys are devices of the list. M pairs a phone H; R signs `Add(H, browser)` from all four keys with hashes ground below M's entry. The limit of four adders a device dropped M's entry from every copy, so H was a browser added only by R's keys and left with R. The same entries could take the last places of the epoch or of the 2048 members | No limit on adders per device; the epoch and member limits take entries by priority, so the first entry of every device of the list counts whatever others sign (Which `Add` entries count). Tests: `keys_of_the_thief_do_not_push_out_the_add_of_an_honest_member`, `a_flood_of_the_thief_does_not_use_up_the_epoch_for_an_honest_member`, `a_list_cuts_the_longest_adders_first`. |
 
 ### Tests
 
