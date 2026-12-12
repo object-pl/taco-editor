@@ -1,27 +1,37 @@
 //! The device's identity on disk: the group directory, in the layout `apps/taco-node` uses
-//! (`device.key`, `group.key`, `group.state`), so the editor and the node on one machine can share
-//! the folder. On Android it is a folder of the app's private files.
+//! (`device.key`, `group.state`), so the editor and the node on one machine can share the folder.
+//! On Android it is a folder of the app's private files.
 //!
 //! ```text
 //! device.key   the secret of this device (hex), never printed
-//! group.key    the group's secret; the creator has it, and a device that joined got it in the grant
-//! group.state  the signed device list and revocations (public)
+//! group.state  the member lists signed with the recovery code, the `Add` entries signed by
+//!              members and the devices' own names (public); written by one process at a time
+//!              ([`crate::writer`])
+//! group.lock   the lock of the process that writes group.state
+//! group.inbox/ requests to that process
+//! group.seen   when the node last heard another member (unix seconds)
 //! peers.known  where the other nodes of the group were last reached, one line per device in the
 //!              form of `peers.txt`; written by the joining device from the introductions of the
 //!              grant and kept up to date by the node (`taco-node`), read by the node at start
 //! ```
 //!
-//! [`Identity`] is what a running app keeps: the device key, the group key when there is one and the
-//! group state behind a lock, so a device that joins while the app runs is seen by the next sign,
-//! verify and encrypt of a session (`IdentityCrypto` shares the lock).
+//! No file holds a secret of the group. The recovery code is shown once when the group is created
+//! and is not stored. A folder of an earlier version may still hold `group.key`; nothing reads it,
+//! and its group is created again (docs/security.md).
+//!
+//! [`Identity`] is what a running app keeps: the device key and the group state behind a lock, so a
+//! device that joins while the app runs is seen by the next sign, verify and encrypt of a session
+//! (`IdentityCrypto` shares the lock).
 
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
-use taco_identity::{DeviceId, DeviceKey, GroupKey, GroupState, Introduction};
+use taco_identity::{DeviceId, DeviceKey, GroupState, Introduction, RecoveryCode};
 use taco_session::IdentityCrypto;
+
+use crate::writer::{self, Change, WriterLock};
 
 fn bad(message: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message.into())
@@ -89,47 +99,53 @@ impl GroupDir {
         self.file("group.state").exists()
     }
 
-    /// Creates a group with this device as its first member. The device key is made if the folder
-    /// has none yet.
-    pub fn create_group(&self, device_name: &str) -> io::Result<()> {
+    /// Creates a group with this device as its first member and returns its recovery code, which
+    /// the caller shows once; it is stored nowhere. The device key is made if the folder has none yet.
+    pub fn create_group(&self, device_name: &str) -> io::Result<RecoveryCode> {
+        self.create_group_with(device_name, crate::machine::hint)
+    }
+
+    /// [`create_group`](Self::create_group) with the machine hint given by `hint` (tests).
+    pub fn create_group_with(
+        &self,
+        device_name: &str,
+        hint: impl FnOnce(&taco_identity::GroupId) -> Option<taco_identity::MachineHint>,
+    ) -> io::Result<RecoveryCode> {
         fs::create_dir_all(&self.path)?;
         if self.has_group() {
             return Err(bad("the folder already holds a group"));
         }
-        let device = if self.has_device() {
-            DeviceKey::from_secret_bytes(from_hex32(&fs::read_to_string(self.file("device.key"))?)?)
-        } else {
-            let d = DeviceKey::generate();
-            write_secret(&self.file("device.key"), &d.secret_bytes())?;
-            d
-        };
-        let group_key = GroupKey::generate();
-        let now = unix_now();
-        let mut state = GroupState::create(&group_key, &device, device_name, now).map_err(|e| bad(e.to_string()))?;
+        let device = self.ensure_device()?;
+        let code = RecoveryCode::generate();
+        let recovery = code.key();
         // The machine this device is on, so that it is recognized when it joins again with a new key.
-        if let Some(hint) = crate::machine::hint(&group_key.id()) {
-            state.record_machine(&group_key, device.id(), hint, now).map_err(|e| bad(e.to_string()))?;
-        }
-        write_secret(&self.file("group.key"), &group_key.secret_bytes())?;
-        self.save_state(&state)
+        let machine = hint(&recovery.id());
+        let state = GroupState::create_with(&recovery, &device, device_name, machine, unix_now())
+            .map_err(|e| bad(e.to_string()))?;
+        drop(recovery);
+        let _lock = WriterLock::take_within(&self.path, writer::ANSWER_WAIT)?
+            .ok_or_else(|| bad("another process holds the group folder"))?;
+        self.save_state(&state)?;
+        Ok(code)
     }
 
-    /// Takes this device out of its group: the files that make it a member (`group.state`,
-    /// `group.key`, the peers the group last reached, this device's own address line) and the node's
-    /// two repositories of the group (`peers.git`, `session.git`) are removed. The device key stays. It is the identity of this device, not a secret of the group:
-    /// the device keeps its id when it creates or joins another group, and nothing about the old
-    /// group can be read from it. `peers.txt`, `machine.toml` and `relay` are the owner's own
-    /// settings and stay as well. The caller stops the node first; a node that runs keeps what it
-    /// has loaded. A folder without a group is left as it is.
+    /// Takes this device out of its group: the files that make it a member (`group.state`, the
+    /// peers the group last reached, this device's own address line, a `group.key` of an earlier
+    /// version) and the node's two repositories of the group (`peers.git`, `session.git`) are
+    /// removed. The device key stays. It is the identity of this device, not a secret of the
+    /// group: the device keeps its id when it creates or joins another group, and nothing about
+    /// the old group can be read from it. `peers.txt`, `machine.toml` and `relay` are the owner's
+    /// own settings and stay as well. The caller stops the node first; a node that runs keeps
+    /// what it has loaded. A folder without a group is left as it is.
     pub fn leave(&self) -> io::Result<()> {
-        for name in ["group.state", "group.key", "peers.known", "peers.known.tmp", "self.addr"] {
+        for name in ["group.state", "group.key", "group.seen", "peers.known", "peers.known.tmp", "self.addr"] {
             match fs::remove_file(self.file(name)) {
                 Ok(()) => {}
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {}
                 Err(e) => return Err(io::Error::new(e.kind(), format!("{name} was not removed: {e}"))),
             }
         }
-        for name in ["peers.git", "session.git"] {
+        for name in ["peers.git", "session.git", writer::INBOX_DIR] {
             match fs::remove_dir_all(self.file(name)) {
                 Ok(()) => {}
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {}
@@ -151,9 +167,9 @@ impl GroupDir {
     }
 
     /// Replaces the device key with a new one, for a device that is in no group: its old key was
-    /// removed from the group it joins again (a revoked key stays out for good), or is still listed
-    /// there after it left. The machine is the same, so the introducer can still ask whether the new
-    /// device replaces the old entry.
+    /// removed from the group it joins again (a removed key stays out for good), or is still listed
+    /// there after it left. The machine is the same, so the introducer can tell the person that the
+    /// new device may be the old entry again.
     pub fn renew_device(&self) -> io::Result<DeviceKey> {
         if self.has_group() {
             return Err(bad("the device key of a device in a group is not replaced"));
@@ -164,9 +180,50 @@ impl GroupDir {
         Ok(d)
     }
 
+    /// Writes `group.state` in one step. Only the process that holds the writer lock calls it
+    /// ([`change`](Self::change), the node, the joining device before its node starts).
     pub fn save_state(&self, state: &GroupState) -> io::Result<()> {
         let bytes = state.to_bytes().map_err(|e| bad(e.to_string()))?;
-        fs::write(self.file("group.state"), bytes)
+        writer::write_atomic(&self.path, "group.state", &bytes)
+    }
+
+    /// The group state on disk, checked.
+    pub fn read_state(&self) -> io::Result<GroupState> {
+        let bytes = fs::read(self.file("group.state")).map_err(|e| {
+            if e.kind() == io::ErrorKind::NotFound { bad("this device is not in a group yet") } else { e }
+        })?;
+        GroupState::from_bytes(&bytes).map_err(|e| bad(e.to_string()))
+    }
+
+    /// Makes `change` and returns the state after it. When no other process holds the group folder,
+    /// this one takes the lock, signs and writes; when one does (the node), the change goes to its
+    /// inbox and this waits for the answer (at most [`writer::ANSWER_WAIT`]).
+    pub fn change(&self, change: Change) -> io::Result<GroupState> {
+        match WriterLock::try_take(&self.path)? {
+            Some(_lock) => {
+                let key = self.ensure_device()?;
+                let mut state = self.read_state()?;
+                writer::apply(&mut state, &key, &change, unix_now()).map_err(io::Error::other)?;
+                self.save_state(&state)?;
+                Ok(state)
+            }
+            None => {
+                writer::submit(&self.path, &change, writer::ANSWER_WAIT)?;
+                self.read_state()
+            }
+        }
+    }
+
+    /// When the node last heard another member of the group, if it ever did. The window of the
+    /// recovery code warns when it is long ago: the lists signed then may miss what the group did
+    /// since (docs/security.md, "Races").
+    pub fn last_seen(&self) -> Option<u64> {
+        fs::read_to_string(self.file("group.seen")).ok()?.trim().parse().ok()
+    }
+
+    /// Notes that the node heard another member at `now`.
+    pub fn mark_seen(&self, now: u64) -> io::Result<()> {
+        writer::write_atomic(&self.path, "group.seen", now.to_string().as_bytes())
     }
 
     /// The introductions of `peers.known`, `peers.txt` and `self.addr`: lines of a device id and
@@ -223,18 +280,11 @@ impl GroupDir {
         out
     }
 
-    pub fn save_group_key(&self, key: &GroupKey) -> io::Result<()> {
-        write_secret(&self.file("group.key"), &key.secret_bytes())
-    }
-
-    /// Adds a device to the group by hand; only the device that holds `group.key` can. Pairing does
-    /// this through [`crate::pair`]; tests and scripts use this one.
+    /// Adds a device to the group by hand, with an `Add` signed by this device. Pairing does this
+    /// through [`crate::pair`]; tests and scripts use this one.
     pub fn enroll(&self, device: DeviceId, name: &str) -> io::Result<()> {
-        let loaded = self.load()?;
-        let group_key = loaded.group_key().ok_or_else(|| bad("this folder has no group.key"))?;
-        let mut state = loaded.state.read().unwrap_or_else(|e| e.into_inner()).clone();
-        state.add_device(&group_key, device, name, unix_now()).map_err(|e| bad(e.to_string()))?;
-        self.save_state(&state)
+        self.load()?;
+        self.change(Change::Add { device, name: name.to_owned(), machine: None, browser: false }).map(|_| ())
     }
 
     /// Loads the identity. Fails when there is no device key, no group state, or this device is not
@@ -242,25 +292,11 @@ impl GroupDir {
     pub fn load(&self) -> io::Result<Identity> {
         let secret = from_hex32(&fs::read_to_string(self.file("device.key"))?)?;
         let device = DeviceKey::from_secret_bytes(secret);
-        let group_key = match fs::read_to_string(self.file("group.key")) {
-            Ok(text) => Some(GroupKey::from_secret_bytes(from_hex32(&text)?)),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
-            Err(e) => return Err(e),
-        };
-        let bytes = fs::read(self.file("group.state")).map_err(|e| {
-            if e.kind() == io::ErrorKind::NotFound { bad("this device is not in a group yet") } else { e }
-        })?;
-        let state = GroupState::from_bytes(&bytes).map_err(|e| bad(e.to_string()))?;
+        let state = self.read_state()?;
         if !state.admits(&device.id()) {
             return Err(bad("this device is not an admitted member of the group in group.state"));
         }
-        Ok(Identity {
-            dir: self.clone(),
-            secret,
-            id: device.id(),
-            group_key_secret: group_key.map(|k| k.secret_bytes()),
-            state: Arc::new(RwLock::new(state)),
-        })
+        Ok(Identity { dir: self.clone(), secret, id: device.id(), state: Arc::new(RwLock::new(state)) })
     }
 }
 
@@ -271,7 +307,6 @@ pub struct Identity {
     dir: GroupDir,
     secret: [u8; 32],
     id: DeviceId,
-    group_key_secret: Option<[u8; 32]>,
     state: Arc<RwLock<GroupState>>,
 }
 
@@ -287,10 +322,6 @@ impl Identity {
     /// This device's key, for signing a decision of the approval inbox. Handle it like any secret.
     pub fn device_key(&self) -> DeviceKey {
         DeviceKey::from_secret_bytes(self.secret)
-    }
-
-    pub fn group_key(&self) -> Option<GroupKey> {
-        self.group_key_secret.map(GroupKey::from_secret_bytes)
     }
 
     pub fn state(&self) -> Arc<RwLock<GroupState>> {
@@ -324,7 +355,7 @@ mod tests {
         let a = GroupDir::new(temp("a"));
         let b = GroupDir::new(temp("b"));
         assert!(a.load().is_err(), "an empty folder holds no identity");
-        a.create_group("first").unwrap();
+        let code = a.create_group("first").unwrap();
         assert!(a.create_group("again").is_err());
         let b_key = b.ensure_device().unwrap();
         assert!(b.load().is_err(), "a device key is not membership");
@@ -332,8 +363,44 @@ mod tests {
         fs::copy(a.path().join("group.state"), b.path().join("group.state")).unwrap();
         let loaded = b.load().unwrap();
         assert_eq!(loaded.members().len(), 2);
-        assert!(loaded.group_key().is_none(), "the introducer keeps the group key");
+        // The code is the group's key and is in no file; b, a member, enrolls the next device.
+        assert_eq!(code.key().id(), loaded.state().read().unwrap().group());
+        let words = code.to_text();
+        for file in fs::read_dir(a.path()).unwrap().flatten() {
+            let text = fs::read(file.path()).unwrap_or_default();
+            assert!(!text.windows(words.len()).any(|w| w == words.as_bytes()), "{:?}", file.path());
+        }
+        b.enroll(DeviceKey::generate().id(), "third").unwrap();
+        assert_eq!(b.load().unwrap().members().len(), 3);
         let _ = (fs::remove_dir_all(a.path()), fs::remove_dir_all(b.path()));
+    }
+
+    #[test]
+    fn a_change_goes_to_the_inbox_while_another_process_holds_the_folder() {
+        let a = GroupDir::new(temp("held"));
+        a.create_group("first").unwrap();
+        // The node: it holds the lock and reads the inbox.
+        let lock = WriterLock::try_take(a.path()).unwrap().unwrap();
+        let node = {
+            let a = a.clone();
+            std::thread::spawn(move || {
+                let key = a.ensure_device().unwrap();
+                let mut state = a.read_state().unwrap();
+                for _ in 0..100 {
+                    if writer::process_inbox(a.path(), &mut state, &key, unix_now()) {
+                        a.save_state(&state).unwrap();
+                        return;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+            })
+        };
+        let tablet = DeviceKey::generate().id();
+        let state = a.change(Change::Add { device: tablet, name: "tablet".into(), machine: None, browser: false });
+        node.join().unwrap();
+        assert!(state.unwrap().admits(&tablet));
+        drop(lock);
+        let _ = fs::remove_dir_all(a.path());
     }
 
     #[test]
@@ -362,7 +429,7 @@ mod tests {
         a.leave().unwrap();
         assert!(!a.path().join("peers.git").exists() && !a.path().join("session.git").exists());
         assert!(!a.has_group());
-        for gone in ["group.state", "group.key", "peers.known", "self.addr"] {
+        for gone in ["group.state", "peers.known", "self.addr"] {
             assert!(!a.path().join(gone).exists(), "{gone} is still there");
         }
         assert!(a.has_device(), "the device key stays");

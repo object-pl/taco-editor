@@ -8470,6 +8470,8 @@ name = "taco-pair"
 version = "0.0.0"
 dependencies = [
  "iroh",
+ "postcard",
+ "serde",
  "taco-identity",
  "taco-net",
  "taco-session",

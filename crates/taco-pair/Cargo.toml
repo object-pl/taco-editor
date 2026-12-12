@@ -10,6 +10,9 @@ publish.workspace = true
 [dependencies]
 taco-identity = { path = "../taco-identity" }
 taco-session = { path = "../taco-session" }
+# The requests of the group inbox (src/writer.rs).
+postcard.workspace = true
+serde.workspace = true
 
 # Pairing through a relay (src/net.rs). The browser build of the editor pairs on its own (apps/taco-web).
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]

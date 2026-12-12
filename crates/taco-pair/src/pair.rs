@@ -24,10 +24,16 @@
 //! dropped (the window is closed).
 //!
 //! The joining device sends a join request signed with its own key and gets the grant: the group
-//! state and the group key sealed to its device key. The checks are `taco_identity::Pairing`'s: the
-//! token works once, the code expires, a wrong token leaves the code usable. Requests of both paths
-//! are answered one at a time, so a device that reaches the introducer both ways is added once; the
-//! slower path is told that the code was used.
+//! state with an `Add` of the new device that the introducer signed with its device key. The
+//! process that holds the group folder signs it ([`crate::writer`]): the editor or the tray when no
+//! node runs, the node otherwise, asked through the inbox. The checks are
+//! `taco_identity::Pairing`'s: the token works once, the code expires, a wrong token leaves the
+//! code usable. Requests of both paths are answered one at a time, so a device that reaches the
+//! introducer both ways is added once; the slower path is told that the code was used.
+//!
+//! A device that joins from a machine an earlier member was added from is added as a new device;
+//! [`Joined::same_machine`] names the earlier entry so the window can say so. The earlier entry
+//! leaves only with the recovery code.
 //!
 //! A TCP frame is a 4-byte big-endian length and the bytes; over iroh one request and one answer of
 //! the `taco/pair-sealed/1` service carry the same bytes. Every frame is sealed with a key made
@@ -37,8 +43,7 @@
 //! without an answer. Over iroh the QUIC connection is encrypted as well, and the joining device
 //! checks that the endpoint holds the key the code names. Inside, the request is signed by the new
 //! device and carries the token; the answer starts with 1 and the grant, or with 0 and a message.
-//! The grant holds the group key encrypted to the new device's own key as well, a second layer that
-//! stays when the code leaks after the fact. The grant is followed by the introductions: where the
+//! The grant holds no secret. The grant is followed by the introductions: where the
 //! introducer's node and the nodes it knows can be reached (`GroupDir::introductions`, from
 //! `self.addr`, `peers.txt` and `peers.known`). The joining device keeps them in `peers.known`, which
 //! its node reads at start, so it finds the group without a `peers.txt`. An introducer of an earlier
@@ -55,22 +60,23 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, RwLock};
 use std::thread::JoinHandle;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use taco_identity::{
-    DeviceEntry, DeviceId, DeviceKey, GroupKey, GroupState, IdentityError, JoinGrant, JoinRequest, MachineHint,
-    Pairing, PairingOffer, Signed,
+    DeviceEntry, DeviceId, DeviceKey, GroupState, IdentityError, JoinGrant, JoinRequest, MachineHint, Pairing,
+    PairingOffer, Signed,
 };
 
 use crate::identity::{GroupDir, Identity, unix_now};
+use crate::writer::Change;
 
 /// How long a pairing code works.
 pub const CODE_TTL_SECS: u64 = 300;
 const MAX_FRAME: usize = 256 * 1024;
 const IO_TIMEOUT: Duration = Duration::from_secs(10);
-/// How long the introducer waits for the answer to "replace the old entry?" before it adds the
-/// device as a new one. The joining device waits that long, and [`IO_TIMEOUT`] more, for its grant.
-pub const REPLACE_WAIT: Duration = Duration::from_secs(60);
+/// How long the joining device waits for its grant: the introducer may ask its node to sign the
+/// `Add` ([`crate::writer::ANSWER_WAIT`]).
+pub const GRANT_WAIT: Duration = Duration::from_secs(20);
 
 fn bad(message: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message.into())
@@ -112,20 +118,9 @@ pub fn lan_address() -> IpAddr {
 pub struct Joined {
     pub device: DeviceId,
     pub name: String,
-    /// The earlier entry of the same machine that the introducer replaced, if it did.
-    pub replaced: Option<DeviceEntry>,
-}
-
-/// The question the introducer asks when the device that wants to join looks like one that was in
-/// the group before: the same machine hint under a key that is not the new one. The joining device
-/// waits for [`PairHost::answer`] (at most [`REPLACE_WAIT`]).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ReplaceQuestion {
-    pub new_device: DeviceId,
-    /// The name the joining device gave itself.
-    pub new_name: String,
-    /// The entry it would replace, with the name the group shows for it.
-    pub old: DeviceEntry,
+    /// A member that was added from the same machine: the device may be that one again, under a
+    /// new key. It stays a member until the recovery code removes it.
+    pub same_machine: Option<DeviceEntry>,
 }
 
 /// The paths over iroh: through the relay, or directly when the two devices see each other.
@@ -181,14 +176,9 @@ impl HostOptions {
 /// sealed answer out. The code works once, so the paths share it.
 pub(crate) struct Exchange {
     offer: PairingOffer,
-    group_key: GroupKey,
-    device_key: DeviceKey,
     state: Arc<RwLock<GroupState>>,
     dir: GroupDir,
     pairing: Mutex<Pairing>,
-    ask: Arc<AtomicBool>,
-    questions: Sender<ReplaceQuestion>,
-    answers: Mutex<Receiver<bool>>,
     joined: Sender<Joined>,
     stop: Arc<AtomicBool>,
     done: AtomicBool,
@@ -217,9 +207,7 @@ impl Exchange {
     pub(crate) fn answer(&self, request_frame: &[u8]) -> Option<Vec<u8>> {
         let request = self.offer.open_request(request_frame).ok()?;
         let mut pairing = self.pairing.lock().unwrap_or_else(|e| e.into_inner());
-        let answers = self.answers.lock().unwrap_or_else(|e| e.into_inner());
-        let asker = Asker { enabled: &self.ask, questions: &self.questions, answers: &answers, stop: &self.stop };
-        let answer = serve(&request, &self.group_key, &self.device_key, &self.state, &self.dir, &mut pairing, &asker);
+        let answer = serve(&request, &self.state, &self.dir, &mut pairing);
         let reply = match &answer {
             Ok((grant, _)) => [&[1u8][..], grant].concat(),
             Err(e) => [&[0u8][..], e.to_string().as_bytes()].concat(),
@@ -240,9 +228,6 @@ pub struct PairHost {
     expires_at: u64,
     qr: Option<taco_identity::QrMatrix>,
     joined: Receiver<Joined>,
-    ask: Arc<AtomicBool>,
-    questions: Receiver<ReplaceQuestion>,
-    answers: Sender<bool>,
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
     #[cfg(not(target_arch = "wasm32"))]
@@ -251,9 +236,9 @@ pub struct PairHost {
 }
 
 impl PairHost {
-    /// Starts listening on the local network only. The identity must hold the group key (the
-    /// creator or a device that joined). `advertise` is the address the code names (see
-    /// [`lan_address`]); `port` 0 picks a free one.
+    /// Starts listening on the local network only. Any member that did not join as a browser can
+    /// pair a device. `advertise` is the address the code names (see [`lan_address`]); `port` 0
+    /// picks a free one.
     pub fn start(identity: &Identity, advertise: IpAddr, port: u16, ttl_secs: u64) -> io::Result<PairHost> {
         Self::start_with(identity, &HostOptions::lan(advertise, port, ttl_secs))
     }
@@ -261,8 +246,10 @@ impl PairHost {
     /// Starts the paths `options` names. A path that cannot start is left out of the code and
     /// named by [`unavailable`](Self::unavailable); only when none starts is this an error.
     pub fn start_with(identity: &Identity, options: &HostOptions) -> io::Result<PairHost> {
-        let group_key =
-            identity.group_key().ok_or_else(|| bad("this device has no group key to enroll others with"))?;
+        let me = identity.state().read().unwrap_or_else(|e| e.into_inner()).member(&identity.device_id());
+        if me.is_none_or(|m| m.browser) {
+            return Err(bad("this device cannot add devices to the group"));
+        }
         let stop = Arc::new(AtomicBool::new(false));
         let mut hints = Vec::new();
         let mut unavailable = Vec::new();
@@ -308,19 +295,11 @@ impl PairHost {
         let expires_at = offer.expires_at;
         let qr = offer.to_qr().ok();
         let (tx, joined) = mpsc::channel();
-        let (ask_tx, questions) = mpsc::channel();
-        let (answers, answer_rx) = mpsc::channel();
-        let ask = Arc::new(AtomicBool::new(false));
         let exchange = Arc::new(Exchange {
             offer,
-            group_key,
-            device_key: identity.device_key(),
             state: identity.state(),
             dir: identity.dir().clone(),
             pairing: Mutex::new(pairing),
-            ask: ask.clone(),
-            questions: ask_tx,
-            answers: Mutex::new(answer_rx),
             joined: tx,
             stop: stop.clone(),
             done: AtomicBool::new(false),
@@ -340,9 +319,6 @@ impl PairHost {
             expires_at,
             qr,
             joined,
-            ask,
-            questions,
-            answers,
             stop,
             thread,
             #[cfg(not(target_arch = "wasm32"))]
@@ -375,56 +351,6 @@ impl PairHost {
     /// The device that joined, once it has.
     pub fn joined(&self) -> Option<Joined> {
         self.joined.try_recv().ok()
-    }
-
-    /// Whether the host asks before it adds a device that looks like an earlier member (the same
-    /// machine under a new key). Off by default: a host nobody watches adds the device as a new one.
-    /// A window turns it on and then answers [`question`](Self::question) with [`answer`](Self::answer).
-    pub fn ask_to_replace(&self, on: bool) {
-        self.ask.store(on, Ordering::Relaxed);
-    }
-
-    /// The question waiting for an answer, once there is one. It is returned once.
-    pub fn question(&self) -> Option<ReplaceQuestion> {
-        self.questions.try_recv().ok()
-    }
-
-    /// Answers the question: `true` revokes the old entry and adds the device under its name,
-    /// `false` adds the device as a new one. An answer given while no question waits is dropped
-    /// when the next question comes.
-    pub fn answer(&self, replace: bool) {
-        let _ = self.answers.send(replace);
-    }
-}
-
-/// What `serve` needs to ask the person at the introducer.
-struct Asker<'a> {
-    enabled: &'a AtomicBool,
-    questions: &'a Sender<ReplaceQuestion>,
-    answers: &'a Receiver<bool>,
-    stop: &'a AtomicBool,
-}
-
-impl Asker<'_> {
-    /// Asks and waits. `Ok(false)` when nobody answers in time; an error when the host is closed
-    /// meanwhile (the pairing is over, and nothing is added).
-    fn replace(&self, question: ReplaceQuestion) -> io::Result<bool> {
-        while self.answers.try_recv().is_ok() {}
-        if self.questions.send(question).is_err() {
-            return Ok(false);
-        }
-        let started = Instant::now();
-        while started.elapsed() < REPLACE_WAIT {
-            if self.stop.load(Ordering::Relaxed) {
-                return Err(bad("the pairing was closed before the question was answered"));
-            }
-            match self.answers.recv_timeout(Duration::from_millis(100)) {
-                Ok(replace) => return Ok(replace),
-                Err(mpsc::RecvTimeoutError::Timeout) => {}
-                Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(false),
-            }
-        }
-        Ok(false)
     }
 }
 
@@ -470,51 +396,36 @@ fn serve_lan(listener: TcpListener, exchange: &Exchange) {
 
 fn serve(
     bytes: &[u8],
-    group_key: &GroupKey,
-    device_key: &DeviceKey,
     state: &Arc<RwLock<GroupState>>,
     dir: &GroupDir,
     pairing: &mut Pairing,
-    asker: &Asker<'_>,
 ) -> io::Result<(Vec<u8>, Joined)> {
     let request = Signed::<JoinRequest>::from_bytes(bytes).map_err(|e| bad(e.to_string()))?;
-    // A device that looks like an earlier member: ask first, with no lock held while the person decides.
-    let mut replace: Option<DeviceEntry> = None;
-    if asker.enabled.load(Ordering::Relaxed) {
-        let candidate = {
-            let guard = state.read().unwrap_or_else(|e| e.into_inner());
-            pairing.inspect(group_key, &guard, &request, unix_now())
-        };
-        // A request that fails the checks falls through to `accept`, which says why.
-        if let Ok(candidate) = candidate
-            && let Some(old) = candidate.same_machine
-        {
-            let question = ReplaceQuestion { new_device: candidate.device, new_name: candidate.name, old: old.clone() };
-            if asker.replace(question)? {
-                replace = Some(old);
-            }
-        }
-    }
+    // The checks of the code first, on what this process holds: a stranger reaches no writer.
+    let candidate = {
+        let guard = state.read().unwrap_or_else(|e| e.into_inner());
+        pairing.inspect(&guard, &request, unix_now()).map_err(|e| bad(e.to_string()))?
+    };
+    // The writer of the group folder signs the `Add`: this process, or the node through its inbox.
+    let change = Change::Add {
+        device: candidate.device,
+        name: candidate.name.clone(),
+        machine: candidate.machine,
+        browser: false,
+    };
+    let next = dir.change(change)?;
+    let grant = pairing.grant_from(&next, &request, unix_now()).map_err(|e| bad(e.to_string()))?;
     let mut guard = state.write().unwrap_or_else(|e| e.into_inner());
-    // Work on a copy: the shared state changes only once the new list is on disk.
-    let mut next = guard.clone();
-    let grant = match &replace {
-        Some(old) => pairing.accept_replacing(group_key, device_key, &mut next, &request, old.id, unix_now()),
-        None => pairing.accept(group_key, &mut next, &request, unix_now()),
-    }
-    .map_err(|e| bad(e.to_string()))?;
-    dir.save_state(&next)?;
-    *guard = next;
-    let joined = request.verify().map_err(|e| bad(e.to_string()))?;
-    let introductions = dir.introductions(&guard, &joined.device);
+    guard.merge(&next).map_err(|e| bad(e.to_string()))?;
+    let introductions = dir.introductions(&guard, &candidate.device);
     Ok((
         grant.to_bytes_with(&introductions).map_err(|e| bad(e.to_string()))?,
-        Joined { device: joined.device, name: joined.name, replaced: replace },
+        Joined { device: candidate.device, name: candidate.name, same_machine: candidate.same_machine },
     ))
 }
 
 /// The joining device's side: sends the request named by `code` and saves what the grant brings
-/// (`group.key`, `group.state`) in `dir`. Returns the number of devices now in the group.
+/// (`group.state`, `peers.known`) in `dir`. Returns the number of devices now in the group.
 pub fn join(dir: &GroupDir, code: &str, name: &str) -> io::Result<usize> {
     join_at(dir, code, name, None)
 }
@@ -527,8 +438,7 @@ pub fn join_at(dir: &GroupDir, code: &str, name: &str, connect_to: Option<Socket
 
 /// [`join_at`] with the machine hint given by `hint` (it gets the group id of the code) instead of
 /// read from this machine, for a test that is a device with a known machine. The hint is only a
-/// hint: the introducer may ask whether this device replaces an earlier member of the same machine,
-/// and the answer can take up to [`REPLACE_WAIT`].
+/// hint: the introducer tells the person when an earlier member was added from the same machine.
 pub fn join_from(
     dir: &GroupDir,
     code: &str,
@@ -567,8 +477,8 @@ fn call_lan(addr: SocketAddr, request_frame: &[u8]) -> io::Result<Vec<u8>> {
     stream.set_read_timeout(Some(IO_TIMEOUT))?;
     stream.set_write_timeout(Some(IO_TIMEOUT))?;
     write_frame(&mut stream, request_frame)?;
-    // The introducer may ask a person whether this device replaces an earlier one.
-    stream.set_read_timeout(Some(REPLACE_WAIT + IO_TIMEOUT))?;
+    // The introducer may ask its node to sign the `Add`.
+    stream.set_read_timeout(Some(GRANT_WAIT))?;
     // No answer at all is not the device that showed the code (or the code is wrong).
     read_frame(&mut stream)
         .map_err(|e| io::Error::new(e.kind(), format!("no answer; is the code the one it shows? ({e})")))
@@ -582,7 +492,7 @@ type PathResult = (String, io::Result<Vec<u8>>);
 ///
 /// A device whose key the group refuses (it was removed from the group, or it left and is still
 /// listed) makes a new key and asks once more with the same code: a refused request leaves the code
-/// usable, and the introducer may ask whether the new key replaces the old entry of this machine.
+/// usable, and the introducer is told that the new key comes from the machine of the old entry.
 pub fn join_with(
     dir: &GroupDir,
     code: &str,
@@ -600,11 +510,11 @@ pub fn join_with(
     }
 }
 
-/// Whether the introducer refused this device's key itself: revoked, or already in the list.
+/// Whether the introducer refused this device's key itself: removed, or already in the list.
 fn key_refused(e: &io::Error) -> bool {
     let text = e.to_string();
     text.starts_with(REFUSED)
-        && [IdentityError::Revoked.to_string(), IdentityError::AlreadyMember.to_string()]
+        && [IdentityError::Removed.to_string(), IdentityError::AlreadyMember.to_string()]
             .iter()
             .any(|why| text.ends_with(why.as_str()))
 }
@@ -680,7 +590,7 @@ fn join_once(
                 std::thread::Builder::new()
                     .name("taco-pair-join-net".into())
                     .spawn(move || {
-                        let deadline = REPLACE_WAIT + IO_TIMEOUT * 3;
+                        let deadline = GRANT_WAIT + IO_TIMEOUT * 2;
                         let _ = tx.send((label, crate::net::call(&peer, &net_paths, frame, deadline)));
                     })
                     .map_err(|e| io::Error::other(format!("cannot start the relay path: {e}")))?;
@@ -726,7 +636,7 @@ fn join_once(
 /// Saves what the grant brings and returns the number of devices now in the group.
 fn keep_grant(dir: &GroupDir, offer: &PairingOffer, device: &DeviceKey, grant: &[u8]) -> io::Result<usize> {
     let (grant, introductions) = JoinGrant::from_bytes_with(grant).map_err(|e| bad(e.to_string()))?;
-    let (group_key, state) = grant.open(device, &offer.group).map_err(|e| bad(e.to_string()))?;
+    let state = grant.open(device, &offer.group).map_err(|e| bad(e.to_string()))?;
     // Only members are kept, and not this device. The node starts when `group.state`
     // appears, so the addresses are written first.
     let known: Vec<_> =
@@ -734,7 +644,7 @@ fn keep_grant(dir: &GroupDir, offer: &PairingOffer, device: &DeviceKey, grant: &
     if !known.is_empty() {
         dir.save_known_peers(&known)?;
     }
-    dir.save_group_key(&group_key)?;
+    // No node runs on a folder without a group, so this process is the writer.
     dir.save_state(&state)?;
     Ok(state.members().map(|m| m.len()).unwrap_or(0))
 }
@@ -781,12 +691,50 @@ mod tests {
         assert_eq!(a.load().unwrap().members().len(), 2);
         let ident_b = b.load().unwrap();
         assert_eq!(ident_b.members().len(), 2);
-        assert!(ident_b.group_key().is_some(), "the grant carries the group key");
+        assert_eq!(ident_b.state().read().unwrap().member(&joined.device).unwrap().added_by, [ident_a.device_id()]);
         // The code works once.
-        let again = join(&GroupDir::new(temp("c")), host.code(), "third");
+        let c = GroupDir::new(temp("c"));
+        let again = join(&c, host.code(), "third");
         assert!(again.is_err());
+        // The device that joined pairs the next one with its own key: there is no group key.
+        let host_b = PairHost::start(&ident_b, IpAddr::V4(Ipv4Addr::LOCALHOST), 0, 60).unwrap();
+        assert_eq!(join(&c, host_b.code(), "third").unwrap(), 3);
         for d in ["a", "b", "c"] {
             let _ = fs::remove_dir_all(temp(d));
+        }
+    }
+
+    #[test]
+    fn while_a_node_holds_the_folder_it_signs_the_add_through_its_inbox() {
+        let a = GroupDir::new(temp("held-a"));
+        let b = GroupDir::new(temp("held-b"));
+        a.create_group("desktop").unwrap();
+        let ident_a = a.load().unwrap();
+        // The node of the introducer: it holds the lock and answers the inbox until a device joined.
+        let lock = crate::writer::WriterLock::try_take(a.path()).unwrap().unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let node = {
+            let (a, stop) = (a.clone(), stop.clone());
+            std::thread::spawn(move || {
+                let key = a.ensure_device().unwrap();
+                let mut state = a.read_state().unwrap();
+                while !stop.load(Ordering::Relaxed) {
+                    if crate::writer::process_inbox(a.path(), &mut state, &key, unix_now()) {
+                        a.save_state(&state).unwrap();
+                    }
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+            })
+        };
+        let host = PairHost::start(&ident_a, IpAddr::V4(Ipv4Addr::LOCALHOST), 0, 60).unwrap();
+        assert_eq!(join(&b, host.code(), "tablet").unwrap(), 2);
+        stop.store(true, Ordering::Relaxed);
+        node.join().unwrap();
+        drop(lock);
+        assert_eq!(a.load().unwrap().members().len(), 2);
+        assert_eq!(ident_a.members().len(), 2, "the editor's own copy took the node's state in");
+        for d in [a.path(), b.path()] {
+            let _ = fs::remove_dir_all(d);
         }
     }
 
@@ -901,27 +849,6 @@ mod tests {
         (a, old, id)
     }
 
-    /// The joining device on its own thread: it waits for the introducer's answer.
-    fn join_later(
-        dir: &GroupDir,
-        code: &str,
-        name: &'static str,
-        hint: impl FnOnce(&taco_identity::GroupId) -> Option<MachineHint> + Send + 'static,
-    ) -> JoinHandle<io::Result<usize>> {
-        let (dir, code) = (dir.clone(), code.to_owned());
-        std::thread::spawn(move || join_from(&dir, &code, name, None, hint))
-    }
-
-    fn wait_question(host: &PairHost) -> ReplaceQuestion {
-        for _ in 0..200 {
-            if let Some(q) = host.question() {
-                return q;
-            }
-            std::thread::sleep(Duration::from_millis(25));
-        }
-        panic!("no question was asked");
-    }
-
     fn cleanup(tags: &[&str]) {
         for t in tags {
             let _ = fs::remove_dir_all(temp(t));
@@ -929,90 +856,58 @@ mod tests {
     }
 
     #[test]
-    fn the_same_machine_with_a_new_key_replaces_the_old_entry_when_the_introducer_says_yes() {
-        let (a, _old, old_id) = group_with_a_tablet("rep");
+    fn the_same_machine_with_a_new_key_is_named_and_added_as_a_new_device() {
+        let (a, _old, old_id) = group_with_a_tablet("same");
         let ident = a.load().unwrap();
         let host = PairHost::start(&ident, LOCAL, 0, 60).unwrap();
-        host.ask_to_replace(true);
-        let again = GroupDir::new(temp("rep-again"));
-        let joining = join_later(&again, host.code(), "Tablet", machine("fake-tablet"));
-        let q = wait_question(&host);
-        assert_eq!(q.old.id, old_id);
-        assert_eq!(q.old.name, "Fake Tab S9");
-        assert_eq!(q.new_name, "Tablet");
-        host.answer(true);
-        assert_eq!(joining.join().unwrap().unwrap(), 2, "the old tablet is replaced, not added to");
+        let again = GroupDir::new(temp("same-again"));
+        assert_eq!(join_from(&again, host.code(), "Tablet", None, machine("fake-tablet")).unwrap(), 3);
         let joined = wait_joined(&host);
-        assert_eq!(joined.replaced.map(|e| e.id), Some(old_id));
-        let new_id = again.ensure_device().unwrap().id();
-        assert_eq!(joined.device, new_id);
-        // The state in memory, on the introducer's disk and on the new device agree.
-        for state in [ident.state().read().unwrap().clone(), a.load().unwrap().state().read().unwrap().clone()] {
-            assert!(state.is_revoked(&old_id) && !state.admits(&old_id));
-            assert!(state.admits(&new_id));
-            assert_eq!(state.name_of(&new_id).as_deref(), Some("Fake Tab S9"), "the new key takes the old name");
-        }
-        assert!(again.load().unwrap().state().read().unwrap().admits(&new_id));
-        cleanup(&["rep-a", "rep-old", "rep-again"]);
-    }
-
-    #[test]
-    fn the_introducer_can_say_no_and_the_device_is_added_as_a_new_one() {
-        let (a, _old, old_id) = group_with_a_tablet("no");
-        let host = PairHost::start(&a.load().unwrap(), LOCAL, 0, 60).unwrap();
-        host.ask_to_replace(true);
-        let again = GroupDir::new(temp("no-again"));
-        let joining = join_later(&again, host.code(), "Tablet", machine("fake-tablet"));
-        wait_question(&host);
-        host.answer(false);
-        assert_eq!(joining.join().unwrap().unwrap(), 3);
-        let joined = wait_joined(&host);
-        assert!(joined.replaced.is_none());
+        assert_eq!(joined.same_machine.as_ref().map(|e| e.id), Some(old_id));
+        assert_eq!(joined.same_machine.map(|e| e.name).as_deref(), Some("Fake Tab S9"));
+        // Only the recovery code removes the old entry; pairing adds and never removes.
         let state = a.load().unwrap().state().read().unwrap().clone();
-        assert!(state.admits(&old_id), "the old entry stays");
+        assert!(state.admits(&old_id) && state.admits(&joined.device));
         assert_eq!(state.name_of(&joined.device).as_deref(), Some("Tablet"));
-        cleanup(&["no-a", "no-old", "no-again"]);
+        cleanup(&["same-a", "same-old", "same-again"]);
     }
 
     #[test]
-    fn without_a_hint_or_with_another_machine_or_without_asking_nothing_is_asked() {
-        let (a, _old, old_id) = group_with_a_tablet("quiet");
+    fn without_a_hint_or_with_another_machine_nothing_is_named() {
+        let (a, _old, _) = group_with_a_tablet("quiet");
         let ident = a.load().unwrap();
         // A device of an earlier version sends no hint.
         let host = PairHost::start(&ident, LOCAL, 0, 60).unwrap();
-        host.ask_to_replace(true);
         let plain = GroupDir::new(temp("quiet-plain"));
         assert_eq!(join_from(&plain, host.code(), "plain", None, |_| None).unwrap(), 3);
-        assert!(host.question().is_none());
+        assert!(wait_joined(&host).same_machine.is_none());
         // Another machine.
         let host = PairHost::start(&ident, LOCAL, 0, 60).unwrap();
-        host.ask_to_replace(true);
         let other = GroupDir::new(temp("quiet-other"));
         assert_eq!(join_from(&other, host.code(), "other", None, machine("fake-laptop")).unwrap(), 4);
-        assert!(host.question().is_none());
-        // The same machine, but the host does not ask (nobody watches it): added as a new device.
-        let host = PairHost::start(&ident, LOCAL, 0, 60).unwrap();
-        let same = GroupDir::new(temp("quiet-same"));
-        assert_eq!(join_from(&same, host.code(), "same", None, machine("fake-tablet")).unwrap(), 5);
-        assert!(host.question().is_none());
-        assert!(a.load().unwrap().state().read().unwrap().admits(&old_id));
-        cleanup(&["quiet-a", "quiet-old", "quiet-plain", "quiet-other", "quiet-same"]);
+        assert!(wait_joined(&host).same_machine.is_none());
+        cleanup(&["quiet-a", "quiet-old", "quiet-plain", "quiet-other"]);
     }
 
     #[test]
-    fn closing_the_host_while_the_question_waits_ends_the_join_with_an_error() {
-        let (a, _old, old_id) = group_with_a_tablet("closed");
+    fn a_device_the_code_removed_joins_again_under_a_new_key() {
+        let a = GroupDir::new(temp("back-a"));
+        let b = GroupDir::new(temp("back-b"));
+        let code = a.create_group("desktop").unwrap();
         let host = PairHost::start(&a.load().unwrap(), LOCAL, 0, 60).unwrap();
-        host.ask_to_replace(true);
-        let again = GroupDir::new(temp("closed-again"));
-        let joining = join_later(&again, host.code(), "Tablet", machine("fake-tablet"));
-        wait_question(&host);
-        drop(host);
-        let result = joining.join().unwrap();
-        assert!(result.is_err(), "{result:?}");
-        assert!(!again.has_group());
-        let state = a.load().unwrap().state().read().unwrap().clone();
-        assert!(state.admits(&old_id) && state.members().unwrap().len() == 2, "nothing was added");
-        cleanup(&["closed-a", "closed-old", "closed-again"]);
+        join_from(&b, host.code(), "tablet", None, machine("fake-tablet")).unwrap();
+        let old_id = b.ensure_device().unwrap().id();
+        let mut state = a.read_state().unwrap();
+        state.remove_with_code(&code.key(), &[old_id], unix_now()).unwrap();
+        a.change(Change::Merge(state.member_lists().to_bytes().unwrap())).unwrap();
+        b.leave().unwrap();
+        // The removed key is refused; the device makes a new one and the same code takes it.
+        let host = PairHost::start(&a.load().unwrap(), LOCAL, 0, 60).unwrap();
+        assert_eq!(join_from(&b, host.code(), "tablet", None, machine("fake-tablet")).unwrap(), 2);
+        let new_id = b.ensure_device().unwrap().id();
+        assert_ne!(new_id, old_id);
+        let state = a.read_state().unwrap();
+        assert!(state.admits(&new_id) && state.is_removed(&old_id));
+        cleanup(&["back-a", "back-b"]);
     }
 }

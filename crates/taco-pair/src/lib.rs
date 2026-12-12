@@ -1,7 +1,8 @@
 //! The device's identity folder and pairing with a code (spec 11.1).
 //!
-//! - [`identity`]: the group directory on disk (`device.key`, `group.key`, `group.state`) and the
-//!   identity loaded from it.
+//! - [`identity`]: the group directory on disk (`device.key`, `group.state`) and the identity
+//!   loaded from it.
+//! - [`writer`]: the one process that writes `group.state`, and the inbox of requests to it.
 //! - [`machine`]: which physical machine this is, as a hash for the introducer.
 //! - [`naming`]: what this device is called in the group.
 //! - [`migrate`]: takes the group of the old `identity` folder over into the group directory of the node.
@@ -19,6 +20,7 @@ pub mod naming;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod net;
 pub mod pair;
+pub mod writer;
 
 /// The QR code of a pairing code, for a window to draw ([`pair::PairHost::qr`]).
 pub use taco_identity::QrMatrix;
