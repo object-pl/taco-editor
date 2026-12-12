@@ -19,25 +19,22 @@ pub fn code_in(text: &str) -> Option<String> {
     (t.starts_with(CODE_PREFIX) && !t.chars().any(char::is_whitespace)).then(|| t.to_owned())
 }
 
-/// A pairing code for the group of `dir`, which is made first when the device has no group (the
-/// editor's "Pair a device" does the same). Returns the listener and whether the group is new.
-pub fn start_pairing(
-    dir: &Path,
-    device_name: &str,
-    advertise: IpAddr,
-    ttl_secs: u64,
-) -> Result<(PairHost, bool), String> {
+/// A pairing code for the group of `dir`. A device in no group is refused: the group is created by
+/// "Create a group on this device", whose window shows the recovery code first.
+pub fn start_pairing(dir: &Path, advertise: IpAddr, ttl_secs: u64) -> Result<PairHost, String> {
     let group = GroupDir::new(dir);
-    let created = !group.has_group();
-    if created {
-        group.create_group(device_name).map_err(|e| format!("the group could not be created: {e}"))?;
+    if !group.has_group() {
+        return Err(NO_GROUP.to_owned());
     }
     let identity = group.load().map_err(|e| format!("the group cannot be loaded: {e}"))?;
     // Through the relay of the node and on the local network: the relay needs no rule in the firewall.
     let options = pair::HostOptions::everywhere(advertise, 0, ttl_secs, relay_setting(dir));
-    let host = PairHost::start_with(&identity, &options).map_err(|e| e.to_string())?;
-    Ok((host, created))
+    PairHost::start_with(&identity, &options).map_err(|e| e.to_string())
 }
+
+/// Why "Pair a device" does nothing on a device in no group.
+pub const NO_GROUP: &str = "this device is in no group yet: choose Create a group on this device first (it shows the \
+                            recovery code of the new group), or Join a group";
 
 /// The relay of the node: the file `relay` of its folder, `None` (public) without one.
 fn relay_setting(dir: &Path) -> Option<String> {
@@ -79,39 +76,28 @@ pub fn qr_pixels(matrix: &taco_pair::QrMatrix, scale: usize) -> (usize, Vec<u32>
 
 /// The question of the confirmation box that "Leave this group" asks.
 pub fn leave_text() -> String {
-    "Leave the group? The node of this device stops and the device forgets the group: the group key and the device list are removed from this computer. The device key stays. Other devices of the group keep it and show this one as offline until one of them removes it. A device that is alone in the group loses the group for good: nothing else holds its key."
+    "Leave the group? The node of this device stops and the device forgets the group: the device list is removed from this computer. The device key stays. Other devices of the group keep it in their list and show this one as offline; the recovery code removes it from there. A device that is alone in the group loses the group for good."
         .to_owned()
 }
 
-#[cfg_attr(not(windows), allow(dead_code))]
-/// The text of the question that is asked when the device that joins looks like an earlier member. Yes is the
-/// default answer.
-pub fn replace_text(old_name: &str, new_name: &str) -> String {
-    format!(
-        "This looks like \"{old_name}\", which was in the group before.
-
-The device that joins is called \"{new_name}\" and is on the same machine. Replace it?
-
-Yes revokes the old key and keeps the name \"{old_name}\". No adds the device as a new one and keeps both."
-    )
+/// What the pairing window says about an earlier entry on the same machine, if there is one: the
+/// device that joined has a new key, and the old entry stays until the recovery code removes it.
+pub fn same_machine_note(joined: &taco_pair::pair::Joined) -> Option<String> {
+    joined.same_machine.as_ref().map(|old| {
+        format!(
+            "It is on the same machine as \"{}\", which is still in the group. If that entry is the old key of this \
+             machine, remove it with the recovery code.",
+            old.name
+        )
+    })
 }
 
 #[cfg_attr(not(windows), allow(dead_code))]
 /// What the pairing window says once a device has joined.
 pub fn joined_text(joined: &taco_pair::pair::Joined) -> String {
-    let replaced = joined
-        .replaced
-        .as_ref()
-        .map(|old| {
-            format!(
-                "
-It replaced \"{}\"; the key of that entry is revoked.",
-                old.name
-            )
-        })
-        .unwrap_or_default();
+    let note = same_machine_note(joined).map(|n| format!("\n{n}")).unwrap_or_default();
     format!(
-        "The device \"{}\" joined the group.{replaced}
+        "The device \"{}\" joined the group.{note}
 
 You can close this window.",
         joined.name
@@ -163,12 +149,20 @@ mod tests {
     }
 
     #[test]
-    fn pairing_on_a_device_without_a_group_creates_it_and_the_next_device_joins_that_group() {
+    fn pairing_on_a_device_without_a_group_creates_none() {
+        let node = temp("node-none");
+        let refused = start_pairing(&node, LOOPBACK, 60).err().expect("no code without a group");
+        assert!(refused.contains("Create a group"), "{refused}");
+        assert!(!GroupDir::new(&node).has_group(), "no group whose recovery code nobody saw");
+        let _ = std::fs::remove_dir_all(node);
+    }
+
+    #[test]
+    fn the_next_device_joins_the_group_of_the_node() {
         let node = temp("node-new");
         let other = temp("other");
-        let (host, created) = start_pairing(&node, "desk", LOOPBACK, 60).unwrap();
-        assert!(created);
-        assert!(GroupDir::new(&node).has_group(), "the node's folder holds the group now");
+        GroupDir::new(&node).create_group("desk").unwrap();
+        let host = start_pairing(&node, LOOPBACK, 60).unwrap();
         assert_eq!(join_group(&other, host.code(), "tablet"), Ok(2));
         // The node's folder lists both devices, and the other device holds the same group.
         let in_node = GroupDir::new(&node).load().unwrap();
@@ -186,8 +180,7 @@ mod tests {
         let node = temp("node-has");
         GroupDir::new(&node).create_group("desk").unwrap();
         let before = GroupDir::new(&node).load().unwrap().state().read().unwrap().group();
-        let (host, created) = start_pairing(&node, "other-name", LOOPBACK, 60).unwrap();
-        assert!(!created);
+        let host = start_pairing(&node, LOOPBACK, 60).unwrap();
         assert_eq!(GroupDir::new(&node).load().unwrap().state().read().unwrap().group(), before);
         drop(host);
         let _ = std::fs::remove_dir_all(node);
@@ -197,7 +190,8 @@ mod tests {
     fn a_device_that_is_in_a_group_does_not_join_another_and_loses_nothing() {
         let a = temp("intro");
         let b = temp("joined-already");
-        let (host, _) = start_pairing(&a, "desk", LOOPBACK, 60).unwrap();
+        GroupDir::new(&a).create_group("desk").unwrap();
+        let host = start_pairing(&a, LOOPBACK, 60).unwrap();
         GroupDir::new(&b).create_group("tablet").unwrap();
         let key_before = std::fs::read(b.join("device.key")).unwrap();
         let state_before = std::fs::read(b.join("group.state")).unwrap();

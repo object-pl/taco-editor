@@ -8614,6 +8614,7 @@ dependencies = [
  "ksni",
  "png",
  "serde_json",
+ "taco-identity",
  "taco-node",
  "taco-node-runner",
  "taco-pair",

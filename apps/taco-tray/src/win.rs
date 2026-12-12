@@ -260,15 +260,12 @@ impl Os for WinOs {
             pairkit::run_in_process(dir, log);
             return;
         }
-        match pairing::start_pairing(dir, &taco_pair::naming::device_name(), pair::lan_address(), pair::CODE_TTL_SECS) {
+        match pairing::start_pairing(dir, pair::lan_address(), pair::CODE_TTL_SECS) {
             Err(e) => {
                 log.say(format!("tray: pairing did not start: {e}"));
                 message(TITLE, &format!("Pairing did not start: {e}"));
             }
-            Ok((host, created)) => {
-                if created {
-                    log.say("tray: group created for pairing");
-                }
+            Ok(host) => {
                 let text = pairing::code_text(host.code(), clipboard_set(host.code()), pair::CODE_TTL_SECS / 60);
                 log.say("tray: pairing code shown (never logged); it works once for 5 minutes");
                 // The window runs its own message loop and returns when it is closed; the listener

@@ -6,9 +6,8 @@
 //! The window checks for the joined device every 300 ms and then says so in the text box. Closing
 //! the window ends the listener (the caller drops the host).
 //!
-//! When the device that joins looks like one that was in the group before (the same machine under a
-//! new key), a question box asks whether to replace the old entry: Yes, the default, revokes the old
-//! key and keeps its name; No adds the device as a new one.
+//! When the device that joins is on the same machine as an earlier entry, the text names that
+//! entry: only the recovery code removes it.
 
 use std::ptr::{null, null_mut};
 
@@ -31,7 +30,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::pairing;
-use crate::win::{ask_box, clipboard_set, wide};
+use crate::win::{clipboard_set, wide};
 
 const COPY: usize = 101;
 const CLOSE: usize = 102;
@@ -54,16 +53,12 @@ struct State {
     text: HWND,
     copy: HWND,
     joined: bool,
-    /// The question box is open; its message loop delivers the timer to the window meanwhile.
-    asking: bool,
 }
 
 /// Shows the window and runs its message loop until it is closed. `text` is what the box says (see
 /// [`pairing::code_text`]). Returns when the window is gone.
 pub fn show(host: PairHost, text: &str, log: &Logger) {
     let code = host.code().to_owned();
-    // This window is watched, so it can ask about a device that is an earlier member again.
-    host.ask_to_replace(true);
     let (side, pixels) = match host.qr() {
         // The largest whole number of pixels per module that fits the space; two is the least a
         // camera can still read.
@@ -88,7 +83,6 @@ pub fn show(host: PairHost, text: &str, log: &Logger) {
         text: null_mut(),
         copy: null_mut(),
         joined: false,
-        asking: false,
     }));
     unsafe {
         let instance = GetModuleHandleW(null());
@@ -265,30 +259,6 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, 
                 0
             }
             WM_TIMER => {
-                if !state.joined
-                    && !state.asking
-                    && let Some(question) = state.host.question()
-                {
-                    state.asking = true;
-                    state.log.say(format!(
-                        "tray: device {} looks like `{}`, which was in the group before; asking",
-                        question.new_device.short(),
-                        question.old.name
-                    ));
-                    let text = pairing::replace_text(&question.old.name, &question.new_name);
-                    // The box runs its own message loop, which delivers the timer to this window
-                    // again; `asking` makes that one do nothing. The state is fetched anew after it.
-                    let replace = ask_box("Taco: pair a device", &text);
-                    let state = &mut *(GetWindowLongPtrW(window, GWLP_USERDATA) as *mut State);
-                    state.host.answer(replace);
-                    state.asking = false;
-                    state.log.say(if replace {
-                        "tray: the old entry is replaced".to_owned()
-                    } else {
-                        "tray: the device is added as a new one".to_owned()
-                    });
-                    return 0;
-                }
                 if !state.joined
                     && let Some(joined) = state.host.joined()
                 {

@@ -13,7 +13,6 @@ use taco_node_runner::cli::{self, Args};
 use taco_node_runner::ipc::{Hub, IpcServer, LeaveRequest, Services};
 use taco_node_runner::log::Logger;
 use taco_node_runner::node::{Node, leave_group};
-use taco_pair::identity::GroupDir as PairDir;
 
 use crate::autostart::{self, AutostartStore};
 use crate::menu::{self, Command, Entry, Flags};
@@ -184,14 +183,10 @@ pub fn run(os: Arc<dyn Os>, make_backend: impl FnOnce(&Logger) -> Result<Box<dyn
                 Command::Quit => break 'outer,
                 Command::Action if node.is_err() => {
                     if matches!(node, Err(None)) {
-                        match PairDir::new(&group_dir).create_group(&device_name()) {
-                            Ok(()) => log.say("tray: group created here"),
-                            Err(e) => {
-                                log.say(format!("tray: the group was not created: {e}"));
-                                os.error(&format!("The group was not created: {e}"));
-                                continue;
-                            }
-                        }
+                        // The window shows the recovery code and creates the group once the person
+                        // wrote it down; the node starts when group.state appears (below).
+                        show_code_window(&os, group_dir.clone(), log.clone(), pairing_active.clone());
+                        continue;
                     }
                     want_start = true;
                 }
@@ -364,6 +359,28 @@ fn show_pairing(os: &Arc<dyn Os>, dir: PathBuf, log: Logger, active: Arc<AtomicB
     if spawned.is_err() {
         active.store(false, Ordering::SeqCst);
         os.error("The pairing could not start a thread.");
+    }
+}
+
+/// "Create a group on this device": the window of the recovery code, on a thread of its own so that
+/// the menu stays live. It shares the flag of the pairing window: one window of the group at a time.
+fn show_code_window(os: &Arc<dyn Os>, dir: PathBuf, log: Logger, active: Arc<AtomicBool>) {
+    if active.swap(true, Ordering::SeqCst) {
+        os.info("Taco: create a group", "A window of the group is open already. Close it first.");
+        return;
+    }
+    let spawned = std::thread::Builder::new().name("taco-code-window".into()).spawn({
+        let active = active.clone();
+        move || {
+            if !crate::codekit::run_in_process(&dir, &log) {
+                log.say("tray: the window of the recovery code closed without a group");
+            }
+            active.store(false, Ordering::SeqCst);
+        }
+    });
+    if spawned.is_err() {
+        active.store(false, Ordering::SeqCst);
+        os.error("The window of the recovery code could not start a thread.");
     }
 }
 

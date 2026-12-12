@@ -111,12 +111,25 @@ impl GroupDir {
         device_name: &str,
         hint: impl FnOnce(&taco_identity::GroupId) -> Option<taco_identity::MachineHint>,
     ) -> io::Result<RecoveryCode> {
+        let code = RecoveryCode::generate();
+        self.create_group_from(&code, device_name, hint)?;
+        Ok(code)
+    }
+
+    /// Creates the group of a code the person has already been shown and has written down: the
+    /// windows of the editor and the tray create the group only once the person confirms, so that
+    /// no group exists whose code nobody saw.
+    pub fn create_group_from(
+        &self,
+        code: &RecoveryCode,
+        device_name: &str,
+        hint: impl FnOnce(&taco_identity::GroupId) -> Option<taco_identity::MachineHint>,
+    ) -> io::Result<()> {
         fs::create_dir_all(&self.path)?;
         if self.has_group() {
             return Err(bad("the folder already holds a group"));
         }
         let device = self.ensure_device()?;
-        let code = RecoveryCode::generate();
         let recovery = code.key();
         // The machine this device is on, so that it is recognized when it joins again with a new key.
         let machine = hint(&recovery.id());
@@ -125,8 +138,7 @@ impl GroupDir {
         drop(recovery);
         let _lock = WriterLock::take_within(&self.path, writer::ANSWER_WAIT)?
             .ok_or_else(|| bad("another process holds the group folder"))?;
-        self.save_state(&state)?;
-        Ok(code)
+        self.save_state(&state)
     }
 
     /// Takes this device out of its group: the files that make it a member (`group.state`, the

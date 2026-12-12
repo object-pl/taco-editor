@@ -19,6 +19,7 @@
 #![cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
 
 mod autostart;
+mod codekit;
 mod controller;
 mod editor;
 mod icon;
@@ -58,10 +59,16 @@ fn main() -> std::process::ExitCode {
     headless()
 }
 
-/// `taco-tray pair-window --group-dir DIR`: the pairing window, a process of its own (see `pairkit`).
+/// `taco-tray pair-window --group-dir DIR` and `taco-tray code-window --group-dir DIR`: the pairing
+/// window and the window of the recovery code of a new group, processes of their own (see `pairkit`
+/// and `codekit`).
 fn pair_window() -> Option<std::process::ExitCode> {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    (args.first().map(String::as_str) == Some(pairkit::ARGUMENT)).then(|| pairkit::main(&args[1..]))
+    match args.first().map(String::as_str) {
+        Some(pairkit::ARGUMENT) => Some(pairkit::main(&args[1..])),
+        Some(codekit::ARGUMENT) => Some(codekit::main(&args[1..])),
+        _ => None,
+    }
 }
 
 /// The node without a tray, started like `taco-node run`.
