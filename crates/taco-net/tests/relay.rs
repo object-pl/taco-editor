@@ -1,7 +1,7 @@
 //! Two endpoints that can only reach each other through a relay running in the process.
 
 use iroh::tls::CaTlsConfig;
-use taco_identity::{DeviceKey, GroupKey, GroupState};
+use taco_identity::{DeviceKey, GroupState, RecoveryKey};
 use taco_net::join::unix_now;
 use taco_net::messages::{MESSAGE_ALPN, MessageClient, MessageService};
 use taco_net::{Auto, Membership, NetConfig, Node, PeerAddr, RelayChoice, RelayOnly};
@@ -10,10 +10,10 @@ use taco_net::{Auto, Membership, NetConfig, Node, PeerAddr, RelayChoice, RelayOn
 async fn messages_travel_through_a_configured_relay() {
     let (_map, relay_url, _server) = iroh::test_utils::run_relay_server().await.unwrap();
 
-    let gk = GroupKey::generate();
+    let gk = RecoveryKey::generate();
     let (a_key, b_key) = (DeviceKey::generate(), DeviceKey::generate());
     let mut state = GroupState::create(&gk, &a_key, "a", unix_now()).unwrap();
-    state.add_device(&gk, b_key.id(), "b", unix_now()).unwrap();
+    state.add_device(&a_key, b_key.id(), "b", unix_now()).unwrap();
     let (a_members, b_members) = (Membership::new(state.clone()), Membership::new(state));
 
     // The relay in the test has a self-signed certificate, so the endpoints skip verification.
@@ -43,10 +43,10 @@ async fn messages_travel_through_a_configured_relay() {
 /// would say about itself, through the default (`Auto`) strategy.
 async fn send_to_a_as(shape: impl FnOnce(PeerAddr) -> PeerAddr) {
     let (_map, relay_url, _server) = iroh::test_utils::run_relay_server().await.unwrap();
-    let gk = GroupKey::generate();
+    let gk = RecoveryKey::generate();
     let (a_key, b_key) = (DeviceKey::generate(), DeviceKey::generate());
     let mut state = GroupState::create(&gk, &a_key, "a", unix_now()).unwrap();
-    state.add_device(&gk, b_key.id(), "b", unix_now()).unwrap();
+    state.add_device(&a_key, b_key.id(), "b", unix_now()).unwrap();
     let (a_members, b_members) = (Membership::new(state.clone()), Membership::new(state));
     let config = NetConfig::default().with_relay(RelayChoice::Own(vec![relay_url.to_string()]));
     let trust = |b: iroh::endpoint::Builder| b.ca_tls_config(CaTlsConfig::insecure_skip_verify());
@@ -97,10 +97,10 @@ async fn a_peer_recorded_on_another_relay_is_found_through_the_relay_of_this_nod
     let (_map2, shared_relay, _server2) = iroh::test_utils::run_relay_server().await.unwrap();
     assert_ne!(stale_relay, shared_relay);
 
-    let gk = GroupKey::generate();
+    let gk = RecoveryKey::generate();
     let (a_key, b_key) = (DeviceKey::generate(), DeviceKey::generate());
     let mut state = GroupState::create(&gk, &a_key, "a", unix_now()).unwrap();
-    state.add_device(&gk, b_key.id(), "b", unix_now()).unwrap();
+    state.add_device(&a_key, b_key.id(), "b", unix_now()).unwrap();
     let (a_members, b_members) = (Membership::new(state.clone()), Membership::new(state));
     let config = NetConfig::default().with_relay(RelayChoice::Own(vec![shared_relay.to_string()]));
     let trust = |b: iroh::endpoint::Builder| b.ca_tls_config(CaTlsConfig::insecure_skip_verify());

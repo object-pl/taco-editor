@@ -74,24 +74,25 @@ impl<T: Transport> MessageClient<T> {
 
 #[cfg(test)]
 mod tests {
-    use taco_identity::{GroupKey, GroupState};
+    use taco_identity::{GroupState, RecoveryKey};
 
     use super::*;
     use crate::transport::Loopback;
 
     struct Fixture {
+        code: RecoveryKey,
         a: DeviceKey,
         b: DeviceKey,
         membership: Membership,
     }
 
     fn fixture() -> Fixture {
-        let gk = GroupKey::generate();
+        let code = RecoveryKey::generate();
         let a = DeviceKey::generate();
         let b = DeviceKey::generate();
-        let mut state = GroupState::create(&gk, &a, "a", 1).unwrap();
-        state.add_device(&gk, b.id(), "b", 2).unwrap();
-        Fixture { a, b, membership: Membership::new(state) }
+        let mut state = GroupState::create(&code, &a, "a", 1).unwrap();
+        state.add_device(&a, b.id(), "b", 2).unwrap();
+        Fixture { code, a, b, membership: Membership::new(state) }
     }
 
     #[tokio::test]
@@ -112,7 +113,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_revoked_sender_gets_no_answer() {
+    async fn a_removed_sender_gets_no_answer() {
         let f = fixture();
         let (service, mut inbox) =
             MessageService::new(DeviceKey::from_secret_bytes(f.b.secret_bytes()), f.membership.clone());
@@ -121,7 +122,7 @@ mod tests {
             Loopback::new(f.a.id(), service),
             f.membership.clone(),
         );
-        f.membership.update(|s| s.revoke(&f.b, f.a.id(), 9)).unwrap();
+        f.membership.update(|s| s.remove_with_code(&f.code, &[f.a.id()], 9)).unwrap();
         assert!(client.send(&PeerAddr::new(f.b.id()), b"hello", 5).await.is_err());
         assert!(inbox.try_recv().is_err());
     }

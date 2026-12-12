@@ -3,7 +3,7 @@
 
 use std::time::{Duration, Instant};
 
-use taco_identity::{DeviceId, DeviceKey, GroupKey, GroupState};
+use taco_identity::{DeviceId, DeviceKey, GroupState, RecoveryKey};
 use taco_net::join::unix_now;
 use taco_net::{Auto, Handler, Membership, NetConfig, Node, PeerAddr, RelayChoice, Transport};
 
@@ -24,9 +24,8 @@ impl Handler for Echo {
 /// Two devices of one group, both serving `Echo`; the first one calls.
 async fn pair_of_nodes() -> (Node, Node, PeerAddr, taco_net::ServerHandle, taco_net::ServerHandle) {
     let (ka, kb) = (DeviceKey::generate(), DeviceKey::generate());
-    let gk = GroupKey::generate();
-    let mut state = GroupState::create(&gk, &ka, "alpha", unix_now()).unwrap();
-    state.add_device(&gk, kb.id(), "beta", unix_now()).unwrap();
+    let mut state = GroupState::create(&RecoveryKey::generate(), &ka, "alpha", unix_now()).unwrap();
+    state.add_device(&ka, kb.id(), "beta", unix_now()).unwrap();
     let (a, b) = (Node::bind(&ka, &local_config()).await.unwrap(), Node::bind(&kb, &local_config()).await.unwrap());
     let sa = a.serve(Membership::new(state.clone())).service(ALPN, Echo).spawn();
     let sb = b.serve(Membership::new(state)).service(ALPN, Echo).spawn();

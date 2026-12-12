@@ -10,6 +10,11 @@
 //! encryption and are checked after decryption, so a reader still takes only records that a
 //! member signed. A blob that is not encrypted (written by an earlier version) is still read;
 //! the next publish replaces it with an encrypted one.
+//!
+//! The blob carries the epoch of the group as its writer knew it. A reader whose group is in a
+//! later epoch takes no records from it: a blob written before the recovery code was last used
+//! may come from a device removed since, and its addresses may be what that device wants dialed
+//! (docs/security.md, "Where the state lives and how it travels").
 
 use std::net::SocketAddr;
 
@@ -90,16 +95,21 @@ pub fn peers_ref(group: &GroupId) -> String {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct PeerList {
     records: Vec<Signed<PeerRecord>>,
+    /// The epoch of the group when the list was written.
+    epoch: u64,
 }
 
 /// What came out of reading a list.
 #[derive(Debug)]
 pub struct Loaded {
     pub list: PeerList,
-    /// Records dropped because they were unsigned, badly signed or from a non-member.
+    /// Records dropped because they were unsigned, badly signed or from a non-member, or because
+    /// the whole blob is of an earlier epoch.
     pub ignored: usize,
     /// The blob was not encrypted: written by an earlier version, readable by the git host.
     pub legacy_plain: bool,
+    /// The blob was written in an earlier epoch than the reader's: none of its records were taken.
+    pub stale: bool,
 }
 
 /// First bytes of an age file; a stored list that starts with them is encrypted.
@@ -145,6 +155,7 @@ impl PeerList {
 
     /// Takes the newer record per device from `other`. Unverifiable records are not merged.
     pub fn merge(&mut self, other: &PeerList, group: &GroupState) {
+        self.epoch = self.epoch.max(other.epoch);
         for signed in &other.records {
             let Ok((sender, record)) = group.open_from_member(signed) else { continue };
             if record.addr.device != sender {
@@ -169,11 +180,23 @@ impl PeerList {
         postcard::to_stdvec(self).map_err(|_| NetError::Frame("peer list does not encode"))
     }
 
-    /// The bytes stored as the blob the ref points at: the list encrypted to every device the
-    /// group admits now.
+    /// Marks the list with the epoch of `group`, as it is written.
+    pub fn stamp(&mut self, group: &GroupState) {
+        self.epoch = group.epoch();
+    }
+
+    /// The epoch the list was written in.
+    pub fn epoch(&self) -> u64 {
+        self.epoch
+    }
+
+    /// The bytes stored as the blob the ref points at: the list, marked with the group's epoch,
+    /// encrypted to every device the group admits now.
     pub fn to_encrypted(&self, group: &GroupState) -> Result<Vec<u8>> {
         let devices: Vec<DeviceId> = group.members()?.into_iter().map(|m| m.id).collect();
-        Ok(encrypt_to_devices(&devices, &self.to_bytes()?)?)
+        let mut list = self.clone();
+        list.stamp(group);
+        Ok(encrypt_to_devices(&devices, &list.to_bytes()?)?)
     }
 
     /// Reads a stored blob: decrypts it with this device's key, then drops what the group does
@@ -191,28 +214,38 @@ impl PeerList {
         }
     }
 
-    /// Reads the plain encoding and drops what the group does not admit.
+    /// Reads the plain encoding and drops what the group does not admit. A list of an earlier
+    /// epoch than the group's gives no records.
     pub fn from_bytes(bytes: &[u8], group: &GroupState) -> Result<Loaded> {
         let raw: PeerList = postcard::from_bytes(bytes).map_err(|_| NetError::Frame("peer list"))?;
-        let mut list = PeerList::new();
-        list.merge(&raw, group);
+        let mut list = PeerList { records: Vec::new(), epoch: raw.epoch };
+        let stale = raw.epoch < group.epoch();
+        if !stale {
+            list.merge(&raw, group);
+        }
         let ignored = raw.records.len() - list.records.len();
-        Ok(Loaded { list, ignored, legacy_plain: false })
+        Ok(Loaded { list, ignored, legacy_plain: false, stale })
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use taco_identity::GroupKey;
+    use taco_identity::RecoveryKey;
 
-    fn group_with(devices: &[&DeviceKey]) -> (GroupKey, GroupState) {
-        let gk = GroupKey::generate();
-        let mut state = GroupState::create(&gk, devices[0], "first", 1).unwrap();
+    fn group_with(devices: &[&DeviceKey]) -> (RecoveryKey, GroupState) {
+        let code = RecoveryKey::generate();
+        let mut state = GroupState::create(&code, devices[0], "first", 1).unwrap();
         for d in &devices[1..] {
-            state.add_device(&gk, d.id(), "next", 2).unwrap();
+            state.add_device(devices[0], d.id(), "next", 2).unwrap();
         }
-        (gk, state)
+        (code, state)
+    }
+
+    fn plain(list: &PeerList, state: &GroupState) -> Vec<u8> {
+        let mut list = list.clone();
+        list.stamp(state);
+        list.to_bytes().unwrap()
     }
 
     fn addr(key: &DeviceKey, port: u16) -> PeerAddr {
@@ -225,8 +258,8 @@ mod tests {
 
     #[test]
     fn ref_name_contains_the_group() {
-        let gk = GroupKey::generate();
-        assert_eq!(peers_ref(&gk.id()), format!("refs/taco/{}/peers", gk.id()));
+        let code = RecoveryKey::generate();
+        assert_eq!(peers_ref(&code.id()), format!("refs/taco/{}/peers", code.id()));
     }
 
     #[test]
@@ -245,27 +278,53 @@ mod tests {
         list.publish(&a, addr(&a, 1), 10).unwrap();
         list.publish(&b, addr(&b, 2), 11).unwrap();
         list.publish(&a, addr(&a, 3), 12).unwrap(); // replaces the first record of a
-        let loaded = PeerList::from_bytes(&list.to_bytes().unwrap(), &state).unwrap();
+        let loaded = PeerList::from_bytes(&plain(&list, &state), &state).unwrap();
         assert_eq!(loaded.ignored, 0);
         assert_eq!(loaded.list.verified(&state).len(), 2);
         assert_eq!(loaded.list.get(&state, &a.id()).unwrap().direct[0].port(), 3);
     }
 
     #[test]
-    fn records_of_strangers_and_revoked_devices_are_ignored() {
+    fn records_of_strangers_and_removed_devices_are_ignored() {
         let a = DeviceKey::generate();
         let b = DeviceKey::generate();
         let stranger = DeviceKey::generate();
-        let (_, mut state) = group_with(&[&a, &b]);
+        let (code, mut state) = group_with(&[&a, &b]);
         let mut list = PeerList::new();
         list.publish(&a, addr(&a, 1), 10).unwrap();
         list.publish(&b, addr(&b, 2), 10).unwrap();
         list.publish(&stranger, addr(&stranger, 3), 10).unwrap();
-        state.revoke(&a, b.id(), 20).unwrap();
-        let loaded = PeerList::from_bytes(&list.to_bytes().unwrap(), &state).unwrap();
+        state.remove_with_code(&code, &[b.id()], 20).unwrap();
+        let loaded = PeerList::from_bytes(&plain(&list, &state), &state).unwrap();
         assert_eq!(loaded.ignored, 2);
         assert!(loaded.list.get(&state, &b.id()).is_none());
         assert!(loaded.list.get(&state, &a.id()).is_some());
+    }
+
+    /// Fix 5 of the review: a blob written before the code was last used gives no records, also
+    /// when its records are signed by devices that are still members.
+    #[test]
+    fn a_blob_of_an_earlier_epoch_gives_no_records() {
+        let a = DeviceKey::generate();
+        let b = DeviceKey::generate();
+        let x = DeviceKey::generate();
+        let (code, mut state) = group_with(&[&a, &b, &x]);
+        let mut list = PeerList::new();
+        list.publish(&a, addr(&a, 1), 10).unwrap();
+        list.publish(&x, addr(&x, 6), 10).unwrap();
+        // X keeps the blob of epoch 1, encrypted to it, and puts it back after its removal.
+        let old = list.to_encrypted(&state).unwrap();
+        state.remove_with_code(&code, &[x.id()], 20).unwrap();
+        let loaded = PeerList::from_stored(&old, &b, &state).unwrap();
+        assert!(loaded.stale);
+        assert!(loaded.list.verified(&state).is_empty());
+        assert_eq!(loaded.ignored, 2);
+        // The same records written in the current epoch are read.
+        let now = list.to_encrypted(&state).unwrap();
+        let loaded = PeerList::from_stored(&now, &b, &state).unwrap();
+        assert!(!loaded.stale);
+        assert_eq!(loaded.list.epoch(), 2);
+        assert_eq!(loaded.list.verified(&state).len(), 1);
     }
 
     #[test]
@@ -316,13 +375,13 @@ mod tests {
     }
 
     #[test]
-    fn a_revoked_device_cannot_read_what_is_written_after_its_revocation() {
+    fn a_removed_device_cannot_read_what_is_written_after_its_removal() {
         let a = DeviceKey::generate();
         let b = DeviceKey::generate();
-        let (_, mut state) = group_with(&[&a, &b]);
+        let (code, mut state) = group_with(&[&a, &b]);
         let mut list = PeerList::new();
         list.publish(&a, addr(&a, 1), 10).unwrap();
-        state.revoke(&a, b.id(), 20).unwrap();
+        state.remove_with_code(&code, &[b.id()], 20).unwrap();
         let stored = list.to_encrypted(&state).unwrap();
         assert!(PeerList::from_stored(&stored, &a, &state).is_ok());
         assert!(PeerList::from_stored(&stored, &b, &state).is_err());
@@ -334,7 +393,7 @@ mod tests {
         let (_, state) = group_with(&[&a]);
         let mut list = PeerList::new();
         list.publish(&a, addr(&a, 1), 10).unwrap();
-        let plain = list.to_bytes().unwrap();
+        let plain = plain(&list, &state);
         assert!(!is_encrypted(&plain));
         let loaded = PeerList::from_stored(&plain, &a, &state).unwrap();
         assert!(loaded.legacy_plain);

@@ -4,7 +4,7 @@
 
 use std::time::{Duration, Instant};
 
-use taco_identity::{DeviceId, DeviceKey, GroupKey, GroupState};
+use taco_identity::{DeviceId, DeviceKey, GroupState, RecoveryKey};
 use taco_net::join::unix_now;
 use taco_net::{Auto, Handler, Membership, NetConfig, Node, PeerAddr, RelayChoice, Transport};
 
@@ -30,9 +30,8 @@ struct Group {
 
 fn group() -> Group {
     let (alpha, beta) = (DeviceKey::generate(), DeviceKey::generate());
-    let gk = GroupKey::generate();
-    let mut state = GroupState::create(&gk, &alpha, "alpha", unix_now()).unwrap();
-    state.add_device(&gk, beta.id(), "beta", unix_now()).unwrap();
+    let mut state = GroupState::create(&RecoveryKey::generate(), &alpha, "alpha", unix_now()).unwrap();
+    state.add_device(&alpha, beta.id(), "beta", unix_now()).unwrap();
     Group { state, alpha, beta }
 }
 

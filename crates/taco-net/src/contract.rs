@@ -131,19 +131,14 @@ impl GroupLink {
         self.membership.snapshot().to_bytes().unwrap_or_default()
     }
 
-    /// Merges a received `GroupState`. What does not verify, is of another group or is empty
-    /// changes nothing.
+    /// Merges a received group state. Each item is checked before it is kept, the cheap checks
+    /// first; what does not verify, is of another group or brings nothing changes nothing.
     fn take(&self, bytes: &[u8]) {
-        let Ok(theirs) = GroupState::from_bytes(bytes) else { return };
-        let before = self.state_bytes();
-        if self.membership.merge(&theirs).is_err() {
+        if !self.membership.merge_bytes(bytes).unwrap_or(false) {
             return;
         }
-        let after = self.membership.snapshot();
-        if after.to_bytes().unwrap_or_default() != before
-            && let Some(hook) = &self.on_change
-        {
-            hook(&after);
+        if let Some(hook) = &self.on_change {
+            hook(&self.membership.snapshot());
         }
     }
 }
@@ -1073,7 +1068,7 @@ mod tests {
         assert!(text.ends_with("line 1999\n"));
     }
 
-    use taco_identity::{DeviceKey, GroupKey};
+    use taco_identity::{DeviceKey, RecoveryKey};
     use taco_node::caps::{Capabilities, FormFactor, PowerProbe};
     use taco_policy::{MachineSettings, PowerState};
 
@@ -1089,7 +1084,6 @@ mod tests {
     }
 
     struct Fixture {
-        gk: GroupKey,
         a: DeviceKey,
         b: DeviceKey,
         service: ContractService,
@@ -1113,9 +1107,8 @@ mod tests {
 
     /// A service of device `a`, whose group has `a` only; `b` is a device that joins later.
     fn fixture() -> Fixture {
-        let gk = GroupKey::generate();
         let (a, b) = (DeviceKey::generate(), DeviceKey::generate());
-        let group = Membership::new(GroupState::create(&gk, &a, "a", 1).unwrap());
+        let group = Membership::new(GroupState::create(&RecoveryKey::generate(), &a, "a", 1).unwrap());
         let book = PeerBook::default();
         let saved: Arc<Mutex<Vec<GroupState>>> = Arc::default();
         let link = {
@@ -1123,7 +1116,7 @@ mod tests {
             GroupLink::new(group.clone()).on_change(move |s| saved.lock().unwrap().push(s.clone()))
         };
         let service = service_with(&book, Some(link));
-        Fixture { gk, a, b, service, book, group, saved }
+        Fixture { a, b, service, book, group, saved }
     }
 
     fn hello(addr: PeerAddr, state: Vec<u8>) -> Vec<u8> {
@@ -1196,7 +1189,7 @@ mod tests {
     #[tokio::test]
     async fn a_hello_teaches_the_sender_and_answers_with_the_device_list() {
         let f = fixture();
-        f.group.update(|s| s.add_device(&f.gk, f.b.id(), "b", 2)).unwrap();
+        f.group.update(|s| s.add_device(&f.a, f.b.id(), "b", 2)).unwrap();
         let reply = answer(&f.service.handle(f.b.id(), hello(addr(f.b.id(), 4), Vec::new())).await.unwrap());
         assert_eq!(f.book.get(&f.b.id()).unwrap().direct[0].port(), 4);
         assert!(reply.peers.is_empty(), "the caller is not named to itself");
@@ -1208,8 +1201,8 @@ mod tests {
     async fn a_hello_answer_names_the_members_that_are_known_but_not_the_caller_or_strangers() {
         let f = fixture();
         let third = DeviceKey::generate();
-        f.group.update(|s| s.add_device(&f.gk, f.b.id(), "b", 2)).unwrap();
-        f.group.update(|s| s.add_device(&f.gk, third.id(), "c", 3)).unwrap();
+        f.group.update(|s| s.add_device(&f.a, f.b.id(), "b", 2)).unwrap();
+        f.group.update(|s| s.add_device(&f.a, third.id(), "c", 3)).unwrap();
         let stranger = DeviceKey::generate().id();
         f.book.learn(addr(third.id(), 5), false);
         f.book.learn(addr(stranger, 6), false);
@@ -1222,7 +1215,7 @@ mod tests {
     #[tokio::test]
     async fn an_address_for_another_device_is_not_taken() {
         let f = fixture();
-        f.group.update(|s| s.add_device(&f.gk, f.b.id(), "b", 2)).unwrap();
+        f.group.update(|s| s.add_device(&f.a, f.b.id(), "b", 2)).unwrap();
         let victim = DeviceKey::generate().id();
         // The sender says that another device is at an address of its choosing.
         f.service.handle(f.b.id(), hello(addr(victim, 1), Vec::new())).await.unwrap();
@@ -1232,9 +1225,9 @@ mod tests {
     #[tokio::test]
     async fn a_device_list_of_another_group_or_garbage_changes_nothing() {
         let f = fixture();
-        f.group.update(|s| s.add_device(&f.gk, f.b.id(), "b", 2)).unwrap();
+        f.group.update(|s| s.add_device(&f.a, f.b.id(), "b", 2)).unwrap();
         let before = f.group.snapshot().to_bytes().unwrap();
-        let other = GroupState::create(&GroupKey::generate(), &DeviceKey::generate(), "x", 9).unwrap();
+        let other = GroupState::create(&RecoveryKey::generate(), &DeviceKey::generate(), "x", 9).unwrap();
         f.service.handle(f.b.id(), hello(addr(f.b.id(), 1), other.to_bytes().unwrap())).await.unwrap();
         f.service.handle(f.b.id(), hello(addr(f.b.id(), 1), vec![1, 2, 3])).await.unwrap();
         assert_eq!(f.group.snapshot().to_bytes().unwrap(), before);
@@ -1244,10 +1237,10 @@ mod tests {
     #[tokio::test]
     async fn a_new_device_list_is_handed_to_the_hook_once() {
         let f = fixture();
-        f.group.update(|s| s.add_device(&f.gk, f.b.id(), "b", 2)).unwrap();
+        f.group.update(|s| s.add_device(&f.a, f.b.id(), "b", 2)).unwrap();
         let third = DeviceKey::generate();
         let mut newer = f.group.snapshot();
-        newer.add_device(&f.gk, third.id(), "c", 3).unwrap();
+        newer.add_device(&f.a, third.id(), "c", 3).unwrap();
         let bytes = newer.to_bytes().unwrap();
         f.service.handle(f.b.id(), hello(addr(f.b.id(), 1), bytes.clone())).await.unwrap();
         f.service.handle(f.b.id(), hello(addr(f.b.id(), 1), bytes)).await.unwrap();

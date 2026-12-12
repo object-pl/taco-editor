@@ -16,8 +16,7 @@
 //! The token is the pre-shared key and is high-entropy, so no PAKE is needed: nothing can be
 //! guessed offline. There is no forward secrecy: someone who recorded the traffic and later
 //! photographs the code can read the exchange. What the exchange carries is the signed group
-//! state and the group key, which is encrypted to the joining device's own key inside (age), so
-//! the group key stays safe in that case.
+//! state and no secret, so that case shows the member ids and names and nothing more.
 
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{Key, XChaCha20Poly1305, XNonce};

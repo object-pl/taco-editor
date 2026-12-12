@@ -56,11 +56,11 @@ impl std::fmt::Debug for MachineHint {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::recovery::RecoveryKey as GroupKey;
+    use crate::recovery::RecoveryKey;
 
     #[test]
     fn a_hint_is_stable_and_differs_per_group() {
-        let (a, b) = (GroupKey::generate().id(), GroupKey::generate().id());
+        let (a, b) = (RecoveryKey::generate().id(), RecoveryKey::generate().id());
         let raw = "fake-machine-0001";
         assert_eq!(MachineHint::derive(&a, raw), MachineHint::derive(&a, raw));
         assert_ne!(MachineHint::derive(&a, raw), MachineHint::derive(&b, raw));
@@ -69,14 +69,14 @@ mod tests {
 
     #[test]
     fn case_and_surrounding_space_do_not_matter_and_nothing_gives_no_hint() {
-        let a = GroupKey::generate().id();
+        let a = RecoveryKey::generate().id();
         assert_eq!(MachineHint::derive(&a, " FAKE-ID\n"), MachineHint::derive(&a, "fake-id"));
         assert_eq!(MachineHint::derive(&a, "  \n"), None);
     }
 
     #[test]
     fn the_hint_does_not_contain_the_raw_value() {
-        let a = GroupKey::generate().id();
+        let a = RecoveryKey::generate().id();
         let raw = "fake-machine-0001";
         let hint = MachineHint::derive(&a, raw).unwrap();
         assert!(!hint.as_bytes().windows(raw.len()).any(|w| w == raw.as_bytes()));

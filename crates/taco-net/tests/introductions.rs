@@ -8,7 +8,7 @@
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use taco_identity::{DeviceId, DeviceKey, GroupKey, GroupState};
+use taco_identity::{DeviceId, DeviceKey, GroupState, RecoveryKey};
 use taco_net::contract::{Awarded, ContractNet, ContractService, GossipCache, GossipHandle, NODE_ALPN, PeerBook};
 use taco_net::{
     Auto, Compressed, GroupLink, Logged, Membership, NetConfig, Node, PeerAddr, Reconnecting, RelayChoice, ServerHandle,
@@ -112,7 +112,7 @@ async fn wait_for(what: &str, mut ready: impl FnMut() -> bool) {
 }
 
 struct Group {
-    gk: GroupKey,
+    code: RecoveryKey,
     a: Peer,
     b_key: DeviceKey,
     c: Peer,
@@ -120,19 +120,19 @@ struct Group {
 
 /// `a` and `c` know each other. The state with `b` in it exists only at `a`, as after a pairing.
 async fn three(c_is_new: bool) -> (Group, GroupState) {
-    let gk = GroupKey::generate();
+    let code = RecoveryKey::generate();
     let (a_key, b_key, c_key) = (DeviceKey::generate(), DeviceKey::generate(), DeviceKey::generate());
-    let mut before = GroupState::create(&gk, &a_key, "a", 1).unwrap();
-    before.add_device(&gk, c_key.id(), "c", 2).unwrap();
+    let mut before = GroupState::create(&code, &a_key, "a", 1).unwrap();
+    before.add_device(&a_key, c_key.id(), "c", 2).unwrap();
+    let mut after = before.clone();
+    after.add_device(&a_key, b_key.id(), "b", 3).unwrap();
     let mut a = peer("a", a_key, before.clone(), true).await;
     let mut c = peer("c", c_key, before.clone(), c_is_new).await;
     a.book.replace(vec![c.node.addr().await]);
     c.book.replace(vec![a.node.addr().await]);
     a.start_gossip();
     c.start_gossip();
-    let mut after = before;
-    after.add_device(&gk, b_key.id(), "b", 3).unwrap();
-    (Group { gk, a, b_key, c }, after)
+    (Group { code, a, b_key, c }, after)
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -158,7 +158,6 @@ async fn a_joined_node_finds_the_introducer_and_a_third_peer_and_both_find_it() 
     assert!(!g.c.saved.lock().unwrap().is_empty(), "c saved the new device list");
     wait_for("c does not hear b", || g.c.net.members().len() == 3).await;
     assert!(g.c.book.get(&g.b_key.id()).is_some());
-    let _ = g.gk;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -167,7 +166,7 @@ async fn a_stranger_is_not_made_a_member_by_an_address() {
     g.a.membership.update(|s| s.merge(&after)).unwrap();
     // d never paired: its own group, its own device list. It has the address of a.
     let d_key = DeviceKey::generate();
-    let own_group = GroupState::create(&GroupKey::generate(), &d_key, "d", 1).unwrap();
+    let own_group = GroupState::create(&RecoveryKey::generate(), &d_key, "d", 1).unwrap();
     let d = peer("d", d_key, own_group, true).await;
     d.book.learn(g.a.node.addr().await, false);
     d.net.gossip_round().await;
@@ -194,12 +193,11 @@ async fn a_node_of_an_earlier_version_still_gossips_with_a_new_one() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_hello_gives_no_address_for_a_revoked_device() {
+async fn a_hello_gives_no_address_for_a_removed_device() {
     let (g, after) = three(true).await;
     g.a.membership.update(|s| s.merge(&after)).unwrap();
-    // c is revoked at a, which is the only one that knows. b joins and is told about a only.
-    let a_key = DeviceKey::from_secret_bytes(g.a.key.secret_bytes());
-    g.a.membership.update(|s| s.revoke(&a_key, g.c.key.id(), 5)).unwrap();
+    // c is removed at a, which is the only one that knows. b joins and is told about a only.
+    g.a.membership.update(|s| s.remove_with_code(&g.code, &[g.c.key.id()], 5)).unwrap();
     let state = g.a.membership.snapshot();
     let mut b = peer("b", DeviceKey::from_secret_bytes(g.b_key.secret_bytes()), state, true).await;
     b.book.learn(g.a.node.addr().await, false);
@@ -211,12 +209,11 @@ async fn a_hello_gives_no_address_for_a_revoked_device() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_device_that_renames_itself_is_renamed_on_every_node_without_the_group_key() {
-    let gk = GroupKey::generate();
+async fn a_device_that_renames_itself_is_renamed_on_every_node_without_the_recovery_code() {
     let (a_key, b_key, c_key) = (DeviceKey::generate(), DeviceKey::generate(), DeviceKey::generate());
-    let mut state = GroupState::create(&gk, &a_key, "desk-a", 1).unwrap();
-    state.add_device(&gk, b_key.id(), "tablet", 2).unwrap();
-    state.add_device(&gk, c_key.id(), "tablet", 3).unwrap();
+    let mut state = GroupState::create(&RecoveryKey::generate(), &a_key, "desk-a", 1).unwrap();
+    state.add_device(&a_key, b_key.id(), "tablet", 2).unwrap();
+    state.add_device(&a_key, c_key.id(), "tablet", 3).unwrap();
     let b_id = b_key.id();
     let c_id = c_key.id();
     let mut a = peer("a", a_key, state.clone(), true).await;
@@ -234,7 +231,8 @@ async fn a_device_that_renames_itself_is_renamed_on_every_node_without_the_group
     c.start_gossip();
     wait_for("the nodes do not hear each other", || a.net.members().len() == 3 && c.net.members().len() == 3).await;
 
-    // b says its own name; nobody holds the group key but the signed list is not touched.
+    // b says its own name; the members stay as the lists and `Add` entries make them.
+    let members_before = a.membership.snapshot().members().unwrap().len();
     let b_secret = DeviceKey::from_secret_bytes(b.key.secret_bytes());
     assert!(b.membership.update(|s| s.rename_self(&b_secret, "Fake Tab S9", 100)).unwrap());
     wait_for("a does not show the new name", || {
@@ -245,7 +243,8 @@ async fn a_device_that_renames_itself_is_renamed_on_every_node_without_the_group
         c.membership.snapshot().name_of(&b_id).as_deref() == Some("Fake Tab S9")
     })
     .await;
-    assert_eq!(a.membership.snapshot().list().unwrap().version, 3, "membership stays as the group signed it");
+    let after = a.membership.snapshot();
+    assert_eq!((after.epoch(), after.members().unwrap().len()), (1, members_before), "membership stays");
     assert!(!a.saved.lock().unwrap().is_empty(), "a saved the state with the name");
     assert_eq!(c.membership.snapshot().name_of(&c_id).as_deref(), Some("tablet"), "the other tablet keeps its own");
 

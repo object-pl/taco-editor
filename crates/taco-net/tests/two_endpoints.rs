@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use taco_identity::{DeviceKey, GroupKey, GroupState, Pairing, PairingOffer};
+use taco_identity::{DeviceKey, GroupState, Pairing, PairingOffer, RecoveryKey};
 use taco_net::join::{PAIR_ALPN, PairingService, join, unix_now};
 use taco_net::messages::{MESSAGE_ALPN, MessageClient, MessageService};
 use taco_net::{
@@ -20,34 +20,37 @@ fn local_config() -> NetConfig {
 /// One device that already belongs to a group: the first device.
 struct First {
     key: DeviceKey,
-    group_key: GroupKey,
+    code: RecoveryKey,
     membership: Membership,
     node: Node,
 }
 
 async fn first_device() -> First {
     let key = DeviceKey::generate();
-    let group_key = GroupKey::generate();
-    let state = GroupState::create(&group_key, &key, "desktop", unix_now()).unwrap();
+    let code = RecoveryKey::generate();
+    let state = GroupState::create(&code, &key, "desktop", unix_now()).unwrap();
     let node = Node::bind(&key, &local_config()).await.unwrap();
-    First { key, group_key, membership: Membership::new(state), node }
+    First { key, code, membership: Membership::new(state), node }
+}
+
+fn introducer(first: &First) -> Arc<DeviceKey> {
+    Arc::new(DeviceKey::from_secret_bytes(first.key.secret_bytes()))
 }
 
 /// Pairs a new device with `first` over iroh, the way the example does it.
 async fn pair(first: &First, name: &str) -> (DeviceKey, Node, Membership) {
-    let pairing =
-        Pairing::start(first.group_key.id(), first.key.id(), first.node.addr().await.to_hints(), unix_now(), 60);
+    let pairing = Pairing::start(first.code.id(), first.key.id(), first.node.addr().await.to_hints(), unix_now(), 60);
     let code = pairing.offer().encode();
-    let own_key = GroupKey::from_secret_bytes(first.group_key.secret_bytes());
-    let (service, mut joined) = PairingService::new(own_key, first.membership.clone(), pairing);
+    let (service, mut joined) = PairingService::new(introducer(first), first.membership.clone(), pairing);
     let _server = first.node.serve(first.membership.clone()).open_service(PAIR_ALPN, service).spawn();
 
     let key = DeviceKey::generate();
     let node = Node::bind(&key, &local_config()).await.unwrap();
     let offer = PairingOffer::decode(&code).unwrap();
     let transport = node.transport(PAIR_ALPN, Auto);
-    let (group_key, state) = join(&transport, &offer, &key, name).await.unwrap();
-    assert_eq!(group_key.id(), first.group_key.id());
+    let state = join(&transport, &offer, &key, name).await.unwrap();
+    assert_eq!(state.group(), first.code.id());
+    assert_eq!(state.member(&key.id()).unwrap().added_by, vec![first.key.id()]);
     assert_eq!(joined.recv().await.unwrap(), key.id());
     (key, node, Membership::new(state))
 }
@@ -101,7 +104,7 @@ async fn pairing_then_signed_messages_in_both_directions() {
 }
 
 #[tokio::test]
-async fn a_revoked_device_is_refused_on_a_new_and_on_an_open_connection() {
+async fn a_removed_device_is_refused_on_a_new_and_on_an_open_connection() {
     let a = first_device().await;
     let (b_key, b_node, b_membership) = pair(&a, "tablet").await;
 
@@ -118,8 +121,8 @@ async fn a_revoked_device_is_refused_on_a_new_and_on_an_open_connection() {
     // Works while the tablet is a member; the connection stays open.
     client.send(&a_addr, b"before", unix_now()).await.unwrap();
 
-    // The desktop revokes the tablet.
-    a.membership.update(|s| s.revoke(&a.key, b_key.id(), unix_now())).unwrap();
+    // The recovery code removes the tablet.
+    a.membership.update(|s| s.remove_with_code(&a.code, &[b_key.id()], unix_now())).unwrap();
 
     // The next request on the open connection is refused.
     let err = client.send(&a_addr, b"after", unix_now()).await.unwrap_err();
@@ -163,7 +166,7 @@ async fn removing_a_device_ends_its_request_in_progress_at_once() {
     tokio::time::timeout(Duration::from_secs(10), started.recv()).await.expect("the request arrived");
 
     // The desktop removes the tablet: the open connection is closed, the request ends with a refusal.
-    a.membership.update(|s| s.remove_device(&a.key, b_key.id(), unix_now())).unwrap();
+    a.membership.update(|s| s.remove_with_code(&a.code, &[b_key.id()], unix_now())).unwrap();
     let ended = tokio::time::timeout(Duration::from_secs(5), call).await.expect("the call ended at once").unwrap();
     let err = ended.unwrap_err();
     match err {
@@ -197,10 +200,9 @@ async fn a_stranger_is_refused_and_cannot_pair_without_the_token() {
 #[tokio::test]
 async fn a_pairing_code_cannot_be_used_twice() {
     let a = first_device().await;
-    let pairing = Pairing::start(a.group_key.id(), a.key.id(), a.node.addr().await.to_hints(), unix_now(), 60);
+    let pairing = Pairing::start(a.code.id(), a.key.id(), a.node.addr().await.to_hints(), unix_now(), 60);
     let offer = pairing.offer().clone();
-    let own_key = GroupKey::from_secret_bytes(a.group_key.secret_bytes());
-    let (service, _joined) = PairingService::new(own_key, a.membership.clone(), pairing);
+    let (service, _joined) = PairingService::new(introducer(&a), a.membership.clone(), pairing);
     let _server = a.node.serve(a.membership.clone()).open_service(PAIR_ALPN, service).spawn();
 
     let first = DeviceKey::generate();
