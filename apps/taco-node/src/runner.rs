@@ -1406,9 +1406,10 @@ fn membership_watch(
 }
 
 /// Follows the group key. A state taken over from another device can bring a new key (a rotation):
-/// the log says so and whether this device's share opens. When a device that this one revoked still
-/// holds a share of the current key (two removals at the same time, or a replacement while pairing),
-/// this device rotates once more, saves the state and lets the hello carry it (`GroupState::follow_up`).
+/// the log says so and whether this device's share opens. When a device of the list is out but no
+/// rotation of the chain removed it (the device a losing rotation removed, or a revocation from a node
+/// of an earlier version), this device rotates once more, saves the state and lets the hello carry it
+/// (`GroupState::follow_up`); other devices may do the same at once, and their rotations meet in a merge.
 /// A competing rotation that removed this group's signer and was refused is logged once.
 fn key_watch(
     membership: &Membership,
@@ -1433,17 +1434,16 @@ fn key_watch(
                     let _ = live.write().unwrap_or_else(|e| e.into_inner()).merge(&state);
                     match dir.save_state(&state) {
                         Ok(()) => log.say(format!(
-                            "group key: replaced again (epoch {}): a device this one removed held the key \
-                             another device chose",
+                            "group key: replaced again (epoch {}): a device that is out could still hold the \
+                             current key",
                             state.key_epoch()
                         )),
                         Err(e) => log.say(format!("group.state: not saved: {e}")),
                     }
                 }
                 Ok(None) => {}
-                Err(e) => {
-                    log.say(format!("group key: a device this one removed holds it, and it was not replaced: {e}"))
-                }
+                Err(e) => log
+                    .say(format!("group key: a device that is out could still hold it, and it was not replaced: {e}")),
             }
             let state = membership.snapshot();
             if state.key_epoch() != epoch {

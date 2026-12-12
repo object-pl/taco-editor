@@ -325,8 +325,9 @@ impl Pairing {
     }
 
     /// Like [`accept`](Self::accept), for a device that is the one `old` was: `introducer` revokes
-    /// `old` and the new device takes the name `old` had. `old` must have been added from the machine
-    /// the request names, so a wrong answer to the question cannot revoke an unrelated device.
+    /// `old`, the new device takes the name `old` had, and the group key is replaced in the same
+    /// step, so the grant carries the new key. `old` must have been added from the machine the
+    /// request names, so a wrong answer to the question cannot revoke an unrelated device.
     pub fn accept_replacing(
         &mut self,
         group_key: &GroupKey,
@@ -345,8 +346,8 @@ impl Pairing {
             return Err(IdentityError::Malformed("not the machine of that device"));
         }
         let mut updated = state.clone();
-        updated.replace_device(group_key, introducer, old, body.device, hint, now)?;
-        self.grant(group_key, state, updated, body.device)
+        let new_key = updated.replace_device(group_key, introducer, old, body.device, hint, now)?;
+        self.grant(&new_key, state, updated, body.device)
     }
 
     fn grant(
@@ -707,8 +708,12 @@ mod tests {
         assert!(state.is_revoked(&tablet.id()) && !state.admits(&tablet.id()));
         assert_eq!(state.name_of(&again.id()).as_deref(), Some("Fake Tab S9"));
         assert_eq!(state.members().unwrap().len(), 2);
-        let (_, theirs) = grant.open(&again, &group_key.id()).unwrap();
+        let (key, theirs) = grant.open(&again, &group_key.id()).unwrap();
         assert!(theirs.admits(&again.id()) && !theirs.admits(&tablet.id()));
+        // The replacement replaced the group key too, and the grant carries the new one.
+        assert_eq!(state.key_epoch(), 1);
+        assert!(state.is_current_key(&key) && !state.is_current_key(&group_key));
+        assert!(state.group_key(&tablet, Some(&group_key)).is_none());
         // The code is used up.
         let third = pairing.offer().join_request(&DeviceKey::generate(), "x").unwrap();
         assert!(matches!(pairing.accept(&group_key, &mut state, &third, 1111), Err(IdentityError::AlreadyUsed)));
