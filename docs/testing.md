@@ -172,7 +172,9 @@ byte they exchange goes through the proxy. A marker string is planted in a devic
 task output chunks, and the recording must not contain it; a control scenario finds the same
 marker in plain text through the same kind of proxy. The scenarios on who may connect use real
 `taco-net` nodes on loopback, the remote scenarios open both session store adapters. What each
-path uses is in `docs/security.md`.
+path uses is in `docs/security.md`. Pairing through a relay uses the same kind of relay in the test
+process, and the joining device's `lan=` address is replaced by a closed port, so the only way to
+the introducer is the relay.
 
 ### Two devices
 

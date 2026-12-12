@@ -14,6 +14,8 @@
 //! | `Given a device shows a pairing code on the local network` | `PairHost` on loopback |
 //! | `When a new device named after the marker pairs through a recording proxy` | `join_at` |
 //! | `When a stranger sends a join request in the clear to the pairing port` | no answer expected |
+//! | `Given a device shows a pairing code through a relay that runs in the test and on the local network` | `PairHost::start_with` with both paths, the relay on plain http behind a recording proxy |
+//! | `When a new device named after the marker pairs while the local network path is unreachable` | `join_with`, the `lan=` address replaced by a closed port, the relay path relay only |
 //! | `Given two nodes of one group that reach each other only through a relay on plain http` | relay, proxy, two nodes without IP transports |
 //! | `When each node sends the other a chunk of task output containing the marker` | `ContractNet::output` |
 //! | `Given two nodes of one group and a third device that is not on the signed list` | direct paths on loopback |
@@ -31,7 +33,7 @@ use base64::Engine;
 use cucumber::step::Context;
 use futures::future::LocalBoxFuture;
 use taco_app::identity::{GroupDir, Identity};
-use taco_app::pair::{PairHost, join_at};
+use taco_app::pair::{HostOptions, JoinOptions, NetPaths, PairHost, join_at, join_with};
 use taco_exec::TaskId;
 use taco_identity::{DeviceId, DeviceKey, GroupKey, GroupState, PairingOffer};
 use taco_net::contract::{Awarded, ContractNet, ContractService, GossipCache, NODE_ALPN, PeerBook, TaskOutput};
@@ -199,6 +201,33 @@ struct Pair {
     recording: Option<Capture>,
     joined: Option<Result<usize, String>>,
     stranger_answer: Option<std::io::Result<usize>>,
+    /// The relay of the pairing through a relay; its recording is the recording of the pairing.
+    relay: Option<PairRelay>,
+}
+
+/// An iroh relay on plain http in this process, reached only through a recording proxy.
+struct PairRelay {
+    recorder: Recorder,
+    _server: Entered<iroh_relay::server::Server>,
+    // Last: the runtime outlives the relay that lives on it.
+    _rt: Runtime,
+}
+
+impl PairRelay {
+    fn start() -> PairRelay {
+        let rt = runtime();
+        let server = rt.block_on(async {
+            let mut config = iroh_relay::server::ServerConfig::default();
+            config.relay = Some(iroh_relay::server::RelayConfig::new(SocketAddr::from((Ipv4Addr::LOCALHOST, 0))));
+            iroh_relay::server::Server::spawn(config).await.expect("a relay on plain http")
+        });
+        let recorder = Recorder::start(server.http_addr().expect("the relay's http address"));
+        PairRelay { recorder, _server: Entered::new(server, &rt), _rt: rt }
+    }
+
+    fn url(&self) -> String {
+        format!("http://127.0.0.1:{}", self.recorder.port)
+    }
 }
 
 type Chosen = Strategy;
@@ -427,6 +456,51 @@ step!(host_shows_code, |w, a| {
         recording: None,
         joined: None,
         stranger_answer: None,
+        relay: None,
+    });
+});
+
+step!(host_shows_code_relay_and_lan, |w, a| {
+    let relay = PairRelay::start();
+    let host_dir = TempDir::new("pair-host");
+    let host_group = GroupDir::new(host_dir.path());
+    host_group.create_group("desktop").expect("a group");
+    let host_identity = host_group.load().expect("the identity");
+    // Both paths, as "Pair a device" serves them; the relay is the one in the test, never a public one.
+    let options = HostOptions {
+        advertise: IpAddr::V4(Ipv4Addr::LOCALHOST),
+        port: 0,
+        ttl_secs: 120,
+        lan: true,
+        net: Some(NetPaths { relay: Some(relay.url()), relay_only: true, ..NetPaths::default() }),
+    };
+    let host = PairHost::start_with(&host_identity, &options).expect("the pairing paths");
+    assert!(host.unavailable().is_empty(), "a path did not start: {:?}", host.unavailable());
+    let offer = PairingOffer::decode(host.code()).expect("a pairing code");
+    for hint in ["lan=", "node=", "relay="] {
+        assert!(offer.hints.iter().any(|h| h.starts_with(hint)), "the code has no {hint} hint: {:?}", offer.hints);
+    }
+    // The code may write the URL with a trailing slash; the relay is the same either way.
+    let wanted = relay.url();
+    assert!(
+        offer
+            .hints
+            .iter()
+            .filter_map(|h| h.strip_prefix("relay="))
+            .any(|u| u.trim_end_matches('/') == wanted.trim_end_matches('/')),
+        "the code does not name the relay of the test ({wanted}): {:?}",
+        offer.hints
+    );
+    w.secure.pair = Some(Pair {
+        _host_dir: host_dir,
+        host_group,
+        host_identity,
+        host,
+        joiner_dir: TempDir::new("pair-joiner"),
+        recording: None,
+        joined: None,
+        stranger_answer: None,
+        relay: Some(relay),
     });
 });
 
@@ -444,6 +518,31 @@ step!(join_through_proxy, |w, a| {
     pair.joined = Some(join_at(&joiner, &code, &marker, Some(recorder.address())).map_err(|e| e.to_string()));
     std::thread::sleep(Duration::from_millis(100));
     pair.recording = Some(recorder.snapshot());
+});
+
+step!(join_with_lan_unreachable, |w, a| {
+    let marker = w.secure.marker.clone();
+    let pair = w.secure.pair.as_mut().expect("a pairing host");
+    let code = pair.host.code().to_owned();
+    // The local network path goes to a port nothing listens on, as behind a firewall that drops it.
+    let closed = {
+        let l = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        l.local_addr().unwrap()
+    };
+    let options = JoinOptions {
+        connect_to: Some(closed),
+        lan: true,
+        net: Some(NetPaths { relay_only: true, ..NetPaths::default() }),
+    };
+    let joiner = GroupDir::new(pair.joiner_dir.path());
+    pair.joined = Some(join_with(&joiner, &code, &marker, &options, |_| None).map_err(|e| e.to_string()));
+    std::thread::sleep(Duration::from_millis(200));
+    pair.recording = Some(pair.relay.as_ref().expect("a relay in the test").recorder.snapshot());
+});
+
+step!(pairing_has_relay_http, |w, a| {
+    let c = w.secure.pair.as_ref().and_then(|p| p.recording.as_ref()).expect("a recording");
+    assert!(contains(&c.to_server, b"HTTP/1.1"), "the proxy did not see the relay's http request");
 });
 
 step!(pairing_succeeds, |w, a| {
@@ -945,6 +1044,15 @@ pub fn add(c: cucumber::step::Collection<TacoWorld>) -> cucumber::step::Collecti
         (r"^the recording of the pairing carries at least (\d+) bytes in each direction$".into(), pairing_bytes),
         (r"^the recording of the pairing does not contain the marker$".into(), pairing_lacks_marker),
         (r"^the recording of the pairing does not contain any part of the code$".into(), pairing_lacks_code),
+        (
+            r"^a device shows a pairing code through a relay that runs in the test and on the local network$".into(),
+            host_shows_code_relay_and_lan,
+        ),
+        (
+            r"^a new device named after the marker pairs while the local network path is unreachable$".into(),
+            join_with_lan_unreachable,
+        ),
+        (r"^the recording of the pairing holds the relay's plain http request$".into(), pairing_has_relay_http),
         (r"^a stranger sends a join request in the clear to the pairing port$".into(), stranger_sends),
         (r"^the stranger receives no answer$".into(), stranger_no_answer),
         (r"^the host still lists one device$".into(), host_lists_one),
