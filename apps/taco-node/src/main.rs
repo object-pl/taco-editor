@@ -79,8 +79,8 @@ fn group(args: &Args) -> Result<(), String> {
                 print!("Type yes to remove them: ");
                 use std::io::Write as _;
                 let _ = std::io::stdout().flush();
-                let mut answer = String::new();
-                std::io::stdin().read_line(&mut answer).map_err(io)?;
+                // Read past std's buffer of standard input, as the code after it is (secret_input).
+                let answer = secret_input::read_line_stdin().map_err(io)?;
                 if answer.trim() != "yes" {
                     return Err("nothing was removed".to_owned());
                 }

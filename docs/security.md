@@ -641,6 +641,13 @@ run of text (`taco_ui::letters`). What is left, and why:
 - `taco-node init` printing to a terminal goes through the buffer of standard output, which the process
   reuses and does not wipe; the terminal keeps the lines in its scrollback. The code file is written
   unbuffered.
+- `taco-node group remove` reads standard input, the hidden line and `--recovery-code-stdin` alike, through a
+  duplicate of descriptor 0 (on Windows of the standard input handle, `DuplicateHandle` through the standard
+  library) into its own buffer, overwritten when dropped. `io::stdin()` would read through a buffer of 8 KiB
+  that lives as long as the process and is never wiped; it is not used. A line is read a byte at a time so
+  nothing after it is taken. The terminal driver and the pipe keep their own copies in the kernel. The
+  test runs on Unix only; the Windows path (`GetStdHandle`, then a duplicate of the handle) is short and
+  was not compiled on the machine where it was written.
 - The text the person types reaches the editor as events of the windowing system (`TextInput::Insert`),
   copies the toolkit and the input method make before the field sees them.
 
@@ -718,6 +725,7 @@ The third security review of PR 132:
 | Finding | In this design |
 |---------|----------------|
 | Without `--yes` the question "Type yes" read the first line of the piped code into a plain `String` | `--recovery-code-stdin` without `--yes` is refused before anything is read. Test: `the_code_on_standard_input_needs_yes`. |
+| The code read through `io::stdin()` left a copy in the 8 KiB buffer of standard input, which nothing overwrites | Standard input is read through a duplicate of descriptor 0, with no buffer of the standard library (Copies of the words in memory). Test: `standard_input_is_read_without_the_buffer_of_the_standard_library`, which puts a pipe on descriptor 0 and counts allocations of 8 KiB. |
 
 ### Tests
 

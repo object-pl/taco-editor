@@ -7,12 +7,13 @@
 //! `taco-node group remove` reads the code from the terminal with echo off, or all of standard
 //! input up to 4 KiB with `--recovery-code-stdin` (scripts and tests), so the file of `init` works
 //! as it is: the reader of the code leaves its numbers out. The text is overwritten when it is
-//! dropped.
+//! dropped. Standard input is read through a duplicate of its descriptor, never through
+//! `io::stdin()`, whose buffer would keep a copy for the life of the process.
 
 use std::fs::File;
 #[cfg(unix)]
 use std::fs::OpenOptions;
-use std::io::{self, BufRead, IsTerminal, Write};
+use std::io::{self, IsTerminal, Write};
 use std::path::Path;
 
 use taco_identity::RecoveryCode;
@@ -76,7 +77,39 @@ pub const MAX_CODE_INPUT: usize = 4096;
 /// the file `init` wrote, numbers and lines as they are. At most [`MAX_CODE_INPUT`] bytes, read
 /// into one buffer that never grows and is overwritten when dropped.
 pub fn read_code_stdin() -> io::Result<Zeroizing<String>> {
-    read_code_from(io::stdin().lock())
+    read_code_from(stdin_file()?)
+}
+
+/// Standard input as a file of its own: a duplicate of descriptor 0 (of the standard input handle
+/// on Windows), read with no buffer between it and the caller's. `io::stdin()` is never called, since
+/// it reads through a buffer of 8 KiB that lives as long as the process and is never overwritten.
+#[cfg(unix)]
+fn stdin_file() -> io::Result<File> {
+    use std::os::fd::BorrowedFd;
+    // SAFETY: descriptor 0 stays open for the life of the process; it is borrowed only to duplicate it.
+    let fd = unsafe { BorrowedFd::borrow_raw(0) };
+    Ok(File::from(fd.try_clone_to_owned()?))
+}
+
+#[cfg(windows)]
+fn stdin_file() -> io::Result<File> {
+    use std::os::windows::io::BorrowedHandle;
+    use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+    use windows_sys::Win32::System::Console::{GetStdHandle, STD_INPUT_HANDLE};
+    // SAFETY: GetStdHandle returns the standard input handle of this process, which stays open for its
+    // life; it is borrowed only to duplicate it.
+    let handle = unsafe { GetStdHandle(STD_INPUT_HANDLE) };
+    if handle.is_null() || handle == INVALID_HANDLE_VALUE {
+        return Err(io::Error::other("this process has no standard input"));
+    }
+    // SAFETY: the handle checked above is open for the life of the process; it is only duplicated.
+    let borrowed = unsafe { BorrowedHandle::borrow_raw(handle) };
+    Ok(File::from(borrowed.try_clone_to_owned()?))
+}
+
+#[cfg(not(any(unix, windows)))]
+fn stdin_file() -> io::Result<File> {
+    Err(io::Error::other("this system cannot read the recovery code from standard input"))
 }
 
 fn read_code_from(input: impl io::Read) -> io::Result<Zeroizing<String>> {
@@ -86,6 +119,28 @@ fn read_code_from(input: impl io::Read) -> io::Result<Zeroizing<String>> {
     if bytes.len() > MAX_CODE_INPUT {
         return Err(io::Error::other("the recovery code on standard input is longer than 4 KiB"));
     }
+    into_text(bytes)
+}
+
+/// One line of standard input, at most [`MAX_CODE_INPUT`] bytes, overwritten when dropped. It is read
+/// a byte at a time from [`stdin_file`], so nothing after the line is taken from the input and no
+/// other buffer holds it; a terminal gives the line in one read anyway.
+pub fn read_line_stdin() -> io::Result<Zeroizing<String>> {
+    use std::io::Read as _;
+    let mut input = stdin_file()?;
+    let mut bytes = Zeroizing::new(Vec::with_capacity(MAX_CODE_INPUT));
+    let mut byte = Zeroizing::new([0u8; 1]);
+    while bytes.len() < MAX_CODE_INPUT && input.read(&mut *byte)? == 1 {
+        bytes.push(byte[0]);
+        if byte[0] == b'\n' {
+            break;
+        }
+    }
+    into_text(bytes)
+}
+
+/// The bytes as text, with no copy left: the vector becomes the string, or is overwritten.
+fn into_text(mut bytes: Zeroizing<Vec<u8>>) -> io::Result<Zeroizing<String>> {
     match String::from_utf8(std::mem::take(&mut *bytes)) {
         Ok(text) => Ok(Zeroizing::new(text)),
         Err(e) => {
@@ -95,16 +150,9 @@ fn read_code_from(input: impl io::Read) -> io::Result<Zeroizing<String>> {
     }
 }
 
-/// One line of standard input, overwritten when dropped.
-pub fn read_line_stdin() -> io::Result<Zeroizing<String>> {
-    let mut line = Zeroizing::new(String::with_capacity(256));
-    io::stdin().lock().read_line(&mut line)?;
-    Ok(line)
-}
-
 /// Reads a line from the terminal with echo off. Fails when standard input is not a terminal.
 pub fn read_hidden(prompt: &str) -> io::Result<Zeroizing<String>> {
-    if !io::stdin().is_terminal() {
+    if !stdin_file()?.is_terminal() {
         return Err(io::Error::other(
             "the recovery code is typed on a terminal; a script gives it with --recovery-code-stdin",
         ));
