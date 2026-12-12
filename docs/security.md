@@ -444,9 +444,11 @@ Keys R added can also pass into a list unnoticed: the code is used to remove som
 not yet known to be stolen, and the window keeps every member it does not tick, R's keys among them. They are
 then devices of the list, and a later removal of R has to find them. For that the list records, for each
 member, the devices that added it, and the record passes from list to list. Every window that uses the code
-ticks, for removal, the descendants of the device being removed through all epochs: the devices that only it
-added, then the devices that only those added, and so on. A device that some other device added as well is
-not ticked, and the window shows both who added it. Every such window also marks the devices added since the
+ticks, for removal, the descendants of the device being removed through all epochs: every member that no
+chain of adders links to a root outside the devices being removed. A root is a member none of whose adders is
+a member: the first device, a device the code put in, a device whose adders were removed earlier. Keys of R
+that add only one another, in a chain or in a cycle (K1 adds K2 and K2 adds K1), reach no root and are
+ticked. A device that some other device added as well is not ticked, and the window shows both who added it. Every such window also marks the devices added since the
 previous list, whichever device is being removed, so that a person who uses the code for D sees R's new keys
 there.
 
@@ -574,6 +576,7 @@ The security review of the built code (PR 132), attacks by a stolen member devic
 | Attack | In this design |
 |--------|----------------|
 | `Add` entries with names of about 480 KiB, two messages each under the old limit of 512 KiB, make `group.state` too large to load; the removal window, `taco-node group remove` and a restarted node fail, so R blocks its own removal | An `Add` whose name is not the name the group keeps is dropped. The limits on members, adders and removed devices bound the largest state below the limit of 12 MiB (Reading a list and an `Add`). Tests: `adds_with_long_names_are_dropped_and_the_state_still_loads`, `a_full_epoch_of_the_longest_entries_still_loads_and_is_removed`, `the_largest_possible_state_fits_the_limit`. |
+| R's keys add one another in a cycle (K1 adds K2, K2 adds K1), so each has an adder that is not ticked; the old rule ticked a device only when every adder was ticked, so the cycle passed into later lists and a removal of R left it | A device is ticked when no chain of adders links it to a root outside the targets; the editor and `taco-node group remove` both use it. Tests: `keys_that_add_each_other_in_a_cycle_are_ticked_with_the_thief`, `a_member_whose_adders_are_gone_is_not_ticked`. |
 
 ### Tests
 

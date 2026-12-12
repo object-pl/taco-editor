@@ -243,7 +243,7 @@ impl GroupDir {
     }
 
     /// What removing the member `query` names takes out, for the person to check before typing the
-    /// code: that device, and unless `only`, the devices all of whose adders go with it (docs/security.md,
+    /// code: that device, and unless `only`, its descendants (`GroupState::descendants`, docs/security.md,
     /// "Removing a device"). It also names the devices added since the newest list, which a thief
     /// may have added from a device that is not removed, and says when this device has not heard
     /// the group for a week or more, so that its list may miss newer devices.

@@ -508,27 +508,35 @@ impl GroupState {
             .cloned()
     }
 
-    /// The devices that leave with `targets` when they are removed: the members all of whose adders
-    /// are targets, then the members all of whose adders are among those, and so on, through every
-    /// epoch the lists record. A member that a device outside them added as well stays.
+    /// The devices that leave with `targets` when they are removed: every member that no chain of
+    /// adders, through every epoch the lists record, links to a root outside the targets. A root is
+    /// a member none of whose adders is a member: the first device, a device the code put in, a
+    /// device whose adders were removed earlier. A member that a device outside the targets added
+    /// as well stays; keys that only add each other, in a chain or a cycle, leave.
     pub fn descendants(&self, targets: &[DeviceId]) -> Vec<DeviceId> {
-        let mut marked: HashSet<DeviceId> = targets.iter().copied().collect();
-        loop {
-            let more: Vec<DeviceId> = self
-                .view
-                .members
-                .iter()
-                .filter(|m| {
-                    !marked.contains(&m.id) && !m.added_by.is_empty() && m.added_by.iter().all(|a| marked.contains(a))
-                })
-                .map(|m| m.id)
-                .collect();
-            if more.is_empty() {
-                break;
+        let targets: HashSet<DeviceId> = targets.iter().copied().collect();
+        let members = &self.view.members;
+        let mut children: HashMap<DeviceId, Vec<DeviceId>> = HashMap::new();
+        let mut reached: HashSet<DeviceId> = HashSet::new();
+        let mut queue: Vec<DeviceId> = Vec::new();
+        for m in members {
+            let mut root = true;
+            for a in m.added_by.iter().filter(|a| self.view.index.contains_key(a)) {
+                children.entry(*a).or_default().push(m.id);
+                root = false;
             }
-            marked.extend(more);
+            if root && !targets.contains(&m.id) && reached.insert(m.id) {
+                queue.push(m.id);
+            }
         }
-        self.view.members.iter().map(|m| m.id).filter(|id| !targets.contains(id) && marked.contains(id)).collect()
+        while let Some(d) = queue.pop() {
+            for c in children.get(&d).into_iter().flatten() {
+                if !targets.contains(c) && reached.insert(*c) {
+                    queue.push(*c);
+                }
+            }
+        }
+        members.iter().map(|m| m.id).filter(|id| !targets.contains(id) && !reached.contains(id)).collect()
     }
 
     /// The members added by an `Add` since the newest list.

@@ -125,6 +125,68 @@ fn a_full_epoch_of_the_longest_entries_still_loads_and_is_removed() {
     loads_and_removes(&state, &code, &targets);
 }
 
+/// Review point 2: R adds K1, K1 adds K2, and K2 adds K1 as well, so each of R's keys has an adder
+/// outside R. The code removes another device and the person leaves the devices added since the
+/// list as they are; the list carries the cycle. Removing R still ticks K1 and K2, since no device
+/// outside the targets reaches them, and leaves the devices an honest member added.
+#[test]
+fn keys_that_add_each_other_in_a_cycle_are_ticked_with_the_thief() {
+    let (code, a, mut state) = group();
+    let r = add(&mut state, &a, "stolen laptop");
+    let x = add(&mut state, &a, "old phone");
+    let k1 = add(&mut state, &r, "k1");
+    let k2 = add(&mut state, &k1, "k2");
+    let back = signed_add(&state, &k2, k1.id(), "k1");
+    assert!(state.merge_bytes(&raw(&state, vec![back], Vec::new())).unwrap());
+    let mut adders = state.member(&k1.id()).unwrap().added_by;
+    adders.sort();
+    let mut expected = vec![r.id(), k2.id()];
+    expected.sort();
+    assert_eq!(adders, expected);
+    let honest = add(&mut state, &a, "tablet");
+    let shared = add(&mut state, &k1, "shared");
+    let also = signed_add(&state, &a, shared.id(), "shared");
+    assert!(state.merge_bytes(&raw(&state, vec![also], Vec::new())).unwrap());
+
+    let ticked = |state: &GroupState| {
+        let mut t = state.descendants(&[r.id()]);
+        t.sort();
+        t
+    };
+    let mut cycle = vec![k1.id(), k2.id()];
+    cycle.sort();
+    assert_eq!(ticked(&state), cycle);
+
+    // The code removes X alone; K1 and K2 pass into the list of epoch 2 with their adders.
+    state.remove_with_code(&code, &[x.id()], 300).unwrap();
+    assert_eq!(state.epoch(), 2);
+    assert!(state.admits(&k1.id()) && state.admits(&k2.id()));
+    assert_eq!(ticked(&state), cycle);
+
+    let mut targets = ticked(&state);
+    targets.push(r.id());
+    state.remove_with_code(&code, &targets, 400).unwrap();
+    for gone in [&r, &k1, &k2] {
+        assert!(!state.admits(&gone.id()));
+    }
+    for stays in [&a, &honest, &shared] {
+        assert!(state.admits(&stays.id()));
+    }
+}
+
+/// Review point 2: a member whose adders were all removed earlier, and kept by the person then, is
+/// not ticked with an unrelated device.
+#[test]
+fn a_member_whose_adders_are_gone_is_not_ticked() {
+    let (code, a, mut state) = group();
+    let b = add(&mut state, &a, "laptop");
+    let c = add(&mut state, &b, "phone");
+    let other = add(&mut state, &a, "tablet");
+    state.remove_with_code(&code, &[b.id()], 300).unwrap();
+    assert!(state.admits(&c.id()));
+    assert!(state.descendants(&[other.id()]).is_empty());
+}
+
 /// Review point 1: the largest state any device can hold fits [`MAX_STATE_BYTES`]. Each part is
 /// built at its largest: every list of the top epoch and every removal list with the most members,
 /// the most adders each and the most removed devices; the most counting `Add` entries; a record of
