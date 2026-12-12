@@ -1387,6 +1387,11 @@ fn delete_session_dialog_handles_finished_running_unmerged_branch_and_delete_all
     h.ui.pointer_up((b.x0 + b.x1) as f32 * 0.5, (b.y0 + b.y1) as f32 * 0.5, Button::Primary, Modifiers::NONE, false);
     h.frames(4);
     h.until("stop and delete dialog open", |h| h.tree().find(Role::Dialog, "Stop and delete session").is_some());
+    // The one-session dialog says what it does in the tree as well.
+    let labels: Vec<String> =
+        h.tree().by_role(Role::Label).iter().filter_map(|n| n.label().map(str::to_owned)).collect();
+    assert!(labels.iter().any(|l| l.starts_with("This session is still running.")), "{labels:?}");
+    assert!(labels.iter().any(|l| l == "The agent's worktree inside the agents worktree folder will be removed."));
     // Opt into "Also delete branch" and confirm.
     h.click(Id::new("agent-delete-branch-toggle"));
     assert_eq!(h.tree().find(Role::CheckBox, "Also delete branch").unwrap().toggled(), Some(accesskit::Toggled::True));
@@ -1395,6 +1400,7 @@ fn delete_session_dialog_handles_finished_running_unmerged_branch_and_delete_all
     assert_eq!(cluster.deleted.lock().unwrap().last(), Some(&("beta".into(), "bench-parser".into(), true)));
 
     // 3. "Agent sessions actions" -> "Delete all finished sessions..." deletes remaining finished session.
+    let closes_before = h.tree().by_role(Role::Button).iter().filter(|n| n.label() == Some("Close")).count();
     h.click(Id::new("agent-sessions-actions"));
     let b = h
         .tree()
@@ -1406,6 +1412,16 @@ fn delete_session_dialog_handles_finished_running_unmerged_branch_and_delete_all
     h.ui.pointer_up((b.x0 + b.x1) as f32 * 0.5, (b.y0 + b.y1) as f32 * 0.5, Button::Primary, Modifiers::NONE, false);
     h.frames(3);
     assert!(h.tree().find(Role::Dialog, "Delete finished sessions").is_some());
+    // What the dialog says is in the tree, not only its buttons: the question, each session, and what
+    // happens to the worktrees and the branches. One "Close", the header's, beside "Cancel".
+    let tree = h.tree();
+    let labels: Vec<String> = tree.by_role(Role::Label).iter().filter_map(|n| n.label().map(str::to_owned)).collect();
+    assert!(labels.iter().any(|l| l == "Delete 1 finished session?"), "{labels:?}");
+    assert!(labels.iter().any(|l| l.contains("old-stopped") && l.ends_with("on beta")), "{labels:?}");
+    assert!(labels.iter().any(|l| l.starts_with("Their worktrees inside the agents worktree folder")), "{labels:?}");
+    let in_dialog = |name: &str| tree.by_role(Role::Button).iter().filter(|n| n.label() == Some(name)).count();
+    assert_eq!((in_dialog("Close"), in_dialog("Cancel")), (closes_before + 1, 1), "{}", tree.dump());
+    h.assert_a11y_clean();
     h.click(Id::new("agent-delete-confirm"));
     h.until("all sessions gone", |h| h.tree().by_role(Role::ListBoxOption).is_empty());
     assert_eq!(cluster.deleted.lock().unwrap().last(), Some(&("beta".into(), "old-stopped".into(), false)));
