@@ -43,6 +43,33 @@ fn init_does_not_print_the_code_into_a_pipe() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// Review point 7: the code file is opened before the group is made. A file that cannot be made (its
+/// folder is missing) leaves no group behind, so no group exists whose code nobody saw.
+#[cfg(unix)]
+#[test]
+fn a_code_file_that_cannot_be_made_creates_no_group() {
+    let dir = temp("nofolder");
+    let group = dir.join("group");
+    let file = dir.join("missing").join("code.txt");
+    let (ok, out, err) = run(
+        &[
+            "init",
+            "--group-dir",
+            group.to_str().unwrap(),
+            "--name",
+            "desk",
+            "--recovery-code-file",
+            file.to_str().unwrap(),
+        ],
+        "",
+    );
+    assert!(!ok, "{out}");
+    assert!(err.contains("code.txt"), "{err}");
+    assert!(!group.join("device.key").exists() && !group.join("group.state").exists(), "no group was made");
+    assert!(!out.contains("group created"), "{out}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 #[test]
 fn the_code_from_the_file_removes_a_device_and_a_wrong_code_does_not() {
     let dir = temp("file");

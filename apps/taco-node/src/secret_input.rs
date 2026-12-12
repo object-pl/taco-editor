@@ -8,6 +8,8 @@
 //! standard input with `--recovery-code-stdin` (scripts and tests). The text is overwritten when it
 //! is dropped.
 
+use std::fs::File;
+#[cfg(unix)]
 use std::fs::OpenOptions;
 use std::io::{self, BufRead, IsTerminal, Write};
 use std::path::Path;
@@ -32,16 +34,33 @@ pub fn show(code: &RecoveryCode) -> Zeroizing<String> {
     out
 }
 
-/// Writes the code to a new file only the owner can read. Fails when the file exists.
-pub fn write_code_file(path: &Path, code: &RecoveryCode) -> io::Result<()> {
-    let mut options = OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let mut file = options.open(path)?;
+/// Makes the new file for the code, which only the owner can read (mode 0600). `init` calls it
+/// before it makes the group, so that a file that cannot be made leaves no group whose code nobody
+/// saw. Fails when the file exists, also as a link.
+#[cfg(unix)]
+pub fn create_code_file(path: &Path) -> io::Result<File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)
+        .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", path.display())))
+}
+
+/// On Windows a new file takes the permissions of its folder, which other accounts may read, and
+/// this build sets no owner-only access list; the code is shown on a terminal only.
+#[cfg(not(unix))]
+pub fn create_code_file(path: &Path) -> io::Result<File> {
+    Err(io::Error::other(format!(
+        "{}: this system gets the recovery code on a terminal only, since a new file here may be readable by other \
+         accounts; run init on a terminal",
+        path.display()
+    )))
+}
+
+/// Writes the code to the file `create_code_file` made.
+pub fn write_code(file: &mut File, code: &RecoveryCode) -> io::Result<()> {
     file.write_all(show(code).as_bytes())?;
     file.sync_all()
 }
@@ -162,13 +181,20 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("code.txt");
-        write_code_file(&file, &code).unwrap();
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
+            write_code(&mut create_code_file(&file).unwrap(), &code).unwrap();
             assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), shown.as_str());
+            assert!(create_code_file(&file).is_err(), "an existing file is not overwritten");
+            let link = dir.join("link.txt");
+            std::os::unix::fs::symlink(dir.join("elsewhere.txt"), &link).unwrap();
+            assert!(create_code_file(&link).is_err(), "a link is not followed");
+            assert!(!dir.join("elsewhere.txt").exists());
         }
-        assert!(write_code_file(&file, &code).is_err(), "an existing file is not overwritten");
+        #[cfg(not(unix))]
+        assert!(create_code_file(&file).is_err(), "refused where the file cannot be made private");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -524,8 +524,10 @@ cannot see the screen gets no code. The window keeps them out until the person a
 
 `taco-node` writes the code only to a terminal. When its standard output is not a terminal it refuses to
 create the group, unless `--recovery-code-file PATH` names a new file; the code is then written there with
-mode 0600 and the command asks for the file to be deleted once the code is written down. The code never goes
-into a log.
+mode 0600 and the command asks for the file to be deleted once the code is written down. The file is made
+(new, not through a link) before the group: when it cannot be made, no group is created whose code nobody
+saw. On Windows the option is refused, because a new file takes the access list of its folder and this build
+sets no owner-only list; there the code goes to a terminal only. The code never goes into a log.
 
 "Remove {name} from group..." in the Group panel opens a window with:
 
@@ -600,6 +602,7 @@ The security review of the built code (PR 132), attacks by a stolen member devic
 | Any counting `Add` with `browser: true` marked a device as a browser for good, so R could stop an honest laptop pairing and void the devices it paired | A device is a browser only when every counting `Add` says so (Adding a device). The first adder's mark alone was the other choice; R can be first by an earlier round or a lower hash, so it was not taken. Test: `an_add_by_the_thief_does_not_make_a_laptop_a_browser`. |
 | A chain of 1024 `Add` entries costs about N³ on every merge and load, under the write lock `admits()` needs | The entries are indexed by author and the members computed once per message; signatures are checked in the author's round. Measured in a debug build on the development machine: merge 88.5 s and load 90.7 s before, 6.6 s and 6.6 s after, of which 6.4 s are the 1024 signature checks of dependencies built without optimisation. A message is read for at most 20 lists, 2048 `Add` entries and 2048 records. Test: `a_chain_of_adds_as_long_as_the_epoch_allows_is_taken_in_quickly`. |
 | The node's inbox changed a copy of the state taken before a hello and saved it, over the list of the next epoch the hello had saved meanwhile | Every write of `group.state` in the node goes through one writer that saves the live state under a lock, and the inbox is applied to the live state under its write lock (Where the state lives). Test: `the_inbox_and_a_hello_both_end_in_the_file` (taco-node), which lines the two writers up on the lock. |
+| `taco-node init` made the group before the code file, so a file that could not be made left a group whose code nobody saw; on Windows the file had the folder's access list | The file is made first, with `create_new` and mode 0600; on Windows the option is refused (the code goes to a terminal). Test: `a_code_file_that_cannot_be_made_creates_no_group`. |
 
 ### Tests
 

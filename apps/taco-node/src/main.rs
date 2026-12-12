@@ -107,16 +107,36 @@ fn init(args: &Args) -> Result<(), String> {
             .to_owned());
     }
     if let Some(path) = &file
-        && path.exists()
+        && (path.exists() || path.is_symlink())
     {
         return Err(format!("{} exists; the recovery code is written only to a new file", path.display()));
     }
     let dir = args.group_dir()?;
-    let (id, code) = dir.init_with_code(args.get("name").unwrap_or("first")).map_err(io)?;
+    // The file is made before the group: a file that cannot be made leaves no group behind.
+    let mut opened = match &file {
+        Some(path) => Some(secret_input::create_code_file(path).map_err(io)?),
+        None => None,
+    };
+    let (id, code) = match dir.init_with_code(args.get("name").unwrap_or("first")) {
+        Ok(made) => made,
+        Err(e) => {
+            if let (Some(path), Some(f)) = (&file, opened.take()) {
+                drop(f);
+                let _ = std::fs::remove_file(path);
+            }
+            return Err(e.to_string());
+        }
+    };
     println!("group created, device id {id}");
     match file {
         Some(path) => {
-            secret_input::write_code_file(&path, &code).map_err(io)?;
+            let mut f = opened.take().ok_or("the code file is not open")?;
+            secret_input::write_code(&mut f, &code).map_err(|e| {
+                format!(
+                    "the group is made, but the recovery code was not written to {}: {e}; create the group again",
+                    path.display()
+                )
+            })?;
             println!(
                 "The recovery code is in {}. Write the 12 words down, keep them away from the devices of the \
                  group, then delete the file. Only the code removes a device; it is shown nowhere else.",
