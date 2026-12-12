@@ -123,6 +123,33 @@ fn the_code_from_the_file_removes_a_device_and_a_wrong_code_does_not() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// Point 10: the file `init` wrote, numbers and three lines as they are, given whole on standard
+/// input, removes a device. Input over 4 KiB is refused.
+#[test]
+fn the_file_of_init_on_standard_input_removes_a_device() {
+    let dir = temp("whole");
+    let group = dir.join("group");
+    let g = group.to_str().unwrap();
+    let file = dir.join("code.txt");
+    assert!(run(&["init", "--group-dir", g, "--name", "desk", "--recovery-code-file", file.to_str().unwrap()], "").0);
+    let tablet = taco_identity::DeviceKey::generate().id();
+    assert!(run(&["enroll", "--group-dir", g, "--device", &tablet.to_hex(), "--name", "tablet"], "").0);
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert_eq!(text.lines().count(), 3, "{text}");
+
+    let too_long = format!("{text}{}", " ".repeat(4096));
+    let (ok, _, err) =
+        run(&["group", "remove", "tablet", "--group-dir", g, "--yes", "--recovery-code-stdin"], &too_long);
+    assert!(!ok && err.contains("4 KiB"), "{err}");
+
+    let (ok, out, err) = run(&["group", "remove", "tablet", "--group-dir", g, "--yes", "--recovery-code-stdin"], &text);
+    assert!(ok, "{err}");
+    assert!(out.contains("is removed from the group"), "{out}");
+    let (_, list, _) = run(&["group", "list", "--group-dir", g], "");
+    assert!(list.lines().any(|l| l.contains(&tablet.to_hex()) && l.contains("removed")), "{list}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 #[test]
 fn group_remove_without_a_terminal_and_without_the_switch_asks_for_none() {
     let dir = temp("noterm");

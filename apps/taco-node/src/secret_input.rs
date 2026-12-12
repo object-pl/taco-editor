@@ -4,9 +4,10 @@
 //! not end up in a log or a pipe. Otherwise it needs `--recovery-code-file FILE`, a new file only
 //! the owner can read, which the person deletes after writing the words down.
 //!
-//! `taco-node group remove` reads the code from the terminal with echo off, or one line from
-//! standard input with `--recovery-code-stdin` (scripts and tests). The text is overwritten when it
-//! is dropped.
+//! `taco-node group remove` reads the code from the terminal with echo off, or all of standard
+//! input up to 4 KiB with `--recovery-code-stdin` (scripts and tests), so the file of `init` works
+//! as it is: the reader of the code leaves its numbers out. The text is overwritten when it is
+//! dropped.
 
 use std::fs::File;
 #[cfg(unix)]
@@ -66,6 +67,32 @@ pub fn create_code_file(path: &Path) -> io::Result<File> {
 pub fn write_code(file: &mut File, code: &RecoveryCode) -> io::Result<()> {
     file.write_all(show(code).as_bytes())?;
     file.sync_all()
+}
+
+/// The most `--recovery-code-stdin` reads: the file of `init` takes about 170 bytes.
+pub const MAX_CODE_INPUT: usize = 4096;
+
+/// All of standard input up to its end, for `--recovery-code-stdin`: a code typed on one line, or
+/// the file `init` wrote, numbers and lines as they are. At most [`MAX_CODE_INPUT`] bytes, read
+/// into one buffer that never grows and is overwritten when dropped.
+pub fn read_code_stdin() -> io::Result<Zeroizing<String>> {
+    read_code_from(io::stdin().lock())
+}
+
+fn read_code_from(input: impl io::Read) -> io::Result<Zeroizing<String>> {
+    use std::io::Read as _;
+    let mut bytes = Zeroizing::new(Vec::with_capacity(MAX_CODE_INPUT + 64));
+    input.take(MAX_CODE_INPUT as u64 + 1).read_to_end(&mut bytes)?;
+    if bytes.len() > MAX_CODE_INPUT {
+        return Err(io::Error::other("the recovery code on standard input is longer than 4 KiB"));
+    }
+    match String::from_utf8(std::mem::take(&mut *bytes)) {
+        Ok(text) => Ok(Zeroizing::new(text)),
+        Err(e) => {
+            drop(Zeroizing::new(e.into_bytes()));
+            Err(io::Error::other("the recovery code on standard input is not UTF-8 text"))
+        }
+    }
 }
 
 /// One line of standard input, overwritten when dropped.
@@ -173,6 +200,20 @@ impl EchoOff {
 mod tests {
     use super::*;
 
+    /// Point 10: standard input is read to its end, lines and all, up to 4 KiB.
+    #[test]
+    fn the_code_on_standard_input_is_read_whole_up_to_4_kib() {
+        let code = RecoveryCode::from_entropy([9; 16]);
+        let shown = show(&code);
+        let read = read_code_from(shown.as_bytes()).unwrap();
+        assert_eq!(read.as_str(), shown.as_str());
+        assert_eq!(RecoveryCode::parse(&read).unwrap().key().id(), code.key().id());
+        let long = vec![b' '; MAX_CODE_INPUT + 1];
+        assert!(read_code_from(&long[..]).unwrap_err().to_string().contains("4 KiB"));
+        assert_eq!(read_code_from(&vec![b'a'; MAX_CODE_INPUT][..]).unwrap().len(), MAX_CODE_INPUT);
+        assert!(read_code_from(&[0xff, 0xfe][..]).is_err());
+    }
+
     #[test]
     fn the_code_is_shown_numbered_and_written_to_a_private_file_once() {
         let code = RecoveryCode::from_entropy([0; 16]);
@@ -190,6 +231,9 @@ mod tests {
             write_code(&mut create_code_file(&file).unwrap(), &code).unwrap();
             assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
             assert_eq!(std::fs::read_to_string(&file).unwrap(), shown.as_str());
+            // Point 10: the file, numbers and all, reads back as the same code.
+            let back = RecoveryCode::parse(&std::fs::read_to_string(&file).unwrap()).expect("the file reads back");
+            assert_eq!(back.key().id(), code.key().id());
             assert!(create_code_file(&file).is_err(), "an existing file is not overwritten");
             let link = dir.join("link.txt");
             std::os::unix::fs::symlink(dir.join("elsewhere.txt"), &link).unwrap();

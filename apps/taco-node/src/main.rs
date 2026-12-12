@@ -78,7 +78,7 @@ fn group(args: &Args) -> Result<(), String> {
                 }
             }
             let text = if switch(args, "recovery-code-stdin") {
-                secret_input::read_line_stdin()
+                secret_input::read_code_stdin()
             } else {
                 secret_input::read_hidden("Recovery code (12 words, not shown): ")
             }

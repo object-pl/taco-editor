@@ -43,6 +43,10 @@ pub enum CodeError {
     Checksum,
     #[error("this code belongs to another group")]
     OtherGroup,
+    /// The number before word `n` (counted from 1) is not `n.`: a word is missing, doubled or
+    /// moved.
+    #[error("the number before word {0} is not {0}")]
+    Numbering(usize),
 }
 
 /// A recovery code: its 16 random bytes, overwritten when dropped.
@@ -83,18 +87,28 @@ impl RecoveryCode {
 
     /// Reads a typed code. Words are separated by white space, compared without regard to case,
     /// and a word may be cut after its first four letters (which fix it on the list).
+    ///
+    /// A number with a dot before a word ("1.", "12.") is a mark, as the code is shown numbered by
+    /// `taco-node init` and the window of a new code; it is left out when it is the number of the
+    /// word after it, and is [`CodeError::Numbering`] otherwise. A number without a dot is a word,
+    /// and not one of the list.
     pub fn parse(text: &str) -> Result<Self, CodeError> {
-        let mut indices = [0u16; WORDS];
+        let mut indices = Zeroizing::new([0u16; WORDS]);
         let mut count = 0usize;
-        for (n, typed) in text.split_whitespace().enumerate() {
-            let index = find_word(typed).ok_or(CodeError::UnknownWord(n + 1))?;
-            if n < WORDS {
-                indices[n] = index;
+        for typed in text.split_whitespace() {
+            if let Some(number) = mark(typed) {
+                if number != count + 1 || number > WORDS {
+                    return Err(CodeError::Numbering(count + 1));
+                }
+                continue;
             }
-            count = n + 1;
+            let index = find_word(typed).ok_or(CodeError::UnknownWord(count + 1))?;
+            if count < WORDS {
+                indices[count] = index;
+            }
+            count += 1;
         }
         if count != WORDS {
-            indices.zeroize();
             return Err(CodeError::WordCount(count));
         }
         let mut bits = Zeroizing::new([0u8; 17]);
@@ -128,18 +142,34 @@ impl RecoveryCode {
 
     /// How far a code being typed is: the number of words so far and the first problem, if any. A
     /// code with fewer than 12 words and no unknown word has no problem yet.
+    /// Marks of numbering ("1.") are left out as in [`parse`](Self::parse), and do not count as
+    /// words.
     pub fn check_partial(text: &str, group: &GroupId) -> (usize, Option<CodeError>) {
         // No list of the words: the text is walked twice instead, so nothing is allocated.
-        let count = text.split_whitespace().count();
-        if let Some((n, word)) = text.split_whitespace().enumerate().find(|(_, w)| find_word(w).is_none()) {
-            // The word being typed (the last, with no space after it) may still be a prefix.
-            let last_open = n + 1 == count && !text.ends_with(char::is_whitespace);
-            if !(last_open && is_prefix_of_a_word(word)) {
-                return (count, Some(CodeError::UnknownWord(n + 1)));
+        let tokens = text.split_whitespace().count();
+        let open = !text.ends_with(char::is_whitespace);
+        let mut count = 0usize;
+        let mut problem = None;
+        for (t, token) in text.split_whitespace().enumerate() {
+            // The token being typed (the last, with no space after it) may still become a word or
+            // a mark.
+            let last_open = open && t + 1 == tokens;
+            if let Some(number) = mark(token) {
+                if problem.is_none() && (number != count + 1 || number > WORDS) {
+                    problem = Some(CodeError::Numbering(count + 1));
+                }
+                continue;
             }
+            if last_open && token.bytes().all(|b| b.is_ascii_digit()) {
+                continue;
+            }
+            if problem.is_none() && find_word(token).is_none() && !(last_open && is_prefix_of_a_word(token)) {
+                problem = Some(CodeError::UnknownWord(count + 1));
+            }
+            count += 1;
         }
-        if count < WORDS {
-            return (count, None);
+        if problem.is_some() || count < WORDS {
+            return (count, problem);
         }
         (count, Self::parse_for(text, group).err())
     }
@@ -162,6 +192,16 @@ impl fmt::Debug for RecoveryCode {
 // The words of the list are lower-case ASCII. A typed word is compared with them byte by byte with
 // ASCII letters folded, so that reading a code makes no lower-case copy of its words: a copy on
 // the heap would be freed without being overwritten. A letter outside ASCII matches no word.
+
+/// The number of a mark of numbering: one to three digits and a dot ("1.", "12."). Read without
+/// an allocation, like the words.
+fn mark(token: &str) -> Option<usize> {
+    let digits = token.strip_suffix('.')?;
+    if digits.is_empty() || digits.len() > 3 || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    Some(digits.bytes().fold(0usize, |n, b| n * 10 + usize::from(b - b'0')))
+}
 
 /// Whether `word` (from the list) starts with `typed`, ASCII case folded.
 fn starts_with_folded(word: &str, typed: &str) -> bool {

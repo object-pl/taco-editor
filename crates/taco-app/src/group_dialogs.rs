@@ -101,6 +101,9 @@ pub fn code_progress(s: &SecretText) -> String {
         Some(CodeError::Checksum) => "A word is wrong: the code does not check out.".to_owned(),
         Some(CodeError::UnknownWord(n)) => format!("Word {n} is not on the list of recovery words."),
         Some(CodeError::WordCount(n)) => format!("The code has 12 words; {n} are typed."),
+        Some(CodeError::Numbering(n)) => {
+            format!("The number before word {n} is not {n}: a word is missing, doubled or out of order.")
+        }
         None if s.words == 1 => "1 of 12 words recognized.".to_owned(),
         None => format!("{} of 12 words recognized.", s.words.min(12)),
     }

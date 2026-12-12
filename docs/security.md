@@ -591,8 +591,12 @@ the app and with `taco-node` only.
 
 `taco-node group remove NAME|ID --group-dir DIR` prints the devices that leave (`--only` keeps the
 descendants), the devices added since the last list and the warning of a device that is behind, asks for
-`yes` (`--yes` skips it), and reads the code from the terminal without echo, or one line from standard input
-with `--recovery-code-stdin` (scripts and tests). Without a terminal and without that switch it refuses.
+`yes` (`--yes` skips it), and reads the code from the terminal without echo, or all of standard input up to
+4 KiB with `--recovery-code-stdin` (scripts and tests), so `< code.txt` with the file of `init` works. Without
+a terminal and without that switch it refuses. Every reader of the code (this command, the window, the tray's
+check) leaves out marks of numbering, a number with a dot ("1.", "12."), when the mark is the number of the
+word after it, so a code copied with its numbers is read. A mark out of order is an error that names the
+word ("the number before word 3 is not 3"); a number without a dot is a word that is not on the list.
 The device it runs on is never among the devices that leave, as in the window: when it is a descendant of
 the named device, the command says that it stays and that a device leaves the group itself (or is removed with
 the code on another device). `taco-node group list` prints the removed devices after the members under "Removed with the recovery code:",
@@ -639,6 +643,7 @@ The security review of the built code (PR 132), attacks by a stolen member devic
 | The epoch of a peer blob is not authenticated (age does not prove the author) | Described under The peer list: the protection is the filter on members' signed records. |
 | The inbox design said requests beyond 32 are deleted; the code leaves them for the next round | The design now says what the code does, which the test `the_inbox_is_limited_in_count_and_size` already checked: deleting would drop requests of the person's own processes in a burst. |
 | 64 KiB per inbox request: do the lists of 32 and more devices fit | 32 devices take about 2.6 KB a list; the limit is now 12 MiB and 4 KiB, a `Merge` of any state a device can hold. Test: `the_lists_of_a_large_group_fit_the_inbox` (1000 members, about 78 KB). |
+| From the acceptance tests: the file of `taco-node init` is numbered (" 1. word") in three lines, the reader of the code took "1." for a word, and `--recovery-code-stdin` read one line, so the file could not remove a device | Marks of numbering are left out when they carry the number of the next word; a mark out of order is `CodeError::Numbering`; standard input is read whole up to 4 KiB. Tests: `a_numbered_code_gives_the_same_key`, `a_mark_out_of_order_or_a_bare_number_is_refused`, `a_mark_being_typed_is_no_problem_yet`, `the_code_on_standard_input_is_read_whole_up_to_4_kib`, `the_file_of_init_on_standard_input_removes_a_device`. |
 
 ### Tests
 
