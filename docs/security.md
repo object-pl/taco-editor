@@ -150,9 +150,10 @@ palette command is "Group: Remove the selected device from the group"), or run
 whole id, this device marked "(this device)") and after them the removed devices, each marked
 "(removed YYYY-MM-DD)" with the date of the revocation in UTC; the panel lists members only. Both ways ask
 first and name the device. The device that removes signs a revocation of the other key with its own
-key (`GroupState::remove_device`) and saves it to `group.state`; a node running on that folder takes a
-file written by `taco-node group remove` over within a second. A device does not remove itself: it
-leaves ("Leave this group"), which deletes its own membership files and tells nobody.
+key and, in the same step, replaces the group key (`GroupState::remove_device`, see Rotating the group
+key below), and saves both to `group.state`; a node running on that folder takes a file written by
+`taco-node group remove` over within a second. A device does not remove itself: it leaves ("Leave this
+group"), which deletes its own membership files and tells nobody.
 
 The revocation travels like every change of the device list: in the hello the nodes exchange, merged by
 each node that hears it and saved to its `group.state`. After a removal the node gossips at the active
@@ -180,28 +181,24 @@ refuse the removed key, and that the same machine pairs again.
 What the removed device still has:
 
 - Everything it received before the removal: the files and snapshots it fetched, the session documents and
-  peer lists it decrypted, and the group key. Every paired device holds the group key (the grant seals it to
-  the new device). Taco cannot take any of this back.
+  peer lists it decrypted, and the group key of the epoch before the removal. Taco cannot take any of this
+  back.
 - Access to the session remote, if its git credentials work there: the remote is a git server with its own
   accounts, and the snapshots on it are plain git objects (see Session remote). Change the token of the
-  remote when the device is lost.
+  remote when the device is lost; the key rotation does not touch git credentials.
 - A device that has not heard of the removal yet (offline at the time) still admits it, until it talks to a
-  device that has the revocation.
+  device that has the revocation. In that window the removed device can hand it a device list signed with
+  the old key; the list counts there until the rotation arrives and is dropped then (see below).
 
-The group key is the open end. The device list is signed with the group key and a merge takes the list
-with the higher version, so a removed device can sign a list that adds a new key of its own. Every node
-refuses it on the connection, so the list has to reach the group through a member. The way in is a member
-that is offline when the removal is made and that the removed device reaches first: that member takes the
-new list, admits the new key, and passes both on to the others. The revocation of the old key stays in
-force; the new key is a new device. For the routine case (a tablet removed and paired again by its owner)
-this is no risk. For a lost or stolen device it is, and the remedy is a new group key: a new group created
-on one device, and the others paired into it. Rotating the key of a group in place (a new key, the list
-signed again, the key sealed to each remaining device, the refs of the group moved to the new group id)
-is not built yet.
+What it no longer has: a group key that counts. The new key is sealed only to the devices that stay, a list
+signed with the old key is ignored by every device that has the rotation, and nothing the removed device
+signs after its removal (a revocation, a new name, a list, a rotation of its own) is kept by them.
+
+Before round nine the group key was the open end: a removed device could sign, with the key it kept, a list
+with a higher version that added a new key of its own, and a member that was offline at the removal would
+take that list and pass it on. The rotation below closes that way.
 
 ### Rotating the group key
-
-Design of round nine; the section above describes the state before it.
 
 **What the group key does.** The group key signs the device list and the machine records, and a grant
 seals it to a device that joins. Nothing is encrypted with it: session documents and the peer list are
@@ -243,10 +240,11 @@ what keeps that rotation out is the rule for competing rotations below.
 
 - A device list counts only when it is signed by the key of the current epoch. A list signed by an earlier key
   is ignored, whatever its version: this closes the way in described above.
-- A device that a rotation removes stays removed. Revocations of a device removed by a rotation do not count
-  any more, so a backdated revocation signed by it changes nothing (before, the order of revocations was the
-  order of their own timestamps, which the signer chooses).
-- Machine records count only under the current key.
+- A device that a rotation removes stays removed. Its revocations are not kept and its name records do not
+  count, so a backdated revocation signed by it changes nothing (before, the order of revocations was the
+  order of their own timestamps, which the signer chooses, and a removed device could revoke the device
+  that removed it with a time before its own removal).
+- Machine records count only under the current key; the rotation signs the existing ones again.
 
 **How a device gets the new key.** The shares travel inside the group state, so the new key goes wherever
 the revocation went: in the hello the nodes exchange, merged and saved to `group.state`. A device that was
@@ -255,7 +253,10 @@ decrypts its share when it needs the key (pairing, removing) and checks that the
 device paired after the rotation gets the current key in the grant, as before. No git ref and no new pairing
 are involved. Until a device hears of the rotation it stays on the old epoch: it still admits the removed
 device and signs nothing with the new key, and it sees no difference. A device that hears of a rotation
-which leaves it out (it was removed) finds no share for itself and is not admitted under the new list.
+which leaves it out (it was removed) finds no share for itself and is not admitted under the new list. The
+node log says when a new key is taken over ("group key: a new key was taken over (epoch N); this device's
+share opens"). `group.key` on disk keeps the key the device was given; the current key is worked out from
+it and the share whenever it is needed (`GroupState::group_key`).
 
 **Competing rotations.** Two rotations of the same epoch from the same chain: a node that holds X and hears
 of Y
@@ -265,27 +266,49 @@ of Y
 2. keeps X when X removes the signer of Y; this covers the removed device that rotates with the old key;
 3. when neither removes the signer of the other (two members removed two different devices at the same time),
    takes the one with the smaller pair (signer id, new key), the same on every node. The losing rotation's
-   revocations still count, and the device that signed it rotates once more on top of the winner, so that a
-   device it removed does not keep the winner's key.
+   revocations still count, and the node of the device that signed it rotates once more on top of the
+   winner (`GroupState::follow_up`), so that a device it removed does not keep the winner's key.
 
-A node keeps both cases 1 and 2 visible in the log. The case the rules cannot decide is a removed device
-that rotates with the old key, removes the device that removed it, and reaches a member that was offline
-before any other member does: both rotations remove each other's signer, and that member keeps the one it
-heard first. It then follows a key the removed device holds and refuses the device that removed it; the
-other devices refuse the removed device and its new keys as before. That member is visible as one that no
-longer connects to the others, and it has to leave and pair again. This needs a modified Taco on the
-removed device, its old key admitted on that member, and that member's address.
+The case the rules cannot decide is a removed device that rotates with the old key, removes the device that
+removed it, and reaches a member that was offline before any other member does: both rotations remove each
+other's signer, and that member keeps the one it heard first. It then follows a key the removed device holds
+and refuses the device that removed it; the other devices refuse the removed device and its new keys as
+before. The node log of every device that meets both rotations names the refused one ("group key: refused a
+key rotation of epoch N by ..."). That member is visible as one that no longer connects to the others, and
+it has to leave and pair again. This needs a modified Taco on the removed device, its old key admitted on
+that member, and that member's address. A rotation of the removed device that does not remove the device
+that removed it loses everywhere (case 1 on the member that followed it first).
 
 **Removing a device** signs the revocation and the rotation in one step, in the Group panel and in
-`taco-node group remove`. A device that does not hold the current group key (a device enrolled by hand
-with `taco-node enroll`, which got no grant) cannot rotate and is refused with a message; after the first
-rotation every device that stays has a share. A device that joins again from the machine of an earlier one
-(the replacement asked about during pairing) is revoked without a rotation: the person confirms it is the
-same machine, which deleted its membership files when it left. The next rotation makes that revocation
-final as well.
+`taco-node group remove`; the confirmation says so in one sentence. It is not a separate action or an
+option: a removal without a new key leaves the removed device a key that signs lists, and the rotation costs
+one share per device and nothing from the person. A device that does not hold the current group key (a
+device enrolled by hand with `taco-node enroll` before any rotation, which got no grant) cannot rotate and
+is refused with a message that names the devices that can; after the first rotation every device that stays
+has a share. A device that joins again from the machine of an earlier one (the replacement asked about
+during pairing) is revoked without a rotation, as the person confirms it is the same machine, which
+deleted its membership files when it left. When the group has rotated before, the old key holds a share of
+the current key, and the node of the introducer rotates once more right after.
 
-**Compatibility.** A state with rotations is not read by an earlier version (the list does not verify
-against the group id). Every device of a group needs this version before the first removal.
+**Limits.**
+
+- A device paired on one side while another device removes and rotates on the other side, with no
+  connection between the two, is in the list of the old epoch only. When the rotation reaches the
+  introducer, that list is replaced by the list of the rotation and the new device falls out; it pairs
+  again. The node logs "this device has no share of it" on such a device.
+- A state with rotations is not read by an earlier version (the list does not verify against the group id),
+  and a grant of this version is not read by an earlier joining device. Every device of a group needs this
+  version before the first removal.
+
+**Tests.** `crates/taco-identity/src/group.rs` (`rotation_tests`): the shares, a list of the old key on the
+remover and on a member that was offline (in both orders), a rotation of the removed device with the old key,
+two rotations removing each other's signer, a backdated revocation, a rename by the removed device, two
+removals at the same time and the follow-up, a chain that does not verify, the machine records and the
+encoding before rotations. `pairing.rs`: pairing under the new key and not under the old one.
+`apps/taco-node/tests/group_rotation.rs`, nodes on loopback: the rotation on three nodes, a node that was
+off at the removal, a list of the old key from the removed device that reaches the offline node first, a
+rotation of the removed device with the old key, and the removed machine pairing again from a node that
+holds the new key only through its share.
 
 A removed machine comes back only with a new key. "Join a group" on it, after "Leave this group", is
 refused under the old key (`device is revoked`) and asks once more under a new key with the same code: a
@@ -330,7 +353,8 @@ proxy or a tunnel in front of a loopback port).
 - Traffic metadata: device ids at the relay, packet sizes and timing, and the size and the times of
   the peer list blob on the git host (its content is encrypted).
 - The content of snapshots on the session remote (see above).
-- A device that holds the group key or a device key: whoever holds a member's key is a member. A removed
-  device keeps the group key; see Removing a device for what it can do with it.
+- A device that holds the current group key or the device key of a member: whoever holds a member's key is
+  a member. A removed device keeps the key of the epoch before its removal, which no longer counts; see
+  Removing a device and Rotating the group key for what it can still do.
 - Public relays are run by a third party. A company that processes client code uses its own
   relay (spec section 10, `relay.md`); it changes who sees metadata, not whether content is encrypted.
