@@ -234,217 +234,254 @@ altered on the way could read that key. The node warns in its log when `--web-li
 loopback address. For use beyond one trusted network, serve the bundle over https (a reverse
 proxy or a tunnel in front of a loopback port).
 
-## Membership signed by device keys
+## Membership signed by device keys and the recovery key
 
 Status: the design of round ten. The code follows it in later commits; until it lands, "Removing a device"
 above describes what runs.
 
-In develop the device list is a document signed with the group key, and every device that was ever paired
-holds that key, removed ones included. A removed device can sign a list that adds a new key of its own, and the
-list reaches the group through a member that has not heard of the removal. Round nine (#131, closed without
-merging) replaced the group key on every removal. Two reviews still found a way round it each time, because
-every earlier epoch left a key that could sign membership. The cause is a secret that every past member
-shares. In this design no shared secret signs membership. Every change is an entry signed by the device key of
-a member, and a removal voids what the removed device signed outside the state the removal rests on.
+In develop the device list is signed with the group key, which every device that was ever paired holds,
+removed ones included. A removed device can sign a list that adds a new key of its own, and the list reaches
+the group through a member that has not heard of the removal. Round nine (#131) replaced the group key on each
+removal, and the first draft of round ten (`1296e76`) let devices remove each other through a causal log with
+witnesses. Reviews broke both, for one reason: a removed device kept something that could change membership,
+an old key in #131, a backdated entry in `1296e76`. In this design a device removes no other device. Removal
+takes the recovery key, which no device stores.
+
+Groups made by develop are not carried over: there was no public release, and this version asks for a new
+group when it finds a `group.state` of the earlier format.
 
 ### Threat model
 
-The removed device R:
+The removed device R, in the hands of an attacker:
 
-- holds its own device key and every secret it ever held: the group key, the keys of any earlier epoch, the
-  session documents and peer lists it decrypted;
-- may run a changed program: it signs any entry, picks as parents any entries it knows, writes any time into
-  any field, repeats entries and holds others back;
-- may reach a member that was offline at the removal before that member hears of it, and keep talking to it
-  until it does;
-- may be one of several removed devices in one hand (a laptop and a tablet stolen together).
+- holds its own device key and every secret it ever held: session documents and peer lists it decrypted, and
+  the group state;
+- runs a changed program: it signs anything with its own key, writes any time and any epoch number into what it
+  signs, repeats messages and holds others back;
+- makes new device keys whenever it wants;
+- reaches a member that was offline at the removal before that member hears of it, and keeps talking to it
+  until it does.
 
-Out of scope, as before: a member's key in someone else's hands while the device is still a member (whoever
-holds a member's key is a member), and a member that is malicious itself.
+Out of scope: a member that is malicious while it is a member, and a device that is compromised at the moment
+the recovery code is typed on it (see Lost code and a compromised device).
 
-### The membership log
+### Keys
 
-Membership is a set of entries. An entry names the group, the hashes of its parent entries and one action, and
-is signed by the device key of its author. Its hash is SHA-256 over a context string and the signed bytes. The
-parents are the heads of the log at the author when it wrote the entry, so the entries form a causal graph, as
-the changes of a session document do. Entry x is before entry y when x is in the past of y (reachable through
-parents); two entries are concurrent when neither is before the other. A device's entries form a chain: each
-one has the author's previous entry in its past.
+| Key | Who holds it | What it signs |
+|-----|--------------|---------------|
+| Device key | each device, in `device.key` (the browser in its storage) | `Add` of a new device, the device's own name record, everything a device signs today outside membership (leases, snapshots, peer records, messages) |
+| Recovery key | nobody; it is derived from the recovery code when needed and erased after one signature | the member list of each epoch |
 
-| Action | Written by | Effect |
-|--------|------------|--------|
-| `Create` | the first device of a new group | Root of the log: the first device, its name and machine hint. Signed also by a key pair made for this one entry, whose public key is the group id; the secret is not stored, so no second `Create` can name the group. In a log that holds an `Import`, a `Create` counts for nothing: in a group from develop every member holds the secret of the group id. |
-| `Import` | a device of a group from develop | Root of the log: the legacy state its author held (see Migration). |
-| `Add` | the introducer, at pairing | A new device id, its name and machine hint. |
-| `Remove` | the device that removes | A device id. The target is out for good: an `Add` of a removed key has no effect. |
-| `Replace` | the introducer, when a machine pairs again | A `Remove` of the old id and an `Add` of the new one, which takes the old name and the machine hint. |
-| `Rename` | the device itself | Its new name. A device renames only itself. |
-| `Seen` | every member | No change of membership. A device writes one after it merged entries that change membership, with its heads as parents. The rules below read from it what each device knew when it learnt of a removal. |
-| `Checkpoint` | any member | The state at its parents (see Size and cost). |
+The group key goes away. It authorizes nothing in this design, so it is not generated, not sealed into a
+grant, not stored in `group.key` and not kept by the browser (`KEY_GROUP_KEY` in `taco-web`). Machine hints
+move into the member list and into `Add`.
 
-No time written by an author decides anything. Entries keep a time for display only (the panel, `taco-node
-group list`). Machine records and names, signed in develop with the group key and by the device itself, move
-into `Add`, `Replace`, `Create` and `Rename`.
+The recovery code is the first form of the recovery key. It is 12 words of the English BIP-39 list (2048
+words, each fixed by its first four letters): 128 random bits and a 4-bit checksum. The Ed25519 signing key is
+HKDF-SHA256 of the 128 bits with the context `taco/recovery-key/1`. A slow derivation is not needed, because
+128 random bits cannot be guessed against the public key. The public key is the group id: the name of
+`refs/taco/<group>/`, the group in a pairing code, the input of the machine hint. A later round can keep the
+recovery key in a passkey or a hardware key (WebAuthn). For that, the member list has a field of further
+recovery public keys, empty in this round, through which a list signed by the code can admit a passkey without
+a new group.
 
-### Which entries count
+### The group state
 
-The rules compute the state from the set of entries alone. Two devices that hold the same entries compute the
-same members, in any order of arrival.
+`group.state` holds:
 
-1. Authority. An entry counts only if its author is a member in the state of the entry's past: a `Create`,
-   `Import`, `Add` or `Replace` that counts and lies in that past added the author, and no removal that counts
-   lies in that past.
-2. A removal voids its target's entries. When A removes R in entry r, every entry R signed outside the past of
-   r is void: entries concurrent with r and entries after it, whatever time they carry. What rests on a void
-   entry falls with it: a device added only by a void entry was never a member, so its own entries have no
-   authority, and so on down.
-3. A device's chain does not fork. A device that signed two concurrent entries forked its own chain, and its
-   entries from the fork on are void. An honest device never forks, because its next entry always has its
-   last one in its past. The rule stops a removed device from choosing parents older than its own last entry,
-   that is, older than its last `Seen`: R cannot claim it never saw what it acknowledged.
-4. Counter-removals. A counter-removal of r (A removes R) is a removal of A signed by R, or by a device whose
-   authority rests on an entry of R that r voids, and concurrent with r. By rule 2, r voids it and it voids r.
-   Rule 5 decides between them.
-5. Witnesses decide a counter-removal. The witnesses of a removal r are the devices that are members in the
-   state of r's past, other than its author and its target, and other than devices removed later. The removal
-   is settled when every witness has an entry with r in its past. The first such entry of each witness, its
-   past, and r with its own past make up settled(r). The removal r beats a concurrent removal y when r is
-   settled and y is outside settled(r): no witness had y when it learnt of r. Between a removal r and a
-   counter-removal y:
-   - r beats y and y does not beat r: y is void and r stands;
-   - in every other case both stand. A and R are both out, and each removal voids the concurrent entries of
-     the other's author, as rule 2 says.
-6. Every other conflict of concurrent removals is resolved by the smallest consistent labelling of the
-   entries (the grounded labelling of an argument graph). Where it decides nothing, as in a circle of
-   concurrent removals (A removes B, B removes C, C removes A), each removal in the circle stands and every
-   device in it is out. Entries that are not removals count only when the labelling says they count.
+- the member list of the highest epoch, signed by the recovery key: the group id, the epoch number, each
+  member (device id, name, machine hint), the devices removed in any epoch so far, and the time the list was
+  written (for display);
+- the `Add` entries of that epoch, each signed by the device key of a member: the group id, the epoch, the new
+  device's id, name and machine hint;
+- one name record per member, signed by that member, as in develop.
 
-#### Two removals at once, and what a removed device can still do
+The members of epoch e are the devices of its list, then every device that an `Add` of epoch e adds when the
+author of the `Add` is already a member, repeated until nothing changes. A device in the list of removed
+devices is never a member, whatever adds it. An `Add` of another epoch counts for nothing.
 
-R signs a removal of A, the device that removed it, with parents from before r. The two entries look exactly
-like an honest mutual removal of two devices that were out of touch. No rule that reads only the graph tells
-them apart. If one removal won by something the authors control (a hash, a time, the age of a key), R would
-win half of the time. If both removals stood but voided nothing, R's other entries concurrent with r, an `Add`
-of a new key of its own among them, would stand as well. So the graph alone gives "both stand and both void".
-The other members give the asymmetry: they write `Seen` entries, and a backdated counter-removal arrives after
-they have learnt of r.
+The state follows from the data alone: a higher epoch replaces everything of a lower one, and within an epoch
+more `Add` entries can only add members. Two devices that hold the same lists and entries compute the same
+members, whatever the order of arrival. The one exception is the limit on `Add` entries below.
 
-- With at least one witness online: the witnesses hear of r first and write a `Seen`. A counter-removal that
-  comes later is outside settled(r). It does not settle itself, because no witness takes an entry of R once R
-  is out. So r beats it, and it is void. R keeps nothing and takes out nobody.
-- Through a member M that was offline at the removal: R reaches M first, M takes the counter-removal while R is
-  still a member in its view, and writes a `Seen` over it. When M later learns of r, its first entry with r in
-  the past holds the counter-removal, so neither removal beats the other and both stand. A is out, together
-  with A's entries concurrent with the counter-removal. By rule 3 those are the entries A wrote after R's last
-  `Seen`: the removal of R and any device A paired since. Those devices and A pair again from another member.
-  R stays out, and anything R added is void.
-- In a group of two, a removal has no witnesses. A removal and a counter-removal each beat the other, so both
-  stand. The thief of the only other device can take A out with it, and A starts a new group (Leave this
-  group, then create one). The removal dialog in a group of two says so.
-- Two honest members that remove each other while out of touch: with witnesses, the removal the witnesses
-  learnt of first wins. When the witnesses disagree, or there are none, both devices are out, and each of
-  them pairs again from a device that is still in.
+### Changes of membership
 
-What R cannot do in any case: remove a device other than one that removed it (such a removal is not a
-counter-removal and rule 2 voids it), add a device, or keep itself in. The single exception is a circle of
-concurrent removals under rule 6: a device that removed A while A was removing R is out together with both.
+- A group is created with epoch 1. The first device makes the recovery code, derives the key, signs the list
+  with itself in it, erases the key and shows the code once.
+- Any member pairs a new device: the introducer signs an `Add` with its device key and sends the state in the
+  grant, as now (`Pairing::accept` without a group key). `taco-node` adds a device the same way
+  (`GroupDir::enroll` signs an `Add` with the device key in place of `state.add_device(&group_key, ...)`).
+- A device renames itself with a name record, without the code.
+- Removing a device takes the code. The device where it is typed derives the key, signs the list of epoch e+1
+  and erases the key (the key and the text of the code are overwritten in memory, `zeroize`). The list names
+  the members that stay, as that device knows them, and adds the removed ones to the list of removed devices.
+  A device the list does not name is not a member in epoch e+1, whether it was removed by name or not heard
+  of.
+- A machine that pairs again gets an `Add` as a new device. Its old entry stays until it is removed with the
+  code; the pairing dialog says that the old entry is still in the group and offers to remove it.
+- "Leave this group" deletes the device's own files, as now. Its entry stays until it is removed with the code.
 
-Until M hears of r, M admits R and whatever R added, as an offline member admits a removed device today.
+### Reading a list and an `Add`
 
-### What the group key is for after the change
+- A list of a lower epoch than the one held is dropped before its signature is checked. A list of the same or
+  a higher epoch is checked against the group id, one Ed25519 verification, and every device takes it from
+  any source: the check needs nothing but the public key.
+- A list of a higher epoch replaces the held list, and every `Add` of the lower epoch and every name record of
+  a device that is not a member are dropped.
+- Two different lists of the same epoch arise when the code is typed on two devices at once. Both are kept
+  (at most four per epoch; only a holder of the code can sign one). The members of the epoch are the devices
+  in every one of them, and the removed devices are those of any of them. Typed at once to remove X on one
+  device and Y on another, the code removes both. The next removal builds epoch e+2 from that intersection.
+  The same members written twice give the same result, so the order of arrival does not matter.
+- An `Add` is dropped before its signature is checked when its epoch is not the current one, when its author
+  is not a member (`Add` entries are taken in rounds, so an `Add` by a device that an `Add` in the same message
+  adds is checked after it), when the device it adds is removed or a member already, or when it is held.
+- Limits: 32 `Add` entries per epoch for each device of the list, counting the whole tree under it (its own and
+  those of the devices it added, and so on), at most 4 lists per epoch, and 512 KiB for the encoded state. An
+  `Add` over its tree's limit is refused and the rest of the state is taken. A state over the size limit is
+  refused whole. A device that floods fills its own tree only; the trees of the other list devices keep their
+  room.
+- The members are computed once per merge that changes the state and kept. `admits()` looks the device up and
+  verifies nothing. Develop keeps revocations signed by keys outside the list and verifies them on every
+  `admits()`; this design has no revocations.
 
-| Use in develop | After the change |
-|----------------|------------------|
-| Signs the device list | Nothing. An `Import` carries the last list signed with it, once. |
-| Signs machine records | Nothing: the hint is part of `Add`, `Replace` and `Create`, signed by the introducer. |
-| Group id (its public key) | Stays the id: `refs/taco/<group>/`, the pairing code, the machine hint. A new group still makes a key pair for its id, signs its `Create` with it once and keeps no secret. A hash of the `Create` would bind the id to the root as well, but the `Create` carries a machine hint, which is derived from the id. |
-| Pairing checks `group_key.id()` against the code | The check uses the group id of the log. |
-| The grant seals it to the new device | Only during the transition version below, for an older joining device whose `JoinGrant::open` needs it and for the legacy list. After that the grant carries no group key and nodes delete `group.key`. |
-| Browser pairing on the node (`PairHub` in `taco-node` `web.rs`) | Signs with the device key; the node offers no code while it is not a member (from #131, `1f56d93`, with membership in place of the key). |
+### Where the state lives and how it travels
 
-### Migration of groups from develop
+The group folder holds `device.key` (secret), `group.state` (public: lists, entries and names, no secret),
+`group.lock` and `group.inbox/`. There is no `group.key`.
 
-A device of the new version that holds a develop state and no log writes an `Import` the first time it starts:
-the signed list, the revocations, the names and the machine records it holds, verified as develop verifies
-them, signed with its device key. The `Import` counts as a set of entries at the root of the log: an `Add` by
-its author of every device of the list, and a `Remove` for every revocation, signed by that revocation's own
-signer. A revocation is thus a removal by its signer at the root, concurrent with everything, and rules 2 to 6
-apply to it with no regard to its time. A legacy revocation by R of A, backdated in develop, now leaves both out
-when A also revoked R, where in develop it left R in.
+One process writes a group folder: the one that holds an exclusive lock on `group.lock`. A running node takes
+it at start and holds it while it runs; the operating system releases it when the process ends, also after a
+crash. The editor holds it when no node runs on the folder. A process without the lock does not write
+`group.state`: it puts what it made (a list signed with the code, an `Add` from a pairing in the editor, a name
+record) as a file into `group.inbox/`, written next to its name and renamed. The writer takes each file within
+a second, merges it with the checks above, saves the state and deletes the file. `taco-node group remove`
+works that way while a node runs on the folder, and writes the state itself under the lock when none does.
+Everything in the inbox is signed and checked like a message from the network. In develop the editor and the
+node both write `group.state`, the editor with a plain `fs::write`. In this design every save writes
+`group.state.tmp`, syncs it and renames it over `group.state`, and only the holder of the lock signs name
+records, so two processes never sign two versions with one device key.
 
-Two nodes that import at once write two roots. Both count: the members are the union of their lists, the
-revocations of both apply, and an `Import` whose author is out under the rules adds nobody. A node that
-imports late, after another root reached it, adds nothing new, because its list is a subset of the union. A
-removed device that writes its own `Import` later, with a forged list or a forged revocation, signs an entry
-concurrent with its own removal: rule 2 voids its list, and a forged revocation of its remover is a
-counter-removal, which the witnesses settled long before.
+The state travels:
 
-What migration cannot repair: a list forged with the group key that reached a node before the node imported.
-Its new key is in that node's list and enters the union, as it entered develop. After the update, check the
-device list and remove keys that nobody paired.
+- in the hello between members, whole, as now;
+- in the grant of a pairing, to the new device;
+- inside the peer list blob on the session remote: the writer puts the current list there, signed by the
+  recovery key and inside the encryption, so a member that reads the remote learns of a removal before it
+  reaches any device;
+- to the browser in the grant and the hello of its node, kept in its storage (`KEY_GROUP_STATE`).
 
-After an `Import` exists, a node reads no legacy list again. For one version, older nodes in the same group are
-served as follows:
+Every node, and the browser, applies a list as soon as it has merged it in memory, before it saves it. From
+then on it refuses a device outside the members on a new connection and on each request of an open one,
+closes the connections it holds with such a device (code 403, `removed from the group`), sends it nothing,
+encrypts the peer list and session documents to the members only, and stops serving browser pairing when it is
+itself not a member (from #131, `1f56d93`, with membership in place of the group key).
 
-- An older node reads the state and ignores the log, which follows the machine records in the encoding (an
-  older reader stops after the fields it knows, as with names and machine records before).
-- A new node that holds `group.key` writes, after each change of the log, a legacy list with the members of the
-  log under a version above any it holds, and a legacy revocation for each removal it signed. An older node
-  follows the group through that list and stays as exposed as in develop.
-- A device paired on an older node is not a member for the new ones. Pair from an updated device.
-- A legacy revocation signed by a device that is a member of the log takes its target out on the new nodes too,
-  without voiding entries. A legacy revocation by a non-member is dropped before its signature is checked.
+### What a stolen device can do before the code is typed
 
-The version after it drops the legacy list, the legacy revocations and `group.key`.
+R is a member until the list of the next epoch reaches a device. Until then it does what any member does: it
+reads session documents, runs tasks and agents, and signs `Add` entries for keys it makes itself. It needs no
+other member for that, and its `Add` entries reach every member through the hello, online ones included. Those
+keys are members of the epoch.
 
-### Size and cost
+The list of the next epoch names the members, so it ends all of that. R and every key R added are out unless
+the list names them. To keep them out of the list, the removal dialog shows every device added in the current
+epoch with the device that added it; the devices in the tree of the device being removed are ticked for
+removal. A key R adds after the list was signed is of the old epoch and counts for nothing.
 
-The log grows with every change and every `Seen`. An attacker's data costs little before it is refused:
+What remains: a member that has not received the list admits R and R's keys until it does, through the hello
+of any member, the peer list on the remote or a pairing. R can rename itself to the name of another device, so
+the dialog shows the short id, the device that added it and the last contact next to each name.
 
-- An incoming entry whose author no entry in its past added is dropped before its signature is checked.
-  Entries are taken in the order of their parents, so a key that a dropped entry would add is unknown as well.
-- An incoming entry whose author is removed in the receiver's state is dropped before its signature is checked,
-  unless it lies in the past of an incoming entry signed by a current member (a member that took it while
-  the author was still a member). The witness rule needs no other entries of removed devices.
-- Limits: 4096 entries after the last final checkpoint, 512 of them by one author, 64 parents per entry, 1 MiB
-  for the encoded log. A state over a limit is refused as a whole, as a state that does not verify is now.
-- The state is computed once per merge that adds entries and is kept. `admits()` looks the device up in it and
-  verifies nothing. The revocations by unknown keys that develop keeps and verifies on every `admits()` are no
-  longer stored.
+### Races
 
-A member writes a `Checkpoint` when the log has 256 entries after the last final one. The checkpoint is final
-when every member of its state has an entry with the checkpoint in its past, and the first such entry of each
-member has no entry concurrent with the checkpoint in its past. At most one of two concurrent checkpoints can
-be final: one of each member's two first entries comes first and does not hold the other. Once a checkpoint is
-final, nothing in its past can change, and a node replaces that past by the checkpoint's state: members,
-removed keys, names, machine hints. Entries concurrent with a final checkpoint are refused on arrival. A node
-prunes on a checkpoint only after computing its state from its own entries, and a device that joins gets the
-log from its introducer from the last final checkpoint on. A member that stays offline holds back every
-checkpoint. Its removal releases them, because a device removed later does not count among the witnesses.
+- An honest member pairs a device in epoch e while the list of e+1, signed elsewhere, is on its way. The new
+  device is not in that list and is out once the member has it. The member says so: "{name} was paired after
+  the group was changed with the recovery code on another device, and is not in the group; pair it again". The
+  `Add` is not carried into the new epoch by itself, because a carried `Add` could bring back the very device a
+  removal meant to drop.
+- Two lists of one epoch: the intersection, as above.
+- A list of epoch e+1 and an `Add` of epoch e arrive in any order: the result is the list of e+1 either way.
 
-### The attacks of the reviews of #131
+### Lost code and a compromised device
 
-| Attack | After the change |
-|--------|------------------|
-| develop: a removed device signs a list with the group key that adds a new key of its own, through a member that was offline at the removal | The group key signs nothing that counts. R's `Add` of a new key is concurrent with r and void (rule 2); entries signed by that key have no authority. M admits the new key until it hears of r, as it admits R. |
-| #131, first review, hole 1: a device removed in a later epoch forks the chain at an earlier epoch with that epoch's key, removes the signer of that epoch and wins on every node through an offline member | There are no epochs. R's removal of a device that did not remove it is void (rule 2). A removal of its remover is a counter-removal: void when a witness learnt of r first, otherwise both out (rule 5). |
-| #131, first review, hole 2: after a replacement in a group that never rotated, or as the target of the losing remover of two concurrent removals, a revoked device backdates a revocation of its revoker and signs a list under the current key | Times decide nothing, and there is no list to sign. A replacement is a `Remove`, and the backdated revocation is a counter-removal (rule 5). Two concurrent removals of one device both stand; there is no losing remover. |
-| #131, first review: `docs/security.md` promises more than the code does | This section lists what stays possible: a counter-removal through an offline member, the group of two, a list forged before the import, and the window before an offline member hears of a removal. The tests below check each claim. |
-| #131, first review: `HubKeys::current` in `web.rs` falls back to the old key on a removed device | The hub signs with the device key and makes no code while the device is not a member. |
-| #131, second review: a removed device signs a list of an older epoch that adds a new key, and that key signs a competing rotation that wins through an offline member | R's `Add` is void, so the new key has no authority. Its removal of A is a counter-removal by proxy (rule 4): void when a witness learnt of r first, otherwise both out. The new key is not a member in any case. |
-| #131, second review: a superseded record signed by such a key removes any member for good and makes every later `rotate()` fail | A removal by a key without authority is void, and nothing rotates. Only a counter-removal of R's remover can stand, under rule 5. |
-| #131, second review: a device that is out but still holds the current key adds a planted key through a list of a higher version before the follow-up | Versions outrank nothing. Entries of R after or concurrent with r are void, whenever they arrive. |
-| develop, second review: revocations signed by keys outside the list are kept and verified on every `admits()` | Dropped before verification; `admits()` verifies nothing. |
+Without the code the group keeps working: devices pair, rename themselves, and are admitted as before. No device
+can be removed. When a device is lost and the code is too, the way out is a new group: one device creates it
+(with a new code) and the others leave the old group and pair into the new one. The code cannot be changed in
+place, because its public key is the group id; a new code is a new group.
+
+Whoever holds the code controls the group: a list signed with it can name any key as a member. A code typed on
+a device that is compromised at that moment, by a changed program or by malware, gives the attacker the
+recovery key for good. Taco cannot detect that, and the design does not protect against it. The remedy is a
+new group. For that reason the dialog asks for the code on a device the person trusts, and the code is not
+typed into a browser on someone else's computer.
+
+### Interface
+
+Creating a group (the Group panel of the editor, and `taco-node` creating a group folder) shows the code once,
+in a window of its own. It shows the 12 words numbered in three columns, says that the code removes devices and
+that Taco does not keep it, and asks for it to be written down. "Continue" needs the tick "I have written down
+the recovery code" and then two of the words, chosen at random, typed back. Closing the window earlier asks
+once more and says that without the code no device can be removed. There is no copy button: a clipboard
+history keeps what it gets. Each word is a label in the accessibility tree with its number ("word 3:
+absorb"), and the window says that a screen reader will read the code aloud. `taco-node` prints the code once
+on the terminal, not into its log, with the same request.
+
+"Remove {name} from group..." in the Group panel opens a window with:
+
+- the devices that leave: the selected one, ticked, and the devices in its tree added in this epoch, ticked,
+  each with its short id, the device that added it and its last contact;
+- the devices that stay;
+- a field "Recovery code", hidden like a password with a "Show" switch. The words are checked while they are
+  typed: a word that is not on the list ("word 5 is not on the list"), a wrong checksum ("a word is wrong"),
+  and a code of another group ("this code belongs to another group"). On Android the field asks the keyboard
+  for no suggestions and no learning, where the keyboard honours it.
+
+"Remove" is enabled when the code checks out. The key is derived, used and erased off the UI thread, and the
+text of the field is erased. The list goes to the writer of the folder. The window then says how many devices
+have the list and that the others refuse the removed ones when the list reaches them. In the accessibility
+tree the field has the name "Recovery code" and the role of a password field, each error is a label next to
+it, each device is a check box named after the device, and the whole window works from the keyboard.
+
+`taco-node group remove NAME|ID --group-dir DIR` reads the code from the terminal without echo, or from
+standard input with `--recovery-code-stdin` (scripts and tests). `taco-node group list` prints the removed
+devices after the members, each with the date of the list that removed it (from #131, `c7167fc`).
+
+### The attacks of the three reviews
+
+Two reviews of #131 and the review of the first draft of this round (`1296e76`):
+
+| Attack | In this design |
+|--------|----------------|
+| develop: a removed device signs a list with the group key that adds a key of its own, through a member that was offline at the removal | No group key exists. Only the recovery key signs a list, and no device holds it. Before the code is typed R adds keys with `Add` entries of the current epoch; the next list names the members and leaves them out. |
+| #131, first review: a device forks the chain at an earlier epoch with that epoch's key, removes that epoch's signer and wins through an offline member | Every epoch's list is signed by the same recovery key, which R never held. A list of a lower epoch is dropped unread. A device removes nobody. |
+| #131, first review: after a replacement, or as the target of the losing remover of two concurrent removals, a revoked device backdates a revocation of its revoker and signs a list under the current key | There are no revocations and no times that count. A replacement is an `Add`; the old entry goes only through a list signed with the code. |
+| #131, first review: `docs/security.md` promises more than the code does | This section names what stays: a stolen device is a member until the code is typed, a member without the list admits it until the list arrives, a lost code leaves every device in, and a code typed on a compromised device gives the group away. Each claim has a test. |
+| #131, first review: `HubKeys::current` falls back to the old key on a removed device | The hub holds no group key. It signs an `Add` with the device key and offers no code while the device is not a member. |
+| #131, second review: a removed device signs a list of an older epoch that adds a key, and that key signs a competing rotation | Nothing rotates, and an older epoch is dropped unread. An `Add` of an older epoch counts for nothing. |
+| #131, second review: a superseded record signed by such a key removes any member for good and breaks every later `rotate()` | No record of a device removes anyone. The list of removed devices is part of a list signed with the code. |
+| #131, second review: a device out but holding the current key plants a key through a list of a higher version before the follow-up | A higher epoch needs the recovery key. A device out of the current list is not a member, so its `Add` is dropped before the signature is checked. |
+| #131, second review (develop): revocations signed by keys outside the list are kept and verified on every `admits()` | No revocations. An `Add` of a non-member is dropped before verification; `admits()` verifies nothing. |
+| `1296e76`: a backdated counter-removal wins through an offline member | A device removes no device, so there is no counter-removal. |
+| `1296e76`: a fork of an author's chain voids the `Add` entries it signed earlier | There are no chains. An `Add` stands for its epoch, whatever else its author signs. |
+| `1296e76`: the `Import` signed by a holder of the group key is a way in | No migration and no `Import`; groups from develop are created again. |
+| `1296e76`: old revocations come back to life | There are no revocations. The removed devices are listed in each new list and carried into the next, and a lower epoch is never read again. |
+| `1296e76`: an offline member is flooded until a limit splits the group for good | The limit refuses new `Add` entries of one tree, not the state; other trees keep their room; lists do not count against it; the next list starts a new epoch with empty trees. A split ends with the list, and while it lasts it concerns only devices in the flooding device's tree. |
+| `1296e76`: the result depends on the order of arrival | Higher epoch replaces, same-epoch lists intersect, `Add` entries only add. Order matters only for which `Add` entries over a tree's limit a device holds. |
+| `1296e76`: two writers sign with one device key | One writer per folder, by a lock; other processes go through `group.inbox/`; atomic saves. |
+| `1296e76`: the costs as described were not the costs of the rules | The costs here are those of the rules above: one verification per new list, one per `Add` that passed the checks before it, one per newer name record of a member. The tests measure them on a hostile state of the maximum size. |
 
 ### Tests
 
-Each attack above gets a test that runs it against develop's `GroupState`, where the attack succeeds, and
-against the log, where it fails. The attacks on the rotation of #131 have no rotation to run against in
-develop; their tests run the develop form of the same step (a list signed with the group key, a backdated
-revocation). Further tests: two concurrent removals with a witness, with split witnesses and without
-witnesses; a member that was offline at a removal and is reached by the removed device first; the import of a
-develop state, two imports at once and a forged import; the limits, with a hostile state of the maximum size,
-and the time and signature checks a merge spends on it.
+Each attack of #131 and of develop gets a test that runs it against develop's `GroupState`, where it succeeds,
+and against the new state, where it fails. The rotation of #131 does not exist in develop, so those tests run
+the develop form of the step: a list signed with the group key, a backdated revocation. The attacks on
+`1296e76` were on a design that was never built; their tests run the same step against the new rules. Further
+tests: a stolen device that adds keys before the code is typed and is removed with them; a member offline at
+the removal, reached by the removed device first and then by the list through the hello and through the peer
+list on the remote; an `Add` of the old epoch arriving after the list; two lists of one epoch; the limits, with
+a hostile state of the maximum size; one writer with `taco-node group remove` running beside a node; the code
+checked word by word, and the key erased after use.
 
 ## Not covered
 
