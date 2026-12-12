@@ -22,11 +22,14 @@ pub fn stdout_is_terminal() -> bool {
     io::stdout().is_terminal()
 }
 
-/// The code as the terminal shows it: three lines of four numbered words.
+/// The code as the terminal shows it: three lines of four numbered words. It is written straight
+/// into one buffer, large enough from the start (twelve entries of at most 14 bytes and three line
+/// ends), so no other copy of a word is left on the heap; the buffer is overwritten when dropped.
 pub fn show(code: &RecoveryCode) -> Zeroizing<String> {
-    let mut out = Zeroizing::new(String::new());
+    use std::fmt::Write as _;
+    let mut out = Zeroizing::new(String::with_capacity(192));
     for (i, word) in code.words().iter().enumerate() {
-        out.push_str(&format!("{:>2}. {word:<10}", i + 1));
+        let _ = write!(out, "{:>2}. {word:<10}", i + 1);
         if i % 4 == 3 {
             out.push('\n');
         }

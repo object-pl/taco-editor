@@ -122,17 +122,22 @@ pub fn secret_field(
     submit: SessionAction,
 ) -> Element {
     let t = cx.theme.clone();
-    let shown: String = cx.read(&field, |s| {
-        if masked {
-            s.text().chars().map(|c| if c == ' ' { ' ' } else { '•' }).collect()
+    // Masked, the dots and spaces are no secret. Shown, the letters are drawn from the borrowed
+    // buffer one to a run (`taco_ui::letters`), so no word is copied into the frame.
+    let shown: Option<Element> = cx.read(&field, |s| {
+        if s.text().is_empty() {
+            None
+        } else if masked {
+            let dots: String = s.text().chars().map(|c| if c == ' ' { ' ' } else { '•' }).collect();
+            Some(text(&dots, t.code_text(), t.text).wrapped())
         } else {
-            s.text().to_owned()
+            Some(taco_ui::letters(s.text(), t.code_text(), t.text))
         }
     });
     let focused = cx.is_focused(id);
     let mut line = div().row().items_center().gap(1.0).grow(1.0);
-    if !shown.is_empty() {
-        line = line.child(text(&shown, t.code_text(), t.text).wrapped());
+    if let Some(shown) = shown {
+        line = line.child(shown);
     }
     if focused {
         line = line.child(div().w(1.0).h(16.0).no_shrink().bg(t.text));
@@ -263,7 +268,15 @@ pub fn words_block(t: &Theme, code: &RecoveryCode, aloud: bool) -> Element {
         let mut line = div().row().gap(16.0);
         for (i, word) in chunk.iter().enumerate() {
             let n = r * 4 + i + 1;
-            line = line.child(text(format!("{n:>2}. {word}"), t.code_text().line_height(18.0), t.text).w(110.0));
+            // The number is no secret; the word is drawn a letter to a run (`taco_ui::letters`).
+            let style = t.code_text().line_height(18.0);
+            line = line.child(
+                div()
+                    .row()
+                    .w(110.0)
+                    .child(text(format!("{n:>2}. "), style.clone(), t.text))
+                    .child(taco_ui::letters(word, style, t.text)),
+            );
         }
         block = block.child(line);
     }

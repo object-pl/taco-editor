@@ -95,7 +95,15 @@ pub fn words_block(t: &Theme, code: &RecoveryCode, aloud: bool) -> Element {
         let mut line = div().row().gap(16.0);
         for (i, word) in chunk.iter().enumerate() {
             let n = r * 4 + i + 1;
-            line = line.child(text(format!("{n:>2}. {word}"), t.code_text().line_height(18.0), t.text).w(110.0));
+            // The number is no secret; the word is drawn a letter to a run (`taco_ui::letters`).
+            let style = t.code_text().line_height(18.0);
+            line = line.child(
+                div()
+                    .row()
+                    .w(110.0)
+                    .child(text(format!("{n:>2}. "), style.clone(), t.text))
+                    .child(taco_ui::letters(word, style, t.text)),
+            );
         }
         block = block.child(line);
     }

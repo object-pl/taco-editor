@@ -129,18 +129,19 @@ impl RecoveryCode {
     /// How far a code being typed is: the number of words so far and the first problem, if any. A
     /// code with fewer than 12 words and no unknown word has no problem yet.
     pub fn check_partial(text: &str, group: &GroupId) -> (usize, Option<CodeError>) {
-        let typed: Vec<&str> = text.split_whitespace().collect();
-        if let Some(n) = typed.iter().position(|w| find_word(w).is_none()) {
+        // No list of the words: the text is walked twice instead, so nothing is allocated.
+        let count = text.split_whitespace().count();
+        if let Some((n, word)) = text.split_whitespace().enumerate().find(|(_, w)| find_word(w).is_none()) {
             // The word being typed (the last, with no space after it) may still be a prefix.
-            let last_open = n + 1 == typed.len() && !text.ends_with(char::is_whitespace);
-            if !(last_open && is_prefix_of_a_word(typed[n])) {
-                return (typed.len(), Some(CodeError::UnknownWord(n + 1)));
+            let last_open = n + 1 == count && !text.ends_with(char::is_whitespace);
+            if !(last_open && is_prefix_of_a_word(word)) {
+                return (count, Some(CodeError::UnknownWord(n + 1)));
             }
         }
-        if typed.len() < WORDS {
-            return (typed.len(), None);
+        if count < WORDS {
+            return (count, None);
         }
-        (typed.len(), Self::parse_for(text, group).err())
+        (count, Self::parse_for(text, group).err())
     }
 
     /// The recovery key this code stands for.
@@ -158,23 +159,31 @@ impl fmt::Debug for RecoveryCode {
     }
 }
 
+// The words of the list are lower-case ASCII. A typed word is compared with them byte by byte with
+// ASCII letters folded, so that reading a code makes no lower-case copy of its words: a copy on
+// the heap would be freed without being overwritten. A letter outside ASCII matches no word.
+
+/// Whether `word` (from the list) starts with `typed`, ASCII case folded.
+fn starts_with_folded(word: &str, typed: &str) -> bool {
+    word.len() >= typed.len() && word.as_bytes()[..typed.len()].eq_ignore_ascii_case(typed.as_bytes())
+}
+
 fn find_word(typed: &str) -> Option<u16> {
-    let typed = typed.to_lowercase();
     let list = word_list();
-    if let Ok(i) = list.binary_search(&typed.as_str()) {
+    let folded = || typed.bytes().map(|b| b.to_ascii_lowercase());
+    if let Ok(i) = list.binary_search_by(|w| w.bytes().cmp(folded())) {
         return Some(i as u16);
     }
-    if typed.chars().count() < 4 {
+    if typed.len() < 4 {
         return None;
     }
-    let mut found = list.iter().enumerate().filter(|(_, w)| w.starts_with(typed.as_str()) && typed.len() >= 4);
+    let mut found = list.iter().enumerate().filter(|(_, w)| starts_with_folded(w, typed));
     let first = found.next()?;
     found.next().is_none().then_some(first.0 as u16)
 }
 
 fn is_prefix_of_a_word(typed: &str) -> bool {
-    let typed = typed.to_lowercase();
-    word_list().iter().any(|w| w.starts_with(typed.as_str()))
+    word_list().iter().any(|w| starts_with_folded(w, typed))
 }
 
 /// The key that signs the member lists. Its public key is the group id. Overwritten when dropped.

@@ -554,6 +554,25 @@ others refuse them once the list reaches them. Each error is a label, each devic
 the device, and the whole window works from the keyboard. Copies the operating system makes (an input method,
 a keyboard that learns) are outside Taco's reach.
 
+Copies of the words in memory. Reading a typed code (`RecoveryCode::parse`, `check_partial`) compares each
+word with the list byte by byte, with ASCII letters folded, and allocates nothing (test `code_copies` of
+taco-identity counts the allocations); a letter outside ASCII matches no word. `taco-node init` lays the
+words out in one buffer of fixed size that is overwritten when dropped (test `code_copies` of taco-node). The
+field, after "Show the words", and the window of a new code draw the words from the buffer one character to a
+run of text (`taco_ui::letters`). What is left, and why:
+
+- The kit copies the text of each run into the frame and keeps shaped text in a cache keyed by a copy of
+  it, without overwriting either. With one character to a run they hold single letters without their order,
+  not words. The letters themselves stay in that memory.
+- The masked field draws one dot per letter; the count of letters per word is on the screen anyway.
+- "Read the words aloud" puts the words into the accessibility tree as a string, by the person's choice, and
+  the screen reader gets its own copy. The tree is rebuilt each frame, so the copies are freed unwiped.
+- `taco-node init` printing to a terminal goes through the buffer of standard output, which the process
+  reuses and does not wipe; the terminal keeps the lines in its scrollback. The code file is written
+  unbuffered.
+- The text the person types reaches the editor as events of the windowing system (`TextInput::Insert`),
+  copies the toolkit and the input method make before the field sees them.
+
 The browser does not take the code: it shows no "Remove ... from group..." button, and devices are removed in
 the app and with `taco-node` only.
 
@@ -603,6 +622,7 @@ The security review of the built code (PR 132), attacks by a stolen member devic
 | A chain of 1024 `Add` entries costs about N³ on every merge and load, under the write lock `admits()` needs | The entries are indexed by author and the members computed once per message; signatures are checked in the author's round. Measured in a debug build on the development machine: merge 88.5 s and load 90.7 s before, 6.6 s and 6.6 s after, of which 6.4 s are the 1024 signature checks of dependencies built without optimisation. A message is read for at most 20 lists, 2048 `Add` entries and 2048 records. Test: `a_chain_of_adds_as_long_as_the_epoch_allows_is_taken_in_quickly`. |
 | The node's inbox changed a copy of the state taken before a hello and saved it, over the list of the next epoch the hello had saved meanwhile | Every write of `group.state` in the node goes through one writer that saves the live state under a lock, and the inbox is applied to the live state under its write lock (Where the state lives). Test: `the_inbox_and_a_hello_both_end_in_the_file` (taco-node), which lines the two writers up on the lock. |
 | `taco-node init` made the group before the code file, so a file that could not be made left a group whose code nobody saw; on Windows the file had the folder's access list | The file is made first, with `create_new` and mode 0600; on Windows the option is refused (the code goes to a terminal). Test: `a_code_file_that_cannot_be_made_creates_no_group`. |
+| Copies of the code in memory: a lower-case copy of each typed word, the shown words copied into a string and the frame each frame, the words of `taco-node init` formatted into temporaries | Words are compared without a copy; the shown words are drawn a character to a run; `init` writes into one fixed buffer. What stays is listed under Copies of the words in memory. Tests: `reading_a_typed_code_copies_no_word`, `letters_outside_ascii_are_no_word`, `the_code_is_laid_out_in_one_buffer`. |
 
 ### Tests
 
