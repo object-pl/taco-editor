@@ -11,10 +11,12 @@
 //!
 //! | Step | Meaning |
 //! |------|---------|
-//! | `Given three nodes of one group run on this machine: "a", "b" and "c"` | group folders, `peers.txt`, three nodes; "a" created the group |
+//! | `Given three nodes of one group run on this machine: "a", "b" and "c"` | group folders, `peers.txt`, three nodes; "a" created the group and the scene keeps its recovery code |
 //! | `Given the editor of "a" shows the Group panel` | the editor with the group connector of "a"'s node, Ctrl+Alt+G |
 //! | `Then the dialog names "b" with its short id` | a dialog whose text holds the name and the first eight hex characters of the id |
-//! | `When "taco-node group remove b --yes" runs on the group folder of "a"` | the binary with `--group-dir` of "a" |
+//! | `When "taco-node group list" runs on the group folder of "a"` | the binary with `--group-dir` of "a" |
+//! | `When "taco-node group remove b --yes --recovery-code-stdin" runs on the group folder of "a" with the recovery code on standard input` | the same, with the code of the group and a line break written to its standard input |
+//! | `When I type the recovery code of the group into the password input "Recovery code"` | clicks the field and types the 12 words the group was created with |
 //! | `Then the command succeeds and its output contains "x"` / `the output of the command names "b" with its short id` | exit status and stdout |
 //! | `Then "a" refuses "b" because it is not a member of the group` / `within 20 seconds "a" refuses ...` | a call with "b"'s key ends with `NetError::Refused` "not a member of the group" |
 //! | `Then "a" answers "b"` | a call with "b"'s key is handled: `Ok` or the node's own error answer |
@@ -30,6 +32,7 @@ use cucumber::step::Context;
 use futures::future::LocalBoxFuture;
 use taco_app::identity::GroupDir;
 use taco_app::pair::{PairHost, join_from};
+use taco_automation::{ActionKind, Target};
 use taco_identity::{DeviceId, DeviceKey};
 use taco_net::{NetConfig, NetError, PeerAddr, RelayChoice};
 use taco_node_runner::node::{Node, leave_group};
@@ -52,6 +55,8 @@ pub struct GroupScene {
     /// Exit status, stdout and stderr of the last `taco-node` run.
     output: Option<(bool, String, String)>,
     joined: Option<Result<usize, String>>,
+    /// The recovery code the first device created the group with, as its 12 words.
+    code: String,
     dirs: Vec<TempDir>,
 }
 
@@ -169,7 +174,7 @@ step!(three_nodes, |w, a| {
     let names: Vec<String> = a.clone();
     let dirs: Vec<TempDir> = names.iter().map(|n| TempDir::new(&format!("group-{n}"))).collect();
     let groups: Vec<GroupDir> = dirs.iter().map(|d| GroupDir::new(d.path())).collect();
-    groups[0].create_group(&names[0]).expect("a group");
+    let code = groups[0].create_group(&names[0]).expect("a group").to_text().to_string();
     for (g, name) in groups.iter().zip(&names).skip(1) {
         let key = g.ensure_device().expect("a device key");
         groups[0].enroll(key.id(), name).expect("enroll the device");
@@ -201,6 +206,7 @@ step!(three_nodes, |w, a| {
         ports,
         output: None,
         joined: None,
+        code,
         dirs,
     });
 });
@@ -237,19 +243,49 @@ step!(dialog_names_device, |w, a| {
     });
 });
 
-step!(run_taco_node, |w, a| {
-    let dir = scene(w).dir(&a[1]).path().to_owned();
-    let out = Command::new(taco_node())
-        .args(a[0].split_whitespace())
+/// Runs `taco-node` with `args` and `--group-dir dir`, standard output and error in pipes, and
+/// `input` on standard input (an empty one when `None`).
+fn run_node_command(args: &str, dir: &std::path::Path, input: Option<&str>) -> (bool, String, String) {
+    use std::io::Write as _;
+    use std::process::Stdio;
+    let mut child = Command::new(taco_node())
+        .args(args.split_whitespace())
         .arg("--group-dir")
-        .arg(&dir)
-        .output()
+        .arg(dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
         .expect("taco-node runs");
-    scene(w).output = Some((
+    let mut stdin = child.stdin.take().expect("the standard input of taco-node");
+    if let Some(text) = input {
+        // A command that refuses before it reads closes its end; that is its answer, not a failure here.
+        let _ = stdin.write_all(text.as_bytes());
+    }
+    drop(stdin);
+    let out = child.wait_with_output().expect("taco-node ends");
+    (
         out.status.success(),
         String::from_utf8_lossy(&out.stdout).into_owned(),
         String::from_utf8_lossy(&out.stderr).into_owned(),
-    ));
+    )
+}
+
+step!(run_taco_node, |w, a| {
+    let dir = scene(w).dir(&a[1]).path().to_owned();
+    scene(w).output = Some(run_node_command(&a[0], &dir, None));
+});
+
+step!(run_taco_node_with_code, |w, a| {
+    let (dir, code) = (scene(w).dir(&a[1]).path().to_owned(), scene(w).code.clone());
+    scene(w).output = Some(run_node_command(&a[0], &dir, Some(&format!("{code}\n"))));
+});
+
+step!(type_recovery_code, |w, a| {
+    let code = scene(w).code.clone();
+    w.eventually(&format!("the {} {:?}", &a[0], &a[1]), |t| t.find(&a[0], &a[1]).map(|_| ()));
+    w.driver().act(&Target::find(&a[0], &a[1]), ActionKind::Click).expect("click the field");
+    w.driver().text(&code).expect("type the code");
 });
 
 step!(command_output_contains, |w, a| {
@@ -335,6 +371,13 @@ pub fn add(c: cucumber::step::Collection<TacoWorld>) -> cucumber::step::Collecti
         (format!(r"^the editor of {n} shows the Group panel$"), editor_shows_group_panel),
         (format!(r"^the dialog names {n} with its short id$"), dialog_names_device),
         (format!(r#"^"taco-node ([^"]+)" (?:runs|ran) on the group folder of {n}$"#), run_taco_node),
+        (
+            format!(
+                r#"^"taco-node ([^"]+)" (?:runs|ran) on the group folder of {n} with the recovery code on standard input$"#
+            ),
+            run_taco_node_with_code,
+        ),
+        (r#"^I type the recovery code of the group into the (.+?) "([^"]+)"$"#.into(), type_recovery_code),
         (r#"^the command succeeds and its output contains "([^"]+)"$"#.into(), command_output_contains),
         (format!(r"^the output of the command names {n} with its short id$"), command_names_device),
         (format!(r"^{n} refuses {n} because it is not a member of the group$"), refuses),

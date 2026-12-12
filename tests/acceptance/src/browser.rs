@@ -130,6 +130,9 @@ impl WebNode {
             .args(["init", "--group-dir"])
             .arg(&group)
             .args(["--name", "test-node"])
+            // The output is a pipe here, so init writes the recovery code to a new file or refuses.
+            .arg("--recovery-code-file")
+            .arg(work.join("recovery.code"))
             .output()
             .map_err(|e| format!("cannot start {}: {e}", settings.node.display()))?;
         if !init.status.success() {
