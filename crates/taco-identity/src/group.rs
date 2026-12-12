@@ -44,6 +44,10 @@ pub const MAX_REMOVED: usize = 4096;
 pub const MAX_STATE_BYTES: usize = 12 * 1024 * 1024;
 /// The longest device name, in characters.
 pub const MAX_NAME_CHARS: usize = 64;
+/// `Add` entries read from one message; a held state carries at most [`MAX_ADDS_PER_EPOCH`]. With
+/// the lists and records read from one message (at most as many as a held state carries), it
+/// bounds the signatures one message makes a device check.
+const MAX_INCOMING_ADDS: usize = 2 * MAX_ADDS_PER_EPOCH;
 
 /// A name as the group keeps it: no control characters, trimmed, at most [`MAX_NAME_CHARS`].
 /// Empty if nothing is left.
@@ -198,11 +202,20 @@ struct AddItem {
     add: Add,
     author: DeviceId,
     hash: [u8; 32],
+    /// Its place in `stored.adds`.
+    at: usize,
 }
 
 impl View {
     /// The members from stored items that were checked when they came in.
     fn compute(stored: &RawState) -> View {
+        Self::compute_checking(stored, &HashSet::new())
+    }
+
+    /// The members from stored items, where the `Add` entries with a hash in `unchecked` are not
+    /// verified yet. Such an entry is verified when its author's round comes and only then, so an
+    /// entry whose author never becomes a member costs no verification.
+    fn compute_checking(stored: &RawState, unchecked: &HashSet<[u8; 32]>) -> View {
         let group = stored.group;
         let lists: Vec<MemberList> = stored.lists.iter().filter_map(|s| s.peek().ok()).collect();
         let removals: Vec<MemberList> = stored.removals.iter().filter_map(|s| s.peek().ok()).collect();
@@ -218,12 +231,14 @@ impl View {
 
         // The base: devices in every list of the epoch, in the order of the first.
         let mut members: Vec<DeviceEntry> = Vec::new();
+        let mut taken: HashSet<DeviceId> = HashSet::new();
+        let other_lists: Vec<HashMap<DeviceId, &ListMember>> =
+            lists[1..].iter().map(|l| l.members.iter().rev().map(|x| (x.id, x)).collect()).collect();
         for m in &first.members {
-            if removed.contains_key(&m.id) || members.iter().any(|e| e.id == m.id) {
+            if removed.contains_key(&m.id) || !taken.insert(m.id) {
                 continue;
             }
-            let others: Vec<&ListMember> =
-                lists[1..].iter().filter_map(|l| l.members.iter().find(|x| x.id == m.id)).collect();
+            let others: Vec<&ListMember> = other_lists.iter().filter_map(|l| l.get(&m.id).copied()).collect();
             if others.len() + 1 != lists.len() {
                 continue;
             }
@@ -247,11 +262,21 @@ impl View {
         let adds: Vec<AddItem> = stored
             .adds
             .iter()
-            .filter_map(|s| {
-                Some(AddItem { add: s.peek().ok()?, author: DeviceId::from_bytes(*s.signer()).ok()?, hash: s.hash() })
+            .enumerate()
+            .filter_map(|(at, s)| {
+                Some(AddItem {
+                    add: s.peek().ok()?,
+                    author: DeviceId::from_bytes(*s.signer()).ok()?,
+                    hash: s.hash(),
+                    at,
+                })
             })
             .collect();
-        let counted = count_adds(group, epoch, &members, &removed, &adds);
+        let mut valid = |i: usize| {
+            let item = &adds[i];
+            !unchecked.contains(&item.hash) || stored.adds[item.at].verify().is_ok()
+        };
+        let counted = count_adds(group, epoch, &members, &removed, &adds, &mut valid);
         let mut index: HashMap<DeviceId, usize> = members.iter().enumerate().map(|(i, m)| (m.id, i)).collect();
         let mut machines: HashMap<DeviceId, MachineHint> = HashMap::new();
         for &i in &counted {
@@ -307,42 +332,57 @@ impl View {
 /// The `Add` entries that count, in the order they are applied: round by round from the base
 /// devices, within an author the [`MAX_ADDS_PER_AUTHOR`] lowest hashes, within a round by hash,
 /// at most [`MAX_ADDS_PER_EPOCH`] in all, at most [`MAX_ADDERS`] for one device, and none that
-/// would bring a new device once the group has [`MAX_MEMBERS`].
+/// would bring a new device once the group has [`MAX_MEMBERS`]. `valid` is asked about an entry
+/// when its author's round comes, before it takes a place in the author's budget.
+///
+/// The entries are indexed by author once, so each entry is looked at in one round only: the cost
+/// is linear in the entries (and a sort), however long the chain of rounds.
 fn count_adds(
     group: GroupId,
     epoch: u64,
     base: &[DeviceEntry],
     removed: &BTreeMap<DeviceId, u64>,
     adds: &[AddItem],
+    valid: &mut dyn FnMut(usize) -> bool,
 ) -> Vec<usize> {
     let base_ids: HashSet<DeviceId> = base.iter().map(|m| m.id).collect();
+    let mut by_author: HashMap<DeviceId, Vec<usize>> = HashMap::new();
+    for (i, item) in adds.iter().enumerate() {
+        let a = &item.add;
+        if a.group == group
+            && a.epoch == epoch
+            && a.device != item.author
+            && !removed.contains_key(&a.device)
+            && !base_ids.contains(&a.device)
+        {
+            by_author.entry(item.author).or_default().push(i);
+        }
+    }
     let mut members = base_ids.clone();
     let mut browsers: HashSet<DeviceId> = base.iter().filter(|m| m.browser).map(|m| m.id).collect();
-    let mut frontier: HashSet<DeviceId> = base_ids.clone();
+    let mut frontier: Vec<DeviceId> = base.iter().map(|m| m.id).collect();
     let mut adders: HashMap<DeviceId, usize> = HashMap::new();
     let mut out: Vec<usize> = Vec::new();
     while !frontier.is_empty() && out.len() < MAX_ADDS_PER_EPOCH {
-        let mut by_author: BTreeMap<DeviceId, Vec<usize>> = BTreeMap::new();
-        for (i, item) in adds.iter().enumerate() {
-            let a = &item.add;
-            if frontier.contains(&item.author)
-                && !browsers.contains(&item.author)
-                && a.group == group
-                && a.epoch == epoch
-                && a.device != item.author
-                && !removed.contains_key(&a.device)
-                && !base_ids.contains(&a.device)
-            {
-                by_author.entry(item.author).or_default().push(i);
-            }
-        }
         let mut round: Vec<usize> = Vec::new();
-        for (_, mut own) in by_author {
+        for author in &frontier {
+            if browsers.contains(author) {
+                continue;
+            }
+            // An author is in the frontier once, or a second time when its browser mark was
+            // cleared, and then none of its entries was looked at before.
+            let Some(mut own) = by_author.remove(author) else { continue };
             own.sort_by_key(|&i| adds[i].hash);
             let mut seen: HashSet<DeviceId> = HashSet::new();
-            own.retain(|&i| seen.insert(adds[i].add.device));
-            own.truncate(MAX_ADDS_PER_AUTHOR);
-            round.extend(own);
+            for i in own {
+                if seen.len() >= MAX_ADDS_PER_AUTHOR {
+                    break;
+                }
+                if !seen.contains(&adds[i].add.device) && valid(i) {
+                    seen.insert(adds[i].add.device);
+                    round.push(i);
+                }
+            }
         }
         round.sort_by_key(|&i| adds[i].hash);
         let mut next: HashSet<DeviceId> = HashSet::new();
@@ -371,7 +411,7 @@ fn count_adds(
             }
             out.push(i);
         }
-        frontier = next;
+        frontier = next.into_iter().collect();
     }
     out
 }
@@ -767,7 +807,7 @@ impl GroupState {
         // Lists.
         let mut held: HashSet<[u8; 32]> =
             self.stored.lists.iter().chain(&self.stored.removals).map(Signed::hash).collect();
-        for signed in incoming.lists.iter().chain(&incoming.removals) {
+        for signed in incoming.lists.iter().chain(&incoming.removals).take(MAX_LISTS_PER_EPOCH + MAX_REMOVAL_LISTS) {
             let hash = signed.hash();
             if held.contains(&hash) || signed.signer() != group.as_bytes() {
                 continue;
@@ -810,52 +850,43 @@ impl GroupState {
             self.view = View::compute(&self.stored);
         }
 
-        // `Add` entries, in rounds: an entry whose author an entry of this round adds waits a round.
+        // `Add` entries. The cheap checks here; the signature of an entry is checked when its
+        // author's round comes (`count_adds`), so an entry whose author an entry of the same message
+        // adds is checked after that one, and an entry whose author never becomes a member is not
+        // checked at all. One computation for the whole message.
         let held_adds: HashSet<[u8; 32]> = self.stored.adds.iter().map(Signed::hash).collect();
         let mut seen: HashSet<[u8; 32]> = HashSet::new();
-        let mut pending: Vec<Signed<Add>> = incoming
-            .adds
-            .into_iter()
-            .filter(|s| {
-                let hash = s.hash();
-                !held_adds.contains(&hash)
-                    && seen.insert(hash)
-                    && s.peek().is_ok_and(|a| {
-                        a.group == group
-                            && a.epoch == self.view.epoch
-                            && !self.view.removed.contains_key(&a.device)
-                            && a.device.as_bytes() != s.signer()
-                            && a.name.len() <= 4 * MAX_NAME_CHARS
-                            && clean_name(&a.name) == a.name
-                    })
-            })
-            .collect();
-        loop {
-            let (ready, rest): (Vec<_>, Vec<_>) = pending.into_iter().partition(|s| {
-                DeviceId::from_bytes(*s.signer()).ok().and_then(|d| self.view.member(&d)).is_some_and(|m| !m.browser)
+        let mut unchecked: HashSet<[u8; 32]> = HashSet::new();
+        for s in incoming.adds.into_iter().take(MAX_INCOMING_ADDS) {
+            let hash = s.hash();
+            if held_adds.contains(&hash) || !seen.insert(hash) {
+                continue;
+            }
+            let cheap = s.peek().is_ok_and(|a| {
+                a.group == group
+                    && a.epoch == self.view.epoch
+                    && !self.view.removed.contains_key(&a.device)
+                    && a.device.as_bytes() != s.signer()
+                    && a.name.len() <= 4 * MAX_NAME_CHARS
+                    && clean_name(&a.name) == a.name
             });
-            pending = rest;
-            if ready.is_empty() {
-                break;
+            if !cheap {
+                continue;
             }
-            let mut any = false;
-            for signed in ready {
-                if checked || signed.verify().is_ok() {
-                    self.stored.adds.push(signed);
-                    any = true;
-                }
+            if !checked {
+                unchecked.insert(hash);
             }
-            self.view = View::compute(&self.stored);
+            self.stored.adds.push(s);
+        }
+        if self.stored.adds.len() > held_adds.len() {
+            self.view = View::compute_checking(&self.stored, &unchecked);
             let counted = &self.view.counted;
             self.stored.adds.retain(|s| counted.contains(&s.hash()));
-            if !any {
-                break;
-            }
         }
         self.stored.adds.sort_by_key(Signed::hash);
 
         // Records: one per member, signed by the member, newer than the one held.
-        for signed in incoming.records {
+        for signed in incoming.records.into_iter().take(MAX_MEMBERS) {
             let Ok(record) = signed.peek() else { continue };
             if record.group != group
                 || record.device.as_bytes() != signed.signer()

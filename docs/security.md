@@ -383,6 +383,14 @@ budget agree once they have exchanged them, because the lowest hashes win on bot
   group that reaches 4096 removed devices is created again.
 - An encoded state over 12 MiB is refused whole. An `Add` over a budget is dropped and the rest of the state
   is taken.
+- One message is read for at most 20 lists, 2048 `Add` entries and 2048 records, which is what a held state
+  carries at most; the rest of it is not read. So an attacker who is a member can make a device check at most
+  about 4100 signatures per message.
+- The `Add` entries of a message are indexed by author once and each is looked at in its author's round
+  only, with its signature checked there; the members are computed once per message. A chain of 1024 `Add`
+  entries (R adds K1, K1 adds K2, and so on) costs 1024 signature checks and about 0.2 s more in a debug build.
+  Before this, every round computed the members again and every computation scanned every entry once per
+  round: about 85 s for the same chain, under the write lock `admits()` waits for.
 - The members are computed once per merge that changes the state and kept. `admits()` looks the device up and
   verifies nothing. Develop keeps revocations signed by keys outside the list and verifies them on every
   `admits()`; this design has no revocations.
@@ -582,6 +590,7 @@ The security review of the built code (PR 132), attacks by a stolen member devic
 | `Add` entries with names of about 480 KiB, two messages each under the old limit of 512 KiB, make `group.state` too large to load; the removal window, `taco-node group remove` and a restarted node fail, so R blocks its own removal | An `Add` whose name is not the name the group keeps is dropped. The limits on members, adders and removed devices bound the largest state below the limit of 12 MiB (Reading a list and an `Add`). Tests: `adds_with_long_names_are_dropped_and_the_state_still_loads`, `a_full_epoch_of_the_longest_entries_still_loads_and_is_removed`, `the_largest_possible_state_fits_the_limit`. |
 | R's keys add one another in a cycle (K1 adds K2, K2 adds K1), so each has an adder that is not ticked; the old rule ticked a device only when every adder was ticked, so the cycle passed into later lists and a removal of R left it | A device is ticked when no chain of adders links it to a root outside the targets; the editor and `taco-node group remove` both use it. Tests: `keys_that_add_each_other_in_a_cycle_are_ticked_with_the_thief`, `a_member_whose_adders_are_gone_is_not_ticked`. |
 | Any counting `Add` with `browser: true` marked a device as a browser for good, so R could stop an honest laptop pairing and void the devices it paired | A device is a browser only when every counting `Add` says so (Adding a device). The first adder's mark alone was the other choice; R can be first by an earlier round or a lower hash, so it was not taken. Test: `an_add_by_the_thief_does_not_make_a_laptop_a_browser`. |
+| A chain of 1024 `Add` entries costs about N³ on every merge and load, under the write lock `admits()` needs | The entries are indexed by author and the members computed once per message; signatures are checked in the author's round. Measured in a debug build on the development machine: merge 88.5 s and load 90.7 s before, 6.6 s and 6.6 s after, of which 6.4 s are the 1024 signature checks of dependencies built without optimisation. A message is read for at most 20 lists, 2048 `Add` entries and 2048 records. Test: `a_chain_of_adds_as_long_as_the_epoch_allows_is_taken_in_quickly`. |
 
 ### Tests
 
