@@ -14,7 +14,7 @@ use taco_agents::{
     AgentHost, AgentRequest, AgentResponse, AgentStatus, AgentsConnector, HostConfig, InProcess, Outcome, PendingView,
     StartSpec,
 };
-use taco_identity::{DeviceKey, GroupKey, GroupState};
+use taco_identity::{DeviceKey, GroupState, RecoveryKey};
 
 const FAKE: &str = env!("CARGO_BIN_EXE_taco-fake-acp-agent");
 const FAKE_GH: &str = env!("CARGO_BIN_EXE_taco-fake-gh");
@@ -87,11 +87,11 @@ impl Fixture {
         git(&repo, &["add", "."]);
         git(&repo, &["commit", "-q", "-m", "first"]);
 
-        let gk = GroupKey::generate();
+        let recovery = RecoveryKey::generate();
         let desktop = DeviceKey::generate();
-        let mut group = GroupState::create(&gk, &desktop, "desktop", 1).unwrap();
+        let mut group = GroupState::create(&recovery, &desktop, "desktop", 1).unwrap();
         let tablet = DeviceKey::generate();
-        group.add_device(&gk, tablet.id(), "tablet", 2).unwrap();
+        group.add_device(&desktop, tablet.id(), "tablet", 2).unwrap();
         let outsider = DeviceKey::generate();
 
         let config = HostConfig::new("node-a", root.join("worktrees"), Arc::new(move || group.clone()))
@@ -465,9 +465,9 @@ fn sessions_survive_node_restart_and_support_review_resume_and_delete() {
     }
     let mut fx = Fixture::new();
     let group_fn = {
-        let gk = GroupKey::generate();
+        let recovery = RecoveryKey::generate();
         let desktop = DeviceKey::generate();
-        let group = GroupState::create(&gk, &desktop, "desktop", 1).unwrap();
+        let group = GroupState::create(&recovery, &desktop, "desktop", 1).unwrap();
         Arc::new(move || group.clone())
     };
     let make_host = |worktrees: PathBuf, repo: PathBuf, group: Arc<dyn Fn() -> GroupState + Send + Sync>| {
@@ -638,9 +638,9 @@ fn resumed_session_first_prompt_reply_reaches_transcript_in_both_modes() {
     }
     let mut fx = Fixture::new();
     let group_fn = {
-        let gk = GroupKey::generate();
+        let recovery = RecoveryKey::generate();
         let desktop = DeviceKey::generate();
-        let group = GroupState::create(&gk, &desktop, "desktop", 1).unwrap();
+        let group = GroupState::create(&recovery, &desktop, "desktop", 1).unwrap();
         Arc::new(move || group.clone())
     };
     let make_host = |worktrees: PathBuf, repo: PathBuf, group: Arc<dyn Fn() -> GroupState + Send + Sync>| {
@@ -771,9 +771,9 @@ fn claude_resume_capture_delivers_mcp_warning_and_multi_chunk_reply() {
     for post_load_at in ["load", "prompt"] {
         let mut fx = Fixture::new();
         let group_fn = {
-            let gk = GroupKey::generate();
+            let recovery = RecoveryKey::generate();
             let desktop = DeviceKey::generate();
-            let group = GroupState::create(&gk, &desktop, "desktop", 1).unwrap();
+            let group = GroupState::create(&recovery, &desktop, "desktop", 1).unwrap();
             Arc::new(move || group.clone())
         };
         let make_host = |worktrees: PathBuf, repo: PathBuf, group: Arc<dyn Fn() -> GroupState + Send + Sync>| {

@@ -328,7 +328,7 @@ use taco_agents::review::ChangeKind;
 use taco_agents::{
     AgentHost, AgentRequest, AgentResponse, AgentStatus, AgentsConnector, HostConfig, InProcess, Outcome, StartSpec,
 };
-use taco_identity::{DeviceKey, GroupKey, GroupState};
+use taco_identity::{DeviceKey, GroupState, RecoveryKey};
 
 fn git(dir: &Path, args: &[&str]) -> String {
     let out = Command::new("git")
@@ -356,11 +356,11 @@ fn through_the_taco_agent_host() {
     git(&repo, &["add", "."]);
     git(&repo, &["commit", "-q", "-m", "first"]);
 
-    let gk = GroupKey::generate();
+    let recovery = RecoveryKey::generate();
     let desktop = DeviceKey::generate();
-    let mut group = GroupState::create(&gk, &desktop, "desktop", 1).unwrap();
+    let mut group = GroupState::create(&recovery, &desktop, "desktop", 1).unwrap();
     let tablet = DeviceKey::generate();
-    group.add_device(&gk, tablet.id(), "tablet", 2).unwrap();
+    group.add_device(&desktop, tablet.id(), "tablet", 2).unwrap();
     let mut command = taco_exec::Command::new(ADAPTER, &[]);
     command
         .env

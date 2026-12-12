@@ -2,7 +2,7 @@
 //! and as a state machine on each device.
 //!
 //! The document is signed by the device that wrote it. A document whose signature does not
-//! verify against the group's device list (unknown, revoked or forged signer) is ignored: the
+//! verify against the group's device list (unknown, removed or forged signer) is ignored: the
 //! lease counts as free. Writing over it still names the ref's current value as the expected
 //! one, so the server decides who wins.
 //!

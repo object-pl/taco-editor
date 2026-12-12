@@ -3,7 +3,7 @@
 //! not settle waits here for a person, who answers from any device of the group.
 //!
 //! An answer is a [`Signed<ApprovalDecision>`]. The inbox accepts it only when the signer is in
-//! the group's signed device list and not revoked (checked by `GroupState`), and when it names a
+//! the group's signed device list and not removed (checked by `GroupState`), and when it names a
 //! pending request by id and by the random nonce that request got. A decision made for one
 //! request therefore cannot be replayed on another one, and a message from a device outside the
 //! group changes nothing.
@@ -343,7 +343,7 @@ impl Inbox {
 mod tests {
     use super::*;
     use crate::model::{ToolKind, ToolStatus};
-    use taco_identity::GroupKey;
+    use taco_identity::RecoveryKey;
     use taco_policy::AgentRule;
 
     fn request(kind: ToolKind, paths: &[&str], outside: bool) -> PermissionRequest {
@@ -372,13 +372,13 @@ mod tests {
         }
     }
 
-    fn group() -> (GroupKey, DeviceKey, DeviceKey, GroupState) {
-        let gk = GroupKey::generate();
+    fn group() -> (RecoveryKey, DeviceKey, DeviceKey, GroupState) {
+        let recovery = RecoveryKey::generate();
         let first = DeviceKey::generate();
-        let mut state = GroupState::create(&gk, &first, "desk", 1).unwrap();
+        let mut state = GroupState::create(&recovery, &first, "desk", 1).unwrap();
         let tablet = DeviceKey::generate();
-        state.add_device(&gk, tablet.id(), "tablet", 2).unwrap();
-        (gk, first, tablet, state)
+        state.add_device(&first, tablet.id(), "tablet", 2).unwrap();
+        (recovery, first, tablet, state)
     }
 
     #[test]
@@ -558,9 +558,9 @@ mod tests {
     }
 
     #[test]
-    fn a_revoked_device_is_refused() {
-        let (_gk, first, tablet, mut state) = group();
-        state.revoke(&first, tablet.id(), 30).unwrap();
+    fn a_removed_device_is_refused() {
+        let (recovery, _first, tablet, mut state) = group();
+        state.remove_with_code(&recovery, &[tablet.id()], 30).unwrap();
         let mut inbox = Inbox::new();
         let Submitted::Pending(id) = inbox.submit(&AgentPolicy::default(), request(ToolKind::Edit, &["a"], false), 10)
         else {
