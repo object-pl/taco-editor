@@ -13,10 +13,12 @@ pub enum IdentityError {
     WrongGroup,
     #[error("device is not a member of the group")]
     NotMember,
-    #[error("device is revoked")]
-    Revoked,
-    #[error("device is already in the list")]
+    #[error("device was removed from the group")]
+    Removed,
+    #[error("device is already a member")]
     AlreadyMember,
+    #[error("this device has added as many devices as it may until the recovery code is used again")]
+    Budget,
     #[error("pairing code expired")]
     Expired,
     #[error("pairing code was already used")]

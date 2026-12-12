@@ -56,7 +56,7 @@ impl std::fmt::Debug for MachineHint {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::keys::GroupKey;
+    use crate::recovery::RecoveryKey as GroupKey;
 
     #[test]
     fn a_hint_is_stable_and_differs_per_group() {

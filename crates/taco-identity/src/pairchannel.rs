@@ -91,11 +91,12 @@ impl PairingOffer {
 
 #[cfg(test)]
 mod tests {
-    use crate::keys::{DeviceKey, GroupKey};
+    use crate::keys::DeviceKey;
     use crate::pairing::Pairing;
+    use crate::recovery::RecoveryKey;
 
     fn offer() -> crate::pairing::PairingOffer {
-        let gk = GroupKey::generate();
+        let gk = RecoveryKey::generate();
         let dev = DeviceKey::generate();
         Pairing::start(gk.id(), dev.id(), vec!["lan=192.0.2.1:4000".into()], 1000, 300).offer().clone()
     }

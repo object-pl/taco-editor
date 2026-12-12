@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use crate::error::{IdentityError, Result};
 
 /// A key that can sign. Implemented by [`DeviceKey`](crate::DeviceKey) and
-/// [`GroupKey`](crate::GroupKey).
+/// [`RecoveryKey`](crate::RecoveryKey).
 pub trait Signer {
     fn public_bytes(&self) -> [u8; 32];
     fn sign_bytes(&self, message: &[u8]) -> [u8; 64];
@@ -92,6 +92,24 @@ impl<T: Document> Signed<T> {
     }
 
     /// Like [`verify`](Self::verify), and the signer must be exactly `expected`.
+    /// The body without checking the signature: for the checks that decide whether a document is
+    /// worth verifying at all (its epoch, its group, who signed it). Never for anything else.
+    pub(crate) fn peek(&self) -> Result<T> {
+        postcard::from_bytes(&self.body).map_err(|_| IdentityError::Malformed("document body"))
+    }
+
+    /// SHA-256 of the encoded document: its identity in a set, and the order of the budget.
+    pub fn hash(&self) -> [u8; 32] {
+        use sha2::Digest;
+        let mut h = sha2::Sha256::new();
+        h.update(T::CONTEXT.as_bytes());
+        h.update((self.body.len() as u64).to_be_bytes());
+        h.update(&self.body);
+        h.update(self.signer);
+        h.update(&self.signature);
+        h.finalize().into()
+    }
+
     pub fn verify_from(&self, expected: &[u8; 32]) -> Result<T> {
         if &self.signer != expected {
             return Err(IdentityError::WrongSigner);
