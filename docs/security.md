@@ -366,6 +366,14 @@ budget agree once they have exchanged them, because the lowest hashes win on bot
   the laptop pairing or void the devices it paired. The other way round, R can sign an `Add` without the mark
   for a browser and let it pair; that gives R nothing, since R adds devices itself. A device whose mark a
   later `Add` clears has its own entries come in then, so the devices it paired count.
+- The list the code signs writes the mark of a device added since the previous list from the `Add` entries of
+  the authors that stay: the device is a browser when all of them say so. An entry of a device that leaves with
+  this removal has no say, so the list that removes R writes a browser R's entry cleared as a browser again,
+  and a laptop R marked as a full device. A device of the list keeps the mark the list gives it, since `Add`
+  entries for it do not count. While R is kept, its entry is a member's like any other: a list made to remove
+  another device writes the mark the group shows, and the device then keeps it. Only the device that paired
+  the browser clearing the mark was the other choice; the mark of a device paired twice, by R and by an
+  honest member, would then depend on which entry is the first, which R can choose by its hash.
 - A device renames itself with its own record, without the code.
 - Removing a device takes the code. The device where it is typed derives the key, signs the list of epoch e+1
   and erases the key (the key and the text of the code are overwritten in memory, `zeroize`). The list names
@@ -681,6 +689,7 @@ The second security review of PR 132:
 |--------|----------------|
 | R and three of its keys are devices of the list. M pairs a phone H; R signs `Add(H, browser)` from all four keys with hashes ground below M's entry. The limit of four adders a device dropped M's entry from every copy, so H was a browser added only by R's keys and left with R. The same entries could take the last places of the epoch or of the 2048 members | No limit on adders per device; the epoch and member limits take entries by priority, so the first entry of every device of the list counts whatever others sign (Which `Add` entries count). Tests: `keys_of_the_thief_do_not_push_out_the_add_of_an_honest_member`, `a_flood_of_the_thief_does_not_use_up_the_epoch_for_an_honest_member`, `a_list_cuts_the_longest_adders_first`. |
 | Not an attack: the old laptop X added this desk D and D added a phone P. Removing X on D left D out of the targets, but P stayed ticked as "added only by a device that leaves" and went into the removed devices for good | The removal plan of `taco-node` and the window of the editor count the descendants with this device as a root that stays (`GroupState::descendants_keeping`), so what it paired stays too. Tests: `a_removal_plan_leaves_the_devices_this_one_paired` (taco-node), `the_remove_dialog_keeps_the_devices_this_one_paired` (taco-app). |
+| One `Add` without the browser mark from any full member, R included, made a browser a full device, and the next use of the code wrote that into the list | The list takes the marks of the authors that stay only (Changes of membership). Within the epoch the mark is still the AND of every counting entry, as point 3 needs; what R gains there is a browser that pairs, which R can do itself. Test: `the_thief_cannot_make_a_browser_a_full_device_in_the_list`. |
 
 ### Tests
 

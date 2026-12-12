@@ -239,6 +239,35 @@ fn an_add_by_the_thief_does_not_make_a_laptop_a_browser() {
     assert!(!state.admits(&by_web.id()));
 }
 
+/// Review 2, point 14: a node N pairs a browser B; R signs `Add(B)` without the browser mark. Until
+/// the code is used B counts as a full device (every counting `Add` has to say browser). The list
+/// that removes R takes the marks of the devices that stay only, so it writes B as a browser.
+#[test]
+fn the_thief_cannot_make_a_browser_a_full_device_in_the_list() {
+    let (code, a, mut state) = group();
+    let r = add(&mut state, &a, "stolen laptop");
+    let n = add(&mut state, &a, "node");
+    let b = DeviceKey::generate();
+    state.add_device_from(&n, b.id(), "web", None, true, 200).unwrap();
+    assert!(state.member(&b.id()).unwrap().browser);
+    state.merge_bytes(&raw(&state, vec![browser_add(&state, &r, b.id(), false)], Vec::new())).unwrap();
+    assert!(!state.member(&b.id()).unwrap().browser, "in the epoch, R's entry clears the mark");
+
+    // While R is kept, its entry is a member's like any other and the list writes what the group shows.
+    let mut kept = state.clone();
+    let x = add(&mut kept, &a, "old phone");
+    kept.remove_with_code(&code, &[x.id()], 300).unwrap();
+    assert!(!kept.member(&b.id()).unwrap().browser);
+
+    let mut targets = state.descendants(&[r.id()]);
+    targets.push(r.id());
+    state.remove_with_code(&code, &targets, 300).unwrap();
+    assert!(state.member(&b.id()).unwrap().browser, "the list takes N's mark, not R's");
+    let by_b = DeviceKey::generate();
+    state.merge_bytes(&raw(&state, vec![browser_add(&state, &b, by_b.id(), false)], Vec::new())).unwrap();
+    assert!(!state.admits(&by_b.id()), "a browser adds nobody");
+}
+
 /// An `Add` signed with the first `at` from 0 whose hash `keep` accepts: what a thief does to put its
 /// entries before an honest one, or what the test does to put the honest one late.
 fn ground_add(

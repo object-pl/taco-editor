@@ -200,6 +200,8 @@ struct View {
     machines: HashMap<DeviceId, MachineHint>,
     /// Hashes of the `Add` entries that count.
     counted: HashSet<[u8; 32]>,
+    /// For each device added since the list, the author of each counting `Add` and its browser mark.
+    marks: HashMap<DeviceId, Vec<(DeviceId, bool)>>,
 }
 
 struct AddItem {
@@ -282,8 +284,10 @@ impl View {
         let counted = count_adds(group, epoch, &members, &removed, &adds, &mut valid);
         let mut index: HashMap<DeviceId, usize> = members.iter().enumerate().map(|(i, m)| (m.id, i)).collect();
         let mut machines: HashMap<DeviceId, MachineHint> = HashMap::new();
+        let mut marks: HashMap<DeviceId, Vec<(DeviceId, bool)>> = HashMap::new();
         for &i in &counted {
             let item = &adds[i];
+            marks.entry(item.add.device).or_default().push((item.author, item.add.browser));
             match index.get(&item.add.device) {
                 Some(&at) => {
                     let entry = &mut members[at];
@@ -324,7 +328,15 @@ impl View {
                 entry.name = entry.id.short();
             }
         }
-        View { epoch, members, index, removed, machines, counted: counted.iter().map(|&i| adds[i].hash).collect() }
+        View {
+            epoch,
+            members,
+            index,
+            removed,
+            machines,
+            counted: counted.iter().map(|&i| adds[i].hash).collect(),
+            marks,
+        }
     }
 
     fn member(&self, id: &DeviceId) -> Option<&DeviceEntry> {
@@ -762,7 +774,7 @@ impl GroupState {
             .map(|m| ListMember {
                 id: m.id,
                 added_by: m.added_by.iter().copied().filter(|a| stays(a)).collect(),
-                browser: m.browser,
+                browser: self.browser_mark(m, &stays),
                 added_at: m.added_at,
             })
             .collect();
@@ -785,6 +797,19 @@ impl GroupState {
         };
         self.take(self.lists_only(vec![Signed::sign(recovery, &list)?]), true)?;
         Ok(())
+    }
+
+    /// The browser mark a new list writes for `m`. A device of the list keeps the list's mark. For a
+    /// device added since, only the `Add` entries of authors that stay vote, and it is a browser when
+    /// all of them say so: an author that leaves with this removal can neither make a laptop a
+    /// browser nor a browser a full device. With no such entry the device keeps the mark it has.
+    fn browser_mark(&self, m: &DeviceEntry, stays: &dyn Fn(&DeviceId) -> bool) -> bool {
+        let mut staying =
+            self.view.marks.get(&m.id).into_iter().flatten().filter(|(author, _)| stays(author)).peekable();
+        if !m.since_list || staying.peek().is_none() {
+            return m.browser;
+        }
+        staying.all(|(_, browser)| *browser)
     }
 
     fn record_of(&self, id: &DeviceId) -> Option<DeviceRecord> {
