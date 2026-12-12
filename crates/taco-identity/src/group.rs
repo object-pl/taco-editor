@@ -29,8 +29,19 @@ pub const MAX_ADDS_PER_EPOCH: usize = 1024;
 pub const MAX_LISTS_PER_EPOCH: usize = 4;
 /// Lists of lower epochs kept for the devices they remove.
 pub const MAX_REMOVAL_LISTS: usize = 16;
-/// The largest encoded state a device takes.
-pub const MAX_STATE_BYTES: usize = 512 * 1024;
+/// Members a group holds at most: `Add` entries stop counting when the list devices and the devices
+/// they added reach it, and a list with more is not taken.
+pub const MAX_MEMBERS: usize = 2048;
+/// Adders a member keeps: the counting `Add` entries of one device, and the `added_by` of a list
+/// member. A list member with more is not taken.
+pub const MAX_ADDERS: usize = 4;
+/// Devices a group removes over its life. The code refuses a removal beyond it, and a list that
+/// names more is not taken.
+pub const MAX_REMOVED: usize = 4096;
+/// The largest encoded state a device takes. The limits above keep every state a device can hold
+/// below it (the test `the_largest_possible_state_fits_the_limit` builds the largest), so a device
+/// always loads its own file; the rest is room under the 16 MiB a network message may have.
+pub const MAX_STATE_BYTES: usize = 12 * 1024 * 1024;
 /// The longest device name, in characters.
 pub const MAX_NAME_CHARS: usize = 64;
 
@@ -222,6 +233,7 @@ impl View {
                     added_by.push(*a);
                 }
             }
+            added_by.truncate(MAX_ADDERS);
             members.push(DeviceEntry {
                 id: m.id,
                 name: String::new(),
@@ -293,7 +305,8 @@ impl View {
 
 /// The `Add` entries that count, in the order they are applied: round by round from the base
 /// devices, within an author the [`MAX_ADDS_PER_AUTHOR`] lowest hashes, within a round by hash,
-/// at most [`MAX_ADDS_PER_EPOCH`] in all.
+/// at most [`MAX_ADDS_PER_EPOCH`] in all, at most [`MAX_ADDERS`] for one device, and none that
+/// would bring a new device once the group has [`MAX_MEMBERS`].
 fn count_adds(
     group: GroupId,
     epoch: u64,
@@ -305,6 +318,7 @@ fn count_adds(
     let mut members = base_ids.clone();
     let mut browsers: HashSet<DeviceId> = base.iter().filter(|m| m.browser).map(|m| m.id).collect();
     let mut frontier: HashSet<DeviceId> = base_ids.clone();
+    let mut adders: HashMap<DeviceId, usize> = HashMap::new();
     let mut out: Vec<usize> = Vec::new();
     while !frontier.is_empty() && out.len() < MAX_ADDS_PER_EPOCH {
         let mut by_author: BTreeMap<DeviceId, Vec<usize>> = BTreeMap::new();
@@ -330,18 +344,28 @@ fn count_adds(
             round.extend(own);
         }
         round.sort_by_key(|&i| adds[i].hash);
-        round.truncate(MAX_ADDS_PER_EPOCH - out.len());
         let mut next: HashSet<DeviceId> = HashSet::new();
-        for &i in &round {
+        for i in round {
+            if out.len() >= MAX_ADDS_PER_EPOCH {
+                break;
+            }
             let a = &adds[i].add;
+            if !members.contains(&a.device) && members.len() >= MAX_MEMBERS {
+                continue;
+            }
+            let count = adders.entry(a.device).or_insert(0);
+            if *count >= MAX_ADDERS {
+                continue;
+            }
+            *count += 1;
             if members.insert(a.device) {
                 next.insert(a.device);
             }
             if a.browser {
                 browsers.insert(a.device);
             }
+            out.push(i);
         }
-        out.extend(round);
         frontier = next;
     }
     out
@@ -649,6 +673,9 @@ impl GroupState {
         }
         let mut removed: BTreeSet<DeviceId> = self.view.removed.keys().copied().collect();
         removed.extend(targets.iter().copied());
+        if removed.len() > MAX_REMOVED {
+            return Err(IdentityError::Malformed("the group has removed as many devices as it may; create it again"));
+        }
         let list = MemberList {
             group: self.group(),
             epoch: self.epoch() + 1,
@@ -733,7 +760,13 @@ impl GroupState {
                 continue;
             }
             let Ok(body) = signed.peek() else { continue };
-            if body.group != group || body.members.is_empty() {
+            // The code never signs a list beyond the limits, so one that is comes from nowhere.
+            if body.group != group
+                || body.members.is_empty()
+                || body.members.len() > MAX_MEMBERS
+                || body.members.iter().any(|m| m.added_by.len() > MAX_ADDERS)
+                || body.removed.len() > MAX_REMOVED
+            {
                 continue;
             }
             let top = self.view.epoch;
@@ -779,6 +812,8 @@ impl GroupState {
                             && a.epoch == self.view.epoch
                             && !self.view.removed.contains_key(&a.device)
                             && a.device.as_bytes() != s.signer()
+                            && a.name.len() <= 4 * MAX_NAME_CHARS
+                            && clean_name(&a.name) == a.name
                     })
             })
             .collect();

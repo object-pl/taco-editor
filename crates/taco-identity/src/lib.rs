@@ -28,8 +28,9 @@ pub mod signed;
 
 pub use error::IdentityError;
 pub use group::{
-    Add, DeviceEntry, DeviceRecord, GroupState, ListMember, MAX_ADDS_PER_AUTHOR, MAX_ADDS_PER_EPOCH, MAX_NAME_CHARS,
-    MAX_STATE_BYTES, MemberList, MemberLists, Message, RawState, clean_name,
+    Add, DeviceEntry, DeviceRecord, GroupState, ListMember, MAX_ADDERS, MAX_ADDS_PER_AUTHOR, MAX_ADDS_PER_EPOCH,
+    MAX_LISTS_PER_EPOCH, MAX_MEMBERS, MAX_NAME_CHARS, MAX_REMOVAL_LISTS, MAX_REMOVED, MAX_STATE_BYTES, MemberList,
+    MemberLists, Message, RawState, clean_name,
 };
 pub use keys::{DeviceId, DeviceKey, GroupId};
 pub use machine::MachineHint;

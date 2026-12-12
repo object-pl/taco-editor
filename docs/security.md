@@ -367,11 +367,18 @@ budget agree once they have exchanged them, because the lowest hashes win on bot
   removes it.
 - An `Add` is dropped before its signature is checked when its epoch is not the current one, when its author
   is not a member (`Add` entries are taken in rounds, so an `Add` by a device that an `Add` in the same message
-  adds is checked after it), when the device it adds is removed, or when it is held. The budget of step 4 is
-  applied after the check, so a forged entry cannot use up an author's budget.
-- The encoded state is at most 512 KiB; a larger one is refused whole. Within it, an attacker who is a member
-  can make a node check about 2500 signatures per message. An `Add` over a budget is dropped and the rest of
-  the state is taken.
+  adds is checked after it), when the device it adds is removed, when it is held, or when its name is not the
+  name the group would keep (`clean_name`: no control characters, trimmed, at most 64 characters). The budget
+  of step 4 is applied after the check, so a forged entry cannot use up an author's budget.
+- A group holds at most 2048 members, a member keeps at most four adders, and at most 4096 devices are removed
+  over the life of a group. An `Add` that would bring a member beyond either limit does not count, the code
+  refuses a removal beyond the third, and a list beyond any of them is not taken (the code never signs one).
+  With these limits and those of step 4, the largest state a device can hold encodes to about 10.6 MiB, nine tenths of it the 20 lists; the test
+  `the_largest_possible_state_fits_the_limit` builds it. The limit on an encoded state is 12 MiB, below the
+  16 MiB of a network message, so a device always loads its own `group.state` and every member takes it. A
+  group that reaches 4096 removed devices is created again.
+- An encoded state over 12 MiB is refused whole. An `Add` over a budget is dropped and the rest of the state
+  is taken.
 - The members are computed once per merge that changes the state and kept. `admits()` looks the device up and
   verifies nothing. Develop keeps revocations signed by keys outside the list and verifies them on every
   `admits()`; this design has no revocations.
@@ -557,10 +564,16 @@ Two reviews of #131 and the review of the first draft of this round (`1296e76`):
 | `1296e76`: an offline member is flooded until a limit splits the group for good | The budget is per author and applied after the signature check, so a flooding device uses up its own 32 and, through the keys it adds, part of the 1024 of the epoch. Which entries count is fixed by their hashes, so two members that exchanged their entries agree. Until the next list, honest members added in later rounds than the flood can fall outside the 1024; the list starts a new epoch. |
 | `1296e76`: the result depends on the order of arrival | The members are a function of the held lists and entries (The group state). Nodes that hold different entries differ until a hello brings them together, as before. |
 | `1296e76`: two writers sign with one device key | One writer per folder, by a lock; other processes send unsigned requests through `group.inbox/`; atomic saves. |
-| `1296e76`: the costs as described were not the costs of the rules | The costs here are those of the rules above: one verification per list that adds something, one per `Add` that passed the checks before it, one per newer record of a member, within 512 KiB per message. The tests count them on a hostile state of the maximum size. |
+| `1296e76`: the costs as described were not the costs of the rules | The costs here are those of the rules above: one verification per list that adds something, one per `Add` that passed the checks before it, one per newer record of a member, within one message. The tests count them on a hostile state of the maximum size. |
 | `7d04beb`: keys R added before the first use of the code pass into the list and a later removal of R does not tick them | The list records who added each member, through epochs, and the window ticks R's descendants; the limit is described under What a stolen device can do. |
 | `7d04beb`: a removal is lost when a newer list leaves it out (two lists of one epoch, a code typed on a device that is behind) | The removed set is the union over every authentic list of any epoch. |
 | `7d04beb`: the remote channel promised more than it gives | The ref on the remote can be withheld or rolled back by the git host, not forged. The text says so. |
+
+The security review of the built code (PR 132), attacks by a stolen member device R:
+
+| Attack | In this design |
+|--------|----------------|
+| `Add` entries with names of about 480 KiB, two messages each under the old limit of 512 KiB, make `group.state` too large to load; the removal window, `taco-node group remove` and a restarted node fail, so R blocks its own removal | An `Add` whose name is not the name the group keeps is dropped. The limits on members, adders and removed devices bound the largest state below the limit of 12 MiB (Reading a list and an `Add`). Tests: `adds_with_long_names_are_dropped_and_the_state_still_loads`, `a_full_epoch_of_the_longest_entries_still_loads_and_is_removed`, `the_largest_possible_state_fits_the_limit`. |
 
 ### Tests
 

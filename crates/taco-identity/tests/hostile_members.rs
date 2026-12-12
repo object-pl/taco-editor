@@ -1,0 +1,183 @@
+//! The attacks of the security review of the recovery-code model (PR 132) as tests: what a stolen
+//! member device R can do with entries it signs itself. Each test plays the attack and checks that
+//! the state still loads and that the code still removes R. All keys are made here; nothing touches
+//! the network.
+
+use taco_identity::{
+    Add, DeviceId, DeviceKey, DeviceRecord, GroupState, ListMember, MAX_ADDERS, MAX_ADDS_PER_AUTHOR,
+    MAX_ADDS_PER_EPOCH, MAX_LISTS_PER_EPOCH, MAX_MEMBERS, MAX_NAME_CHARS, MAX_REMOVAL_LISTS, MAX_REMOVED,
+    MAX_STATE_BYTES, MachineHint, MemberList, RawState, RecoveryKey, Signed,
+};
+
+fn group() -> (RecoveryKey, DeviceKey, GroupState) {
+    let code = RecoveryKey::generate();
+    let a = DeviceKey::generate();
+    let state = GroupState::create(&code, &a, "desktop", 100).unwrap();
+    (code, a, state)
+}
+
+fn add(state: &mut GroupState, by: &DeviceKey, name: &str) -> DeviceKey {
+    let key = DeviceKey::generate();
+    state.add_device(by, key.id(), name, 200).unwrap();
+    key
+}
+
+fn signed_add(state: &GroupState, by: &DeviceKey, device: DeviceId, name: &str) -> Signed<Add> {
+    let add = Add {
+        group: state.group(),
+        epoch: state.epoch(),
+        device,
+        name: name.to_owned(),
+        machine: Some(MachineHint::from_bytes([7; 32])),
+        browser: false,
+        at: u64::MAX,
+    };
+    Signed::sign(by, &add).unwrap()
+}
+
+fn signed_record(state: &GroupState, key: &DeviceKey, name: &str) -> Signed<DeviceRecord> {
+    let record = DeviceRecord {
+        group: state.group(),
+        device: key.id(),
+        name: name.to_owned(),
+        machine: Some(MachineHint::from_bytes([9; 32])),
+        at: u64::MAX,
+    };
+    Signed::sign(key, &record).unwrap()
+}
+
+fn raw(state: &GroupState, adds: Vec<Signed<Add>>, records: Vec<Signed<DeviceRecord>>) -> Vec<u8> {
+    RawState { group: state.group(), lists: Vec::new(), removals: Vec::new(), adds, records }.to_bytes().unwrap()
+}
+
+/// The state loads from its own bytes, and the code removes `targets` from the loaded copy, which
+/// loads again.
+fn loads_and_removes(state: &GroupState, code: &RecoveryKey, targets: &[DeviceId]) {
+    let bytes = state.to_bytes().unwrap();
+    assert!(bytes.len() <= MAX_STATE_BYTES, "{} bytes", bytes.len());
+    let mut loaded = GroupState::from_bytes(&bytes).expect("the state loads");
+    loaded.remove_with_code(code, targets, 1_000).expect("the code removes");
+    for t in targets {
+        assert!(!loaded.admits(t));
+    }
+    let again = GroupState::from_bytes(&loaded.to_bytes().unwrap()).expect("the state after the removal loads");
+    assert_eq!(again.epoch(), state.epoch() + 1);
+}
+
+/// Review point 1: two `Add` entries with names of about 480 KiB each, sent in two messages that
+/// each fit the limit. They are dropped: a name the group would not keep as it is makes the entry
+/// invalid.
+#[test]
+fn adds_with_long_names_are_dropped_and_the_state_still_loads() {
+    let (code, a, mut state) = group();
+    let r = add(&mut state, &a, "stolen laptop");
+    let long = "x".repeat(480 * 1024);
+    for _ in 0..2 {
+        let entry = signed_add(&state, &r, DeviceKey::generate().id(), &long);
+        let bytes = raw(&state, vec![entry], Vec::new());
+        assert!(bytes.len() <= MAX_STATE_BYTES);
+        assert!(!state.merge_bytes(&bytes).unwrap(), "a long name is not kept");
+    }
+    // A name with a control character or surrounding space is not the name the group keeps either.
+    for name in ["tab\tname", " padded ", &"y".repeat(MAX_NAME_CHARS + 1)] {
+        let entry = signed_add(&state, &r, DeviceKey::generate().id(), name);
+        assert!(!state.merge_bytes(&raw(&state, vec![entry], Vec::new())).unwrap(), "{name:?}");
+    }
+    assert_eq!(state.members().unwrap().len(), 2);
+    loads_and_removes(&state, &code, &[r.id()]);
+}
+
+/// Review point 1: R fills the epoch: 1024 counting `Add` entries and a record for every member,
+/// every name 64 characters of four bytes each, every machine hint set, every time the largest.
+/// The state still loads and the code removes R with everything it brought in.
+#[test]
+fn a_full_epoch_of_the_longest_entries_still_loads_and_is_removed() {
+    let (code, a, mut state) = group();
+    let r = add(&mut state, &a, "stolen laptop");
+    let name: String = "\u{1F600}".repeat(MAX_NAME_CHARS);
+    assert_eq!(name.len(), 4 * MAX_NAME_CHARS);
+
+    let first: Vec<DeviceKey> = (0..MAX_ADDS_PER_AUTHOR).map(|_| DeviceKey::generate()).collect();
+    let adds: Vec<Signed<Add>> = first.iter().map(|k| signed_add(&state, &r, k.id(), &name)).collect();
+    assert!(state.merge_bytes(&raw(&state, adds, Vec::new())).unwrap());
+    let mut keys: Vec<DeviceKey> = Vec::new();
+    for k in &first {
+        let children: Vec<DeviceKey> = (0..MAX_ADDS_PER_AUTHOR).map(|_| DeviceKey::generate()).collect();
+        let adds = children.iter().map(|c| signed_add(&state, k, c.id(), &name)).collect();
+        state.merge_bytes(&raw(&state, adds, Vec::new())).unwrap();
+        keys.extend(children);
+    }
+    keys.extend(first);
+    let r_id = r.id();
+    keys.push(r);
+    // Records in parts that each fit the limit.
+    let members: Vec<&DeviceKey> = keys.iter().filter(|k| state.admits(&k.id())).collect();
+    assert!(members.len() >= MAX_ADDS_PER_EPOCH);
+    for part in members.chunks(256) {
+        let records = part.iter().map(|k| signed_record(&state, k, &name)).collect();
+        state.merge_bytes(&raw(&state, Vec::new(), records)).unwrap();
+    }
+    assert_eq!(state.name_of(&r_id).unwrap(), name);
+
+    let mut targets = state.descendants(&[r_id]);
+    targets.push(r_id);
+    assert_eq!(targets.len(), state.members().unwrap().len() - 1, "everything but A leaves with R");
+    loads_and_removes(&state, &code, &targets);
+}
+
+/// Review point 1: the largest state any device can hold fits [`MAX_STATE_BYTES`]. Each part is
+/// built at its largest: every list of the top epoch and every removal list with the most members,
+/// the most adders each and the most removed devices; the most counting `Add` entries; a record of
+/// the longest name for every member.
+#[test]
+fn the_largest_possible_state_fits_the_limit() {
+    let code = RecoveryKey::generate();
+    let id = |n: u32| {
+        let mut b = [0u8; 32];
+        b[..4].copy_from_slice(&n.to_be_bytes());
+        b[31] = 1;
+        b
+    };
+    let device = |n: u32| DeviceKey::from_secret_bytes(id(n)).id();
+    let adders: Vec<DeviceId> = (0..MAX_ADDERS as u32).map(device).collect();
+    let list = MemberList {
+        group: code.id(),
+        epoch: u64::MAX,
+        members: (0..MAX_MEMBERS as u32)
+            .map(|n| ListMember { id: device(n), added_by: adders.clone(), browser: true, added_at: u64::MAX })
+            .collect(),
+        removed: (0..MAX_REMOVED as u32).map(|n| device(1_000_000 + n)).collect(),
+        recovery: Vec::new(),
+        written_at: u64::MAX,
+    };
+    let list = Signed::sign(&code, &list).unwrap();
+    let name: String = "\u{1F600}".repeat(MAX_NAME_CHARS);
+    let author = DeviceKey::generate();
+    let add = Add {
+        group: code.id(),
+        epoch: u64::MAX,
+        device: device(1),
+        name: name.clone(),
+        machine: Some(MachineHint::from_bytes([1; 32])),
+        browser: true,
+        at: u64::MAX,
+    };
+    let add = Signed::sign(&author, &add).unwrap();
+    let record = DeviceRecord {
+        group: code.id(),
+        device: author.id(),
+        name,
+        machine: Some(MachineHint::from_bytes([1; 32])),
+        at: u64::MAX,
+    };
+    let record = Signed::sign(&author, &record).unwrap();
+    let largest = RawState {
+        group: code.id(),
+        lists: vec![list.clone(); MAX_LISTS_PER_EPOCH],
+        removals: vec![list; MAX_REMOVAL_LISTS],
+        adds: vec![add; MAX_ADDS_PER_EPOCH],
+        records: vec![record; MAX_MEMBERS],
+    };
+    let size = largest.to_bytes().unwrap().len();
+    assert!(size <= MAX_STATE_BYTES, "{size} > {MAX_STATE_BYTES}");
+}
