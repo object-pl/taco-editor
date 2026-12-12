@@ -28,6 +28,7 @@ mod features;
 mod folders;
 pub mod fs;
 mod gitcli;
+mod group_dialogs;
 mod group_panel;
 pub mod icons;
 pub mod identity;
@@ -65,6 +66,9 @@ pub use app::{
     WorkspaceSpec, display_keys, ids,
 };
 pub use features::{ExtMsg, HunkOp, completion_option_id};
+pub use group_dialogs::{
+    CreateGroupDialog, RemoveDialog, RemoveEntry, RemoveReason, SECRET_CAPACITY, STALE_AFTER_SECS, SecretText,
+};
 pub use logo::{LOGO_PNG, icon_rgba, logo};
 pub use lsp::{FAKE_SERVER, LspHandle};
 pub use media::{FileContent, ImageFormat, MediaKind, MediaTab};
@@ -72,8 +76,7 @@ pub use panels::{LayoutPreset, Panel, default_layout, layout_from_json, layout_t
 pub use phone::{PHONE_SHORT_SIDE, SWIPE_DISTANCE, SWIPE_EDGE, SWIPE_SLOPE, SwipeTracker, is_phone};
 pub use present::{PresentMsg, session_tab_id};
 pub use session_app::{
-    Dialog, PREPARING, PairDialog, PairStarter, PairState, Phase, RemoveDialog, RestoreSummary, SessionAction,
-    SessionSlot,
+    Dialog, PREPARING, PairDialog, PairStarter, PairState, Phase, RestoreSummary, SessionAction, SessionSlot,
 };
 pub use settings::{AgentOpenPages, AgentUiControl};
 pub use tab_menu::{CloseConfirm, TabMenuTarget, TabMsg};

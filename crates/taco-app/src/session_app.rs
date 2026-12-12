@@ -31,8 +31,9 @@ use taco_ui::widgets::{ButtonKind, InputHooks, InputState, button, input};
 use taco_ui::{Access, Cx, Element, Entity, Id, Role, canvas, div, text};
 
 use crate::app::{App, Buffer, BufferKind, Msg, send};
+use crate::group_dialogs::{CreateGroupDialog, RemoveDialog};
 use crate::identity::{GroupDir, Identity, device_name};
-use crate::pair::{self, Joined, PairHost, ReplaceQuestion};
+use crate::pair::{self, Joined, PairHost};
 use crate::panels::Panel;
 use crate::session::{Command, Event, SessionClient, SessionConfig};
 
@@ -143,10 +144,16 @@ pub enum SessionAction {
     Retry,
     Close,
     JoinSubmit,
-    /// The device that joins replaces the earlier entry of the same machine (the old key is revoked).
-    ReplaceOld,
-    /// The device that joins is added as a new one, and the earlier entry stays.
-    AddAsNew,
+    /// Put the words of the new recovery code into the accessibility tree, or take them out again.
+    CodeAloud,
+    /// Tick or untick "I have written the 12 words down".
+    CodeWritten,
+    /// Create the group of the recovery code shown, then go on to the pairing code.
+    CreateGroupConfirm,
+    /// Tick or untick the device of this row of the remove dialog.
+    RemoveToggle(usize),
+    /// Draw the typed recovery code as letters or as dots.
+    CodeShow,
     /// Open the camera to read the pairing code from a QR code.
     ScanQr,
     /// Put the pairing code on the clipboard.
@@ -155,21 +162,8 @@ pub enum SessionAction {
     LeaveConfirm,
     /// Rename this device (the button of the rename dialog).
     RenameSubmit,
-    /// Remove the device the dialog names from the group (the confirmation of the dialog).
+    /// Sign the list without the ticked devices with the typed code (the confirmation of the dialog).
     RemoveConfirm,
-}
-
-/// "Remove from group": the device it names and what the panel last knew about it.
-pub struct RemoveDialog {
-    /// The whole id of the device, as the node takes it.
-    pub device: String,
-    pub name: String,
-    /// The first characters of the id, as the panel shows them.
-    pub short: String,
-    /// "online now", "last seen 3 min ago", ...
-    pub seen: String,
-    pub pending: Option<Receiver<Result<String, String>>>,
-    pub error: Option<String>,
 }
 
 pub struct RenameDialog {
@@ -219,9 +213,6 @@ pub type PairStarter = Arc<dyn Fn(&Identity, &pair::HostOptions) -> std::io::Res
 pub struct PairDialog {
     pub host: PairState,
     pub joined: Option<Joined>,
-    /// A device that joins looks like an earlier member (same machine, new key); it waits for the
-    /// answer of the buttons "Replace" and "Add as new device".
-    pub question: Option<ReplaceQuestion>,
     /// The code as a picture, made once when the dialog opens.
     pub qr: Option<taco_render::Image>,
     /// The code was copied to the clipboard.
@@ -246,8 +237,10 @@ pub enum Dialog {
     Join(JoinDialog),
     Leave(LeaveDialog),
     Rename(RenameDialog),
-    /// Remove another device from the group, after the person confirms.
-    Remove(RemoveDialog),
+    /// The recovery code of a group about to be created. Boxed: it holds the code and two fields.
+    CreateGroup(Box<CreateGroupDialog>),
+    /// Remove devices from the group with the recovery code. Boxed: it holds the group state.
+    Remove(Box<RemoveDialog>),
 }
 
 fn unix_now() -> u64 {
@@ -968,8 +961,11 @@ impl App {
             }
             SessionAction::Close => self.close_dialog(cx),
             SessionAction::JoinSubmit => self.submit_join(cx),
-            SessionAction::ReplaceOld => self.answer_replace(cx, true),
-            SessionAction::AddAsNew => self.answer_replace(cx, false),
+            SessionAction::CodeAloud => self.toggle_code_aloud(cx),
+            SessionAction::CodeWritten => self.toggle_code_written(cx),
+            SessionAction::CreateGroupConfirm => self.confirm_create_group(cx),
+            SessionAction::RemoveToggle(i) => self.toggle_remove_entry(cx, i),
+            SessionAction::CodeShow => self.toggle_code_shown(cx),
             SessionAction::ScanQr => {
                 if self.services.scanning.is_none() {
                     self.services.want_scan = true;
@@ -998,6 +994,18 @@ impl App {
         match self.dialog.take() {
             Some(Dialog::Join(j)) => cx.remove(j.input),
             Some(Dialog::Rename(r)) => cx.remove(r.input),
+            // The typed words are overwritten here; the code shown goes with the dialog, and a
+            // dialog closed before the confirmation creates nothing.
+            Some(Dialog::CreateGroup(c)) => {
+                for field in c.answers {
+                    cx.update(&field, |s, _| s.clear());
+                    cx.remove(field);
+                }
+            }
+            Some(Dialog::Remove(r)) => {
+                cx.update(&r.code, |s, _| s.clear());
+                cx.remove(r.code);
+            }
             _ => {}
         }
         cx.notify();
@@ -1047,19 +1055,17 @@ impl App {
 
     // ---- pairing ----
 
-    fn open_pair_dialog(&mut self, cx: &mut Cx) {
+    pub(crate) fn open_pair_dialog(&mut self, cx: &mut Cx) {
         let Some(dir) = self.host.identity.clone() else {
             self.say("No identity folder is configured on this device");
             return;
         };
         let dir = GroupDir::new(dir);
         if !dir.has_group() {
-            if let Err(e) = dir.create_group(&device_name()) {
-                self.say(format!("Could not create the device group: {e}"));
-                return;
-            }
-            self.identity = None;
-            self.say("Created a device group with this device in it");
+            // No group yet: its recovery code is shown first, and the group is created only when the
+            // person confirms that the words are written down. The pairing dialog follows.
+            self.open_create_group_dialog(cx);
+            return;
         }
         if self.identity.is_none() {
             match dir.load() {
@@ -1093,8 +1099,7 @@ impl App {
             Ok(_) => PairState::Preparing(rx),
             Err(e) => PairState::Failed(format!("the pairing could not start a thread: {e}")),
         };
-        self.dialog =
-            Some(Dialog::Pair(Box::new(PairDialog { qr: None, host, joined: None, question: None, copied: false })));
+        self.dialog = Some(Dialog::Pair(Box::new(PairDialog { qr: None, host, joined: None, copied: false })));
         cx.notify();
         // A device that was waiting for a group can start its session now.
         self.ensure_session();
@@ -1105,7 +1110,7 @@ impl App {
         self.pair_starter = Some(starter);
     }
 
-    /// The host of the dialog has started: the code, the QR code and the question about earlier devices.
+    /// The host of the dialog has started: the code and the QR code.
     fn pair_host_ready(p: &mut PairDialog, host: PairHost) {
         for why in host.unavailable() {
             log::warn!("pairing: a path is not offered, {why}");
@@ -1114,28 +1119,8 @@ impl App {
             // For scripts and device checks: the one-time code as a file, while the dialog is open.
             let _ = std::fs::write(path, host.code());
         }
-        // This dialog is watched, so it can ask about a device that is an earlier member again.
-        host.ask_to_replace(true);
         p.qr = host.qr().and_then(pair::qr_image);
         p.host = PairState::Ready(Box::new(host));
-    }
-
-    /// The buttons of the question "this looks like an earlier device: replace it?".
-    fn answer_replace(&mut self, cx: &mut Cx, replace: bool) {
-        if let Some(Dialog::Pair(p)) = &mut self.dialog
-            && p.question.take().is_some()
-            && let Some(h) = p.host.ready()
-        {
-            h.answer(replace);
-            cx.notify();
-        }
-    }
-
-    /// How long ago the group panel last heard from the device the question names, if it knows.
-    fn last_heard(&self, device: &taco_identity::DeviceId) -> Option<u64> {
-        let hex = device.to_hex();
-        let view = self.group.view.as_ref()?;
-        view.devices.iter().find(|d| !d.this && hex.starts_with(&d.id)).and_then(|d| d.last_seen_secs)
     }
 
     fn open_join_dialog(&mut self, cx: &mut Cx) {
@@ -1223,65 +1208,6 @@ impl App {
         cx.notify();
     }
 
-    // ---- removing another device ----
-
-    /// "Remove from group..." for the device selected in the group panel. This device is not
-    /// removed this way (it leaves), and a device the list does not hold cannot be removed.
-    fn open_remove_dialog(&mut self, cx: &mut Cx) {
-        if self.group_connector().is_none() || self.group_size().is_none() {
-            self.say("This device is not in a group, so there is no device to remove");
-            return;
-        }
-        let Some(d) = self.selected_device(cx) else {
-            self.say("Select another device in the Group panel first");
-            return;
-        };
-        if d.this {
-            self.say("This device is not removed, it leaves: use Leave this group");
-            return;
-        }
-        if d.device.is_empty() {
-            self.say(format!("{} is not in the device list of this group, so it cannot be removed", d.name));
-            return;
-        }
-        let seen = if d.online {
-            if d.idle { "online, idle".to_owned() } else { "online now".to_owned() }
-        } else {
-            match d.last_seen_secs {
-                Some(s) => format!("last seen {}", crate::group_panel::ago(s)),
-                None => "not seen since this device's node started".to_owned(),
-            }
-        };
-        self.dialog = Some(Dialog::Remove(RemoveDialog {
-            device: d.device.clone(),
-            name: d.name.clone(),
-            short: d.id.clone(),
-            seen,
-            pending: None,
-            error: None,
-        }));
-        // Enter is not a removal: the focus starts on Cancel.
-        cx.request_focus(Id::new("session-close"));
-        cx.notify();
-    }
-
-    /// Signs the revocation through the node, on a thread of its own; `pump_pairing` reads the answer.
-    fn confirm_remove(&mut self, cx: &mut Cx) {
-        let Some(connector) = self.group_connector() else { return };
-        let Some(Dialog::Remove(r)) = &mut self.dialog else { return };
-        if r.pending.is_some() {
-            return;
-        }
-        let (tx, rx) = mpsc::channel();
-        r.pending = Some(rx);
-        r.error = None;
-        let device = r.device.clone();
-        std::thread::spawn(move || {
-            let _ = tx.send(connector.remove(&device));
-        });
-        cx.notify();
-    }
-
     /// The device is out of its group: nothing of the old one is kept running or shown.
     fn left_group(&mut self, cx: &mut Cx) {
         self.dialog = None;
@@ -1351,6 +1277,7 @@ impl App {
     }
 
     fn pump_pairing(&mut self, cx: &mut Cx) {
+        self.pump_group_dialogs(cx);
         let mut joined_here = false;
         let mut left_here = false;
         match &mut self.dialog {
@@ -1379,21 +1306,11 @@ impl App {
                     && let Some(j) = h.joined()
                 {
                     p.joined = Some(j);
-                    p.question = None;
-                    cx.notify();
-                }
-                if let Some(h) = p.host.ready()
-                    && p.joined.is_none()
-                    && let Some(q) = h.question()
-                {
-                    p.question = Some(q);
-                    // Enter answers the question the way the dialog suggests: replace.
-                    cx.request_focus(Id::new("pair-replace"));
                     cx.notify();
                 }
                 let now = unix_now();
                 if let Some(h) = p.host.ready() {
-                    // The countdown on the dialog, and a look for the question a few times a second.
+                    // The countdown on the dialog, and a look for a device that joined a few times a second.
                     if now <= h.expires_at() {
                         let at = cx.now() + 0.25;
                         cx.request_frame_at(at);
@@ -1416,35 +1333,6 @@ impl App {
                         Err(mpsc::TryRecvError::Disconnected) => {
                             l.pending = None;
                             l.error = Some("Leaving stopped without an answer".into());
-                            cx.notify();
-                        }
-                    }
-                }
-            }
-            Some(Dialog::Remove(r)) => {
-                if let Some(rx) = &r.pending {
-                    match rx.try_recv() {
-                        Ok(Ok(name)) => {
-                            let name = if name.is_empty() { r.name.clone() } else { name };
-                            let device = r.device.clone();
-                            self.close_dialog(cx);
-                            self.forget_device(&device);
-                            self.say(format!(
-                                "Removed {name} from the group. It can come back only by pairing again with a new code"
-                            ));
-                        }
-                        Ok(Err(e)) => {
-                            r.pending = None;
-                            r.error = Some(format!("Removing failed: {e}"));
-                            cx.notify();
-                        }
-                        Err(mpsc::TryRecvError::Empty) => {
-                            let at = cx.now() + 0.1;
-                            cx.request_frame_at(at);
-                        }
-                        Err(mpsc::TryRecvError::Disconnected) => {
-                            r.pending = None;
-                            r.error = Some("Removing stopped without an answer".into());
                             cx.notify();
                         }
                     }
@@ -1660,26 +1548,18 @@ impl App {
                 match &p.host {
                     PairState::Ready(host) => {
                         if let Some(j) = &p.joined {
-                            let mut said = format!("Device {} joined the group as \"{}\".", j.device.short(), j.name);
-                            if let Some(old) = &j.replaced {
-                                said.push_str(&format!(" It replaced \"{}\", whose key is revoked.", old.name));
-                            }
-                            body = body.child(line(said));
-                        } else if let Some(q) = &p.question {
-                            let seen = self
-                                .last_heard(&q.old.id)
-                                .map(|secs| format!(" (last seen {})", ago(secs)))
-                                .unwrap_or_default();
-                            body = body
-                                .child(line(format!(
-                                    "This looks like \"{}\"{seen}, which was in the group before.",
-                                    q.old.name
-                                )))
-                                .child(muted(format!(
-                                    "The device that joins is called \"{}\" and is on the same machine. Replace revokes \
-                                     the old key and keeps the name \"{}\". Add as new device keeps both.",
-                                    q.new_name, q.old.name
+                            body = body.child(line(format!(
+                                "Device {} joined the group as \"{}\".",
+                                j.device.short(),
+                                j.name
+                            )));
+                            if let Some(old) = &j.same_machine {
+                                body = body.child(muted(format!(
+                                    "It is on the same machine as \"{}\", which is still in the group. If that entry \
+                                     is the old key of this machine, remove it with the recovery code.",
+                                    old.name
                                 )));
+                            }
                         } else {
                             let left = host.expires_at().saturating_sub(unix_now());
                             body = body.child(muted(format!(
@@ -1738,22 +1618,7 @@ impl App {
                     PairState::Failed(e) => body = body.child(status(format!("Cannot start pairing: {e}"), t.note)),
                 }
                 let ready = p.host.ready().is_some();
-                if ready && p.joined.is_none() && p.question.is_some() {
-                    buttons.push(button(
-                        cx,
-                        Id::new("pair-replace"),
-                        "Replace",
-                        ButtonKind::Primary,
-                        act(SessionAction::ReplaceOld),
-                    ));
-                    buttons.push(button(
-                        cx,
-                        Id::new("pair-add-new"),
-                        "Add as new device",
-                        ButtonKind::Secondary,
-                        act(SessionAction::AddAsNew),
-                    ));
-                } else if ready && p.joined.is_none() {
+                if ready && p.joined.is_none() {
                     let label = if p.copied { "Copied" } else { "Copy code" };
                     buttons.push(button(
                         cx,
@@ -1764,8 +1629,7 @@ impl App {
                     ));
                 }
                 let close = Id::new("session-close");
-                // While the question waits, Replace is the main button; closing cancels the pairing.
-                let kind = if p.question.is_some() { ButtonKind::Ghost } else { ButtonKind::Primary };
+                let kind = ButtonKind::Primary;
                 // The header has the "Close" of the kit; this one says what closing does here.
                 let label = if p.joined.is_some() {
                     "Done"
@@ -1779,14 +1643,14 @@ impl App {
             Dialog::Leave(l) => {
                 title = "Leave this group";
                 let what = if l.others == 0 {
-                    "This device is the only one in the group. Leaving deletes the group: the group key is removed \
-                     from this device and no other device holds it. The device key stays."
+                    "This device is the only one in the group. Leaving deletes the group: its device list is \
+                     removed from this device and no other device holds it. The device key stays."
                         .to_owned()
                 } else {
                     format!(
-                        "The node of this device stops and the device forgets the group key and the device list. \
+                        "The node of this device stops and the device forgets the device list of the group. \
                          The device key stays. The {} other {} keep the group and show this device as offline \
-                         until one of them removes it.",
+                         until it is removed with the recovery code.",
                         l.others,
                         if l.others == 1 { "device" } else { "devices" }
                     )
@@ -1898,39 +1762,13 @@ impl App {
                     act(SessionAction::Close),
                 ));
             }
+            Dialog::CreateGroup(c) => {
+                title = "Recovery code of the new group";
+                body = self.create_group_parts(cx, c, body, &mut buttons);
+            }
             Dialog::Remove(r) => {
                 title = "Remove a device from the group";
-                body = body.child(line(format!("Remove \"{}\" (id {}), {}?", r.name, r.short, r.seen))).child(muted(
-                    format!(
-                        "{name} loses access to the sessions, the agents and the tasks of the group, and to the \
-                         address list on the remote: this device signs a revocation, the other devices take it \
-                         over when they next hear from this one, and every node closes the connections {name} \
-                         has open. What {name} already holds stays there: files it synchronised and the group key. \
-                         To bring it back, pair it again with a new code; its old key stays out for good.",
-                        name = r.name
-                    ),
-                ));
-                if r.pending.is_some() {
-                    body = body.child(status("Removing...".into(), t.text_muted));
-                } else {
-                    buttons.push(button(
-                        cx,
-                        Id::new("remove-confirm"),
-                        "Remove from group",
-                        ButtonKind::Primary,
-                        act(SessionAction::RemoveConfirm),
-                    ));
-                    buttons.push(button(
-                        cx,
-                        Id::new("session-close"),
-                        "Cancel",
-                        ButtonKind::Ghost,
-                        act(SessionAction::Close),
-                    ));
-                }
-                if let Some(e) = &r.error {
-                    body = body.child(status(e.clone(), t.note));
-                }
+                body = self.remove_parts(cx, r, body, &mut buttons);
             }
         }
         // The kit's dialog: a header with the title and a close button, centred in the window.
