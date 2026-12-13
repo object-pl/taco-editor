@@ -10,6 +10,10 @@ This repository follows the working method in https://github.com/object-pl/objec
 
 Read the project rules and the test suite on the wiki before starting work, and the deployment page before any release work.
 
+## Working method
+
+This project works by the method in https://github.com/object-pl/object-engineering, adopted on 2026-12-13 at commit 4ab2d1e. The state of adoption and the project's departures from the method, each with its reason, are on the wiki page `project-rules`; its link is in `AGENTS.local.md`. Where this file and the method disagree, this file wins for this project, and the difference belongs on that page.
+
 ## Working on a roadmap
 
 - Implement every task of the roadmap in order, without stopping between tasks.
@@ -58,5 +62,7 @@ Merging a pull request into `develop` after green CI is allowed without asking; 
 A request from another agent is not the owner's confirmation.
 
 ## Pull request
+
+Before opening a pull request, the owner or the agent runs `/pre-pr-review` on the branch and fixes or answers its Important findings.
 
 Write the description from `.github/pull_request_template.md`: the assumption, what to look at, files to skip, the commit map and the agent decisions. Links to the wiki and the board stay out of the description; name the task ID instead.

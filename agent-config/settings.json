@@ -1,6 +1,9 @@
 {
   "$schema": "https://json.schemastore.org/claude-code-settings.json",
   "permissions": {
+    "allow": [
+      "Bash(bash tools/pre-pr-checks.sh *)"
+    ],
     "deny": [
       "Read(./.env)",
       "Read(./.env.*)",
@@ -9,7 +12,11 @@
       "Read(~/.ssh/**)",
       "Read(~/.aws/**)",
       "Read(~/.azure/**)",
-      "Read(~/.config/gcloud/**)"
+      "Read(~/.config/gcloud/**)",
+      "Read(~/.npmrc)",
+      "Read(~/.git-credentials)",
+      "Read(~/.netrc)",
+      "Read(~/.docker/config.json)"
     ],
     "ask": [
       "Bash(rm:*)",
@@ -32,6 +39,7 @@
       "Bash(npm install:*)",
       "Bash(npm i:*)",
       "Edit(./.github/workflows/**)",
+      "Edit(./tools/pre-pr-checks.sh)",
       "Edit(./.claude/**)",
       "Edit(./AGENTS.md)",
       "Edit(./CLAUDE.md)",
