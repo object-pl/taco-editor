@@ -24,7 +24,10 @@ report="$out/checks.txt"
 # -D warnings to clippy instead, which fails on the same warnings in the workspace crates
 # without rebuilding the host artifacts that the sessions share in one target directory;
 # the wasm32 build of the web bundle has its own artifacts and gets RUSTFLAGS as in CI.
-# Semgrep and gitleaks run git inside the container with only the checkout mounted.
+# Semgrep and gitleaks run git inside the container. In a linked worktree, where every Taco
+# session runs, .git is a file pointing into the main clone's git folder, so that folder is
+# mounted too, at its own path; :z relabels both mounts where SELinux is on.
+git_common=$(git rev-parse --path-format=absolute --git-common-dir)
 CHECKS=(
   "format|cargo fmt --all --check"
   "lockfile|cargo metadata --locked --format-version 1 > /dev/null"
@@ -32,8 +35,8 @@ CHECKS=(
   "tests|cargo test --workspace"
   "acceptance loopback|TACO_DRIVER=loopback cargo test -p taco-acceptance --test acceptance"
   "dependencies and licences|cargo deny --all-features check"
-  "semgrep|docker run --rm -v \"\$PWD:/src\" -w /src semgrep/semgrep sh -c 'git config --global --add safe.directory /src && semgrep scan --config p/rust --severity ERROR --error --metrics=off --baseline-commit $base'"
-  "secrets|docker run --rm -v \"\$PWD:/repo\" -w /repo ghcr.io/gitleaks/gitleaks:latest git /repo --log-opts=\"$base..HEAD\" --redact"
+  "semgrep|docker run --rm -v \"\$PWD:/src:z\" -v \"$git_common:$git_common:z\" -w /src semgrep/semgrep sh -c 'git config --global --add safe.directory \"*\" && semgrep scan --config p/rust --severity ERROR --error --metrics=off --baseline-commit $base'"
+  "secrets|docker run --rm -v \"\$PWD:/repo:z\" -v \"$git_common:$git_common:z\" -w /repo ghcr.io/gitleaks/gitleaks:latest git /repo --log-opts=\"$base..HEAD\" --redact"
   "web bundle|RUSTFLAGS='-D warnings' scripts/build-web.sh"
 )
 TASK_ID='[A-Z]+-[0-9]+|#[0-9]+'         # TACO-123 on the board, #123 on GitHub
