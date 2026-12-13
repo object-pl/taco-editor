@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Local checks before a pull request, run by the pre-PR review skill (guide chapter 7).
-# From the object-engineering template at 27a0592. CHECKS are the commands of the jobs in
+# From the object-engineering template at 4ab2d1e. CHECKS are the commands of the jobs in
 # .github/workflows/ci.yml that run on a pull request and can run on a Linux machine; a change
 # to ci.yml changes this list too. Left out: the Windows job (the same cargo test commands on
 # Windows), the Android job (Android SDK, NDK and Java 21) and the mutation tests (only on

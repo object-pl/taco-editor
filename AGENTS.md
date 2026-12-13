@@ -12,7 +12,7 @@ Read the project rules and the test suite on the wiki before starting work, and 
 
 ## Working method
 
-This project works by the method in https://github.com/object-pl/object-engineering, adopted on 2026-12-13 at commit 27a0592. The state of adoption and the project's departures from the method, each with its reason, are on the wiki page `project-rules`; its link is in `AGENTS.local.md`. Where this file and the method disagree, this file wins for this project, and the difference belongs on that page.
+This project works by the method in https://github.com/object-pl/object-engineering, adopted on 2026-12-13 at commit 4ab2d1e. The state of adoption and the project's departures from the method, each with its reason, are on the wiki page `project-rules`; its link is in `AGENTS.local.md`. Where this file and the method disagree, this file wins for this project, and the difference belongs on that page.
 
 ## Working on a roadmap
 
