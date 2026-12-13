@@ -7,9 +7,9 @@
 //! `/etc/machine-id`) together with the group id. The raw identifier never leaves the device, and
 //! because the group id is part of the hash, the same machine has a different hint in every group.
 //!
-//! The hint is a hint. It proves nothing and authorizes nothing: it only makes the introducer ask
-//! whether an earlier entry is the same device. The introducer decides, and the decision is an
-//! ordinary revocation by an admitted device.
+//! The hint is a hint. It proves nothing and authorizes nothing: it only lets the pairing dialog
+//! name the earlier entry of the same machine. That entry stays until a list signed with the
+//! recovery code removes it.
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -56,11 +56,11 @@ impl std::fmt::Debug for MachineHint {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::keys::GroupKey;
+    use crate::recovery::RecoveryKey;
 
     #[test]
     fn a_hint_is_stable_and_differs_per_group() {
-        let (a, b) = (GroupKey::generate().id(), GroupKey::generate().id());
+        let (a, b) = (RecoveryKey::generate().id(), RecoveryKey::generate().id());
         let raw = "fake-machine-0001";
         assert_eq!(MachineHint::derive(&a, raw), MachineHint::derive(&a, raw));
         assert_ne!(MachineHint::derive(&a, raw), MachineHint::derive(&b, raw));
@@ -69,14 +69,14 @@ mod tests {
 
     #[test]
     fn case_and_surrounding_space_do_not_matter_and_nothing_gives_no_hint() {
-        let a = GroupKey::generate().id();
+        let a = RecoveryKey::generate().id();
         assert_eq!(MachineHint::derive(&a, " FAKE-ID\n"), MachineHint::derive(&a, "fake-id"));
         assert_eq!(MachineHint::derive(&a, "  \n"), None);
     }
 
     #[test]
     fn the_hint_does_not_contain_the_raw_value() {
-        let a = GroupKey::generate().id();
+        let a = RecoveryKey::generate().id();
         let raw = "fake-machine-0001";
         let hint = MachineHint::derive(&a, raw).unwrap();
         assert!(!hint.as_bytes().windows(raw.len()).any(|w| w == raw.as_bytes()));

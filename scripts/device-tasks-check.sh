@@ -55,7 +55,7 @@ node="$target/debug/taco-node"
 
 echo "== group"
 rm -rf "$work/laptop" "$work/tablet" "$work/proj" "$work/remote"
-"$node" init --group-dir "$work/laptop" --name laptop >/dev/null || exit 1
+"$node" init --group-dir "$work/laptop" --name laptop --recovery-code-file "$work/laptop.code" >/dev/null || exit 1
 tablet_id="$("$node" device --group-dir "$work/tablet" | awk '{print $3}')"
 "$node" enroll --group-dir "$work/laptop" --device "$tablet_id" --name tablet >/dev/null || exit 1
 cp "$work/laptop/group.state" "$work/tablet/group.state"

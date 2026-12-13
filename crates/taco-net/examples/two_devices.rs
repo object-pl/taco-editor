@@ -1,6 +1,7 @@
-//! Two devices pair with a code, then exchange signed messages. A revoked device is refused.
+//! Two devices pair with a code, then exchange signed messages. A removed device is refused.
 //!
-//! On the first device (creates the group, prints a pairing code and a QR code, serves):
+//! On the first device (creates the group, prints its recovery code once, a pairing code and a
+//! QR code, serves):
 //!
 //!     cargo run -p taco-net --example two_devices -- introduce DIR1
 //!
@@ -9,9 +10,10 @@
 //!     cargo run -p taco-net --example two_devices -- join DIR2 'taco-pair:1:...'
 //!     cargo run -p taco-net --example two_devices -- send DIR2 "hello"
 //!
-//! The first device reads commands from stdin while it runs: `revoke` removes the last device
-//! that joined, `list` shows the members. After `revoke`, `send` on the second device is
-//! refused.
+//! The first device reads commands from stdin while it runs: `remove` asks for the recovery code
+//! and removes the last device that joined, `list` shows the members. After `remove`, `send` on
+//! the second device is refused. The example reads the code as a plain line; `taco-node` and
+//! the editor do not echo it.
 //!
 //! Options of `introduce`: `--relay none` (default, direct connections on the LAN),
 //! `--relay public` (the iroh relays) or `--relay https://relay.example.com`.
@@ -20,9 +22,10 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
-use taco_identity::{DeviceId, DeviceKey, GroupKey, GroupState, Pairing, PairingOffer};
+use taco_identity::{DeviceId, DeviceKey, GroupState, Pairing, PairingOffer, RecoveryCode};
 use taco_net::join::{PAIR_ALPN, PairingService, join, unix_now};
 use taco_net::messages::{MESSAGE_ALPN, MessageClient, MessageService};
 use taco_net::{Auto, Compressed, Logged, Membership, NetConfig, NetError, Node, PeerAddr, Reconnecting, RelayChoice};
@@ -59,7 +62,6 @@ fn write_secret(path: &Path, text: &str) -> Result<(), Failure> {
 struct Saved {
     dir: PathBuf,
     device: DeviceKey,
-    group_key: GroupKey,
     state: GroupState,
 }
 
@@ -68,7 +70,6 @@ impl Saved {
         Ok(Self {
             dir: dir.to_owned(),
             device: DeviceKey::from_secret_bytes(unhex(&fs::read_to_string(dir.join("device.key"))?)?),
-            group_key: GroupKey::from_secret_bytes(unhex(&fs::read_to_string(dir.join("group.key"))?)?),
             state: GroupState::from_bytes(&fs::read(dir.join("group.state"))?)?,
         })
     }
@@ -76,7 +77,6 @@ impl Saved {
     fn save(&self) -> Result<(), Failure> {
         fs::create_dir_all(&self.dir)?;
         write_secret(&self.dir.join("device.key"), &hex(&self.device.secret_bytes()))?;
-        write_secret(&self.dir.join("group.key"), &hex(&self.group_key.secret_bytes()))?;
         fs::write(self.dir.join("group.state"), self.state.to_bytes()?)?;
         Ok(())
     }
@@ -97,11 +97,12 @@ async fn introduce(dir: &Path, relay: RelayChoice) -> Result<(), Failure> {
         Ok(saved) => saved,
         Err(_) => {
             let device = DeviceKey::generate();
-            let group_key = GroupKey::generate();
-            let state = GroupState::create(&group_key, &device, "first device", unix_now())?;
-            let saved = Saved { dir: dir.to_owned(), device, group_key, state };
+            let code = RecoveryCode::generate();
+            let state = GroupState::create(&code.key(), &device, "first device", unix_now())?;
+            let saved = Saved { dir: dir.to_owned(), device, state };
             saved.save()?;
             println!("created a new group {}", saved.state.group().short());
+            println!("recovery code, shown once; it is needed to remove a device:\n\n  {}\n", code.to_text().as_str());
             saved
         }
     };
@@ -109,14 +110,14 @@ async fn introduce(dir: &Path, relay: RelayChoice) -> Result<(), Failure> {
     let node = Node::bind(&saved.device, &NetConfig::default().with_relay(relay)).await?;
     let addr = node.addr().await;
 
-    let pairing = Pairing::start(saved.group_key.id(), saved.device.id(), addr.to_hints(), unix_now(), 300);
+    let pairing = Pairing::start(saved.state.group(), saved.device.id(), addr.to_hints(), unix_now(), 300);
     let code = pairing.offer().encode();
     println!("\nDevice {}  listening on {} address(es)", saved.device.id().short(), addr.direct.len());
     println!("Pairing code (valid 5 minutes, works once):\n\n{code}\n");
     println!("{}", pairing.offer().to_qr()?.to_terminal(true));
 
-    let (pair_service, mut joined) =
-        PairingService::new(GroupKey::from_secret_bytes(saved.group_key.secret_bytes()), membership.clone(), pairing);
+    let introducer = Arc::new(DeviceKey::from_secret_bytes(saved.device.secret_bytes()));
+    let (pair_service, mut joined) = PairingService::new(introducer, membership.clone(), pairing);
     let (message_service, mut inbox) =
         MessageService::new(DeviceKey::from_secret_bytes(saved.device.secret_bytes()), membership.clone());
     let _server = node
@@ -125,9 +126,10 @@ async fn introduce(dir: &Path, relay: RelayChoice) -> Result<(), Failure> {
         .service(MESSAGE_ALPN, Compressed(Logged::new("message", message_service)))
         .spawn();
 
-    println!("Commands: revoke, list. Ctrl-C quits.");
+    println!("Commands: remove, list. Ctrl-C quits.");
     let mut lines = BufReader::new(tokio::io::stdin()).lines();
     let mut last_joined: Option<DeviceId> = None;
+    let mut removing: Option<DeviceId> = None;
     loop {
         tokio::select! {
             Some(device) = joined.recv() => {
@@ -142,21 +144,31 @@ async fn introduce(dir: &Path, relay: RelayChoice) -> Result<(), Failure> {
             line = lines.next_line() => {
                 match line? {
                     None => { tokio::signal::ctrl_c().await.ok(); break; }
+                    Some(text) if removing.is_some() => {
+                        let target = removing.take().expect("checked");
+                        match RecoveryCode::parse_for(&text, &saved.state.group()) {
+                            Ok(key) => {
+                                membership.update(|s| s.remove_with_code(&key, &[target], unix_now()))?;
+                                saved.state = membership.snapshot();
+                                saved.save()?;
+                                println!("device {} removed", target.short());
+                            }
+                            Err(e) => println!("{e}"),
+                        }
+                    }
                     Some(cmd) if cmd.trim() == "list" => {
                         for member in membership.snapshot().members()? {
                             println!("  {}  {}", member.id.short(), member.name);
                         }
                     }
-                    Some(cmd) if cmd.trim() == "revoke" => match last_joined {
+                    Some(cmd) if cmd.trim() == "remove" => match last_joined {
                         Some(target) => {
-                            membership.update(|s| s.revoke(&saved.device, target, unix_now()))?;
-                            saved.state = membership.snapshot();
-                            saved.save()?;
-                            println!("device {} revoked", target.short());
+                            removing = Some(target);
+                            println!("type the recovery code of the group:");
                         }
                         None => println!("no device has joined yet"),
                     },
-                    Some(_) => println!("commands: revoke, list"),
+                    Some(_) => println!("commands: remove, list"),
                 }
             }
             _ = tokio::signal::ctrl_c() => break,
@@ -172,8 +184,8 @@ async fn join_group(dir: &Path, code: &str, relay: RelayChoice) -> Result<(), Fa
     let node = Node::bind(&device, &NetConfig::default().with_relay(relay)).await?;
     let transport = node.transport(PAIR_ALPN, Auto);
     let name = format!("device {}", device.id().short());
-    let (group_key, state) = join(&transport, &offer, &device, &name).await?;
-    Saved { dir: dir.to_owned(), device, group_key, state }.save()?;
+    let state = join(&transport, &offer, &device, &name).await?;
+    Saved { dir: dir.to_owned(), device, state }.save()?;
     fs::write(dir.join("introducer.txt"), format!("{}\n{}\n", offer.introducer, offer.hints.join("\n")))?;
     println!("joined group {}; introducer is {}", offer.group.short(), offer.introducer.short());
     node.close().await;

@@ -126,7 +126,7 @@ A user's group may have several devices connected to the same node (laptop, tabl
 2. **Display-only invariant**: Presentation tools cannot mutate files, invoke shell commands, modify git state (except reading `git show` for diffs), or change Taco settings.
 3. **Path and ref containment**: Every file path is normalized with `relative_to_worktree` against the session's worktree and then the editor's workspace; traversal (`..`), absolute paths outside both, and `.git/...` are rejected. A worktree file sent to the device or read for the agent is checked again after symbolic links are followed, so a link cannot hand out a file from elsewhere on the node. Git `base` refs starting with `-` or containing whitespace/control characters are rejected.
 4. **Resource bounds**: Queue length per agent, active marks/highlights per agent (max 64), label length (max 200 chars), and diff payload size (`EditPreview::LIMIT` = 64 KiB per side) are bounded so a misbehaving agent cannot exhaust memory or freeze rendering.
-5. **Group authentication**: `PresentSync` travels exclusively over `taco/agents/1` (iroh QUIC/TLS authenticated against the group's signed device list). Revoked or external devices cannot fetch or inject presentation state.
+5. **Group authentication**: `PresentSync` travels exclusively over `taco/agents/1` (iroh QUIC/TLS authenticated against the members of the group: the member list signed with the recovery key and the `Add` entries signed by members). Devices removed with the recovery code and devices outside the group cannot fetch or inject presentation state.
 
 ---
 

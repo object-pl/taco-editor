@@ -112,7 +112,7 @@ fn platform_id() -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use taco_identity::GroupKey;
+    use taco_identity::RecoveryKey;
 
     /// The override is process-wide, so the tests that set it run one after the other.
     static SERIAL: Mutex<()> = Mutex::new(());
@@ -120,7 +120,7 @@ mod tests {
     #[test]
     fn the_override_decides_and_the_hint_follows_the_group() {
         let _one = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
-        let (a, b) = (GroupKey::generate().id(), GroupKey::generate().id());
+        let (a, b) = (RecoveryKey::generate().id(), RecoveryKey::generate().id());
         set_override(Some("fake-machine-0001".into()));
         assert_eq!(hint(&a), MachineHint::derive(&a, "fake-machine-0001"));
         assert_ne!(hint(&a), hint(&b));

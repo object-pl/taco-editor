@@ -109,7 +109,7 @@ EOF
         printf 'target\nCargo.lock\n' > .gitignore
         git init -q -b main && git add . && git -c user.name=Demo -c user.email=demo@example.invalid commit -q -m "demo crate"
     )
-    "$node" init --group-dir "$run/group-mz1" --name mz1 > /dev/null
+    "$node" init --group-dir "$run/group-mz1" --name mz1 --recovery-code-file "$run/group-mz1.code" > /dev/null
     for dev in tablet vm; do
         id="$("$node" device --group-dir "$run/group-$dev" | tail -1 | awk '{print $NF}')"
         "$node" enroll --group-dir "$run/group-mz1" --device "$id" --name "$dev" > /dev/null

@@ -40,9 +40,15 @@ serde = { workspace = true }
 serde_json = "1"
 rand.workspace = true
 tokio = { workspace = true, features = ["signal"] }
+# The recovery code typed at `group remove`, overwritten after use.
+zeroize.workspace = true
 
 [dev-dependencies]
 rustaco-lsp.workspace = true
 
+# Reading the recovery code from a terminal without echo (src/secret_input.rs).
+[target.'cfg(unix)'.dependencies]
+libc = "0.2.191"
+
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Registry"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Registry", "Win32_System_Console"] }

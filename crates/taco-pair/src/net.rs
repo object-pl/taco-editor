@@ -38,7 +38,7 @@ const CLOSE_WAIT: Duration = Duration::from_secs(2);
 /// At most this many IP addresses go into the code; the relay is the path that has to work.
 const MAX_ADDRS: usize = 4;
 /// Keep-alive of a pairing connection: well under the idle limit of QUIC (30 s by default), so the
-/// wait for the person at the introducer (up to `REPLACE_WAIT`, 60 s) does not end the connection.
+/// wait for the introducer's node to sign the `Add` (up to `GRANT_WAIT`) does not end the connection.
 pub const KEEP_ALIVE: Duration = Duration::from_secs(1);
 
 impl NetPaths {
@@ -57,8 +57,8 @@ impl NetPaths {
 
     async fn bind(&self, key: &DeviceKey, config: &NetConfig) -> Result<Node, NetError> {
         let customize = self.endpoint;
-        // The introducer may wait for a person (replace an earlier device?) with nothing else on
-        // the connection; keep-alives every second keep it open whatever the idle limit.
+        // The introducer may wait for its node to sign the `Add` with nothing else on the
+        // connection; keep-alives every second keep it open whatever the idle limit.
         let mut quic =
             QuicTransportConfig::builder().keep_alive_interval(KEEP_ALIVE).default_path_keep_alive_interval(KEEP_ALIVE);
         if let Some(idle) = self.idle_timeout {
@@ -230,7 +230,7 @@ struct Service(Arc<Exchange>);
 impl Handler for Service {
     async fn handle(&self, _from: DeviceId, request: Vec<u8>) -> Result<Vec<u8>, NetError> {
         let exchange = self.0.clone();
-        // `answer` may wait for the person at the introducer (replace an earlier entry?).
+        // `answer` may wait for the node that holds the group folder (the inbox, files on disk).
         let answer = tokio::task::spawn_blocking(move || exchange.open().then(|| exchange.answer(&request)).flatten())
             .await
             .ok()

@@ -432,8 +432,10 @@ impl App {
             send(cx, q, Msg::Command("device.rename"))
         });
         // Another device of the list is selected: it can be removed. The name is in the button, so that
-        // the person (and a screen reader) knows which device the confirmation will be about.
-        let remove = self.selected_device(cx).filter(|d| !d.this && !d.device.is_empty()).map(|d| {
+        // the person (and a screen reader) knows which device the confirmation will be about. A
+        // browser (no identity folder) takes no recovery code and shows no such button.
+        let can_remove = self.host.identity.is_some();
+        let remove = self.selected_device(cx).filter(|d| can_remove && !d.this && !d.device.is_empty()).map(|d| {
             let label = format!("Remove {} from group...", d.name);
             button(cx, Id::new("group-remove"), &label, ButtonKind::Secondary, move |cx| {
                 send(cx, q, Msg::Command("group.remove"))

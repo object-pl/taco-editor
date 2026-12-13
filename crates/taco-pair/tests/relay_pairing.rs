@@ -87,10 +87,11 @@ async fn a_device_joins_through_the_relay_with_no_ip_path() {
     let joined = wait_joined(&host);
     assert_eq!(joined.name, "tablet");
     assert_eq!(joined.device, b.ensure_device().unwrap().id());
-    // Both sides keep the same list, and the new device has the group key.
+    // Both sides keep the same list; the introducer signed the `Add` of the new device.
     assert_eq!(a.load().unwrap().members().len(), 2);
-    assert_eq!(b.load().unwrap().members().len(), 2);
-    assert!(b.load().unwrap().group_key().is_some());
+    let b_state = b.load().unwrap().state().read().unwrap().clone();
+    assert_eq!(b_state.members().unwrap().len(), 2);
+    assert_eq!(b_state.member(&joined.device).unwrap().added_by, [a.load().unwrap().device_id()]);
     cleanup(&[&a, &b]);
 }
 
@@ -129,46 +130,54 @@ async fn both_paths_reach_the_introducer_and_the_device_is_added_once() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn the_introducer_answers_the_replace_question_seconds_later_and_the_relay_connection_holds() {
+async fn the_node_of_the_introducer_signs_the_add_seconds_later_and_the_relay_connection_holds() {
     let (_map, relay_url, _server) = iroh::test_utils::run_relay_server().await.unwrap();
     let url = relay_url.to_string();
     // A group with a tablet from the fake machine `fake-tablet`, paired on loopback.
-    let a = temp("replace-a");
+    let a = temp("slow-a");
     a.create_group("desktop").unwrap();
-    let old = temp("replace-old");
+    let old = temp("slow-old");
     let first = PairHost::start(&a.load().unwrap(), LOCAL, 0, 60).unwrap();
     let machine = |group: &taco_identity::GroupId| MachineHint::derive(group, "fake-tablet");
     pair::join_from(&old, first.code(), "Fake Tab S9", None, machine).unwrap();
     let old_id = old.ensure_device().unwrap().id();
 
-    // Through the relay only, with an idle limit of 3 s on both ends: shorter than the wait for the
-    // answer, and shorter than iroh's own keep-alive (5 s). Only the pairing keep-alive holds it.
+    // A node holds the folder and reads its inbox only after 4 s: longer than the idle limit of 3 s
+    // on both ends, and shorter than the 5 s the editor waits for it.
+    let lock = taco_pair::writer::WriterLock::try_take(a.path()).unwrap().unwrap();
+    let node = {
+        let a = a.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(4));
+            let key = a.ensure_device().unwrap();
+            let mut state = a.read_state().unwrap();
+            for _ in 0..100 {
+                if taco_pair::writer::process_inbox(a.path(), &mut state, &key, 2_000_000_000) {
+                    a.save_state(&state).unwrap();
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        })
+    };
+    // Through the relay only, shorter than iroh's own keep-alive (5 s): only the pairing keep-alive holds it.
     let idle = NetPaths { idle_timeout: Some(Duration::from_secs(3)), ..relay_paths(&url) };
     assert!(taco_pair::net::KEEP_ALIVE < Duration::from_secs(3));
     let options = HostOptions { lan: false, net: Some(idle.clone()), ..HostOptions::lan(LOCAL, 0, 60) };
     let identity = a.load().unwrap();
     let host = tokio::task::spawn_blocking(move || PairHost::start_with(&identity, &options).unwrap()).await.unwrap();
-    host.ask_to_replace(true);
-    let again = temp("replace-again");
+    let again = temp("slow-again");
     let joining = {
         let (dir, code) = (again.clone(), host.code().to_owned());
         let options = JoinOptions { lan: false, net: Some(idle), ..JoinOptions::default() };
         tokio::task::spawn_blocking(move || pair::join_with(&dir, &code, "Tablet", &options, machine))
     };
-    let question = loop {
-        if let Some(q) = host.question() {
-            break q;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    };
-    assert_eq!(question.old.id, old_id);
-    // The person reads the question for a while.
-    tokio::time::sleep(Duration::from_secs(7)).await;
-    host.answer(true);
-    assert_eq!(joining.await.unwrap().unwrap(), 2, "the old tablet is replaced");
+    assert_eq!(joining.await.unwrap().unwrap(), 3, "the tablet is added as a new device");
+    node.join().unwrap();
+    drop(lock);
     let joined = wait_joined(&host);
-    assert_eq!(joined.replaced.map(|e| e.id), Some(old_id));
-    assert!(a.load().unwrap().state().read().unwrap().is_revoked(&old_id));
+    assert_eq!(joined.same_machine.map(|e| e.id), Some(old_id), "the window can say it may be the old tablet");
+    assert!(a.load().unwrap().state().read().unwrap().admits(&old_id), "only the recovery code removes it");
     cleanup(&[&a, &old, &again]);
 }
 

@@ -1350,7 +1350,7 @@ mod tests {
     #[test]
     fn agents_of_a_repository_share_one_cargo_target_unless_the_kind_or_the_machine_says_otherwise() {
         let state =
-            GroupState::create(&taco_identity::GroupKey::generate(), &taco_identity::DeviceKey::generate(), "n", 1)
+            GroupState::create(&taco_identity::RecoveryKey::generate(), &taco_identity::DeviceKey::generate(), "n", 1)
                 .unwrap();
         let mut config = HostConfig::new("n", "/srv/agents", Arc::new(move || state.clone()));
         let plain = taco_exec::Command::new("agent", &[]);
@@ -1376,7 +1376,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&repo);
         std::fs::create_dir_all(repo.join(".taco")).unwrap();
         let state =
-            GroupState::create(&taco_identity::GroupKey::generate(), &taco_identity::DeviceKey::generate(), "n", 1)
+            GroupState::create(&taco_identity::RecoveryKey::generate(), &taco_identity::DeviceKey::generate(), "n", 1)
                 .unwrap();
         let mut config = HostConfig::new("n", "/srv/agents", Arc::new(move || state.clone()));
         let lines = Arc::new(Mutex::new(Vec::<String>::new()));

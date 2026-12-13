@@ -41,7 +41,7 @@ pub use layers::{Compressed, Logged, Reconnecting};
 pub use lsp::{LSP_ALPN, OpenSpec, RemoteLsp};
 pub use mirror::MirrorWorkspace;
 pub use node::{IrohTransport, Node, ServerBuilder, ServerHandle, set_path_hook};
-pub use peers::{PeerAddr, PeerList, PeerRecord, is_encrypted, peers_ref};
+pub use peers::{PeerAddr, PeerList, PeerRecord, is_encrypted, members_ref, peers_ref};
 pub use shell::{RemoteShell, SHELL_ALPN, ShellEvent};
 pub use strategy::{Auto, Direct, PathStrategy, Paths, RelayOnly};
 pub use transport::{Handler, Loopback, MAX_MESSAGE, Transport};

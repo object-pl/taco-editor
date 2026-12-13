@@ -1,7 +1,7 @@
 //! The window of "Pair a device", drawn with the Object kit like the dialogs of the editor and the
-//! same on every desktop system: the QR code of the pairing code, the code as text, a button that
-//! copies it, and the question that asks whether a device that looks like an earlier member
-//! replaces that entry.
+//! same on every desktop system: the QR code of the pairing code, the code as text and a button that
+//! copies it. When the device that joined is on the same machine as an earlier entry, the window
+//! names that entry; only the recovery code removes it.
 //!
 //! The window is a process of its own, `taco-tray pair-window --group-dir DIR`: a program can open
 //! a winit event loop once, and the tray may show the window many times. The process starts the
@@ -15,7 +15,7 @@ use std::process::ExitCode;
 use std::rc::Rc;
 
 use taco_node_runner::log::Logger;
-use taco_pair::pair::{self, Joined, PairHost, ReplaceQuestion};
+use taco_pair::pair::{self, Joined, PairHost};
 use taco_platform::UiShell;
 use taco_platform_winit::{Options, WindowIcon};
 use taco_render::{Image, Rect};
@@ -63,43 +63,20 @@ struct State {
     copy_wanted: bool,
     copied: bool,
     joined: Option<Joined>,
-    question: Option<ReplaceQuestion>,
     log: Logger,
 }
 
 type Shared = Rc<RefCell<State>>;
 
 impl State {
-    /// Picks up what the listener has to say: a question to answer, or the device that joined.
+    /// Picks up the device that joined, if one did.
     fn poll(&mut self) {
-        if self.joined.is_none()
-            && self.question.is_none()
-            && let Some(q) = self.host.question()
-        {
-            self.log.say(format!(
-                "tray: device {} looks like `{}`, which was in the group before; asking",
-                q.new_device.short(),
-                q.old.name
-            ));
-            self.question = Some(q);
-        }
         if self.joined.is_none()
             && let Some(j) = self.host.joined()
         {
             self.log.say(format!("tray: device {} joined the group as `{}`", j.device.short(), j.name));
-            self.question = None;
             self.joined = Some(j);
         }
-    }
-
-    fn answer(&mut self, replace: bool) {
-        self.host.answer(replace);
-        self.question = None;
-        self.log.say(if replace {
-            "tray: the old entry is replaced"
-        } else {
-            "tray: the device is added as a new one"
-        });
     }
 }
 
@@ -124,26 +101,11 @@ fn view(cx: &mut Cx, shared: &Shared) -> Element {
     let mut buttons: Vec<Element> = Vec::new();
     if let Some(j) = &s.joined {
         let mut said = format!("Device {} joined the group as \"{}\".", j.device.short(), j.name);
-        if let Some(old) = &j.replaced {
-            said.push_str(&format!(" It replaced \"{}\", whose key is revoked.", old.name));
+        if let Some(note) = pairing::same_machine_note(j) {
+            said.push(' ');
+            said.push_str(&note);
         }
         body = body.child(line(said)).child(muted("The window can be closed.".into()));
-    } else if let Some(q) = &s.question {
-        body = body.child(line(format!("This looks like \"{}\", which was in the group before.", q.old.name))).child(
-            muted(format!(
-                "The device that joins is called \"{}\" and is on the same machine. Replace revokes the old key and \
-                 keeps the name \"{}\". Add as new device keeps both.",
-                q.new_name, q.old.name
-            )),
-        );
-        let on_replace = shared.clone();
-        buttons.push(button(cx, Id::new("pair-replace"), "Replace", ButtonKind::Primary, move |_| {
-            on_replace.borrow_mut().answer(true);
-        }));
-        let on_add = shared.clone();
-        buttons.push(button(cx, Id::new("pair-add-new"), "Add as new device", ButtonKind::Secondary, move |_| {
-            on_add.borrow_mut().answer(false);
-        }));
     } else {
         body = body.child(muted(format!(
             "On the other device choose Join a group, then scan the QR code or type the code. The code works once \
@@ -184,20 +146,14 @@ pub fn main(args: &[String]) -> ExitCode {
         return ExitCode::from(2);
     };
     let log = Logger::file(&dir.join("node.log")).unwrap_or_else(|_| Logger::stderr());
-    let (host, created) =
-        match pairing::start_pairing(&dir, &taco_pair::naming::device_name(), pair::lan_address(), pair::CODE_TTL_SECS)
-        {
-            Ok(r) => r,
-            Err(e) => {
-                log.say(format!("tray: pairing did not start: {e}"));
-                eprintln!("taco-tray: pairing did not start: {e}");
-                return ExitCode::FAILURE;
-            }
-        };
-    if created {
-        log.say("tray: group created for pairing");
-    }
-    host.ask_to_replace(true);
+    let host = match pairing::start_pairing(&dir, pair::lan_address(), pair::CODE_TTL_SECS) {
+        Ok(h) => h,
+        Err(e) => {
+            log.say(format!("tray: pairing did not start: {e}"));
+            eprintln!("taco-tray: pairing did not start: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
     log.say("tray: pairing code shown (never logged); it works once for 5 minutes");
     let state = Rc::new(RefCell::new(State {
         qr: host.qr().and_then(qr_image),
@@ -207,7 +163,6 @@ pub fn main(args: &[String]) -> ExitCode {
         copy_wanted: true,
         copied: false,
         joined: None,
-        question: None,
         log: log.clone(),
     }));
     let ui = Ui::new(Cx::new(Theme::dark()), default_keymap(), "Taco: pair a device");
@@ -257,8 +212,8 @@ mod tests {
     }
 
     fn state_for(dir: &Path) -> State {
-        let (host, _) = pairing::start_pairing(dir, "desk", IpAddr::V4(Ipv4Addr::LOCALHOST), 60).unwrap();
-        host.ask_to_replace(true);
+        taco_pair::identity::GroupDir::new(dir).create_group("desk").unwrap();
+        let host = pairing::start_pairing(dir, IpAddr::V4(Ipv4Addr::LOCALHOST), 60).unwrap();
         State {
             qr: host.qr().and_then(qr_image),
             code: host.code().to_owned(),
@@ -267,7 +222,6 @@ mod tests {
             copy_wanted: true,
             copied: false,
             joined: None,
-            question: None,
             log: Logger::silent(),
         }
     }

@@ -164,12 +164,13 @@ pub trait GroupConnector: Send + Sync {
         Err("this device cannot be renamed from here".to_owned())
     }
 
-    /// Removes another device from the group: the node signs a revocation of `device` (the whole id,
-    /// [`DeviceView::device`]) with this device's key, saves the list and the other devices take it
-    /// over. The removed device loses its connections at once and comes back only by pairing again.
-    /// Returns the name the device had. It may take a moment, so callers do not ask on the UI
-    /// thread. Where the connector cannot do it the answer says so.
-    fn remove(&self, _device: &str) -> Result<String, String> {
+    /// Takes member lists signed with the recovery code (the bytes of `taco_identity::MemberLists`)
+    /// into the group. The editor signs them in its window from the code the person typed; the
+    /// node only checks, saves and spreads them, and never sees the code. The removed devices lose
+    /// their connections at once and come back only by pairing again. Returns the names they had.
+    /// It may take a moment, so callers do not ask on the UI thread. Where the connector cannot do
+    /// it the answer says so.
+    fn remove(&self, _lists: &[u8]) -> Result<Vec<String>, String> {
         Err("devices cannot be removed from here".to_owned())
     }
 }

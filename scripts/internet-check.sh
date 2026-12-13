@@ -137,7 +137,7 @@ do_install() {
     install_helpers
     say "== the group"
     rm -rf "$work/gm" "$work/gtablet" "$work/proj"
-    "$node" init --group-dir "$work/gm" --name mz1 > /dev/null || return 1
+    "$node" init --group-dir "$work/gm" --name mz1 --recovery-code-file "$work/gm.code" > /dev/null || return 1
     vpsid="$(vps_as "rm -rf $vps_dir/group; $vps_dir/bin/taco-node device --group-dir $vps_dir/group" | awk '{print $NF}')"
     "$node" enroll --group-dir "$work/gm" --device "$vpsid" --name vps > /dev/null || return 1
     # The tablet is the third device: its identity is made here and pushed by `tablet` (the app has no CLI).
@@ -203,7 +203,7 @@ do_handover() {
     mkdir -p "$work/ho-gdir"
     # Both sessions use the group of the check (the same device on both sides would hold the lease twice, so A
     # is this machine's device and B is the VPS node's device).
-    cp "$work/gm/device.key" "$work/gm/group.key" "$work/gm/group.state" "$work/ho-gdir/"
+    cp "$work/gm/device.key" "$work/gm/group.state" "$work/ho-gdir/"
     "$node" run --group-dir "$work/ho-gdir" --name mz1-session --form-factor laptop --relay "$relay" \
         --repo "$a" --session-remote "$remote" > "$log_a" 2>&1 &
     local pa=$!
@@ -434,7 +434,7 @@ do_tablet_handover() {
             | while read -r ref; do git_remote -C "$work/proj" push -q "$remote" ":$ref" >&2 || true; done
     fi
     rm -rf "$a" "$b" "$work/tho-gdir"; mkdir -p "$work/tho-gdir"
-    cp "$work/gm/device.key" "$work/gm/group.key" "$work/gm/group.state" "$work/tho-gdir/"
+    cp "$work/gm/device.key" "$work/gm/group.state" "$work/tho-gdir/"
     git_remote clone -q "$tablet_remote" "$a" 2>/dev/null && git -C "$a" checkout -q main || { say "FAIL: clone"; return 1; }
     "$node" run --group-dir "$work/tho-gdir" --name mz1-session --form-factor laptop --relay "$relay" \
         --repo "$a" --session-remote "$tablet_remote" > "$log_a" 2>&1 &

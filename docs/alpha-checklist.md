@@ -21,8 +21,10 @@ counted from the next day that is clean.
 3. Settings: `%APPDATA%\Taco` holds `group.toml` and `machine.toml` (the editor), `taco.log` (the editor's log)
    and the folder `node` (the node's keys, `node.log` and its own `machine.toml`). `TACO_CONFIG_DIR` moves
    all of it. The log level is `info`; `TACO_LOG=debug` in the environment of the shortcut raises it.
-4. Make the group once, on the desktop: `taco-node init --group-dir %APPDATA%\Taco\node`. The other devices join
-   it (see Pairing).
+4. Make the group once, on the desktop: `taco-node init --group-dir %APPDATA%\Taco\node`. It prints the 12-word
+   recovery code once, in the terminal; write it down, because only the code removes a device later. The other
+   devices join it (see Pairing). A `node` folder of a version before round ten (with `group.key`) does not load, and
+   the group is made again.
 5. The node: start `taco-tray.exe`, check its icon (tooltip: peers and tasks), open its menu and turn on "Start at
    login". Restart the machine once and check that the icon is there without starting anything.
 6. Exclusions: the tray menu entry "Exclusions" opens `machine.toml` of the node's folder. The laptop on battery
@@ -67,7 +69,8 @@ counted from the next day that is clean.
    Show state" says what the session is doing.
 
 To remove a device (the weekly check below): on the desktop open the Group panel (Ctrl+Alt+G), select the
-tablet's row and press "Remove <name> from group...", read the confirmation and press "Remove from group". On
+tablet's row and press "Remove <name> from group..." (for example "Remove tablet from group..."). The window lists
+the devices that leave; type the 12 words of the recovery code into the hidden field and press "Remove 1 device". On
 the tablet choose "Leave this group", then pair it as above; it joins under a new key.
 
 ## Every day
@@ -81,7 +84,7 @@ that are not a daily thing say how often.
 | Files on disk | Change a file outside (git checkout, a formatter, `cargo fmt`) while it is open; create and delete a file; save the same file twice | the open file not reloading; "changed on disk" on a file with no changes of mine; overwriting without the second Ctrl+S; the tree not showing a new file within a second or two |
 | Session handover | Close the editor on one device in the evening and open it on the other in the morning; leave unsaved buffers; move the caret and scroll | tabs, carets, scroll or unsaved text different on the other device; more than 10 seconds to open; a read-only device that does not say why; a `fork/` branch appearing without a reason |
 | Cut off | Once or twice: turn off Wi-Fi on one device with a session held and edit, turn it on again | the device saying nothing; a `fork/<device>-<date>` branch that is missing or that lost the edits; anything overwritten on the remote |
-| Pairing | Once a week: remove the tablet from the group on the desktop and pair it again | an old code that still works; a revoked device that still connects |
+| Pairing | Once a week: remove the tablet from the group on the desktop with the recovery code and pair it again | an old code that still works; a removed device that still connects |
 | Tasks and tests | From the tablet: View, Show tasks, run `cargo test` on the desktop; Ctrl+C in the middle of a long run; "Rerun failed"; the test explorer (Ctrl+Alt+T) for a single test and for a Gherkin scenario | output that stops streaming; Ctrl+C that does not stop the run on the node; a failed test missing from the list or without its source line; the "why here" line naming a machine that should have been excluded |
 | Node and exclusions | Check the tray tooltip in the morning; pause the node from its menu and start a task from the other device | a task started on a paused or excluded machine; the node not running after a restart; `node.log` growing without a task |
 | Agents | Start an agent on a node for a small task (View, Show agents); answer its permission requests from the tablet; review its branch in the diff view and accept it, and reject one | a request that does not reach the tablet; an approval that does nothing; a change in the diff that differs from the branch; a branch that merges without the second press |

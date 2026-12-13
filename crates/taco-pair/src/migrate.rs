@@ -2,9 +2,10 @@
 //! two groups joined by hand. The group directory of the node is the one that stays. [`adopt`]
 //! takes the group of the old folder over, when that loses nothing.
 //!
-//! - The old folder holds a group and the node's does not: the three files (`device.key`,
-//!   `group.key`, `group.state`) move to the node's folder. A key the node's folder holds without a
-//!   group is kept next to them as `device.key.unused`; nothing is deleted without a copy.
+//! - The old folder holds a group and the node's does not: the two files (`device.key`,
+//!   `group.state`) move to the node's folder. A key the node's folder holds without a group is
+//!   kept next to them as `device.key.unused`; nothing is deleted without a copy. A group of a
+//!   version before round ten (with `group.key`) does not load and is not moved: it is created again.
 //! - Both hold the same group: nothing to do.
 //! - Both hold different groups: the node's stays, the old folder is not touched, and the answer
 //!   says so, for the log and for a line in the Group panel.
@@ -29,7 +30,7 @@ pub enum Adopted {
     Kept(String),
 }
 
-const FILES: [&str; 3] = ["device.key", "group.key", "group.state"];
+const FILES: [&str; 2] = ["device.key", "group.state"];
 
 fn group_of(dir: &Path) -> Option<taco_identity::GroupId> {
     GroupState::from_bytes(&fs::read(dir.join("group.state")).ok()?).ok().map(|s| s.group())
@@ -65,13 +66,11 @@ pub fn adopt(old: &Path, new: &Path) -> io::Result<Adopted> {
     fs::create_dir_all(new)?;
     // What the node's folder holds without a group is not the node's identity yet; it is kept aside.
     let mut aside = Vec::new();
-    for name in ["device.key", "group.key"] {
-        let path = new.join(name);
-        if path.exists() {
-            let to = spare(&path);
-            fs::rename(&path, &to)?;
-            aside.push((path, to));
-        }
+    let path = new.join("device.key");
+    if path.exists() {
+        let to = spare(&path);
+        fs::rename(&path, &to)?;
+        aside.push((path, to));
     }
     let copied = (|| -> io::Result<()> {
         for name in FILES {
@@ -117,9 +116,9 @@ mod tests {
     fn a_group_in_the_old_folder_moves_to_the_node_folder() {
         let (old, new) = (temp("m-old"), temp("m-new"));
         GroupDir::new(&old).create_group("desk").unwrap();
-        let (key, state, group) = (read(&old, "device.key"), read(&old, "group.state"), read(&old, "group.key"));
+        let (key, state) = (read(&old, "device.key"), read(&old, "group.state"));
         assert_eq!(adopt(&old, &new).unwrap(), Adopted::Moved);
-        assert_eq!((read(&new, "device.key"), read(&new, "group.state"), read(&new, "group.key")), (key, state, group));
+        assert_eq!((read(&new, "device.key"), read(&new, "group.state")), (key, state));
         assert!(GroupDir::new(&new).load().is_ok());
         for f in FILES {
             assert!(!old.join(f).exists(), "{f} is gone from the old folder");
@@ -132,7 +131,7 @@ mod tests {
     }
 
     #[test]
-    fn a_device_that_joined_has_no_group_key_and_moves_without_one() {
+    fn a_device_that_joined_moves_as_well() {
         let (a, old, new) = (temp("j-intro"), temp("j-old"), temp("j-new"));
         let intro = GroupDir::new(&a);
         intro.create_group("desk").unwrap();
@@ -141,7 +140,6 @@ mod tests {
         intro.enroll(key.id(), "tablet").unwrap();
         fs::copy(a.join("group.state"), old.join("group.state")).unwrap();
         assert_eq!(adopt(&old, &new).unwrap(), Adopted::Moved);
-        assert!(!new.join("group.key").exists());
         assert!(GroupDir::new(&new).load().is_ok());
         for d in [a, old, new] {
             let _ = fs::remove_dir_all(d);

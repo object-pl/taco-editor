@@ -20,19 +20,29 @@ use crate::runner::{Announce, RunConfig, stdout_sink};
 pub const HELP: &str = "\
 taco-node: the node process of a Taco group
 
-  taco-node init   --group-dir DIR [--name NAME]      create a group with this device as its first member
+  taco-node init   --group-dir DIR [--name NAME] [--recovery-code-file FILE]
+                                                      create a group with this device as its first member.
+                                                      Shows the 12-word recovery code once, only on a
+                                                      terminal; otherwise writes it to FILE, a new file
+                                                      only you can read, to be deleted once written down
   taco-node device --group-dir DIR                    create only a device key and print its id
   taco-node enroll --group-dir DIR --device ID [--name NAME]
-                                                      add a device (on the device that created the group),
-                                                      then copy DIR/group.state to the new device
+                                                      add a device with an entry signed by this device
+                                                      (any member that is not a browser), then copy
+                                                      DIR/group.state to the new device
   taco-node id     --group-dir DIR                    print this device's id
-  taco-node group list --group-dir DIR                the devices of the group: name, short id, whole id
-  taco-node group remove NAME|ID --group-dir DIR [--yes]
-                                                      remove another device from the group: this device
-                                                      signs its revocation into DIR/group.state, which a
-                                                      node running on DIR takes over within a second and
-                                                      gives to the other devices. Asks first unless --yes.
-                                                      The device comes back only by pairing again.
+  taco-node group list --group-dir DIR                the devices of the group: name, short id, whole id,
+                                                      then the devices removed with the recovery code
+  taco-node group remove NAME|ID --group-dir DIR [--only] [--yes] [--recovery-code-stdin]
+                                                      remove a device with the recovery code, typed hidden
+                                                      (or all of standard input, up to 4 KiB: the file
+                                                      init wrote works as it is; needs --yes, since the
+                                                      question reads the same input). The devices that
+                                                      only it added go with it unless --only. The signed
+                                                      list goes to DIR/group.state, through the node
+                                                      when one runs on DIR, and from there to the other
+                                                      devices. Asks first unless --yes. The device comes
+                                                      back only by pairing again.
   taco-node run    --group-dir DIR [options]          host the node
 
 run options:
@@ -93,7 +103,7 @@ pub struct Args {
 }
 
 /// The switches: flags without a value.
-const SWITCHES: [&str; 3] = ["exit-when-done", "wait-for-group", "yes"];
+const SWITCHES: [&str; 5] = ["exit-when-done", "wait-for-group", "yes", "only", "recovery-code-stdin"];
 
 pub fn parse(args: Vec<String>) -> Result<Args, String> {
     let mut iter = args.into_iter();

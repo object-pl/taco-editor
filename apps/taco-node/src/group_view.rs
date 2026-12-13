@@ -38,8 +38,8 @@ impl GroupConnector for NodeGroupConnector {
         (self.handles.rename)(name).map(|_| ())
     }
 
-    fn remove(&self, device: &str) -> Result<String, String> {
-        (self.handles.remove)(device)
+    fn remove(&self, lists: &[u8]) -> Result<Vec<String>, String> {
+        (self.handles.remove)(lists)
     }
 }
 
@@ -191,7 +191,7 @@ pub fn group_view(h: &NodeHandles) -> GroupView {
     // A node that answers but is not in the list (the list is older than the gossip) is shown too;
     // one that was removed from the group is not.
     for e in &heard {
-        if e.device != h.device && !members.iter().any(|m| m.id == e.device) && !group_state.is_revoked(&e.device) {
+        if e.device != h.device && !members.iter().any(|m| m.id == e.device) && !group_state.is_removed(&e.device) {
             others.push(from_heard(h, &e.state.id.0, e));
         }
     }
@@ -199,10 +199,11 @@ pub fn group_view(h: &NodeHandles) -> GroupView {
     let mut devices = vec![this];
     devices.extend(others);
     let mut notes = Vec::new();
-    if group_state.is_revoked(&h.device) {
+    if group_state.is_removed(&h.device) {
         notes.push(
-            "Another device removed this one from the group: the others no longer answer it. To use the group again, \
-             choose \"Leave this group\" here, then pair this device again with a code from a device of the group."
+            "This device was removed from the group with the recovery code: the others no longer answer it. To use \
+             the group again, choose \"Leave this group\" here, then pair this device again with a code from a \
+             device of the group."
                 .to_owned(),
         );
     }

@@ -11,7 +11,7 @@ use taco_agents::{
     Agent, AgentError, AgentEvent, AgentSpec, AgentStatus, Inbox, InboxError, Outcome, StopReason, Submitted,
     WorktreeManager,
 };
-use taco_identity::{DeviceKey, GroupKey, GroupState};
+use taco_identity::{DeviceKey, GroupState, RecoveryKey};
 use taco_policy::{AgentPolicy, AgentRule, Verdict};
 
 const FAKE: &str = env!("CARGO_BIN_EXE_taco-fake-acp-agent");
@@ -100,11 +100,11 @@ struct Devices {
 }
 
 fn devices() -> Devices {
-    let gk = GroupKey::generate();
+    let recovery = RecoveryKey::generate();
     let desktop = DeviceKey::generate();
-    let mut group = GroupState::create(&gk, &desktop, "desktop", 1).unwrap();
+    let mut group = GroupState::create(&recovery, &desktop, "desktop", 1).unwrap();
     let tablet = DeviceKey::generate();
-    group.add_device(&gk, tablet.id(), "tablet", 2).unwrap();
+    group.add_device(&desktop, tablet.id(), "tablet", 2).unwrap();
     Devices { desktop, tablet, group }
 }
 

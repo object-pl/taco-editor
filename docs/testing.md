@@ -77,6 +77,7 @@ The adapter is chosen by environment variables:
 | `@multi-device` | needs two app instances, for example session handover; see "Two devices" below |
 | `@agents`, `@agents-taco`, `@agents-device`, `@agents-device-kilo`, `@agents-device-taco` | nodes that host the scripted agent, or Taco's own agent behind a scripted model server, in the test process; a real agent on a real device (by hand); see "Agents on a node" |
 | `@pending` | the steps are not defined yet; the scenario is listed and skipped |
+| `@unix_host`, `@windows_host` | the scenario checks what the operating system the tests run on does, for example the recovery code file that only Unix writes; skipped on the other system |
 
 A scenario without a tag for the current driver is not run. Feature-level tags apply to all
 scenarios of the file.

@@ -1,4 +1,5 @@
-//! Device keys, the group key and their public identifiers.
+//! Device keys and the public identifiers of devices and groups. The key of a group is the
+//! recovery key ([`crate::recovery`]), which no device keeps.
 
 use std::fmt;
 use std::str::FromStr;
@@ -73,7 +74,7 @@ public_id!(
     DeviceId
 );
 public_id!(
-    /// The public key of a group. It identifies the group and verifies the device list.
+    /// The public key of a group's recovery key. It identifies the group and verifies its member lists.
     GroupId
 );
 
@@ -111,46 +112,7 @@ impl fmt::Debug for DeviceKey {
     }
 }
 
-/// The secret key of a group. Every device in the group holds it, so any device can add or
-/// revoke devices. `Debug` prints nothing of it.
-pub struct GroupKey(SigningKey);
-
-impl GroupKey {
-    pub fn generate() -> Self {
-        Self(SigningKey::generate(&mut OsRng))
-    }
-
-    pub fn from_secret_bytes(bytes: [u8; 32]) -> Self {
-        Self(SigningKey::from_bytes(&bytes))
-    }
-
-    pub fn secret_bytes(&self) -> [u8; 32] {
-        self.0.to_bytes()
-    }
-
-    pub fn id(&self) -> GroupId {
-        GroupId(self.0.verifying_key().to_bytes())
-    }
-}
-
-impl fmt::Debug for GroupKey {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "GroupKey({})", self.id().short())
-    }
-}
-
 impl Signer for DeviceKey {
-    fn public_bytes(&self) -> [u8; 32] {
-        self.0.verifying_key().to_bytes()
-    }
-
-    fn sign_bytes(&self, message: &[u8]) -> [u8; 64] {
-        use ed25519_dalek::Signer as _;
-        self.0.sign(message).to_bytes()
-    }
-}
-
-impl Signer for GroupKey {
     fn public_bytes(&self) -> [u8; 32] {
         self.0.verifying_key().to_bytes()
     }

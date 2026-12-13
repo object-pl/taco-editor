@@ -3,7 +3,7 @@
 //! The exchange is request and response like every other service of the node. Every request
 //! reaches the node only from a device of the group (the transport refuses the others), and a
 //! permission decision is a [`taco_identity::Signed`] document that the inbox opens against the
-//! group's signed device list again, so the answer of a device that was revoked after the
+//! group's signed device list again, so the answer of a device that was removed after the
 //! connection was made changes nothing either.
 //!
 //! The messages are plain data (`postcard`). The node side is [`crate::host::AgentHost`], the

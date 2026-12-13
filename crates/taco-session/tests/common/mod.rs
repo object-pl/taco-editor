@@ -211,7 +211,7 @@ use std::sync::{Arc, Mutex};
 use sha1::{Digest, Sha1};
 use taco_session::{CryptoError, DeviceId, GroupCrypto};
 
-/// The device list of a test group. Removing a device is a revocation.
+/// The device list of a test group. A removed device leaves the list.
 pub struct TestGroup {
     id: String,
     devices: Mutex<HashSet<String>>,
@@ -226,7 +226,7 @@ impl TestGroup {
         &self.id
     }
 
-    pub fn revoke(&self, device: &str) {
+    pub fn remove(&self, device: &str) {
         self.devices.lock().unwrap().remove(device);
     }
 

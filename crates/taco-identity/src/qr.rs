@@ -140,8 +140,8 @@ mod tests {
     }
 
     fn offer_text() -> String {
-        use crate::keys::{DeviceKey, GroupKey};
-        let group = GroupKey::generate();
+        use crate::keys::DeviceKey;
+        let group = crate::recovery::RecoveryKey::generate();
         let device = DeviceKey::generate();
         let hints =
             vec!["relay=https://relay.example".into(), "addr=192.0.2.1:4000".into(), "addr=192.0.2.2:4001".into()];

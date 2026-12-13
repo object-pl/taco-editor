@@ -19,6 +19,7 @@ pub mod multi;
 pub mod ports;
 pub mod project;
 pub mod reader_steps;
+pub mod recovery_steps;
 pub mod remote;
 pub mod steps;
 pub mod tasks_steps;
@@ -129,6 +130,8 @@ fn run_here() {
     list_pending();
     futures::executor::block_on(cucumber.filter_run_and_exit(features_dir(), move |feature, rule, scenario| {
         let tags = tags_of(feature, rule, scenario);
-        !tags.iter().any(|t| t == "pending") && profile.runs(&tags)
+        // `@unix_host` and `@windows_host` scenarios check what the system the tests run on does.
+        let host_only = if cfg!(windows) { "unix_host" } else { "windows_host" };
+        !tags.iter().any(|t| t == "pending" || t == host_only) && profile.runs(&tags)
     }));
 }

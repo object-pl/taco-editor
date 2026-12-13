@@ -3,21 +3,22 @@
 //! 1. A device in the group starts a [`Pairing`] and shows its [`PairingOffer`] as a QR code.
 //! 2. The new device scans it, makes a [`JoinRequest`] signed with its own device key and sends
 //!    it to the introducer over a connection addressed to the introducer's device id.
-//! 3. The introducer checks token and expiry, adds the device to the list and answers with a
-//!    [`JoinGrant`]: the updated state and the group key encrypted to the new device.
+//! 3. The introducer checks token and expiry, signs an `Add` of the device with its own device key
+//!    and answers with a [`JoinGrant`]: the updated group state. The grant carries no secret.
 //!
-//! The QR code carries a one-time token, never the group key. The code works once and expires.
+//! The QR code carries a one-time token. The code works once and expires.
 //!
 //! The request can carry a [`MachineHint`] after the token: which physical machine the new key is on.
-//! The introducer uses it to ask whether the device is one that was in the group before (see
-//! [`Pairing::inspect`]). The bytes after the token are ignored by an introducer that does not know
-//! them, and a request without them reads as no hint.
+//! The introducer uses it to tell the person that the device may be one that was in the group
+//! before (see [`Pairing::inspect`]); the old entry leaves only with the recovery code. The bytes
+//! after the token are ignored by an introducer that does not know them, and a request without
+//! them reads as no hint.
 //!
 //! The grant can carry [`Introduction`]s after the grant itself: where the introducer's node and
 //! the other nodes it knows can be reached, so that the new device finds them without a
 //! `peers.txt`. They are hints for dialing, never a statement about membership. The bytes after
 //! the grant are ignored by a reader that does not know them, and a grant without them reads as
-//! no introductions, so old and new devices pair with each other.
+//! no introductions.
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -25,10 +26,9 @@ use rand::RngCore;
 use rand::rngs::OsRng;
 use serde::{Deserialize, Serialize};
 
-use crate::crypt::{decrypt_with_device, encrypt_to_devices};
 use crate::error::{IdentityError, Result};
 use crate::group::{DeviceEntry, GroupState};
-use crate::keys::{DeviceId, DeviceKey, GroupId, GroupKey};
+use crate::keys::{DeviceId, DeviceKey, GroupId};
 use crate::machine::MachineHint;
 use crate::qr::QrMatrix;
 use crate::signed::{Document, Signed};
@@ -188,10 +188,9 @@ impl Introduction {
     }
 }
 
-/// The introducer's answer: the group state and the group key sealed to the new device.
+/// The introducer's answer: the group state with the new device in it.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct JoinGrant {
-    sealed_group_key: Vec<u8>,
     pub state: GroupState,
 }
 
@@ -212,9 +211,9 @@ impl JoinGrant {
         Ok(bytes)
     }
 
-    /// The grant and the introductions after it. A grant from an older introducer has none, and
-    /// bytes after the grant that do not read as introductions are none as well: the pairing
-    /// itself never fails because of them. Entries without a usable hint are dropped.
+    /// The grant and the introductions after it. Bytes after the grant that do not read as
+    /// introductions are none: the pairing itself never fails because of them. Entries without a
+    /// usable hint are dropped.
     pub fn from_bytes_with(bytes: &[u8]) -> Result<(Self, Vec<Introduction>)> {
         let (grant, rest) =
             postcard::take_from_bytes::<Self>(bytes).map_err(|_| IdentityError::Malformed("join grant"))?;
@@ -223,20 +222,16 @@ impl JoinGrant {
         Ok((grant, list))
     }
 
-    /// The joining device's side: decrypts the group key and checks that the group is the one
-    /// in the code and that this device is on the list.
-    pub fn open(&self, device: &DeviceKey, expected: &GroupId) -> Result<(GroupKey, GroupState)> {
-        let secret = decrypt_with_device(device, &self.sealed_group_key)?;
-        let secret: [u8; 32] = secret.try_into().map_err(|_| IdentityError::Malformed("group key length"))?;
-        let group_key = GroupKey::from_secret_bytes(secret);
-        if &group_key.id() != expected || &self.state.group() != expected {
+    /// The joining device's side: checks that the group is the one in the code and that this
+    /// device is a member.
+    pub fn open(&self, device: &DeviceKey, expected: &GroupId) -> Result<GroupState> {
+        if &self.state.group() != expected {
             return Err(IdentityError::WrongGroup);
         }
-        self.state.list()?;
         if !self.state.admits(&device.id()) {
             return Err(IdentityError::NotMember);
         }
-        Ok((group_key, self.state.clone()))
+        Ok(self.state.clone())
     }
 }
 
@@ -258,7 +253,7 @@ impl Pairing {
     }
 
     /// The checks every request goes through, in the order a stranger meets them. Changes nothing.
-    fn check(&self, group_key: &GroupKey, request: &Signed<JoinRequest>, now: u64) -> Result<JoinRequest> {
+    fn check(&self, state: &GroupState, request: &Signed<JoinRequest>, now: u64) -> Result<JoinRequest> {
         if self.used {
             return Err(IdentityError::AlreadyUsed);
         }
@@ -269,7 +264,7 @@ impl Pairing {
         if request.signer() != body.device.as_bytes() {
             return Err(IdentityError::WrongSigner);
         }
-        if body.group != self.offer.group || group_key.id() != self.offer.group {
+        if body.group != self.offer.group || state.group() != self.offer.group {
             return Err(IdentityError::WrongGroup);
         }
         if !constant_time_eq(&body.token, &self.offer.token) {
@@ -280,73 +275,81 @@ impl Pairing {
 
     /// Looks at a request that would be accepted and says who is asking, and whether the group has
     /// a member from the same machine (not the introducer, not the asker). Changes nothing and
-    /// leaves the code usable: this is for the question "is that device one that was here before",
-    /// asked before [`accept`](Self::accept) or [`accept_replacing`](Self::accept_replacing).
-    pub fn inspect(
-        &self,
-        group_key: &GroupKey,
-        state: &GroupState,
-        request: &Signed<JoinRequest>,
-        now: u64,
-    ) -> Result<JoinCandidate> {
-        let body = self.check(group_key, request, now)?;
+    /// leaves the code usable.
+    pub fn inspect(&self, state: &GroupState, request: &Signed<JoinRequest>, now: u64) -> Result<JoinCandidate> {
+        let body = self.check(state, request, now)?;
         let same_machine =
             body.machine.and_then(|hint| state.same_machine(&hint, &[body.device, self.offer.introducer]));
         Ok(JoinCandidate { device: body.device, name: body.name, machine: body.machine, same_machine })
     }
 
-    /// Checks the request and, if it is good, adds the device to `state` and returns the grant.
-    /// A request with a wrong token leaves the code usable; a good one uses it up. The machine hint
-    /// of the request, if it has one, is recorded with the new entry.
+    /// Checks the request and, if it is good, adds the device to `state` with an `Add` signed by
+    /// `introducer` and returns the grant. A request with a wrong token leaves the code usable; a
+    /// good one uses it up. The machine hint of the request, if it has one, goes into the `Add`.
     pub fn accept(
         &mut self,
-        group_key: &GroupKey,
-        state: &mut GroupState,
-        request: &Signed<JoinRequest>,
-        now: u64,
-    ) -> Result<JoinGrant> {
-        let body = self.check(group_key, request, now)?;
-        let mut updated = state.clone();
-        updated.add_device_from(group_key, body.device, &body.name, body.machine, now)?;
-        self.grant(group_key, state, updated, body.device)
-    }
-
-    /// Like [`accept`](Self::accept), for a device that is the one `old` was: `introducer` revokes
-    /// `old` and the new device takes the name `old` had. `old` must have been added from the machine
-    /// the request names, so a wrong answer to the question cannot revoke an unrelated device.
-    pub fn accept_replacing(
-        &mut self,
-        group_key: &GroupKey,
         introducer: &DeviceKey,
         state: &mut GroupState,
         request: &Signed<JoinRequest>,
-        old: DeviceId,
         now: u64,
     ) -> Result<JoinGrant> {
-        let body = self.check(group_key, request, now)?;
+        self.accept_as(introducer, state, request, false, now)
+    }
+
+    /// [`accept`](Self::accept) for a browser, which joins through the pairing of a node: its
+    /// `Add` is marked, and the browser adds no devices itself.
+    pub fn accept_browser(
+        &mut self,
+        introducer: &DeviceKey,
+        state: &mut GroupState,
+        request: &Signed<JoinRequest>,
+        now: u64,
+    ) -> Result<JoinGrant> {
+        self.accept_as(introducer, state, request, true, now)
+    }
+
+    fn accept_as(
+        &mut self,
+        introducer: &DeviceKey,
+        state: &mut GroupState,
+        request: &Signed<JoinRequest>,
+        browser: bool,
+        now: u64,
+    ) -> Result<JoinGrant> {
+        let body = self.check(state, request, now)?;
         if introducer.id() != self.offer.introducer {
             return Err(IdentityError::WrongSigner);
         }
-        let hint = body.machine.ok_or(IdentityError::Malformed("the request names no machine"))?;
-        if state.machine_of(&old) != Some(hint) {
-            return Err(IdentityError::Malformed("not the machine of that device"));
-        }
         let mut updated = state.clone();
-        updated.replace_device(group_key, introducer, old, body.device, hint, now)?;
-        self.grant(group_key, state, updated, body.device)
-    }
-
-    fn grant(
-        &mut self,
-        group_key: &GroupKey,
-        state: &mut GroupState,
-        updated: GroupState,
-        device: DeviceId,
-    ) -> Result<JoinGrant> {
-        let sealed = encrypt_to_devices(&[device], &group_key.secret_bytes())?;
+        updated.add_device_from(introducer, body.device, &body.name, body.machine, browser, now)?;
         *state = updated;
         self.used = true;
-        Ok(JoinGrant { sealed_group_key: sealed, state: state.clone() })
+        Ok(JoinGrant { state: state.clone() })
+    }
+
+    /// Takes a grant whose state the caller made elsewhere (the writer of the group folder signed
+    /// the `Add`): checks the request as [`accept`](Self::accept) does and that `state` admits the
+    /// device, and uses up the code.
+    pub fn grant_from(&mut self, state: &GroupState, request: &Signed<JoinRequest>, now: u64) -> Result<JoinGrant> {
+        let body = self.check(state, request, now)?;
+        if !state.admits(&body.device) {
+            return Err(IdentityError::NotMember);
+        }
+        self.used = true;
+        Ok(JoinGrant { state: state.clone() })
+    }
+
+    /// The request after the checks, for a caller that has the `Add` signed elsewhere.
+    pub fn checked(&self, state: &GroupState, request: &Signed<JoinRequest>, now: u64) -> Result<JoinRequest> {
+        self.check(state, request, now)
+    }
+}
+
+impl JoinRequest {
+    /// Not for display: whether two requests carry the same token (tests).
+    #[cfg(test)]
+    fn token(&self) -> &[u8; 32] {
+        &self.token
     }
 }
 
@@ -368,24 +371,24 @@ fn constant_time_eq(a: &[u8; 32], b: &[u8; 32]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::recovery::RecoveryKey;
 
-    fn introducer() -> (GroupKey, DeviceKey, GroupState, Pairing) {
-        let group_key = GroupKey::generate();
+    fn introducer() -> (DeviceKey, GroupState, Pairing) {
         let device = DeviceKey::generate();
-        let state = GroupState::create(&group_key, &device, "desktop", 1000).unwrap();
+        let state = GroupState::create(&RecoveryKey::generate(), &device, "desktop", 1000).unwrap();
         let pairing = Pairing::start(
-            group_key.id(),
+            state.group(),
             device.id(),
             vec!["relay=https://relay.example".into(), "addr=192.0.2.1:4000".into()],
             1000,
             120,
         );
-        (group_key, device, state, pairing)
+        (device, state, pairing)
     }
 
     #[test]
     fn offer_encodes_and_decodes() {
-        let (_, device, _, pairing) = introducer();
+        let (device, _, pairing) = introducer();
         let text = pairing.offer().encode();
         assert!(text.starts_with("taco-pair:1:"));
         let back = PairingOffer::decode(&text).unwrap();
@@ -398,44 +401,45 @@ mod tests {
 
     #[test]
     fn offer_fits_in_a_qr_code() {
-        let (_, _, _, pairing) = introducer();
+        let (_, _, pairing) = introducer();
         let qr = pairing.offer().to_qr().unwrap();
         assert!(qr.width() >= 21 && qr.width() <= 177);
     }
 
     #[test]
     fn debug_hides_the_token() {
-        let (_, _, _, pairing) = introducer();
+        let (_, _, pairing) = introducer();
         assert!(!format!("{:?}", pairing.offer()).contains("token"));
     }
 
     #[test]
-    fn full_pairing_gives_the_new_device_the_group() {
-        let (group_key, _, mut state, mut pairing) = introducer();
+    fn full_pairing_gives_the_new_device_the_group_and_no_secret() {
+        let (device, mut state, mut pairing) = introducer();
         let joiner = DeviceKey::generate();
         let offer = PairingOffer::decode(&pairing.offer().encode()).unwrap();
         let request = offer.join_request(&joiner, "tablet").unwrap();
-        let grant = pairing.accept(&group_key, &mut state, &request, 1010).unwrap();
-
-        // Both sides now admit the new device.
+        let grant = pairing.accept(&device, &mut state, &request, 1010).unwrap();
         assert!(state.admits(&joiner.id()));
-        let grant = JoinGrant::from_bytes(&grant.to_bytes().unwrap()).unwrap();
-        let (their_key, their_state) = grant.open(&joiner, &offer.group).unwrap();
-        assert_eq!(their_key.id(), group_key.id());
-        assert!(their_state.admits(&joiner.id()));
+        assert_eq!(state.member(&joiner.id()).unwrap().added_by, vec![device.id()]);
+        let bytes = grant.to_bytes().unwrap();
+        let grant = JoinGrant::from_bytes(&bytes).unwrap();
+        let theirs = grant.open(&joiner, &offer.group).unwrap();
+        assert!(theirs.admits(&joiner.id()));
+        // The grant is the group state and nothing else.
+        assert_eq!(bytes, state.to_bytes().unwrap());
     }
 
-    fn grant_for(joiner: &DeviceKey) -> (GroupKey, DeviceKey, JoinGrant) {
-        let (group_key, device, mut state, mut pairing) = introducer();
+    fn grant_for(joiner: &DeviceKey) -> (DeviceKey, GroupState, JoinGrant) {
+        let (device, mut state, mut pairing) = introducer();
         let request = pairing.offer().join_request(joiner, "tablet").unwrap();
-        let grant = pairing.accept(&group_key, &mut state, &request, 1010).unwrap();
-        (group_key, device, grant)
+        let grant = pairing.accept(&device, &mut state, &request, 1010).unwrap();
+        (device, state, grant)
     }
 
     #[test]
-    fn a_grant_carries_introductions_and_an_old_reader_ignores_them() {
+    fn a_grant_carries_introductions_and_a_plain_reader_ignores_them() {
         let joiner = DeviceKey::generate();
-        let (group_key, device, grant) = grant_for(&joiner);
+        let (device, state, grant) = grant_for(&joiner);
         let third = DeviceKey::generate();
         let intros = vec![
             Introduction {
@@ -447,21 +451,20 @@ mod tests {
         let bytes = grant.to_bytes_with(&intros).unwrap();
         let (back, got) = JoinGrant::from_bytes_with(&bytes).unwrap();
         assert_eq!(got, intros);
-        assert!(back.open(&joiner, &group_key.id()).is_ok());
-        // A reader of the earlier format takes the grant and does not see the rest.
-        assert!(JoinGrant::from_bytes(&bytes).unwrap().open(&joiner, &group_key.id()).is_ok());
+        assert!(back.open(&joiner, &state.group()).is_ok());
+        assert!(JoinGrant::from_bytes(&bytes).unwrap().open(&joiner, &state.group()).is_ok());
     }
 
     #[test]
     fn a_grant_without_introductions_or_with_garbage_after_it_reads_as_none() {
         let joiner = DeviceKey::generate();
-        let (group_key, _, grant) = grant_for(&joiner);
+        let (_, state, grant) = grant_for(&joiner);
         let plain = grant.to_bytes().unwrap();
         assert!(JoinGrant::from_bytes_with(&plain).unwrap().1.is_empty());
         let mut garbled = plain.clone();
         garbled.extend([0xff; 9]);
         let (g, none) = JoinGrant::from_bytes_with(&garbled).unwrap();
-        assert!(none.is_empty() && g.open(&joiner, &group_key.id()).is_ok());
+        assert!(none.is_empty() && g.open(&joiner, &state.group()).is_ok());
     }
 
     #[test]
@@ -496,100 +499,94 @@ mod tests {
 
     #[test]
     fn a_code_works_once() {
-        let (group_key, _, mut state, mut pairing) = introducer();
+        let (device, mut state, mut pairing) = introducer();
         let offer = pairing.offer().clone();
         let first = offer.join_request(&DeviceKey::generate(), "a").unwrap();
-        pairing.accept(&group_key, &mut state, &first, 1001).unwrap();
+        pairing.accept(&device, &mut state, &first, 1001).unwrap();
         let second = offer.join_request(&DeviceKey::generate(), "b").unwrap();
-        assert!(matches!(pairing.accept(&group_key, &mut state, &second, 1002), Err(IdentityError::AlreadyUsed)));
+        assert!(matches!(pairing.accept(&device, &mut state, &second, 1002), Err(IdentityError::AlreadyUsed)));
     }
 
     #[test]
     fn an_expired_code_is_refused() {
-        let (group_key, _, mut state, mut pairing) = introducer();
+        let (device, mut state, mut pairing) = introducer();
         let request = pairing.offer().join_request(&DeviceKey::generate(), "late").unwrap();
-        assert!(matches!(pairing.accept(&group_key, &mut state, &request, 1121), Err(IdentityError::Expired)));
+        assert!(matches!(pairing.accept(&device, &mut state, &request, 1121), Err(IdentityError::Expired)));
     }
 
     #[test]
     fn a_wrong_token_is_refused_and_the_code_stays_usable() {
-        let (group_key, _, mut state, mut pairing) = introducer();
-        let (_, _, _, other) = introducer();
+        let (device, mut state, mut pairing) = introducer();
+        let (_, _, other) = introducer();
         let joiner = DeviceKey::generate();
-        // A request built from some other code carries another token (and another group).
         let bad = other.offer().join_request(&joiner, "x").unwrap();
-        assert!(pairing.accept(&group_key, &mut state, &bad, 1001).is_err());
+        assert!(pairing.accept(&device, &mut state, &bad, 1001).is_err());
         let good = pairing.offer().join_request(&joiner, "x").unwrap();
-        assert!(pairing.accept(&group_key, &mut state, &good, 1002).is_ok());
+        assert_ne!(bad.verify().unwrap().token(), good.verify().unwrap().token());
+        assert!(pairing.accept(&device, &mut state, &good, 1002).is_ok());
     }
 
     #[test]
     fn a_request_signed_by_another_key_is_refused() {
-        let (group_key, _, mut state, mut pairing) = introducer();
+        let (device, mut state, mut pairing) = introducer();
         let joiner = DeviceKey::generate();
         let impostor = DeviceKey::generate();
-        // The impostor re-signs the joiner's request body with its own key.
         let genuine = pairing.offer().join_request(&joiner, "x").unwrap();
         let body = genuine.verify().unwrap();
         let forged = Signed::sign(&impostor, &body).unwrap();
-        assert!(matches!(pairing.accept(&group_key, &mut state, &forged, 1001), Err(IdentityError::WrongSigner)));
+        assert!(matches!(pairing.accept(&device, &mut state, &forged, 1001), Err(IdentityError::WrongSigner)));
     }
 
     #[test]
     fn a_grant_for_another_device_does_not_open() {
-        let (group_key, _, mut state, mut pairing) = introducer();
+        let (device, mut state, mut pairing) = introducer();
         let joiner = DeviceKey::generate();
         let request = pairing.offer().join_request(&joiner, "x").unwrap();
-        let grant = pairing.accept(&group_key, &mut state, &request, 1001).unwrap();
-        let eavesdropper = DeviceKey::generate();
-        assert!(grant.open(&eavesdropper, &group_key.id()).is_err());
+        let grant = pairing.accept(&device, &mut state, &request, 1001).unwrap();
+        assert!(grant.open(&DeviceKey::generate(), &state.group()).is_err());
+    }
+
+    #[test]
+    fn only_the_device_that_shows_the_code_signs_the_add() {
+        let (_, mut state, mut pairing) = introducer();
+        let request = pairing.offer().join_request(&DeviceKey::generate(), "x").unwrap();
+        assert!(matches!(
+            pairing.accept(&DeviceKey::generate(), &mut state, &request, 1001),
+            Err(IdentityError::WrongSigner)
+        ));
+    }
+
+    #[test]
+    fn a_browser_is_marked_and_adds_nobody() {
+        let (device, mut state, mut pairing) = introducer();
+        let browser = DeviceKey::generate();
+        let request = pairing.offer().join_request(&browser, "browser").unwrap();
+        pairing.accept_browser(&device, &mut state, &request, 1001).unwrap();
+        assert!(state.member(&browser.id()).unwrap().browser);
+        assert!(state.add_device(&browser, DeviceKey::generate().id(), "x", 1002).is_err());
     }
 
     // ---- the same machine again ----
 
-    fn hint(group_key: &GroupKey, raw: &str) -> MachineHint {
-        MachineHint::derive(&group_key.id(), raw).unwrap()
+    fn hint(state: &GroupState, raw: &str) -> MachineHint {
+        MachineHint::derive(&state.group(), raw).unwrap()
     }
 
     /// A group of the introducer and one tablet that was added from the machine `fake-tablet`.
-    fn group_with_a_tablet() -> (GroupKey, DeviceKey, DeviceKey, GroupState, Pairing) {
-        let (group_key, device, mut state, mut pairing) = introducer();
+    fn group_with_a_tablet() -> (DeviceKey, DeviceKey, GroupState, Pairing) {
+        let (device, mut state, mut pairing) = introducer();
         let tablet = DeviceKey::generate();
-        let request =
-            pairing.offer().join_request_from(&tablet, "Fake Tab S9", Some(hint(&group_key, "fake-tablet"))).unwrap();
-        pairing.accept(&group_key, &mut state, &request, 1005).unwrap();
-        // A second code for the next device.
-        let pairing = Pairing::start(group_key.id(), device.id(), vec!["addr=192.0.2.1:4000".into()], 1100, 120);
-        (group_key, device, tablet, state, pairing)
-    }
-
-    #[test]
-    fn a_request_carries_the_hint_and_an_earlier_introducer_ignores_it() {
-        let (group_key, _, _, pairing) = introducer();
-        let joiner = DeviceKey::generate();
-        let h = hint(&group_key, "fake-tablet");
-        let request = pairing.offer().join_request_from(&joiner, "tablet", Some(h)).unwrap();
-        let back = Signed::<JoinRequest>::from_bytes(&request.to_bytes().unwrap()).unwrap().verify().unwrap();
-        assert_eq!(back.machine, Some(h));
-
-        // The request as it was before the hint: the same fields, no machine.
-        #[derive(Deserialize)]
-        struct Earlier {
-            group: GroupId,
-            device: DeviceId,
-            name: String,
-            _token: [u8; 32],
-        }
-        let body = postcard::to_stdvec(&back).unwrap();
-        let earlier: Earlier = postcard::from_bytes(&body).unwrap();
-        assert_eq!((earlier.group, earlier.device, earlier.name.as_str()), (back.group, joiner.id(), "tablet"));
+        let h = hint(&state, "fake-tablet");
+        let request = pairing.offer().join_request_from(&tablet, "Fake Tab S9", Some(h)).unwrap();
+        pairing.accept(&device, &mut state, &request, 1005).unwrap();
+        let pairing = Pairing::start(state.group(), device.id(), vec!["addr=192.0.2.1:4000".into()], 1100, 120);
+        (device, tablet, state, pairing)
     }
 
     #[test]
     fn a_request_of_an_earlier_version_reads_as_no_hint() {
-        let (group_key, _, mut state, _) = introducer();
+        let (device, mut state, _) = introducer();
         let joiner = DeviceKey::generate();
-        // Built as the earlier version did: the body ends after the token.
         #[derive(Serialize)]
         struct Earlier {
             group: GroupId,
@@ -597,114 +594,59 @@ mod tests {
             name: String,
             token: [u8; 32],
         }
-        let mut pairing = Pairing::start(group_key.id(), DeviceKey::generate().id(), vec![], 1000, 120);
+        let mut pairing = Pairing::start(state.group(), device.id(), vec![], 1000, 120);
         let token = *pairing.offer().token_bytes();
-        let body = Earlier { group: group_key.id(), device: joiner.id(), name: "old".into(), token };
-        let signed = SignedEarlier::sign(&joiner, &body);
+        let body = Earlier { group: state.group(), device: joiner.id(), name: "old".into(), token };
+        let bytes = postcard::to_stdvec(&body).unwrap();
+        #[derive(Serialize)]
+        struct Envelope {
+            body: Vec<u8>,
+            signer: [u8; 32],
+            signature: Vec<u8>,
+        }
+        let signature = crate::signed::sign_raw(&joiner, JoinRequest::CONTEXT, &bytes);
+        let signed =
+            postcard::to_stdvec(&Envelope { body: bytes, signer: *joiner.id().as_bytes(), signature }).unwrap();
         let request = Signed::<JoinRequest>::from_bytes(&signed).unwrap();
         assert_eq!(request.verify().unwrap().machine, None);
-        pairing.accept(&group_key, &mut state, &request, 1010).unwrap();
+        pairing.accept(&device, &mut state, &request, 1010).unwrap();
         assert!(state.admits(&joiner.id()));
         assert_eq!(state.machine_of(&joiner.id()), None);
     }
 
-    /// Signs a body under the context of the join request, the way the earlier version did.
-    struct SignedEarlier;
-    impl SignedEarlier {
-        fn sign(key: &DeviceKey, body: &impl Serialize) -> Vec<u8> {
-            #[derive(Serialize)]
-            struct Envelope {
-                body: Vec<u8>,
-                signer: [u8; 32],
-                signature: Vec<u8>,
-            }
-            let bytes = postcard::to_stdvec(body).unwrap();
-            let signature = crate::signed::sign_raw(key, JoinRequest::CONTEXT, &bytes);
-            postcard::to_stdvec(&Envelope { body: bytes, signer: *key.id().as_bytes(), signature }).unwrap()
-        }
-    }
-
     #[test]
     fn accepting_records_the_machine_with_the_new_entry() {
-        let (group_key, _, tablet, state, _) = group_with_a_tablet();
-        assert_eq!(state.machine_of(&tablet.id()), Some(hint(&group_key, "fake-tablet")));
+        let (_, tablet, state, _) = group_with_a_tablet();
+        assert_eq!(state.machine_of(&tablet.id()), Some(hint(&state, "fake-tablet")));
     }
 
     #[test]
-    fn inspect_finds_the_earlier_entry_of_the_same_machine_and_changes_nothing() {
-        let (group_key, _, tablet, state, pairing) = group_with_a_tablet();
+    fn the_same_machine_again_is_named_and_added_as_a_new_device() {
+        let (device, tablet, mut state, mut pairing) = group_with_a_tablet();
         let again = DeviceKey::generate();
-        let request =
-            pairing.offer().join_request_from(&again, "tablet", Some(hint(&group_key, "fake-tablet"))).unwrap();
+        let request = pairing.offer().join_request_from(&again, "tablet", Some(hint(&state, "fake-tablet"))).unwrap();
         let before = state.to_bytes().unwrap();
-        let found = pairing.inspect(&group_key, &state, &request, 1110).unwrap();
-        assert_eq!(found.device, again.id());
-        let old = found.same_machine.expect("the tablet is the same machine");
-        assert_eq!((old.id, old.name.as_str()), (tablet.id(), "Fake Tab S9"));
-        assert_eq!(state.to_bytes().unwrap(), before);
-        // The code is still usable afterwards.
-        let mut pairing = pairing;
-        let mut state = state;
-        assert!(pairing.accept(&group_key, &mut state, &request, 1111).is_ok());
+        let found = pairing.inspect(&state, &request, 1110).unwrap();
+        assert_eq!(found.same_machine.map(|d| d.id), Some(tablet.id()));
+        assert_eq!(state.to_bytes().unwrap(), before, "inspect changes nothing");
+        // The old entry stays: only the recovery code removes it.
+        pairing.accept(&device, &mut state, &request, 1111).unwrap();
+        assert!(state.admits(&again.id()) && state.admits(&tablet.id()));
     }
 
     #[test]
     fn inspect_finds_nothing_without_a_hint_or_for_another_machine_or_the_introducer() {
-        let (group_key, device, _, mut state, pairing) = group_with_a_tablet();
+        let (device, _, mut state, pairing) = group_with_a_tablet();
         let joiner = DeviceKey::generate();
         let none = pairing.offer().join_request(&joiner, "new").unwrap();
-        assert_eq!(pairing.inspect(&group_key, &state, &none, 1110).unwrap().same_machine, None);
-        let other = pairing.offer().join_request_from(&joiner, "new", Some(hint(&group_key, "fake-other"))).unwrap();
-        assert_eq!(pairing.inspect(&group_key, &state, &other, 1110).unwrap().same_machine, None);
-        // The introducer's own entry counts for nothing, even with a matching record.
-        let mine = hint(&group_key, "fake-introducer");
-        state.record_machine(&group_key, device.id(), mine, 1050).unwrap();
+        assert_eq!(pairing.inspect(&state, &none, 1110).unwrap().same_machine, None);
+        let other = pairing.offer().join_request_from(&joiner, "new", Some(hint(&state, "fake-other"))).unwrap();
+        assert_eq!(pairing.inspect(&state, &other, 1110).unwrap().same_machine, None);
+        let mine = hint(&state, "fake-introducer");
+        state.describe_self(&device, "desktop", Some(mine), 1050).unwrap();
         let same = pairing.offer().join_request_from(&joiner, "new", Some(mine)).unwrap();
-        assert_eq!(pairing.inspect(&group_key, &state, &same, 1110).unwrap().same_machine, None);
-        // A request that would be refused is refused here too.
+        assert_eq!(pairing.inspect(&state, &same, 1110).unwrap().same_machine, None);
         let late = pairing.offer().join_request(&joiner, "late").unwrap();
-        assert!(matches!(pairing.inspect(&group_key, &state, &late, 1221), Err(IdentityError::Expired)));
-    }
-
-    #[test]
-    fn accepting_with_a_replacement_revokes_the_old_key_and_keeps_the_name() {
-        let (group_key, device, tablet, mut state, mut pairing) = group_with_a_tablet();
-        let h = hint(&group_key, "fake-tablet");
-        let again = DeviceKey::generate();
-        let request = pairing.offer().join_request_from(&again, "Tablet (reinstalled)", Some(h)).unwrap();
-        let grant = pairing.accept_replacing(&group_key, &device, &mut state, &request, tablet.id(), 1110).unwrap();
-        assert!(state.is_revoked(&tablet.id()) && !state.admits(&tablet.id()));
-        assert_eq!(state.name_of(&again.id()).as_deref(), Some("Fake Tab S9"));
-        assert_eq!(state.members().unwrap().len(), 2);
-        let (_, theirs) = grant.open(&again, &group_key.id()).unwrap();
-        assert!(theirs.admits(&again.id()) && !theirs.admits(&tablet.id()));
-        // The code is used up.
-        let third = pairing.offer().join_request(&DeviceKey::generate(), "x").unwrap();
-        assert!(matches!(pairing.accept(&group_key, &mut state, &third, 1111), Err(IdentityError::AlreadyUsed)));
-    }
-
-    #[test]
-    fn a_replacement_needs_the_machine_to_match_and_never_takes_the_introducer() {
-        let (group_key, device, tablet, mut state, mut pairing) = group_with_a_tablet();
-        let again = DeviceKey::generate();
-        let before = state.to_bytes().unwrap();
-        // The request says another machine than the one recorded for the old entry.
-        let wrong = pairing.offer().join_request_from(&again, "x", Some(hint(&group_key, "fake-other"))).unwrap();
-        assert!(pairing.accept_replacing(&group_key, &device, &mut state, &wrong, tablet.id(), 1110).is_err());
-        // No hint at all.
-        let plain = pairing.offer().join_request(&again, "x").unwrap();
-        assert!(pairing.accept_replacing(&group_key, &device, &mut state, &plain, tablet.id(), 1110).is_err());
-        // The introducer is never the one that is replaced, even when it was recorded on that machine.
-        let mine = hint(&group_key, "fake-introducer");
-        state.record_machine(&group_key, device.id(), mine, 1050).unwrap();
-        let same = pairing.offer().join_request_from(&again, "x", Some(mine)).unwrap();
-        assert!(pairing.accept_replacing(&group_key, &device, &mut state, &same, device.id(), 1110).is_err());
-        assert!(state.admits(&device.id()) && state.admits(&tablet.id()));
-        assert_ne!(state.to_bytes().unwrap(), before, "only the record of the introducer was added");
-        // Another device's key is not the introducer.
-        let right = pairing.offer().join_request_from(&again, "x", Some(hint(&group_key, "fake-tablet"))).unwrap();
-        assert!(pairing.accept_replacing(&group_key, &tablet, &mut state, &right, tablet.id(), 1110).is_err());
-        // And the code still works after all those refusals.
-        assert!(pairing.accept(&group_key, &mut state, &right, 1111).is_ok());
+        assert!(matches!(pairing.inspect(&state, &late, 1221), Err(IdentityError::Expired)));
     }
 }

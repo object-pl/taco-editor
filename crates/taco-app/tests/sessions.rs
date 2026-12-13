@@ -539,16 +539,161 @@ fn dialog_code(h: &mut Harness) -> String {
     h.ui.accessibility().expect(Role::Group, "Pairing code").value().expect("the code is the group's value").to_owned()
 }
 
+// ---- the recovery code of a new group ----
+
+/// The words of the code the open dialog shows, read the way a screen reader gets them: "Read the
+/// words aloud" puts them into the tree as "1 word, 2 word, ...". The words are hidden again after.
+fn words_read_aloud(h: &mut Harness) -> Vec<String> {
+    h.click(Id::new("code-aloud"));
+    let value =
+        h.ui.accessibility()
+            .expect(Role::Group, "Recovery code, 12 words")
+            .value()
+            .expect("the words are the group's value after Read the words aloud")
+            .to_owned();
+    h.click(Id::new("code-aloud"));
+    let words: Vec<String> =
+        value.split(", ").map(|p| p.split_once(' ').expect("number and word").1.to_owned()).collect();
+    assert_eq!(words.len(), 12, "{value}");
+    words
+}
+
+/// The positions (0-based) of the two words the open dialog asks for.
+fn asked_words(h: &Harness) -> [usize; 2] {
+    match &h.app.dialog {
+        Some(Dialog::CreateGroup(c)) => c.ask,
+        _ => panic!("the recovery code dialog is not open"),
+    }
+}
+
+fn type_into(h: &mut Harness, field: Id, text: &str) {
+    h.click(field);
+    h.type_text(text);
+}
+
+fn create_button_enabled(h: &Harness) -> bool {
+    !h.ui.accessibility().expect(Role::Button, "Create the group").raw().is_disabled()
+}
+
+/// Goes through "Recovery code of the new group" as a person does: hears the words, ticks the box,
+/// types the two words asked for, creates the group. Returns the words.
+fn create_group_in_dialog(h: &mut Harness) -> Vec<String> {
+    assert!(matches!(h.app.dialog, Some(Dialog::CreateGroup(_))), "the recovery code comes first");
+    let words = words_read_aloud(h);
+    let ask = asked_words(h);
+    h.click(Id::new("code-written"));
+    for (i, at) in ask.iter().enumerate() {
+        type_into(h, Id::new("code-word").with(i), &words[*at]);
+    }
+    h.click(Id::new("code-create"));
+    h.wait("the group to be created", 10, |h| matches!(h.app.dialog, Some(Dialog::Pair(_))));
+    words
+}
+
+/// Every label, value and description of the tree, one per line.
+fn tree_texts(h: &Harness) -> Vec<String> {
+    let tree = h.ui.accessibility();
+    tree.all().iter().flat_map(|n| [n.label(), n.value(), n.description()]).flatten().map(str::to_owned).collect()
+}
+
+#[test]
+fn pair_a_device_without_a_group_shows_the_recovery_code_first_and_cancel_creates_nothing() {
+    let device = plain_device("code-cancel");
+    let (mut h, _folder) = open_plain(&device);
+    let closes = close_buttons(&h);
+    h.command("device.pair");
+    assert!(matches!(h.app.dialog, Some(Dialog::CreateGroup(_))));
+    assert!(!device.identity().has_group(), "nothing is written before the confirmation");
+    let tree = h.ui.accessibility();
+    tree.expect(Role::Dialog, "Recovery code of the new group");
+    let block = tree.expect(Role::Group, "Recovery code, 12 words");
+    assert_eq!(block.value(), None, "the words are not in the tree");
+    assert!(block.description().is_some_and(|d| d.contains("Read the words aloud")));
+    tree.expect(Role::Button, "Read the words aloud");
+    tree.expect(Role::CheckBox, "I have written the 12 words down");
+    tree.expect(Role::Button, "Cancel");
+    assert!(!create_button_enabled(&h), "nothing to create before the box is ticked");
+    audit_dialog(&h, "the recovery code dialog", closes);
+
+    // The words are drawn, not in the tree: no node says "3. word" or "3 word".
+    let words = words_read_aloud(&mut h);
+    let texts = tree_texts(&h);
+    for (i, w) in words.iter().enumerate() {
+        let (drawn, spoken) = (format!("{}. {w}", i + 1), format!("{} {w}", i + 1));
+        assert!(!texts.iter().any(|t| t.contains(&drawn) || t.contains(&spoken)), "word {} is in the tree", i + 1);
+    }
+    // While they are read aloud the button says how to take them out again.
+    h.click(Id::new("code-aloud"));
+    h.ui.accessibility().expect(Role::Button, "Hide the words from screen readers");
+    h.click(Id::new("code-aloud"));
+
+    // Ticked, and the words typed wrong: still nothing to create. The fields give no value to the tree.
+    let ask = asked_words(&h);
+    h.click(Id::new("code-written"));
+    assert_eq!(
+        h.ui.accessibility().expect(Role::CheckBox, "I have written the 12 words down").toggled(),
+        Some(accesskit::Toggled::True)
+    );
+    type_into(&mut h, Id::new("code-word").with(0usize), "zzzz");
+    let before = tree_texts(&h);
+    type_into(&mut h, Id::new("code-word").with(1usize), &words[ask[1]]);
+    assert!(!create_button_enabled(&h));
+    let tree = h.ui.accessibility();
+    assert_eq!(
+        tree.expect(Role::PasswordInput, &format!("Word {}", ask[1] + 1)).value(),
+        None,
+        "the typed word is not in the tree"
+    );
+    let leaked: Vec<String> =
+        tree_texts(&h).into_iter().filter(|t| t.contains(&words[ask[1]]) && !before.contains(t)).collect();
+    assert!(leaked.is_empty(), "the typed word reached the tree: {leaked:?}");
+    assert!(!tree_texts(&h).iter().any(|t| t.contains("zzzz")), "the typed text reached the tree");
+
+    // Cancel creates nothing, also with the box ticked.
+    h.click(Id::new("session-close"));
+    assert!(h.app.dialog.is_none());
+    assert!(!device.identity().has_group());
+}
+
+#[test]
+fn the_group_is_created_from_the_code_shown_once_the_box_is_ticked_and_two_words_match() {
+    let device = plain_device("code-confirm");
+    let (mut h, _folder) = open_plain(&device);
+    h.command("device.pair");
+    let words = words_read_aloud(&mut h);
+    let ask = asked_words(&h);
+    // The two words are compared without regard to case and the spaces around them.
+    type_into(&mut h, Id::new("code-word").with(0usize), &format!("  {} ", words[ask[0]].to_uppercase()));
+    type_into(&mut h, Id::new("code-word").with(1usize), &words[ask[1]]);
+    assert!(!create_button_enabled(&h), "the box is not ticked yet");
+    // Backspace takes the last letter, and typing it again puts it back.
+    h.key("backspace");
+    assert!(!create_button_enabled(&h));
+    let last = words[ask[1]].chars().last().unwrap().to_string();
+    h.type_text(&last);
+    h.click(Id::new("code-written"));
+    assert!(create_button_enabled(&h), "{}", h.ui.accessibility().dump());
+    h.click(Id::new("code-create"));
+    h.wait("the pairing dialog", 10, |h| matches!(h.app.dialog, Some(Dialog::Pair(_))));
+    let state = device.identity().read_state().unwrap();
+    let code = taco_identity::RecoveryCode::parse(&words.join(" ")).unwrap();
+    assert_eq!(state.group(), code.key().id(), "the group is the one of the words shown");
+    assert!(h.status().contains("Created a device group"), "{}", h.status());
+    dialog_code(&mut h);
+}
+
 #[test]
 fn a_second_device_pairs_by_its_code_and_both_can_open_the_session() {
     let Some(remote) = Remote::start() else { return };
     let project = project(&remote);
     let (dev_a, dev_b) = (Device::new("cfg-a", &remote.url()), Device::new("cfg-b", &remote.url()));
 
-    // Device A has no group yet: "Pair a device" makes one and shows the code.
+    // Device A has no group yet: "Pair a device" shows the recovery code, makes the group once the
+    // words are confirmed, and shows the pairing code.
     let mut a = Harness::open(&project.a.0, dev_a.host());
     assert!(a.app.session().is_none(), "no group, no session");
     a.command("device.pair");
+    create_group_in_dialog(&mut a);
     assert!(matches!(a.app.dialog, Some(Dialog::Pair(_))));
     let code = dialog_code(&mut a);
     assert!(code.starts_with("taco-pair:1:"), "{code}");
@@ -697,6 +842,7 @@ fn the_scanner_ends_with_one_clear_line_for_each_thing_that_goes_wrong() {
 #[test]
 fn the_pairing_dialog_copies_the_code_next_to_the_qr_code() {
     let device = plain_device("copy-code");
+    device.identity().create_group("this-one").unwrap();
     let (mut a, _folder) = open_plain(&device);
     a.command("device.pair");
     let code = dialog_code(&mut a);
@@ -734,6 +880,7 @@ fn held_starter(
 #[test]
 fn the_pair_dialog_opens_at_once_and_shows_the_code_when_the_host_is_ready() {
     let device = plain_device("preparing");
+    device.identity().create_group("this-one").unwrap();
     let (mut a, _folder) = open_plain(&device);
     let (starter, release, _started) = held_starter(taco_app::pair::PairHost::start_with);
     a.app.set_pair_starter(starter);
@@ -774,6 +921,7 @@ fn closing_the_pair_dialog_while_it_prepares_closes_the_relay_endpoint() {
         taco_app::pair::PairHost::start_with(identity, &options)
     });
     let device = plain_device("preparing-closed");
+    device.identity().create_group("this-one").unwrap();
     let (mut a, _folder) = open_plain(&device);
     a.app.set_pair_starter(starter);
     a.command("device.pair");
@@ -860,7 +1008,7 @@ fn leaving_the_group_asks_first_then_forgets_the_group_and_offers_create_and_joi
     assert!(h.app.dialog.is_none());
     assert!(h.status().contains("not in a group"), "{}", h.status());
     h.command("device.pair");
-    assert!(matches!(h.app.dialog, Some(Dialog::Pair(_))));
+    create_group_in_dialog(&mut h);
     assert_eq!(device.identity().load().unwrap().device_id(), id, "the same device, a new group");
 }
 
@@ -1012,8 +1160,8 @@ fn group_with_a_tablet(tag: &str) -> (Device, taco_identity::DeviceId) {
 
 type Joining = std::thread::JoinHandle<std::io::Result<usize>>;
 
-/// The tablet again: a new key from the same machine, joining on a thread of its own because the
-/// introducer's dialog has to answer first.
+/// The tablet again: a new key from the same machine, joining on a thread of its own while the test
+/// drives the introducer's dialog.
 fn tablet_again(tag: &str, code: String, raw: &'static str) -> (Device, Joining) {
     let device = plain_device(tag);
     let dir = device.identity();
@@ -1021,65 +1169,39 @@ fn tablet_again(tag: &str, code: String, raw: &'static str) -> (Device, Joining)
     (device, joining)
 }
 
-fn question_shown(h: &Harness) -> bool {
-    matches!(&h.app.dialog, Some(Dialog::Pair(p)) if p.question.is_some())
-}
+const SAME_MACHINE: &str = "It is on the same machine as \"Fake Tab S9\", which is still in the group. If that entry \
+                            is the old key of this machine, remove it with the recovery code.";
 
 #[test]
-fn the_pair_dialog_asks_before_it_replaces_an_earlier_device_and_replace_is_the_default() {
-    let (intro, old_id) = group_with_a_tablet("replace");
+fn a_device_from_the_same_machine_joins_and_the_dialog_says_the_earlier_entry_stays() {
+    let (intro, old_id) = group_with_a_tablet("same-machine");
     let (mut a, _folder) = open_plain(&intro);
+    let closes = close_buttons(&a);
     a.command("device.pair");
-    let (again, joining) = tablet_again("replace-again", dialog_code(&mut a), "fake-tablet");
-    a.wait("the question", 20, question_shown);
-    let tree = a.ui.accessibility();
-    tree.expect(Role::Button, "Replace");
-    tree.expect(Role::Button, "Add as new device");
-    assert!(
-        tree.find(Role::Button, "Replace").is_some_and(|n| n.is_focused()),
-        "the focus is on Replace: {:?}",
-        tree.focused().label()
-    );
+    let (again, joining) = tablet_again("same-machine-again", dialog_code(&mut a), "fake-tablet");
+    a.wait("the join", 20, |h| matches!(&h.app.dialog, Some(Dialog::Pair(p)) if p.joined.is_some()));
+    assert_eq!(joining.join().unwrap().unwrap(), 3, "nothing is replaced: the old entry stays");
+    let new_id = again.identity().ensure_device().unwrap().id();
     let Some(Dialog::Pair(p)) = &a.app.dialog else { panic!("the pair dialog") };
-    let q = p.question.clone().unwrap();
-    assert_eq!((q.old.name.as_str(), q.old.id), ("Fake Tab S9", old_id));
-    assert_eq!(q.new_name, "Tablet");
-
-    a.click(Id::new("pair-replace"));
-    a.wait("the join", 20, |h| matches!(&h.app.dialog, Some(Dialog::Pair(p)) if p.joined.is_some()));
-    assert_eq!(joining.join().unwrap().unwrap(), 2);
-    let new_id = again.identity().ensure_device().unwrap().id();
-    let state = intro.identity().load().unwrap().state().read().unwrap().clone();
-    assert!(state.is_revoked(&old_id) && state.admits(&new_id));
-    assert_eq!(state.name_of(&new_id).as_deref(), Some("Fake Tab S9"), "the new key has the old name");
-    assert_eq!(state.members().unwrap().len(), 2);
+    let joined = p.joined.clone().unwrap();
+    assert_eq!(joined.same_machine.as_ref().map(|e| (e.name.as_str(), e.id)), Some(("Fake Tab S9", old_id)));
+    a.frames(2);
     let tree = a.ui.accessibility();
-    tree.expect(Role::Button, "Close");
-    assert!(tree.find(Role::Button, "Replace").is_none());
-}
-
-#[test]
-fn the_pair_dialog_adds_the_device_as_a_new_one_when_the_answer_is_no() {
-    let (intro, old_id) = group_with_a_tablet("keep");
-    let (mut a, _folder) = open_plain(&intro);
-    a.command("device.pair");
-    let (again, joining) = tablet_again("keep-again", dialog_code(&mut a), "fake-tablet");
-    a.wait("the question", 20, question_shown);
-    a.click(Id::new("pair-add-new"));
-    a.wait("the join", 20, |h| matches!(&h.app.dialog, Some(Dialog::Pair(p)) if p.joined.is_some()));
-    assert_eq!(joining.join().unwrap().unwrap(), 3);
-    let new_id = again.identity().ensure_device().unwrap().id();
+    tree.expect(Role::Label, &format!("Device {} joined the group as \"Tablet\".", new_id.short()));
+    tree.expect(Role::Label, SAME_MACHINE);
+    tree.expect(Role::Button, "Done");
+    audit_dialog(&a, "the pair dialog after a join", closes);
     let state = intro.identity().load().unwrap().state().read().unwrap().clone();
     assert!(state.admits(&old_id) && state.admits(&new_id));
     assert_eq!(state.name_of(&new_id).as_deref(), Some("Tablet"));
 }
 
 #[test]
-fn the_pair_dialog_asks_nothing_for_a_device_without_a_hint() {
+fn a_device_without_a_machine_hint_joins_without_the_same_machine_line() {
     let (intro, old_id) = group_with_a_tablet("nohint");
     let (mut a, _folder) = open_plain(&intro);
     a.command("device.pair");
-    // An earlier version sends no hint: the join goes through without a question.
+    // An earlier version sends no hint: nothing is said about another entry.
     let plain = plain_device("nohint-plain");
     let dir = plain.identity();
     let code = dialog_code(&mut a);
@@ -1087,55 +1209,162 @@ fn the_pair_dialog_asks_nothing_for_a_device_without_a_hint() {
     a.wait("the join", 20, |h| matches!(&h.app.dialog, Some(Dialog::Pair(p)) if p.joined.is_some()));
     assert_eq!(joining.join().unwrap().unwrap(), 3);
     assert!(intro.identity().load().unwrap().state().read().unwrap().admits(&old_id));
+    let Some(Dialog::Pair(p)) = &a.app.dialog else { panic!("the pair dialog") };
+    assert!(p.joined.as_ref().unwrap().same_machine.is_none());
+    a.frames(2);
+    assert!(!tree_texts(&a).iter().any(|t| t.contains("same machine")));
 }
 
 // ---- removing another device, and what the group dialogs say to a screen reader ----
 
-/// A connector that removes a device from the list it shows, as the node does with a signed revocation.
-struct Removing {
-    devices: Arc<Mutex<Vec<taco_node::group::DeviceView>>>,
-    removed: Arc<Mutex<Vec<String>>>,
+/// A group made on this device ("desk") from a known recovery code: desk added fake-tab, fake-tab
+/// added fake-phone, desk added old-vm; a list signed with the code removed old-vm; then desk added
+/// fake-laptop, which is newer than that list.
+struct CodeGroup {
+    device: Device,
+    code: taco_identity::RecoveryCode,
+    desk: taco_identity::DeviceId,
+    tab: taco_identity::DeviceId,
+    phone: taco_identity::DeviceId,
+    laptop: taco_identity::DeviceId,
+}
+
+impl CodeGroup {
+    fn new(tag: &str) -> CodeGroup {
+        use taco_identity::{DeviceKey, RecoveryCode};
+        let device = plain_device(tag);
+        let code = RecoveryCode::from_entropy([0x5a; 16]);
+        device.identity().create_group_from(&code, "desk", |_| None).unwrap();
+        let desk = device.identity().ensure_device().unwrap();
+        let (tab, phone, vm, laptop) =
+            (DeviceKey::generate(), DeviceKey::generate(), DeviceKey::generate(), DeviceKey::generate());
+        let mut state = device.identity().read_state().unwrap();
+        state.add_device(&desk, tab.id(), "fake-tab", 10).unwrap();
+        state.add_device(&tab, phone.id(), "fake-phone", 11).unwrap();
+        // Each joined device signs its own record, as pairing does: the names outlive the `Add` entries
+        // that the list of the next epoch replaces.
+        state.describe_self(&tab, "fake-tab", None, 11).unwrap();
+        state.describe_self(&phone, "fake-phone", None, 11).unwrap();
+        state.add_device(&desk, vm.id(), "old-vm", 12).unwrap();
+        state.remove_with_code(&code.key(), &[vm.id()], 13).unwrap();
+        state.add_device(&desk, laptop.id(), "fake-laptop", 14).unwrap();
+        device.identity().save_state(&state).unwrap();
+        CodeGroup { device, code, desk: desk.id(), tab: tab.id(), phone: phone.id(), laptop: laptop.id() }
+    }
+
+    /// The panel's rows: desk is this device; the others were seen a while ago.
+    fn views(&self) -> Vec<taco_node::group::DeviceView> {
+        let state = self.device.identity().read_state().unwrap();
+        [self.desk, self.tab, self.phone, self.laptop]
+            .into_iter()
+            .map(|id| {
+                let mut d = taco_node::group::DeviceView::named(&state.name_of(&id).unwrap());
+                d.id = id.short();
+                d.device = id.to_hex();
+                d.this = id == self.desk;
+                d.online = d.this;
+                d.last_seen_secs = (!d.this).then_some(130);
+                d
+            })
+            .collect()
+    }
+
+    fn words(&self) -> String {
+        self.code.words().join(" ")
+    }
+}
+
+/// A connector that takes member lists as the node does: it checks them against its copy of the
+/// state, keeps the bytes for the test, drops the removed devices from the list it shows and answers
+/// with their names. `hold` makes it wait until the test lets it go.
+struct Recording {
+    state: Mutex<taco_identity::GroupState>,
+    devices: Mutex<Vec<taco_node::group::DeviceView>>,
+    sent: Arc<Mutex<Vec<Vec<u8>>>>,
+    hold: Option<Mutex<std::sync::mpsc::Receiver<()>>>,
     refuse: bool,
 }
 
-const FAKE_TAB_ID: &str = "42669a2f00000000000000000000000000000000000000000000000000000001";
-
-impl taco_node::group::GroupConnector for Removing {
+impl taco_node::group::GroupConnector for Recording {
     fn view(&self) -> taco_node::group::GroupView {
         let devices = self.devices.lock().unwrap().clone();
         taco_node::group::GroupView { group: "feedbeef".into(), devices, notes: Vec::new() }
     }
 
-    fn remove(&self, device: &str) -> Result<String, String> {
+    fn remove(&self, lists: &[u8]) -> Result<Vec<String>, String> {
+        if let Some(hold) = &self.hold {
+            let _ = hold.lock().unwrap().recv_timeout(Duration::from_secs(30));
+        }
         if self.refuse {
             return Err("group.state is read-only".into());
         }
-        self.removed.lock().unwrap().push(device.to_owned());
+        self.sent.lock().unwrap().push(lists.to_vec());
+        let lists = taco_identity::MemberLists::from_bytes(lists).map_err(|e| e.to_string())?;
+        let mut state = self.state.lock().unwrap();
+        state.merge_member_lists(&lists).map_err(|e| e.to_string())?;
         let mut devices = self.devices.lock().unwrap();
-        let name = devices.iter().find(|d| d.device == device).map(|d| d.name.clone()).unwrap_or_default();
-        devices.retain(|d| d.device != device);
-        Ok(name)
+        let gone: Vec<String> = devices
+            .iter()
+            .filter(|d| d.device.parse().is_ok_and(|id| state.is_removed(&id)))
+            .map(|d| d.name.clone())
+            .collect();
+        devices.retain(|d| !gone.contains(&d.name));
+        Ok(gone)
     }
 }
 
-fn open_removing(tag: &str, refuse: bool) -> (Harness, TempDir, Arc<Mutex<Vec<String>>>) {
-    let mut me = taco_node::group::DeviceView::named("desk");
-    me.this = true;
-    me.id = "2e26c48b".into();
-    me.device = format!("2e26c48b{}", "0".repeat(56));
-    me.online = true;
-    let mut tab = taco_node::group::DeviceView::named("fake-tab");
-    tab.id = "42669a2f".into();
-    tab.device = FAKE_TAB_ID.into();
-    tab.last_seen_secs = Some(130);
-    let removed = Arc::new(Mutex::new(Vec::new()));
-    let connector = Removing { devices: Arc::new(Mutex::new(vec![me, tab])), removed: removed.clone(), refuse };
-    let device = plain_device(tag);
-    let (mut h, folder) = open_plain(&device);
+struct Removal {
+    h: Harness,
+    group: CodeGroup,
+    sent: Arc<Mutex<Vec<Vec<u8>>>>,
+    _folder: TempDir,
+}
+
+fn open_removal(tag: &str, refuse: bool, hold: Option<std::sync::mpsc::Receiver<()>>) -> Removal {
+    let group = CodeGroup::new(tag);
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let connector = Recording {
+        state: Mutex::new(group.device.identity().read_state().unwrap()),
+        devices: Mutex::new(group.views()),
+        sent: sent.clone(),
+        hold: hold.map(Mutex::new),
+        refuse,
+    };
+    let (mut h, folder) = open_plain(&group.device);
     h.app.set_group_connector(Arc::new(connector));
     h.key("ctrl-alt-g");
     h.wait("the group panel to read the group", 5, |h| h.ui.rect_of(Id::new("group-rename")).is_some());
-    (h, folder, removed)
+    Removal { h, group, sent, _folder: folder }
+}
+
+/// Selects the row of `id` in the Group panel and opens "Remove ... from group...".
+fn open_remove_for(h: &mut Harness, name: &str, id: taco_identity::DeviceId) {
+    h.click(Id::new("group-devices").with(format!("{name}-{}", id.short()).as_str()));
+    h.ui.accessibility().expect(Role::Button, &format!("Remove {name} from group..."));
+    h.click(Id::new("group-remove"));
+    assert!(matches!(h.app.dialog, Some(Dialog::Remove(_))), "{}", h.status());
+}
+
+fn check_box_of(h: &Harness, starts: &str) -> (bool, bool) {
+    let tree = h.ui.accessibility();
+    let node = tree
+        .by_role(Role::CheckBox)
+        .into_iter()
+        .find(|n| n.label().is_some_and(|l| l.starts_with(starts)))
+        .unwrap_or_else(|| panic!("no check box {starts}\n{}", tree.dump()));
+    (node.toggled() == Some(accesskit::Toggled::True), node.raw().is_disabled())
+}
+
+fn remove_button(h: &Harness) -> (String, bool) {
+    let tree = h.ui.accessibility();
+    let node = tree
+        .by_role(Role::Button)
+        .into_iter()
+        .find(|n| {
+            n.label().is_some_and(|l| l.starts_with("Remove ") && (l.ends_with(" device") || l.ends_with(" devices")))
+        })
+        .unwrap_or_else(|| panic!("no remove button\n{}", tree.dump()));
+    (node.label().unwrap().to_owned(), !node.raw().is_disabled())
 }
 
 /// The buttons named "Close" in the whole window: the dialog's own header adds one.
@@ -1152,88 +1381,295 @@ fn audit_dialog(h: &Harness, what: &str, closes_without_dialog: usize) {
     assert_eq!(close_buttons(h), closes_without_dialog + 1, "{what}: one Close, the header's\n{}", t.dump());
 }
 
+const NOT_HEARD: &str = "This device has not heard another device of the group yet. A list signed now may miss \
+                         devices added elsewhere since.";
+
+/// Review 2, point 13: the old laptop X made the group and added this desk and a tablet; the desk
+/// added a phone. Removing X ticks the tablet, and neither the desk nor the phone the desk paired.
 #[test]
-fn removing_another_device_asks_with_its_name_id_and_last_seen_then_removes_it() {
-    let (mut h, _folder, removed) = open_removing("remove-device", false);
+fn the_remove_dialog_keeps_the_devices_this_one_paired() {
+    use taco_identity::{DeviceKey, GroupState, RecoveryCode};
+    let device = plain_device("remove-subtree");
+    let code = RecoveryCode::from_entropy([0x3c; 16]);
+    let desk = device.identity().ensure_device().unwrap();
+    let (x, phone, tablet, vm) =
+        (DeviceKey::generate(), DeviceKey::generate(), DeviceKey::generate(), DeviceKey::generate());
+    let mut state = GroupState::create(&code.key(), &x, "fake-old-laptop", 10).unwrap();
+    state.add_device(&x, desk.id(), "desk", 11).unwrap();
+    state.add_device(&desk, phone.id(), "fake-phone", 12).unwrap();
+    state.add_device(&x, tablet.id(), "fake-tablet", 12).unwrap();
+    state.add_device(&x, vm.id(), "old-vm", 12).unwrap();
+    for (key, name) in [(&desk, "desk"), (&phone, "fake-phone"), (&tablet, "fake-tablet")] {
+        state.describe_self(key, name, None, 13).unwrap();
+    }
+    // A use of the code puts everyone else into the list, so nothing is "added since".
+    state.remove_with_code(&code.key(), &[vm.id()], 14).unwrap();
+    device.identity().save_state(&state).unwrap();
+    let views = [x.id(), desk.id(), phone.id(), tablet.id()]
+        .into_iter()
+        .map(|id| {
+            let mut d = taco_node::group::DeviceView::named(&state.name_of(&id).unwrap());
+            d.id = id.short();
+            d.device = id.to_hex();
+            d.this = id == desk.id();
+            d.online = d.this;
+            d.last_seen_secs = (!d.this).then_some(130);
+            d
+        })
+        .collect();
+    let connector = Recording {
+        state: Mutex::new(state),
+        devices: Mutex::new(views),
+        sent: Arc::new(Mutex::new(Vec::new())),
+        hold: None,
+        refuse: false,
+    };
+    let (mut h, _folder) = open_plain(&device);
+    h.app.set_group_connector(Arc::new(connector));
+    h.key("ctrl-alt-g");
+    h.wait("the group panel to read the group", 5, |h| h.ui.rect_of(Id::new("group-rename")).is_some());
+
+    open_remove_for(&mut h, "fake-old-laptop", x.id());
+    let Some(Dialog::Remove(r)) = &h.app.dialog else { unreachable!() };
+    let listed: Vec<_> = r.entries.iter().map(|e| (e.id, e.reason)).collect();
+    assert_eq!(
+        listed,
+        [(x.id(), taco_app::RemoveReason::Selected), (tablet.id(), taco_app::RemoveReason::AddedByLeaving)],
+        "the phone this desk paired is not in the list"
+    );
+}
+
+#[test]
+fn the_remove_dialog_lists_what_leaves_and_what_was_added_since_the_last_list() {
+    let Removal { mut h, group, sent, .. } = open_removal("remove-lists", false, None);
     let closes = close_buttons(&h);
     // Nothing is selected yet, then this device is: there is nothing to remove.
     assert!(h.ui.rect_of(Id::new("group-remove")).is_none());
-    h.click(Id::new("group-devices").with("desk-2e26c48b"));
+    h.click(Id::new("group-devices").with(format!("desk-{}", group.desk.short()).as_str()));
     assert!(h.ui.rect_of(Id::new("group-remove")).is_none(), "this device leaves, it is not removed");
     h.command("group.remove");
     assert!(h.app.dialog.is_none());
     assert!(h.status().contains("Leave this group"), "{}", h.status());
 
-    // Another device: the button names it, and the confirmation names it, its id and when it was last seen.
-    h.click(Id::new("group-devices").with("fake-tab-42669a2f"));
-    h.ui.accessibility().expect(Role::Button, "Remove fake-tab from group...");
-    h.click(Id::new("group-remove"));
-    let Some(Dialog::Remove(r)) = &h.app.dialog else { panic!("no remove dialog") };
-    assert_eq!((r.device.as_str(), r.name.as_str(), r.short.as_str()), (FAKE_TAB_ID, "fake-tab", "42669a2f"));
-    assert_eq!(r.seen, "last seen 2 min ago");
+    open_remove_for(&mut h, "fake-tab", group.tab);
+    let Some(Dialog::Remove(r)) = &h.app.dialog else { unreachable!() };
+    let listed: Vec<_> = r.entries.iter().map(|e| (e.id, e.reason, e.ticked)).collect();
+    assert_eq!(
+        listed,
+        [
+            (group.tab, taco_app::RemoveReason::Selected, true),
+            (group.phone, taco_app::RemoveReason::AddedByLeaving, true),
+            (group.laptop, taco_app::RemoveReason::AddedSinceList, false),
+        ],
+        "this device is never in the list"
+    );
     let t = h.ui.accessibility();
     t.expect(Role::Dialog, "Remove a device from the group");
-    t.expect(Role::Label, "Remove \"fake-tab\" (id 42669a2f), last seen 2 min ago?");
-    let what = t
-        .by_role(Role::Label)
-        .into_iter()
-        .filter_map(|n| n.label().map(str::to_owned))
-        .find(|l| l.starts_with("fake-tab loses access"))
-        .expect("the dialog says what happens");
-    for words in ["sessions", "agents", "address list", "pair it again"] {
-        assert!(what.contains(words), "{what}");
-    }
-    t.expect(Role::Button, "Remove from group");
-    t.expect(Role::Button, "Cancel");
-    assert_eq!(h.ui.cx.focused_id(), Some(Id::new("session-close")), "Enter does not remove: Cancel has the focus");
+    let tab = format!("fake-tab, id {}, added by desk, last seen 2 min ago", group.tab.short());
+    assert_eq!(check_box_of(&h, &tab), (true, true), "the selected device is ticked and stays ticked");
+    let phone = format!(
+        "fake-phone, id {}, added by fake-tab, last seen 2 min ago, added only by a device that leaves",
+        group.phone.short()
+    );
+    assert_eq!(check_box_of(&h, &phone), (true, false), "a descendant is ticked and can be unticked");
+    t.expect(Role::Label, "Added since the last list signed with the recovery code");
+    let laptop = format!("fake-laptop, id {}", group.laptop.short());
+    assert_eq!(check_box_of(&h, &laptop), (false, false));
+    // The folder has no record of hearing the group: the dialog warns, and the person can go on.
+    t.expect(Role::Label, NOT_HEARD);
+    let field = t.expect(Role::PasswordInput, "Recovery code");
+    assert_eq!(field.value(), None);
+    assert!(field.is_focused(), "the focus starts in the code field");
+    assert_eq!(remove_button(&h), ("Remove 2 devices".to_owned(), false), "no code, no removal");
     audit_dialog(&h, "the remove dialog", closes);
 
-    // Cancel removes nothing.
+    // Unticking the descendant and ticking the newer device change the count.
+    h.click(Id::new("remove-device").with(1usize));
+    h.click(Id::new("remove-device").with(2usize));
+    assert_eq!(check_box_of(&h, &phone), (false, false));
+    assert!(check_box_of(&h, &laptop).0);
+    // The selected device cannot be unticked.
+    h.click(Id::new("remove-device").with(0usize));
+    assert_eq!(check_box_of(&h, &tab), (true, true));
+    assert_eq!(remove_button(&h).0, "Remove 2 devices");
+
+    // Cancel sends nothing.
     h.click(Id::new("session-close"));
     assert!(h.app.dialog.is_none());
-    assert!(removed.lock().unwrap().is_empty());
+    assert!(sent.lock().unwrap().is_empty());
+}
 
-    // The palette command acts on the same selection; confirming removes the device by its whole id.
+/// A browser has no identity folder: it takes no recovery code, so the panel offers no removal and
+/// the command opens no code field.
+#[test]
+fn a_browser_offers_no_removal_and_takes_no_code() {
+    let Removal { mut h, group, sent, .. } = open_removal("remove-browser", false, None);
+    h.app.host.identity = None;
+    h.click(Id::new("group-devices").with(format!("fake-tab-{}", group.tab.short()).as_str()));
+    assert!(h.ui.rect_of(Id::new("group-remove")).is_none(), "no Remove button in a browser");
     h.command("group.remove");
+    assert!(h.app.dialog.is_none(), "no dialog, no code field");
+    assert!(h.status().contains("takes no recovery code"), "{}", h.status());
+    assert!(h.ui.accessibility().by_role(Role::PasswordInput).is_empty());
+    assert!(sent.lock().unwrap().is_empty());
+}
+
+#[test]
+fn the_code_field_keeps_its_words_out_of_the_tree_and_a_wrong_code_sends_nothing() {
+    let Removal { mut h, group, sent, .. } = open_removal("remove-wrong", false, None);
+    open_remove_for(&mut h, "fake-tab", group.tab);
+    let before = tree_texts(&h);
+    let words = group.code.words();
+    h.type_text(&words[..5].join(" "));
+    let tree = h.ui.accessibility();
+    let field = tree.expect(Role::PasswordInput, "Recovery code");
+    assert_eq!(field.value(), None, "the typed words are not the field's value");
+    assert_eq!(field.description(), Some("5 of 12 words recognized."));
+    h.ui.accessibility().expect(Role::Status, "5 of 12 words recognized.");
+    // "Show the words" draws them; the tree still does not have them.
+    h.click(Id::new("remove-code-show"));
+    assert_eq!(h.ui.accessibility().expect(Role::Switch, "Show the words").toggled(), Some(accesskit::Toggled::True));
+    let leaked: Vec<String> = tree_texts(&h)
+        .into_iter()
+        .filter(|t| !before.contains(t) && words[..5].iter().any(|w| t.contains(w)))
+        .collect();
+    assert!(leaked.is_empty(), "typed words reached the tree: {leaked:?}");
+    // Copy and cut take nothing out of the field.
+    h.click(Id::new("remove-code"));
+    let copies = h.ui.cx.clipboard_writes();
+    h.key("ctrl-c");
+    h.key("ctrl-x");
+    assert_eq!(h.ui.cx.clipboard_writes(), copies, "nothing was copied");
+    assert_eq!(
+        h.ui.accessibility().expect(Role::PasswordInput, "Recovery code").description(),
+        Some("5 of 12 words recognized."),
+        "cut removed nothing"
+    );
+    // Backspace takes the last letter; a word that is not on the list is named.
+    h.type_text(" zzzz");
+    h.ui.accessibility().expect(Role::Status, "Word 6 is not on the list of recovery words.");
+    for _ in 0..5 {
+        h.key("backspace");
+    }
+    h.ui.accessibility().expect(Role::Status, "5 of 12 words recognized.");
+
+    // The code of another group: refused while it is typed, the button stays off, Enter sends nothing.
+    for _ in 0..words[..5].join(" ").len() {
+        h.key("backspace");
+    }
+    let other = taco_identity::RecoveryCode::from_entropy([0x11; 16]);
+    h.type_text(&other.words().join(" "));
+    h.ui.accessibility().expect(Role::Status, "This is not the recovery code of this group.");
+    assert!(!remove_button(&h).1);
+    h.click(Id::new("remove-confirm"));
+    h.key("enter");
+    h.frames(5);
+    assert!(sent.lock().unwrap().is_empty(), "a wrong code sends nothing");
+    assert!(matches!(&h.app.dialog, Some(Dialog::Remove(r)) if r.pending.is_none()));
+}
+
+#[test]
+fn the_right_code_signs_a_list_without_the_ticked_devices_and_hands_it_to_the_node() {
+    let Removal { mut h, group, sent, .. } = open_removal("remove-right", false, None);
+    let mut expected = group.device.identity().read_state().unwrap();
+    open_remove_for(&mut h, "fake-tab", group.tab);
+    // fake-phone stays, fake-laptop goes with fake-tab.
+    h.click(Id::new("remove-device").with(1usize));
+    h.click(Id::new("remove-device").with(2usize));
+    h.click(Id::new("remove-code"));
+    h.type_text(&group.words());
+    h.ui.accessibility().expect(Role::Status, "12 of 12 words recognized.");
+    assert_eq!(remove_button(&h), ("Remove 2 devices".to_owned(), true));
     h.click(Id::new("remove-confirm"));
     h.wait("the removal", 10, |h| h.app.dialog.is_none());
-    assert_eq!(*removed.lock().unwrap(), [FAKE_TAB_ID.to_owned()]);
-    assert!(h.status().contains("Removed fake-tab from the group"), "{}", h.status());
+
+    let sent = sent.lock().unwrap();
+    assert_eq!(sent.len(), 1, "one list went to the node");
+    let lists = taco_identity::MemberLists::from_bytes(&sent[0]).unwrap();
+    assert!(expected.merge_member_lists(&lists).unwrap(), "the lists change the group");
+    assert!(expected.is_removed(&group.tab) && expected.is_removed(&group.laptop));
+    assert!(expected.admits(&group.desk) && expected.admits(&group.phone));
+    assert!(
+        h.status().contains("Removed fake-tab, fake-laptop from the group"),
+        "the names the node gave back: {}",
+        h.status()
+    );
     let rows: Vec<String> =
         h.ui.accessibility().by_role(Role::TreeItem).into_iter().filter_map(|n| n.label().map(str::to_owned)).collect();
-    assert!(!rows.iter().any(|l| l.starts_with("fake-tab")), "the removed device is not listed: {rows:?}");
-    assert!(h.ui.rect_of(Id::new("group-remove")).is_none());
+    assert!(!rows.iter().any(|l| l.starts_with("fake-tab") || l.starts_with("fake-laptop")), "{rows:?}");
+    assert!(rows.iter().any(|l| l.starts_with("fake-phone")), "{rows:?}");
+}
+
+#[test]
+fn the_window_keeps_drawing_while_the_node_takes_the_list() {
+    let (release, hold) = std::sync::mpsc::channel();
+    let Removal { mut h, group, sent, .. } = open_removal("remove-slow", false, Some(hold));
+    open_remove_for(&mut h, "fake-tab", group.tab);
+    h.type_text(&group.words());
+    h.click(Id::new("remove-confirm"));
+    // The connector waits; the frames go on and say what is happening.
+    let started = Instant::now();
+    h.frames(20);
+    assert!(started.elapsed() < Duration::from_secs(5), "the frames did not wait for the node");
+    h.ui.accessibility().expect(Role::Status, "Removing...");
+    assert!(matches!(&h.app.dialog, Some(Dialog::Remove(r)) if r.pending.is_some()));
+    assert!(!remove_button(&h).1, "no second removal while one runs");
+    // The field was emptied when the removal started.
+    assert_eq!(
+        h.ui.accessibility().expect(Role::PasswordInput, "Recovery code").description(),
+        Some("0 of 12 words recognized.")
+    );
+    release.send(()).unwrap();
+    h.wait("the removal", 10, |h| h.app.dialog.is_none());
+    assert_eq!(sent.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn the_remove_dialog_warns_only_when_this_device_has_not_heard_the_group_for_a_week() {
+    let Removal { mut h, group, .. } = open_removal("remove-stale", false, None);
+    let now = taco_app::identity::unix_now();
+    group.device.identity().mark_seen(now - 60).unwrap();
+    open_remove_for(&mut h, "fake-tab", group.tab);
+    assert!(!tree_texts(&h).iter().any(|t| t.contains("A list signed now")), "heard a minute ago: no warning");
+    h.click(Id::new("session-close"));
+
+    group.device.identity().mark_seen(now - 8 * 24 * 3600).unwrap();
+    h.command("group.remove");
+    let warning = tree_texts(&h)
+        .into_iter()
+        .find(|t| t.starts_with("This device last heard the group on "))
+        .expect("the warning with the date");
+    assert!(warning.ends_with("A list signed now may miss devices added elsewhere since."), "{warning}");
 }
 
 #[test]
 fn a_failed_removal_keeps_the_dialog_with_the_reason_as_a_status() {
-    let (mut h, _folder, removed) = open_removing("remove-fails", true);
+    let Removal { mut h, group, sent, .. } = open_removal("remove-fails", true, None);
     let closes = close_buttons(&h);
-    h.click(Id::new("group-devices").with("fake-tab-42669a2f"));
-    h.click(Id::new("group-remove"));
+    open_remove_for(&mut h, "fake-tab", group.tab);
+    h.type_text(&group.words());
     h.click(Id::new("remove-confirm"));
     h.wait("the failure", 10, |h| matches!(&h.app.dialog, Some(Dialog::Remove(r)) if r.error.is_some()));
     h.frames(2);
     h.ui.accessibility().expect(Role::Status, "Removing failed: group.state is read-only");
-    h.ui.accessibility().expect(Role::Button, "Remove from group");
+    assert_eq!(remove_button(&h), ("Remove 2 devices".to_owned(), false), "the code has to be typed again");
     audit_dialog(&h, "the failed removal", closes);
-    assert!(removed.lock().unwrap().is_empty());
+    assert!(sent.lock().unwrap().is_empty());
 }
 
 #[test]
 fn a_pair_dialog_that_cannot_start_says_why_in_the_tree_and_has_one_close() {
-    // A device that joined a group holds no group key, so it cannot pair others.
-    let device = plain_device("pair-no-key");
-    device.identity().create_group("joined").unwrap();
-    std::fs::remove_file(device.identity().path().join("group.key")).unwrap();
+    let device = plain_device("pair-fails");
+    device.identity().create_group("this-one").unwrap();
     let (mut h, _folder) = open_plain(&device);
+    h.app.set_pair_starter(Arc::new(|_, _| Err(std::io::Error::other("no address to listen on"))));
     let closes = close_buttons(&h);
     h.command("device.pair");
     h.wait("the pairing to fail", 10, |h| matches!(&h.app.dialog, Some(Dialog::Pair(p)) if p.host.ready().is_none() && !matches!(p.host, taco_app::PairState::Preparing(_))));
     h.frames(2);
     let t = h.ui.accessibility();
     t.expect(Role::Dialog, "Pair a device");
-    t.expect(Role::Status, "Cannot start pairing: this device has no group key to enroll others with");
+    t.expect(Role::Status, "Cannot start pairing: no address to listen on");
     t.expect(Role::Button, "OK");
     audit_dialog(&h, "the pair dialog that failed", closes);
     h.click(Id::new("session-close"));

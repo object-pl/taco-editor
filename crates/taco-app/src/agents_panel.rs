@@ -2714,6 +2714,10 @@ impl App {
         let confirm = move |cx: &mut Cx| send(cx, q, Msg::Agents(AgentsMsg::ConfirmDelete));
         let cancel = move |cx: &mut Cx| send(cx, q, Msg::Agents(AgentsMsg::CancelDelete));
         let mut body = div().col().gap(10.0).p(16.0);
+        // Every sentence of the dialog is in the accessibility tree as a label, as in the dialogs of
+        // the Group panel: a screen reader reads what is deleted and what happens to the worktrees
+        // and the branches, not only the buttons.
+        let said = |e: Element, s: &str| e.access(Access::new(Role::Label).label(s));
         let (title, confirm_label): (&str, String) = match dlg {
             DeleteDialog::Single { node, agent, display, branch, running, branch_info, delete_branch } => {
                 let heading = if *running { "Stop and delete session" } else { "Delete session" };
@@ -2721,7 +2725,7 @@ impl App {
                 // Which session this is, in words that tell it from the others: a title can be
                 // shared, the name and the branch cannot.
                 if display != agent {
-                    body = body.child(text(display, t.ui_text().weight(600), t.text).wrapped());
+                    body = body.child(said(text(display, t.ui_text().weight(600), t.text).wrapped(), display));
                 }
                 body = body.child(
                     text(format!("Session {agent} on {node}, branch {branch}"), t.small_mono(), t.text)
@@ -2733,60 +2737,29 @@ impl App {
                         ),
                 );
                 if *running {
-                    body = body.child(
-                        text(
-                            "This session is still running. It will be stopped first and any pending approvals will be dropped.",
-                            t.ui_text(),
-                            t.note,
-                        )
-                        .wrapped(),
-                    );
+                    let s = "This session is still running. It will be stopped first and any pending approvals will be dropped.";
+                    body = body.child(said(text(s, t.ui_text(), t.note).wrapped(), s));
                 }
-                body = body.child(
-                    text(
-                        "The agent's worktree inside the agents worktree folder will be removed.",
-                        t.ui_text(),
-                        t.text_muted,
-                    )
-                    .wrapped(),
-                );
+                let s = "The agent's worktree inside the agents worktree folder will be removed.";
+                body = body.child(said(text(s, t.ui_text(), t.text_muted).wrapped(), s));
                 let show_branch_toggle = match branch_info {
                     Some((base, commits @ 1..)) => {
                         let word = if *commits == 1 { "commit" } else { "commits" };
-                        body = body.child(
-                            text(
-                                format!(
-                                    "Branch {branch} has {commits} {word} not merged into {base} and will be kept."
-                                ),
-                                t.ui_text(),
-                                t.text,
-                            )
-                            .wrapped(),
-                        );
+                        let s =
+                            format!("Branch {branch} has {commits} {word} not merged into {base} and will be kept.");
+                        body = body.child(said(text(&s, t.ui_text(), t.text).wrapped(), &s));
                         true
                     }
                     Some((_, 0)) => {
-                        body = body.child(
-                            text(
-                                format!("Branch {branch} has no unmerged commits and will also be deleted."),
-                                t.ui_text(),
-                                t.text_muted,
-                            )
-                            .wrapped(),
-                        );
+                        let s = format!("Branch {branch} has no unmerged commits and will also be deleted.");
+                        body = body.child(said(text(&s, t.ui_text(), t.text_muted).wrapped(), &s));
                         false
                     }
                     None => {
-                        body = body.child(
-                            text(
-                                format!(
-                                    "Branch {branch} will be kept if it has commits not merged into the base branch, or deleted otherwise."
-                                ),
-                                t.ui_text(),
-                                t.text_muted,
-                            )
-                            .wrapped(),
+                        let s = format!(
+                            "Branch {branch} will be kept if it has commits not merged into the base branch, or deleted otherwise."
                         );
+                        body = body.child(said(text(&s, t.ui_text(), t.text_muted).wrapped(), &s));
                         true
                     }
                 };
@@ -2825,24 +2798,30 @@ impl App {
             DeleteDialog::AllFinished { targets } => {
                 let count = targets.len();
                 let word = if count == 1 { "session" } else { "sessions" };
-                body = body
-                    .child(text(format!("Delete {count} finished {word}?"), t.ui_text().weight(600), t.text).wrapped());
-                let listing: String = targets
+                let question = format!("Delete {count} finished {word}?");
+                body = body.child(said(text(&question, t.ui_text().weight(600), t.text).wrapped(), &question));
+                // One line per session, each a label of its own, so that a screen reader reads them
+                // one at a time; the bullet is drawn, not read.
+                let mut lines: Vec<(String, String)> = targets
                     .iter()
                     .take(8)
-                    .map(|(node, _, display, branch)| format!("• {display} ({branch}) on {node}"))
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                let extra = if count > 8 { format!("\n...and {} more", count - 8) } else { String::new() };
-                body = body.child(text(format!("{listing}{extra}"), t.small_mono(), t.text_muted).wrapped());
-                body = body.child(
-                    text(
-                        "Their worktrees inside the agents worktree folder will be removed. Branches with unmerged commits will be kept; merged branches will be deleted.",
-                        t.ui_text(),
-                        t.text_muted,
-                    )
-                    .wrapped(),
-                );
+                    .map(|(node, _, display, branch)| {
+                        let said = format!("{display} ({branch}) on {node}");
+                        (format!("• {said}"), said)
+                    })
+                    .collect();
+                if count > 8 {
+                    let more = format!("...and {} more", count - 8);
+                    lines.push((more.clone(), more));
+                }
+                let mut listing = div().col();
+                for (shown, read) in &lines {
+                    listing = listing.child(said(text(shown, t.small_mono(), t.text_muted).wrapped(), read));
+                }
+                body = body.child(listing);
+                let s = "Their worktrees inside the agents worktree folder will be removed. Branches with unmerged \
+                         commits will be kept; merged branches will be deleted.";
+                body = body.child(said(text(s, t.ui_text(), t.text_muted).wrapped(), s));
                 ("Delete finished sessions", format!("Delete {count} {word}"))
             }
         };
