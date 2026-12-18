@@ -1,0 +1,16 @@
+[package]
+name = "taco-module"
+description = "The .taco module container: manifest, payload and ed25519 signature"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+base64.workspace = true
+ed25519-dalek.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+toml.workspace = true
+zip.workspace = true

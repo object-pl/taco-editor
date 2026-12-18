@@ -21,6 +21,7 @@ members = [
     "crates/taco-pair",
     "crates/taco-update",
     "crates/taco-policy",
+    "crates/taco-module",
     "crates/taco-automation",
     "crates/taco-fake-lsp",
     "tests/acceptance",
@@ -70,7 +71,10 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "io-std", "io-util"] }
+toml = "1"
 tracing = "0.1"
+# Stored (uncompressed) entries are enough for a `.taco` container; no compression backends needed.
+zip = { version = "2.6.1", default-features = false }
 
 # The web bundle (scripts/build-web.sh): smaller than a plain release build, linked once.
 [profile.web]
