@@ -46,7 +46,7 @@ fn read_entries(bytes: &[u8]) -> Vec<(String, Vec<u8>)> {
         let mut entry = archive.by_index(index).unwrap();
         let mut data = Vec::new();
         entry.read_to_end(&mut data).unwrap();
-        entries.push((entry.name().to_string(), data));
+        entries.push((entry.name().unwrap().into_owned(), data));
     }
     entries
 }
@@ -211,6 +211,21 @@ fn missing_payload_is_refused() {
     let bytes =
         zip_entries(&[("module.toml", manifest_toml.as_bytes()), ("queries/phl.scm", b"(highlights) @keyword")]);
     assert!(matches!(Module::open(&bytes), Err(ModuleError::MissingPayload(_))));
+}
+
+#[test]
+fn inconsistent_local_header_is_refused() {
+    let manifest = language_manifest();
+    let payload = language_payload();
+    let bytes = Module::build(&manifest, &payload, &signing_key()).unwrap();
+    let position = bytes
+        .windows(MANIFEST_FILE.len())
+        .position(|window| window == MANIFEST_FILE.as_bytes())
+        .expect("local header contains module.toml");
+    let mut tampered = bytes.clone();
+    tampered[position + MANIFEST_FILE.len() - 1] = b'X';
+    let error = Module::open(&tampered).unwrap_err();
+    assert!(matches!(error, ModuleError::BadManifest(_)), "unexpected error: {error}");
 }
 
 #[test]

@@ -74,7 +74,7 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"
 toml = "1"
 tracing = "0.1"
 # Stored (uncompressed) entries are enough for a `.taco` container; no compression backends needed.
-zip = { version = "2.6.1", default-features = false }
+zip = { version = "9.9.0", default-features = false }
 
 # The web bundle (scripts/build-web.sh): smaller than a plain release build, linked once.
 [profile.web]

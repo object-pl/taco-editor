@@ -126,6 +126,11 @@ impl Module {
                 ModuleError::BadManifest(format!("not a .taco ZIP archive: {err}"))
             }
         })?;
+        // `.taco` files come from outside, so local headers must agree with the central directory
+        // and no local entry may be missing from it (zip >= 9.0.5, RUSTSEC-2026-0548).
+        archive
+            .validate_header_consistency()
+            .map_err(|err| ModuleError::BadManifest(format!("inconsistent ZIP headers: {err}")))?;
 
         let manifest_text = read_entry(&mut archive, MANIFEST_FILE)?.ok_or(ModuleError::MissingManifest)?;
         let manifest_text = String::from_utf8(manifest_text)
@@ -142,7 +147,10 @@ impl Module {
             if entry.is_dir() {
                 continue;
             }
-            let name = entry.name().to_string();
+            let name = entry
+                .name()
+                .map_err(|e| ModuleError::BadManifest(format!("cannot decode archive entry name: {e}")))?
+                .into_owned();
             if matches!(name.as_str(), MANIFEST_FILE | SIGNATURE_FILE | PUBLIC_KEY_FILE) {
                 continue;
             }
