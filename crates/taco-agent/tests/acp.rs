@@ -713,7 +713,8 @@ fn the_anthropic_provider_sends_messages_with_tools_and_reads_tool_use() {
     assert_eq!(first.body["model"], "claude-sonnet-5-5");
     assert_eq!(first.body["stream"], true);
     assert_eq!(first.body["max_tokens"], 8192);
-    assert!(first.body["system"].as_str().unwrap().contains("Taco's coding agent"));
+    let system = first.body["system"].as_str().or_else(|| first.body["system"][0]["text"].as_str()).unwrap();
+    assert!(system.contains("Taco's coding agent"));
     assert_eq!(first.body["messages"][0]["role"], "user");
     assert_eq!(first.body["tools"].as_array().unwrap().len(), 6);
     assert_eq!(first.body["tools"][0]["input_schema"]["type"], "object");

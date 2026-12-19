@@ -34,6 +34,7 @@ pub const USAGE: &str = "taco-agent: Taco's own coding agent. It speaks ACP (ver
   --max-steps N           model requests in one turn before the turn stops (default 40)
   --command-timeout SECS  longest a command the user approved may run (default 120)
   --no-thinking           openai: ask the server not to let the model think first (chat_template_kwargs.enable_thinking=false)
+  --no-prompt-cache       anthropic: do not mark the system prompt and tools for prompt caching (on by default)
   --version";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -87,6 +88,8 @@ pub struct Config {
     pub max_steps: usize,
     pub command_timeout: Duration,
     pub thinking: bool,
+    /// Anthropic: mark the stable prefix (system prompt and tools) with `cache_control`.
+    pub prompt_cache: bool,
 }
 
 impl fmt::Debug for Config {
@@ -123,6 +126,7 @@ impl Config {
             max_steps: 40,
             command_timeout: Duration::from_secs(120),
             thinking: true,
+            prompt_cache: true,
         }
     }
 
@@ -151,6 +155,7 @@ impl Config {
         let mut steps = None;
         let mut timeout = None;
         let mut thinking = true;
+        let mut prompt_cache = true;
         let mut it = args.iter();
         while let Some(arg) = it.next() {
             let mut value = |name: &str| it.next().cloned().ok_or_else(|| format!("{name} needs a value"));
@@ -166,6 +171,7 @@ impl Config {
                 "--max-steps" => steps = Some(number(&value("--max-steps")?, "--max-steps")?),
                 "--command-timeout" => timeout = Some(number(&value("--command-timeout")?, "--command-timeout")?),
                 "--no-thinking" => thinking = false,
+                "--no-prompt-cache" => prompt_cache = false,
                 other => return Err(format!("unknown argument {other}; see --help")),
             }
         }
@@ -185,6 +191,7 @@ impl Config {
         let mut config = Config::new(&endpoint, &model).with_key(env(&key_env)).with_provider(provider);
         config.key_env = key_env;
         config.thinking = thinking;
+        config.prompt_cache = prompt_cache;
         if let Some(n) = context {
             if n < 2048 {
                 return Err("--context-tokens must be at least 2048".into());

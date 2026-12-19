@@ -4,6 +4,11 @@
 //! `content_block_start`, `content_block_delta`, `message_delta`, `message_stop`).
 //!
 //! Extended thinking is not requested, so the answer holds no thinking blocks to send back.
+//!
+//! Prompt caching is on by default: the stable prefix (the system prompt and the tool definitions)
+//! gets `cache_control: {"type": "ephemeral"}`, so later requests of a long conversation read it
+//! from the provider's cache. The conversation history stays uncached, and `--no-prompt-cache`
+//! turns the markers off.
 
 use std::sync::atomic::AtomicBool;
 
@@ -21,6 +26,7 @@ pub struct Anthropic {
     key: String,
     model: String,
     max_tokens: usize,
+    prompt_cache: bool,
 }
 
 impl Anthropic {
@@ -34,6 +40,7 @@ impl Anthropic {
             key: key.to_owned(),
             model: config.model.clone(),
             max_tokens: config.max_output_tokens,
+            prompt_cache: config.prompt_cache,
         })
     }
 
@@ -79,6 +86,13 @@ impl Anthropic {
                 }
             }
         }
+        // A cache breakpoint on the system block caches the system prompt; the one on the last tool
+        // covers the definitions before it. Both stay the same between turns.
+        let system = if self.prompt_cache {
+            json!([{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}])
+        } else {
+            json!(system)
+        };
         let mut body = json!({
             "model": self.model,
             "max_tokens": self.max_tokens,
@@ -87,10 +101,16 @@ impl Anthropic {
             "stream": true,
         });
         if !tools.is_empty() {
-            body["tools"] = tools
+            let mut definitions: Vec<Value> = tools
                 .iter()
                 .map(|t| json!({"name": t.name, "description": t.description, "input_schema": t.parameters}))
                 .collect();
+            if self.prompt_cache
+                && let Some(last) = definitions.last_mut()
+            {
+                last["cache_control"] = json!({"type": "ephemeral"});
+            }
+            body["tools"] = Value::Array(definitions);
         }
         body
     }
@@ -369,7 +389,7 @@ mod tests {
         ];
         let tools = [ToolDef { name: "list_dir", description: "d", parameters: json!({"type": "object"}) }];
         let body = client().body("system text", &history, &tools);
-        assert_eq!(body["system"], "system text");
+        assert_eq!(body["system"][0]["text"], "system text");
         assert_eq!(body["stream"], true);
         assert_eq!(body["max_tokens"], 8192);
         let messages = body["messages"].as_array().unwrap();
@@ -392,5 +412,104 @@ mod tests {
     fn a_missing_key_is_refused_at_start() {
         let config = Config::new("https://api.example.com/v1", "m");
         assert!(Anthropic::new(&config).err().unwrap().contains("API key"));
+    }
+
+    fn tools() -> Vec<ToolDef> {
+        vec![
+            ToolDef { name: "read_file", description: "read", parameters: json!({"type": "object"}) },
+            ToolDef { name: "list_dir", description: "list", parameters: json!({"type": "object", "properties": {}}) },
+        ]
+    }
+
+    fn config_without_cache() -> Config {
+        let args: Vec<String> = ["--provider", "anthropic", "--no-prompt-cache", "--key-env", "TEST_KEY"]
+            .iter()
+            .map(|s| (*s).to_owned())
+            .collect();
+        let lookup = |name: &str| (name == "TEST_KEY").then(|| "fake-key".to_owned());
+        match Config::parse(&args, &lookup).unwrap() {
+            crate::config::Parsed::Run(config) => config,
+            crate::config::Parsed::Print(_) => panic!("expected a runnable config"),
+        }
+    }
+
+    #[test]
+    fn prompt_caching_marks_the_system_block_and_the_last_tool() {
+        let history = [Msg::User("hello".into())];
+        let body = client().body("system text", &history, &tools());
+        assert_eq!(
+            body["system"],
+            json!([{"type": "text", "text": "system text", "cache_control": {"type": "ephemeral"}}])
+        );
+        let listed = body["tools"].as_array().unwrap();
+        assert_eq!(listed.len(), 2);
+        assert!(listed[0].get("cache_control").is_none());
+        // One breakpoint on the last tool caches the whole tools prefix.
+        assert_eq!(listed[1]["cache_control"], json!({"type": "ephemeral"}));
+        // Conversation messages are never marked.
+        assert!(!body["messages"].to_string().contains("cache_control"));
+    }
+
+    #[test]
+    fn prompt_caching_still_marks_the_system_without_tools() {
+        let body = client().body("system text", &[], &[]);
+        assert_eq!(body["system"][0]["cache_control"], json!({"type": "ephemeral"}));
+        assert!(body.get("tools").is_none());
+    }
+
+    #[test]
+    fn no_prompt_cache_leaves_the_body_exactly_as_before() {
+        let config = config_without_cache();
+        assert!(!config.prompt_cache);
+        let client = Anthropic::new(&config).unwrap();
+        let history = [
+            Msg::User("go".into()),
+            Msg::Assistant {
+                text: "calling".into(),
+                calls: vec![ToolCall { id: "a".into(), name: "read_file".into(), arguments: r#"{"path":"x"}"#.into() }],
+            },
+        ];
+        let body = client.body("system text", &history, &tools());
+        assert_eq!(body["system"], "system text");
+        assert_eq!(body["model"], "claude-sonnet-5-5");
+        assert_eq!(body["max_tokens"], 8192);
+        assert_eq!(body["stream"], true);
+        assert_eq!(
+            body["tools"],
+            json!([
+                {"name": "read_file", "description": "read", "input_schema": {"type": "object"}},
+                {"name": "list_dir", "description": "list", "input_schema": {"type": "object", "properties": {}}}
+            ])
+        );
+        assert_eq!(
+            body["messages"],
+            json!([
+                {"role": "user", "content": [{"type": "text", "text": "go"}]},
+                {"role": "assistant", "content": [
+                    {"type": "text", "text": "calling"},
+                    {"type": "tool_use", "id": "a", "name": "read_file", "input": {"path": "x"}}
+                ]}
+            ])
+        );
+        assert!(!body.to_string().contains("cache_control"));
+    }
+
+    #[test]
+    fn cache_only_changes_the_system_and_tools_shape() {
+        let history = [Msg::User("go".into())];
+        let tools = tools();
+        let cached = client().body("system text", &history, &tools);
+        let plain_handle = Anthropic::new(&config_without_cache()).unwrap();
+        let plain = plain_handle.body("system text", &history, &tools);
+        assert_eq!(cached["model"], plain["model"]);
+        assert_eq!(cached["max_tokens"], plain["max_tokens"]);
+        assert_eq!(cached["stream"], plain["stream"]);
+        assert_eq!(cached["messages"], plain["messages"]);
+        assert_eq!(cached["system"][0]["text"], plain["system"]);
+        for (i, tool) in plain["tools"].as_array().unwrap().iter().enumerate() {
+            let mut copy = cached["tools"][i].clone();
+            copy.as_object_mut().unwrap().remove("cache_control");
+            assert_eq!(&copy, tool);
+        }
     }
 }
