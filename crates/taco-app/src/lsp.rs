@@ -3,9 +3,9 @@
 //! The server is a child process on stdio. Starting it (the handshake of rust-analyzer takes
 //! seconds) runs on a thread; the application polls for the result every frame. Open buffers of
 //! the server's language are opened on it and kept in sync from the editor's edit log, and the
-//! diagnostics it publishes become the problems list. Completion, hover, definitions and
-//! references are requested through `requests` (without waiting on the UI thread) and shown by
-//! `features`; rename, code actions and formatting are in `LspClient` and not in the UI yet.
+//! diagnostics it publishes become the problems list. Completion, hover, definitions,
+//! references, signature help, rename, code actions and formatting are requested through
+//! `requests` (without waiting on the UI thread) and shown by `features`.
 //!
 //! The same client can sit on a connection to a server on another node, which is why the
 //! application holds an [`LspHandle`] and not a process.

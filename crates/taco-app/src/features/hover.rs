@@ -29,6 +29,8 @@ pub(crate) enum Block {
     Heading(String),
     Text(String),
     Code(String),
+    /// The parameter of the active call, shown in the accent colour.
+    ActiveParameter(String),
     Rule,
 }
 
@@ -38,6 +40,8 @@ pub(crate) struct HoverCard {
     pub range: Range<usize>,
     pub blocks: Vec<Block>,
     pub problems: Vec<(DiagnosticSeverity, String)>,
+    /// True for signature help: typing continues the call and keeps the card.
+    pub signature: bool,
 }
 
 /// Markdown as blocks of plain text.
@@ -139,7 +143,7 @@ fn strip_inline(s: &str) -> String {
 }
 
 /// The bounds of the word around `at`.
-fn word_bounds(rope: &rustaco_core::Rope, at: usize) -> Range<usize> {
+pub(super) fn word_bounds(rope: &rustaco_core::Rope, at: usize) -> Range<usize> {
     let is_word = |c: char| c.is_alphanumeric() || c == '_';
     let len = rope.len_chars();
     let mut start = at.min(len);
@@ -234,7 +238,7 @@ impl App {
             self.close_hover(cx);
             return;
         }
-        let card = HoverCard { path: path.to_owned(), range, blocks, problems };
+        let card = HoverCard { path: path.to_owned(), range, blocks, problems, signature: false };
         cx.update(&ext, |s, _| {
             s.hover = Some(card);
             s.over_card = false;
@@ -261,12 +265,16 @@ impl App {
         let editor = buffer.editor;
         let now = cx.now();
         let (probe, leave_at, over_card, card) = cx.read(&ext, |s| {
-            (s.probe, s.leave_at, s.over_card, s.hover.as_ref().map(|h| (h.path.clone(), h.range.clone())))
+            (s.probe, s.leave_at, s.over_card, s.hover.as_ref().map(|h| (h.path.clone(), h.range.clone(), h.signature)))
         });
-        if let Some((card_path, _)) = &card
+        if let Some((card_path, _, _)) = &card
             && *card_path != path
         {
             self.close_hover(cx);
+            return;
+        }
+        if card.as_ref().is_some_and(|(_, _, signature)| *signature) {
+            // A signature card follows the call at the caret, not the pointer.
             return;
         }
         if let (Some(_), Some(l)) = (&card, leave_at)
@@ -281,7 +289,7 @@ impl App {
             return;
         }
         let under = cx.read(&editor, |e| e.char_at(p.x, p.y));
-        if let Some((_, range)) = &card
+        if let Some((_, range, _)) = &card
             && under.is_none_or(|u| !range.contains(&u))
             && !over_card
         {
@@ -307,9 +315,9 @@ impl App {
     /// The hover card as a floating card above the text it is about.
     pub(crate) fn hover_card(&self, cx: &mut Cx) -> Option<Element> {
         let live = self.live()?;
-        let (path, range, blocks, problems) = cx.read(&live.ext, |s| {
+        let (path, range, blocks, problems, signature) = cx.read(&live.ext, |s| {
             let h = s.hover.as_ref()?;
-            Some((h.path.clone(), h.range.clone(), h.blocks.clone(), h.problems.clone()))
+            Some((h.path.clone(), h.range.clone(), h.blocks.clone(), h.problems.clone(), h.signature))
         })?;
         if self.active_buffer_id(cx).as_deref() != Some(&path) {
             return None;
@@ -370,17 +378,24 @@ impl App {
                     }
                     column = column.child(code);
                 }
+                Block::ActiveParameter(p) => {
+                    spoken.push(p.clone());
+                    column = column.child(text(p, t.ui_text().weight(600), t.accent).wrapped());
+                    lines += 1;
+                }
                 Block::Rule => column = column.child(div().h(1.0).bg(t.line).no_shrink()),
             }
         }
-        let card = column
+        let mut card = column
             .id(hover_id())
             .bg(t.raised)
             .border(t.line_strong)
             .on_hover_enter(move |cx| cx.update(&ext, |s, _| s.over_card = true))
-            .on_hover_leave(move |cx| send(cx, q, Msg::Ext(ExtMsg::CloseHover)))
             .floating(anchor, Side::Above)
             .access(Access::new(Role::Tooltip).label(spoken.join(". ")));
+        if !signature {
+            card = card.on_hover_leave(move |cx| send(cx, q, Msg::Ext(ExtMsg::CloseHover)));
+        }
         let _ = Color::TRANSPARENT;
         Some(card)
     }

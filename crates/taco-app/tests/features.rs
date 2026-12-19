@@ -669,3 +669,30 @@ fn ctrl_w_closes_a_diff_tab_also_when_it_is_the_only_tab() {
     h.key("ctrl-w");
     assert!(h.tree().by_role(Role::Tab).is_empty(), "{}", h.tree().dump());
 }
+
+#[test]
+fn f2_opens_the_rename_prompt_on_the_symbol_under_the_caret() {
+    let dir = Project::new("rename");
+    let mut h = Harness::with_server(&dir.0);
+    let text = h.text_of("src/lib.rs");
+    let at = text.find("run").unwrap() + 1;
+    h.place_caret("src/lib.rs", at);
+    h.key("f2");
+    let tree = h.tree();
+    assert!(tree.find(Role::Dialog, "Rename symbol").is_some(), "{}", tree.dump());
+    let field = tree.find(Role::TextInput, "New name").unwrap_or_else(|| panic!("{}", tree.dump()));
+    assert_eq!(field.value(), Some("run"), "the word under the caret fills the field");
+    tree.validate().expect("the tree with the rename prompt is consistent");
+    // Escape closes the prompt and returns the focus to the text.
+    h.key("escape");
+    assert!(h.tree().find(Role::Dialog, "Rename symbol").is_none(), "{}", h.tree().dump());
+    h.wait("the focus back in the editor", |t| {
+        t.find(Role::MultilineTextInput, "src/lib.rs").is_some_and(|n| n.is_focused())
+    });
+    assert_eq!(h.caret_of("src/lib.rs"), at, "cancelling renames nothing");
+    assert_eq!(h.text_of("src/lib.rs"), text);
+    // On a blank line there is no symbol to rename.
+    h.place_caret("src/lib.rs", text.find("\n\n").unwrap() + 1);
+    h.command("lsp.rename");
+    assert!(h.tree().find(Role::Dialog, "Rename symbol").is_none(), "{}", h.tree().dump());
+}

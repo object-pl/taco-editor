@@ -567,7 +567,7 @@ impl App {
                 let mut items = vec![
                     MenuItem::new("New file...", Some("Ctrl+N"), move |cx| send(cx, q, Msg::Command("file.new"))),
                     MenuItem::new("New folder...", None, move |cx| send(cx, q, Msg::Command("folder.new"))),
-                    MenuItem::new("Rename...", Some("F2"), move |cx| send(cx, q, Msg::Command("file.rename"))),
+                    MenuItem::new("Rename...", None, move |cx| send(cx, q, Msg::Command("file.rename"))),
                     MenuItem::new("Delete...", None, move |cx| send(cx, q, Msg::Command("file.delete"))),
                 ];
                 if self.folders.offered() || self.active_slot().is_some() {
@@ -609,7 +609,7 @@ impl App {
                 } else {
                     let ren_id = node_id.clone();
                     let del_id = node_id;
-                    items.push(MenuItem::new("Rename...", Some("F2"), move |cx| {
+                    items.push(MenuItem::new("Rename...", None, move |cx| {
                         send(cx, q, Msg::Files(FileMsg::OpenRename(ren_id.clone())))
                     }));
                     items.push(MenuItem::new("Delete...", None, move |cx| {
