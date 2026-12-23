@@ -17,8 +17,8 @@ use taco_render::{Color, Rect};
 use taco_ui::tokens::layout;
 use taco_ui::widgets::{
     BarMenu, ButtonKind, DockPanel, GAP, InputHooks, InputLook, MenuEdges, MenuItem, PanelHeader, RowContent, TabsLook,
-    TreeCallbacks, button, dialog, dock_rounded, editor_slot_with, icon_button, input_with, list, menu_bar, menu_with,
-    status_region, tree,
+    TreeCallbacks, button, dock_rounded, editor_slot_with, icon_button, input_with, list, list_dialog, menu_bar,
+    menu_with, status_region, tree,
 };
 use taco_ui::{Access, Button, Cx, Element, Id, PointerPhase, Role, Side, WindowRequest, canvas, div, text};
 
@@ -1338,7 +1338,7 @@ impl App {
             .child(div().h(1.0).bg(t.line).no_shrink())
             .child(footer);
         let dismiss: Rc<dyn Fn(&mut Cx)> = Rc::new(move |cx| send(cx, q, Msg::PaletteClose));
-        dialog(cx, ids::palette(), title, dismiss, content)
+        list_dialog(cx, ids::palette(), title, dismiss, content)
     }
 }
 

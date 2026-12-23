@@ -91,7 +91,7 @@ A grid of 4 px. Checked by tests in `crates/taco-app/tests/ui.rs` (`every_gap_be
 | Text | 12 px sans on 16 px lines; 11 px mono for counters, status and key hints; code 12 px on 20 px lines |
 | Controls | 24 px high; rows of trees and lists 24 px; a highlighted row stops 4 px inside the frame of the panel and its text 8 px inside the row, 8 px more on every level of a tree |
 | Buttons | a fill or nothing, never a frame; the label in the regular weight; hover and pressed are shades of the fill; the focus outline stands 1 px outside a button with a fill. The same holds for badges, chips and key hints. Fields, cards and the drop-down fields of forms keep a fill and a frame |
-| Text in a panel | 8 px from the left and right frame |
+| Text in a panel | 8 px from the left and right frame; the title and the body of a dialog 16 px |
 | Icons | Phosphor Thin: 16 px by default, 20 px in the rail, 12 px in small controls (the icon before a title, the tab close button) |
 | Window buttons (Windows) | 46 x 38 px inside the top bar card; glyphs 10 px, from Segoe Fluent Icons where installed |
 | Splitter | the 4 px gap itself |
