@@ -34,6 +34,7 @@ use taco_agents::{
 };
 use taco_identity::DeviceKey;
 use taco_render::{Color, Rect};
+use taco_ui::tokens::layout;
 use taco_ui::widgets::{
     ButtonKind, InputHooks, InputState, ListState, MenuItem, MenuState, PanelHeader, RowContent, button, dialog,
     icon_button, input, list, menu,
@@ -2872,10 +2873,11 @@ impl App {
             .h(btn_h)
             .px(8.0)
             .no_shrink()
-            .bg(if active { t.selection } else { t.paper })
+            .bg(if active { t.selection } else { t.control })
             .hover_bg(if active { t.selection } else { t.hover })
-            .border(if active { t.line_strong } else { t.line })
+            .active_bg(t.control_active())
             .focus_ring(t.focus)
+            .focus_outside()
             .child(extra_icon_sized(ExtraIcon::Plus, t.text, SIZE_SMALL))
             .child(text("New session", t.small_mono(), t.text))
             .on_click(move |cx, _| send(cx, q, Msg::Agents(AgentsMsg::ToggleCreate)))
@@ -2997,7 +2999,7 @@ impl App {
             .child(div().row().min_w(0.0).clip().child(text(title, t.ui_text().weight(600), t.text).no_shrink()));
         if let Some(node) = machine {
             btn = btn.child(
-                div().row().items_center().h(16.0).px(4.0).no_shrink().bg(t.raised).border(t.line).child(text(
+                div().row().items_center().h(16.0).px(4.0).no_shrink().bg(t.raised).child(text(
                     node,
                     t.small_mono(),
                     t.text_muted,
@@ -3071,7 +3073,6 @@ impl App {
                         .px(4.0)
                         .no_shrink()
                         .bg(if is_selected { t.paper } else { t.raised })
-                        .border(t.line)
                         .child(text(node, t.small_mono(), t.text_muted)),
                 );
 
@@ -3371,9 +3372,11 @@ impl App {
             .h(action_h)
             .px(if review_text.is_some() { 6.0 } else { 0.0 })
             .no_shrink()
+            .bg(t.control)
             .hover_bg(t.hover)
-            .border(if files_n > 0 { t.line_strong } else { t.line })
+            .active_bg(t.control_active())
             .focus_ring(t.focus)
+            .focus_outside()
             .child(icon_sized(Icon::Changes, if files_n > 0 { t.cue } else { t.text_muted }, SIZE_SMALL));
         if let Some(label_text) = review_text {
             review_btn = review_btn.child(text(label_text, t.small_mono(), t.text));
@@ -4373,7 +4376,7 @@ impl App {
                         .row()
                         .items_center()
                         .gap(8.0)
-                        .px(12.0)
+                        .px(layout::GAP)
                         .grow(1.0)
                         .child(text(kind, t.code_text().line_height(16.0), t.text_muted).w(64.0).no_shrink())
                         .child(text(path, t.ui_text(), t.text).grow(1.0)),

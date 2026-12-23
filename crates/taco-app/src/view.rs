@@ -14,6 +14,7 @@
 use std::rc::Rc;
 
 use taco_render::{Color, Rect};
+use taco_ui::tokens::layout;
 use taco_ui::widgets::{
     BarMenu, ButtonKind, DockPanel, GAP, InputHooks, InputLook, MenuEdges, MenuItem, PanelHeader, RowContent, TabsLook,
     TreeCallbacks, button, dialog, dock_rounded, editor_slot_with, icon_button, input_with, list, menu_bar, menu_with,
@@ -25,7 +26,7 @@ use crate::app::{App, MenuKind, Msg, PaletteMode, display_keys, ids, send};
 use crate::caption::caption_glyph;
 use crate::commands;
 use crate::editors::pane_title;
-use crate::icons::{ExtraIcon, Icon, SIZE, SIZE_SMALL, extra_icon_sized, icon_sized};
+use crate::icons::{ExtraIcon, Icon, SIZE_SMALL, extra_icon_sized, icon_sized};
 use crate::panels::{Panel, editor_number};
 use crate::settings::{AgentOpenPages, AgentUiControl};
 use crate::termview::terminal_view;
@@ -242,7 +243,9 @@ impl App {
                 .no_shrink()
                 .bg(t.accent)
                 .hover_bg(t.accent_hover)
+                .active_bg(t.accent_active)
                 .focus_ring(t.focus)
+                .focus_outside()
                 .child(icon_sized(Icon::Agents, t.on_accent, SIZE_SMALL))
                 .child(text(format!("{waiting} {word}"), t.small_mono(), t.on_accent))
                 .on_click(move |cx, _| send(cx, q, Msg::Agents(crate::agents_panel::AgentsMsg::OpenPending)))
@@ -263,10 +266,11 @@ impl App {
                 .h(24.0)
                 .px(6.0)
                 .no_shrink()
-                .bg(t.raised)
-                .hover_bg(t.raised_hover)
-                .border(t.line)
+                .bg(t.control)
+                .hover_bg(t.hover)
+                .active_bg(t.control_active())
                 .focus_ring(t.focus)
+                .focus_outside()
                 .child(icon_sized(Icon::Group, t.text_muted, SIZE_SMALL))
                 .child(text(format!("{online}/{total}"), t.small_mono(), t.text))
                 .on_click(move |cx, _| send(cx, q, Msg::ShowPanel(Panel::Group)))
@@ -298,7 +302,7 @@ impl App {
                 cx,
                 Id::new("rail").with(p.id()),
                 &label,
-                p.icon_element(t.text, SIZE),
+                p.icon_element(t.toggle_icon(open), layout::RAIL_ICON),
                 open,
                 badge,
                 move |cx| send(cx, q, Msg::TogglePanel(p)),
@@ -308,10 +312,10 @@ impl App {
             .id(Id::new("rail"))
             .col()
             .items_center()
-            .w(44.0)
+            .w(layout::RAIL_WIDTH)
             .no_shrink()
-            .p(5.0)
-            .gap(GAP)
+            .p((layout::RAIL_WIDTH - layout::RAIL_BUTTON) / 2.0)
+            .gap(layout::RAIL_GAP)
             .bg(t.paper)
             .border(t.line)
             .rounded([0.0, 0.0, 0.0, cx.chrome().outer_radius()], t.canvas);
@@ -416,7 +420,7 @@ impl App {
         let body = if searching {
             self.search_results(cx)
         } else if live.scan.nodes.is_empty() {
-            div().col().p(12.0).child(text("This folder is empty.", t.ui_text(), t.text_muted))
+            div().col().p(layout::TEXT_INSET).child(text("This folder is empty.", t.ui_text(), t.text_muted))
         } else {
             let callbacks = TreeCallbacks {
                 on_open: Some(Rc::new(move |cx, path| send(cx, q, Msg::Open(path.to_owned())))),
@@ -481,11 +485,12 @@ impl App {
             .justify_center()
             .size(t.control_height(), t.control_height())
             .no_shrink()
-            .bg(if case_sensitive { t.selection } else { Color::TRANSPARENT })
-            .hover_bg(if case_sensitive { t.selection } else { t.hover })
-            .border(if case_sensitive { t.cue } else { t.line.faded(strength) })
+            .bg(if case_sensitive { t.cue } else { Color::TRANSPARENT })
+            .hover_bg(if case_sensitive { t.cue_hover() } else { t.hover })
+            .active_bg(if case_sensitive { t.cue_active() } else { t.control_active() })
             .focus_ring(t.focus)
-            .child(text("Aa", t.small_mono(), if case_sensitive { t.text } else { t.text_muted.faded(strength) }))
+            .focus_outside()
+            .child(text("Aa", t.small_mono(), if case_sensitive { t.paper } else { t.text_muted.faded(strength) }))
             .on_click(move |cx, _| send(cx, q, Msg::SearchToggleCase))
             .on_action("button::press", move |cx| send(cx, q, Msg::SearchToggleCase))
             .access(Access::new(Role::Button).label("Match case").toggled(case_sensitive));
@@ -760,7 +765,7 @@ impl App {
                     .justify_between()
                     .w(320.0)
                     .child(text(what, t.ui_text(), t.text_muted))
-                    .child(div().px(6.0).py(2.0).bg(t.raised).border(t.line).child(text(keys, t.small_mono(), t.text)))
+                    .child(div().px(6.0).py(2.0).bg(t.raised).child(text(keys, t.small_mono(), t.text)))
             };
             let body = div()
                 .col()
@@ -791,7 +796,7 @@ impl App {
                 .items_center()
                 .justify_between()
                 .gap(8.0)
-                .px(12.0)
+                .px(layout::TEXT_INSET)
                 .py(6.0)
                 .bg(t.raised)
                 .no_shrink()
@@ -945,7 +950,7 @@ impl App {
         let q = self.queue;
         let Some(live) = self.live() else { return div() };
         if live.problems.is_empty() {
-            return div().col().p(12.0).child(text("No problems have been reported.", t.ui_text(), t.text_muted));
+            return div().col().p(layout::TEXT_INSET).child(text("No problems have been reported.", t.ui_text(), t.text_muted));
         }
         let filtered: Vec<(usize, crate::app::Problem)> = live
             .problems
@@ -955,7 +960,7 @@ impl App {
             .filter(|(_, p)| if p.error { live.problems_errors } else { live.problems_warnings })
             .collect();
         if filtered.is_empty() {
-            return div().col().p(12.0).child(text("No matching problems.", t.ui_text(), t.text_muted));
+            return div().col().p(layout::TEXT_INSET).child(text("No matching problems.", t.ui_text(), t.text_muted));
         }
         let rows = Rc::new(filtered);
         let source = rows.clone();
@@ -1277,7 +1282,7 @@ impl App {
                 ));
                 if let Some(d) = &item.detail {
                     let detail_el = if is_commands {
-                        div().px(5.0).py(1.0).bg(t.raised).border(t.line).no_shrink().child(text(
+                        div().px(5.0).py(1.0).bg(t.raised).no_shrink().child(text(
                             d,
                             t.small_mono(),
                             t.text_muted,
@@ -1319,7 +1324,7 @@ impl App {
             .child(div().p(8.0).child(field.grow(1.0)))
             .child(div().h(1.0).bg(t.line).no_shrink())
             .child(if n == 0 {
-                div().h(height).px(12.0).items_center().child(text("No matches.", t.ui_text(), t.text_muted))
+                div().h(height).px(layout::TEXT_INSET).items_center().child(text("No matches.", t.ui_text(), t.text_muted))
             } else {
                 div().h(height).child(results.grow(1.0))
             })
@@ -1366,10 +1371,10 @@ fn rail_button(
     badge: Option<(usize, bool)>,
     on_press: impl Fn(&mut Cx) + 'static,
 ) -> Element {
-    // The glyph is the text colour whether the button is on or off; the fill tells them apart.
-    let mut btn = icon_button(cx, id, label, 32.0, Some(active), glyph, on_press);
+    // The caller draws the glyph in `toggle_icon`: the paper on the cue of a button that is on.
+    let mut btn = icon_button(cx, id, label, layout::RAIL_BUTTON, Some(active), glyph, on_press);
     if let Some((count, accent)) = badge.filter(|(c, _)| *c > 0) {
-        let size = 32.0f32.max(cx.theme.control_height());
+        let size = layout::RAIL_BUTTON.max(cx.theme.control_height());
         btn = btn.child(rail_badge(count, accent).absolute(size - 16.0, size - 13.0).hit_transparent());
     }
     btn
@@ -1390,8 +1395,7 @@ fn rail_badge(count: usize, accent: bool) -> Element {
             scene.quad(box_rect, t.accent);
             scene.text(&shaped, (box_rect.x + (w - shaped.width) / 2.0, box_rect.y), t.on_accent);
         } else {
-            scene.quad(box_rect, t.line);
-            scene.quad(Rect::new(box_rect.x + 1.0, box_rect.y + 1.0, box_rect.w - 2.0, box_rect.h - 2.0), t.raised);
+            scene.quad(box_rect, t.control);
             scene.text(&shaped, (box_rect.x + (w - shaped.width) / 2.0, box_rect.y), t.text);
         }
     })

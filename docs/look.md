@@ -29,7 +29,7 @@ Dark is the default. The setting is `theme = "<id>"` in `machine.toml`, `group.t
 | `hover`, `selection` | `--paper-fill-hover`, `-selected` | hovered and selected rows and tools, selected text, the current line |
 | `line`, `line_strong` | `--paper-line`, `--paper-line-focus` | frames of cards and separators; frames of inputs and menus |
 | `text`, `text_muted`, `disabled` | ink, muted ink, disabled ink | text |
-| `cue` | `--paper-cue` | the line and icon of the selected tool; numbers, keywords and types in code |
+| `cue` | `--paper-cue` | the fill of the selected tool; numbers, keywords and types in code |
 | `note` | `--paper-orange` | warnings and problems; strings in code |
 | `tabs`, `tab_active` | `--paper-tabs`, `--paper-tab-active` | the tab strip and the open tab |
 | `accent`, `accent_hover`, `accent_active`, `on_accent` | action colours | the primary button |
@@ -86,11 +86,13 @@ A grid of 4 px. Checked by tests in `crates/taco-app/tests/ui.rs` (`every_gap_be
 | Window padding, gap between cards | 4 px |
 | Card | paper fill, 1 px frame in `line` (1 px lines keep one thickness at any scale: a line is rounded by its width, not by its two edges), square corners (the four outermost corners of the window's content are the one exception, see Window corners), no shadow; the content sits inside the frame, and the frame is painted after the content, so a body that fills the card (tab strip, text area, terminal, lists) cannot cover it |
 | Top bar | 40 px card; the Taco mark (24 by 18 px, centred over the rail); menus (the open file is named by its tab, not here); the status line at the right; on Windows the window buttons at the right end |
-| Rail | 44 px card, one 32 px icon button for each of the ten panels, 5 px padding, 4 px gap; a shown panel has the selected fill and the icon in `cue`, with a 1 px frame in `cue` only in the two contrast themes |
-| Panel header | 32 px and a 1 px line under it: a 12 px icon, the title in mono 11 px semibold capitals, options (segmented control), counter in muted mono, a status slot, icon buttons; 12 px left padding, 8 px right, 8 px between parts |
+| Rail | 42 px card, one 32 px icon button with a 20 px icon for each panel, 5 px from the edge of the card to a button, 4 px gap; a shown panel has the `cue` fill and its icon in the paper colour, without a frame, in every theme |
+| Panel header | 32 px and a 1 px line under it: a 12 px icon, the title in mono 11 px semibold capitals, options (segmented control), counter in muted mono, a status slot, icon buttons; 8 px from the frame to the icon and to text, 4 px to an icon button at the right end, 8 px between parts |
 | Text | 12 px sans on 16 px lines; 11 px mono for counters, status and key hints; code 12 px on 20 px lines |
-| Controls | 24 px high; rows of trees and lists 24 px; a highlighted row stops 12 px inside the frame of the panel |
-| Icons | Phosphor Thin: 16 px by default, 12 px in small controls (the icon before a title, the tab close button) |
+| Controls | 24 px high; rows of trees and lists 24 px; a highlighted row stops 4 px inside the frame of the panel |
+| Buttons | a fill or nothing, never a frame; the label in the regular weight; hover and pressed are shades of the fill; the focus outline stands 1 px outside a button with a fill. The same holds for badges, chips and key hints. Fields, cards and the drop-down fields of forms keep a fill and a frame |
+| Text in a panel | 8 px from the left and right frame |
+| Icons | Phosphor Thin: 16 px by default, 20 px in the rail, 12 px in small controls (the icon before a title, the tab close button) |
 | Window buttons (Windows) | 46 x 38 px inside the top bar card; glyphs 10 px, from Segoe Fluent Icons where installed |
 | Splitter | the 4 px gap itself |
 | Touch | rows and controls 36 and 40 px, panel headers 40 px, the grab area of a splitter 10 px each side |
@@ -214,7 +216,7 @@ to each other, and each keeps its own place and size. The price is one more butt
 the Explorer is a column at the left, the Editor sits above a row that holds the other eight (hidden), and only the Explorer
 and the Editor are shown. There are no tabs between panels and no floating windows.
 
-**Showing and hiding.** The rail has one 32 px button for every panel; it is on (selected fill, cue frame and icon) while the
+**Showing and hiding.** The rail has one 32 px button for every panel; it is on (the `cue` fill, the icon in the paper colour) while the
 panel is shown, and a press shows or hides it. The buttons of the Test explorer and the Agents say what they hold in their labels ("Test explorer, 1 failed", "Agents, 2 to answer"), and the Group says how many devices answer ("Group, 2 of 3 online"), shown or not. View > Panels lists the same panels with a check mark in front of the shown
 ones, and the keys of the commands (Ctrl+B Explorer, Ctrl+J Terminal, Ctrl+Shift+M Problems, Ctrl+Shift+B Tasks,
 Ctrl+Alt+T Test explorer, Ctrl+Shift+A Agents, Ctrl+Alt+G Group) toggle them. A hidden panel keeps its place in the tree and its weight, and

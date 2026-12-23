@@ -250,7 +250,7 @@ pub fn inactive_button(cx: &Cx, id: Id, label: &str) -> Element {
         .h(t.control_height())
         .px(8.0)
         .no_shrink()
-        .border(t.disabled)
+        .bg(t.paper)
         .child(text(label, t.ui_text(), t.disabled))
         .access(Access::new(Role::Button).label(label).disabled())
 }

@@ -4,6 +4,7 @@
 use std::path::Path;
 
 use taco_render::{Color, Image, Rect};
+use taco_ui::tokens::layout;
 use taco_ui::widgets::{ButtonKind, button};
 use taco_ui::{Access, Cx, Element, Id, Role, canvas, div, text};
 
@@ -202,7 +203,7 @@ pub(crate) fn media_view(
             .items_center()
             .justify_between()
             .gap(8.0)
-            .px(12.0)
+            .px(layout::TEXT_INSET)
             .py(6.0)
             .bg(t.raised)
             .no_shrink()
@@ -236,7 +237,7 @@ pub(crate) fn media_view(
                 .items_center()
                 .justify_between()
                 .gap(8.0)
-                .px(12.0)
+                .px(layout::TEXT_INSET)
                 .py(6.0)
                 .bg(t.raised)
                 .no_shrink()
