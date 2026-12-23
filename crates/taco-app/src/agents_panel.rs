@@ -2998,13 +2998,11 @@ impl App {
             .focus_ring(t.focus)
             .child(div().row().min_w(0.0).clip().child(text(title, t.ui_text().weight(600), t.text).no_shrink()));
         if let Some(node) = machine {
-            btn = btn.child(
-                div().row().items_center().h(16.0).px(4.0).no_shrink().bg(t.raised).child(text(
-                    node,
-                    t.small_mono(),
-                    t.text_muted,
-                )),
-            );
+            btn = btn.child(div().row().items_center().h(16.0).px(4.0).no_shrink().bg(t.raised).child(text(
+                node,
+                t.small_mono(),
+                t.text_muted,
+            )));
         }
         btn.child(icon_sized(Icon::CaretDown, t.text_muted, SIZE_SMALL).no_shrink())
             .on_click(move |cx, _| press(cx))
@@ -4376,7 +4374,7 @@ impl App {
                         .row()
                         .items_center()
                         .gap(8.0)
-                        .px(layout::GAP)
+                        .px(layout::TEXT_INSET)
                         .grow(1.0)
                         .child(text(kind, t.code_text().line_height(16.0), t.text_muted).w(64.0).no_shrink())
                         .child(text(path, t.ui_text(), t.text).grow(1.0)),

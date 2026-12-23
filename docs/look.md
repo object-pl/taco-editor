@@ -15,7 +15,7 @@ Dark is the default. The setting is `theme = "<id>"` in `machine.toml`, `group.t
 - `Ctrl+Alt+H` (`Theme: Toggle high contrast`) switches to the matching contrast theme: Contrast Night for a dark base,
   Contrast Day for a light one. Pressed again it returns to the theme that was set before, or to Dark or Light when none
   is remembered.
-- None of the values is written in Taco. They are the named app themes of `@object/themes` (`app-palettes.json`, 1.11.0), which the kit generates as `tokens::PALETTES` (object-kit-apps 0.3.0) and which Phenome Volumetric uses too; `crates/taco-ui/src/themes.rs` only lists them and applies Taco's rules. Light and Dark are the neutral paper of the kit (`#f0f0f0` and `#1e1e1e`)
+- None of the values is written in Taco. They are the named app themes of `@object/themes` (`app-palettes.json`, 1.12.0), which the kit generates as `tokens::PALETTES` (object-kit-apps 0.4.0) and which Phenome Volumetric uses too; `crates/taco-ui/src/themes.rs` only lists them and applies Taco's rules. Light and Dark are the neutral paper of the kit (`#f0f0f0` and `#1e1e1e`)
   with the Phenome binding of the roles (navy cue, saffron action), on the Object page. The other six are the palettes of the kit.
 
 ### Roles
@@ -89,7 +89,7 @@ A grid of 4 px. Checked by tests in `crates/taco-app/tests/ui.rs` (`every_gap_be
 | Rail | 42 px card, one 32 px icon button with a 20 px icon for each panel, 5 px from the edge of the card to a button, 4 px gap; a shown panel has the `cue` fill and its icon in the paper colour, without a frame, in every theme |
 | Panel header | 32 px and a 1 px line under it: a 12 px icon, the title in mono 11 px semibold capitals, options (segmented control), counter in muted mono, a status slot, icon buttons; 8 px from the frame to the icon and to text, 4 px to an icon button at the right end, 8 px between parts |
 | Text | 12 px sans on 16 px lines; 11 px mono for counters, status and key hints; code 12 px on 20 px lines |
-| Controls | 24 px high; rows of trees and lists 24 px; a highlighted row stops 4 px inside the frame of the panel |
+| Controls | 24 px high; rows of trees and lists 24 px; a highlighted row stops 4 px inside the frame of the panel and its text 8 px inside the row, 8 px more on every level of a tree |
 | Buttons | a fill or nothing, never a frame; the label in the regular weight; hover and pressed are shades of the fill; the focus outline stands 1 px outside a button with a fill. The same holds for badges, chips and key hints. Fields, cards and the drop-down fields of forms keep a fill and a frame |
 | Text in a panel | 8 px from the left and right frame |
 | Icons | Phosphor Thin: 16 px by default, 20 px in the rail, 12 px in small controls (the icon before a title, the tab close button) |

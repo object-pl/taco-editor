@@ -10,6 +10,7 @@ use std::rc::Rc;
 
 use rustaco_core::Rope;
 use rustaco_lsp::{JsonValue, Location, PositionEncoding};
+use taco_ui::tokens::layout;
 use taco_ui::widgets::{ListState, RowContent, list};
 use taco_ui::{Cx, Element, Entity, div, text};
 
@@ -307,7 +308,7 @@ impl App {
                         .row()
                         .items_center()
                         .gap(10.0)
-                        .px(10.0)
+                        .px(layout::TEXT_INSET)
                         .grow(1.0)
                         .child(text(format!("{:>4}", r.line + 1), t.small_mono(), t.cue).w(36.0).no_shrink())
                         .child(text(&r.preview, t.code_text().line_height(16.0), t.text).grow(1.0))

@@ -1035,7 +1035,7 @@ pub fn diff_view(
                     RowContent {
                         element: div()
                             .col()
-                            .px(10.0)
+                            .px(layout::TEXT_INSET)
                             .grow(1.0)
                             .justify_center()
                             .clip()

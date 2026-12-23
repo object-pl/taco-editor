@@ -950,7 +950,11 @@ impl App {
         let q = self.queue;
         let Some(live) = self.live() else { return div() };
         if live.problems.is_empty() {
-            return div().col().p(layout::TEXT_INSET).child(text("No problems have been reported.", t.ui_text(), t.text_muted));
+            return div().col().p(layout::TEXT_INSET).child(text(
+                "No problems have been reported.",
+                t.ui_text(),
+                t.text_muted,
+            ));
         }
         let filtered: Vec<(usize, crate::app::Problem)> = live
             .problems
@@ -986,7 +990,7 @@ impl App {
                         .row()
                         .items_center()
                         .gap(8.0)
-                        .px(10.0)
+                        .px(layout::TEXT_INSET)
                         .grow(1.0)
                         .child(sev_icon)
                         .child(
@@ -1275,18 +1279,17 @@ impl App {
             move |cx, i, _| {
                 let t = &cx.theme;
                 let item = &source[i];
-                let mut row = div().row().items_center().justify_between().gap(12.0).px(10.0).grow(1.0).child(text(
-                    &item.label,
-                    t.ui_text(),
-                    t.text,
-                ));
+                let mut row = div()
+                    .row()
+                    .items_center()
+                    .justify_between()
+                    .gap(12.0)
+                    .px(layout::TEXT_INSET)
+                    .grow(1.0)
+                    .child(text(&item.label, t.ui_text(), t.text));
                 if let Some(d) = &item.detail {
                     let detail_el = if is_commands {
-                        div().px(5.0).py(1.0).bg(t.raised).no_shrink().child(text(
-                            d,
-                            t.small_mono(),
-                            t.text_muted,
-                        ))
+                        div().px(5.0).py(1.0).bg(t.raised).no_shrink().child(text(d, t.small_mono(), t.text_muted))
                     } else {
                         div().no_shrink().child(text(d, t.small_mono(), t.text_muted))
                     };
@@ -1324,7 +1327,11 @@ impl App {
             .child(div().p(8.0).child(field.grow(1.0)))
             .child(div().h(1.0).bg(t.line).no_shrink())
             .child(if n == 0 {
-                div().h(height).px(layout::TEXT_INSET).items_center().child(text("No matches.", t.ui_text(), t.text_muted))
+                div().h(height).px(layout::TEXT_INSET).items_center().child(text(
+                    "No matches.",
+                    t.ui_text(),
+                    t.text_muted,
+                ))
             } else {
                 div().h(height).child(results.grow(1.0))
             })

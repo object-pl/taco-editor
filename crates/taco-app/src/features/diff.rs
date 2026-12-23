@@ -20,6 +20,7 @@ use std::rc::Rc;
 use rustaco_core::{Edit, Rope};
 #[cfg(feature = "grammars")]
 use taco_render::Color;
+use taco_ui::tokens::layout;
 use taco_ui::widgets::{
     HunkAction, ListState, PanelHeader, RowContent, Spans, Tab, TabsLook, TabsState, icon_button, list,
 };
@@ -572,7 +573,7 @@ impl App {
                         .items_center()
                         .justify_between()
                         .gap(12.0)
-                        .px(10.0)
+                        .px(layout::TEXT_INSET)
                         .grow(1.0)
                         .child(left)
                         .child(
