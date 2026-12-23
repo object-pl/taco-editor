@@ -58,7 +58,8 @@ pub struct Node {
 pub struct RelayNotReady {
     pub device: String,
     pub limit: Duration,
-    /// The address at the end of the wait: no relay URL, the IP addresses known by then.
+    /// The address at the end of the wait: the IP addresses known by then, and the relay URL when the
+    /// node has selected its relay but the connection to it is not up.
     pub addr: PeerAddr,
 }
 
@@ -199,8 +200,8 @@ impl Node {
 
     /// [`addr`](Self::addr) with the limit of the wait given, and with its outcome kept: `Err` when
     /// a relay is configured and the connection to it did not come up within `limit`, carrying the
-    /// address as the node knows it then (without the relay URL). A caller that needs the relay
-    /// URL, such as a test that waits for both nodes before the first dial, tells this failure
+    /// address as the node knows it then. A relay URL in it only says which relay the node selected.
+    /// A caller that needs the relay, such as a test that waits for both nodes before the first dial, tells this failure
     /// from a failed connection.
     pub async fn addr_within(&self, limit: Duration) -> std::result::Result<PeerAddr, RelayNotReady> {
         let mut waited_out = false;
@@ -211,7 +212,7 @@ impl Node {
         let mut peer = PeerAddr::new(self.id);
         peer.direct = addr.ip_addrs().copied().collect();
         peer.relay = addr.relay_urls().next().map(|url| url.to_string());
-        if waited_out && peer.relay.is_none() {
+        if waited_out {
             tracing::debug!(device = %self.id.short(), ?limit, "the relay was not reachable within the wait");
             return Err(RelayNotReady { device: self.id.short(), limit, addr: peer });
         }

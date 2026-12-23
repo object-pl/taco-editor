@@ -8422,6 +8422,7 @@ name = "taco-net"
 version = "0.0.0"
 dependencies = [
  "iroh",
+ "iroh-relay",
  "lz4_flex",
  "n0-future",
  "postcard",

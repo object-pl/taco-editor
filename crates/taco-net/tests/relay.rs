@@ -1,8 +1,10 @@
 //! Two endpoints that can only reach each other through a relay running in the process.
 
-use std::time::Duration;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use iroh::tls::CaTlsConfig;
+use iroh_relay::server::{Access, AccessControl, ClientRequest};
 use taco_identity::{DeviceKey, GroupState, RecoveryKey};
 use taco_net::join::unix_now;
 use taco_net::messages::{MESSAGE_ALPN, MessageClient, MessageService};
@@ -28,7 +30,8 @@ async fn messages_travel_through_a_configured_relay() {
         MessageService::new(DeviceKey::from_secret_bytes(a_key.secret_bytes()), a_members.clone());
     let _server = a.serve(a_members).service(MESSAGE_ALPN, service).spawn();
 
-    let a_addr = a.addr().await;
+    let a_addr = ready_addr("a", &a).await;
+    ready_addr("b", &b).await;
     assert_eq!(a_addr.relay.as_deref(), Some(relay_url.to_string().as_str()));
     let client = MessageClient::new(
         DeviceKey::from_secret_bytes(b_key.secret_bytes()),
@@ -36,7 +39,7 @@ async fn messages_travel_through_a_configured_relay() {
         b_members,
     );
     // Only the relay address is dialed, so the first packets cannot go any other way.
-    let ack = client.send(&a_addr, b"through the relay", unix_now()).await.unwrap();
+    let ack = dialed(client.send(&a_addr, b"through the relay", unix_now()).await);
     assert_eq!(ack.body, b"ack:through the relay");
     assert_eq!(inbox.recv().await.unwrap().1.body, b"through the relay");
 }
@@ -164,14 +167,13 @@ async fn a_peer_recorded_on_another_relay_is_found_through_the_relay_of_this_nod
 /// limit, with its own message; one that can be reached is ready. Neither case dials anything.
 #[tokio::test]
 async fn a_node_that_cannot_reach_its_relay_is_reported_as_not_ready() {
-    // A port nobody listens on, bound and released by the test so that it is free right now.
-    let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
     let key = DeviceKey::generate();
-    let dead = NetConfig::default().with_relay(RelayChoice::Own(vec![format!("https://{free}")]));
+    let dead = NetConfig::default().with_relay(RelayChoice::Own(vec!["https://127.0.0.1:9".into()]));
     let trust = |b: iroh::endpoint::Builder| b.ca_tls_config(CaTlsConfig::insecure_skip_verify());
     let stranded = Node::bind_with(&key, &dead, trust).await.unwrap();
+    let start = Instant::now();
     let err = stranded.addr_within(Duration::from_millis(300)).await.unwrap_err();
-    assert_eq!(err.limit, Duration::from_millis(300));
+    assert!(start.elapsed() < Duration::from_secs(4), "the limit is the caller's: {:?}", start.elapsed());
     assert!(err.addr.relay.is_none());
     assert!(err.to_string().contains("no relay connection"), "{err}");
 
@@ -180,4 +182,34 @@ async fn a_node_that_cannot_reach_its_relay_is_reported_as_not_ready() {
     let node = Node::bind_with(&DeviceKey::generate(), &live, trust).await.unwrap();
     let addr = node.addr_within(READY_WITHIN).await.unwrap();
     assert_eq!(addr.relay.as_deref(), Some(relay_url.to_string().as_str()));
+}
+
+/// A relay that answers the probes, so that a node selects it, and turns every connection away.
+#[derive(Debug)]
+struct TurnsAway;
+
+impl AccessControl for TurnsAway {
+    async fn on_connect(&self, _: &ClientRequest) -> Access {
+        Access::Deny { reason: None }
+    }
+}
+
+/// A selected relay is not a connected one: the URL is known, the connection never comes up.
+#[tokio::test]
+async fn a_node_that_its_relay_turns_away_is_reported_as_not_ready() {
+    let (_map, relay_url, _server) =
+        iroh::test_utils::run_relay_server_with_access(true, Arc::new(TurnsAway)).await.unwrap();
+    let config = NetConfig::default().with_relay(RelayChoice::Own(vec![relay_url.to_string()]));
+    let trust = |b: iroh::endpoint::Builder| b.ca_tls_config(CaTlsConfig::insecure_skip_verify());
+    let node = Node::bind_with(&DeviceKey::generate(), &config, trust).await.unwrap();
+    // Until the node has selected the relay the answer says nothing about this case.
+    let deadline = Instant::now() + READY_WITHIN;
+    let err = loop {
+        let err = node.addr_within(Duration::from_millis(200)).await.unwrap_err();
+        if err.addr.relay.is_some() {
+            break err;
+        }
+        assert!(Instant::now() < deadline, "the node never selected the relay");
+    };
+    assert_eq!(err.addr.relay.as_deref(), Some(relay_url.to_string().as_str()));
 }
