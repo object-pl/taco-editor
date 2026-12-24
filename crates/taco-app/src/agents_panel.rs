@@ -3499,7 +3499,7 @@ impl App {
                     .access(Access::new(Role::Label).label(format!("Sent at {full_t}")).value(shown.to_owned()));
             }
             if expanded {
-                el = el.bg(t.paper).border(t.line);
+                el = el.bg(t.control);
             }
             el
         };
@@ -4129,7 +4129,7 @@ impl App {
                 .items_center()
                 .justify_between()
                 .gap(8.0)
-                .px(10.0)
+                .px(layout::TEXT_INSET)
                 .py(8.0)
                 .bg(t.raised)
                 .no_shrink()
@@ -4275,7 +4275,7 @@ impl App {
             .on_action("button::press", move |cx| send(cx, q, Msg::Agents(AgentsMsg::ToggleMore)))
             .access(Access::new(Role::Button).label("More options").expanded(more_open));
 
-        let mut form_body = div().col().grow(1.0).gap(10.0).p(12.0).clip().child(pickers_row);
+        let mut form_body = div().col().grow(1.0).gap(10.0).p(layout::TEXT_INSET).clip().child(pickers_row);
 
         let mut more_row = div().row().items_center().gap(8.0).no_shrink().child(more_toggle);
         if !more_open {

@@ -30,7 +30,7 @@ Dark is the default. The setting is `theme = "<id>"` in `machine.toml`, `group.t
 | `control` | `--paper-card-hover` | the fill of a button that is not the primary one |
 | `line`, `line_strong` | `--paper-line`, `--paper-line-focus` | frames of cards and separators; frames of inputs and menus |
 | `text`, `text_muted`, `disabled` | ink, muted ink, disabled ink | text |
-| `cue` | `--paper-cue` | the fill of a button that is on (a panel in the rail, "Aa", Wrap); numbers, keywords and types in code |
+| `cue` | `--paper-cue` | the fill of a button that is on (a panel in the rail, "Aa", Wrap, a filter, a template); numbers, keywords and types in code |
 | `note` | `--paper-orange` | warnings and problems; strings in code |
 | `tabs`, `tab_active` | `--paper-tabs`, `--paper-tab-active` | the tab strip and the open tab |
 | `accent`, `accent_hover`, `accent_active`, `on_accent` | action colours | the primary button |
@@ -91,8 +91,8 @@ A grid of 4 px. Checked by tests in `crates/taco-app/tests/ui.rs` (`every_gap_be
 | Panel header | 32 px and a 1 px line under it: a 12 px icon, the title in mono 11 px semibold capitals, options (segmented control), counter in muted mono, a status slot, icon buttons; 8 px from the frame to the icon and to text, 4 px to an icon button at the right end, 8 px between parts |
 | Text | 12 px sans on 16 px lines; 11 px mono for counters, status and key hints; code 12 px on 20 px lines |
 | Controls | 24 px high; rows of trees and lists 24 px; a highlighted row stops 4 px inside the frame of the panel and its text 8 px inside the row, 8 px more on every level of a tree |
-| Buttons | a fill or nothing, never a frame; the label in the regular weight; hover and pressed are shades of the fill; a button that is on has the `cue` fill and its label or icon in the paper colour; the focus outline stands 1 px outside a button with a fill. The same holds for badges, chips and key hints. Fields, cards and drop-downs (also the session and mode pickers of a chat) keep a fill and a frame, and so do the chips of the marks an agent makes, whose frame is the colour of the agent |
-| Text in a panel | 8 px from the left and right frame; the title and the body of a dialog 16 px |
+| Buttons | a fill or nothing, never a frame; the label in the regular weight; hover and pressed are shades of the fill; a button that is on has the `cue` fill and its label or icon in the paper colour; the focus outline stands 1 px outside a button with a fill. The same holds for badges, chips and key hints. Fields, cards and drop-downs (also the session and mode pickers of a chat) keep a fill and a frame, and so do the chips of the marks an agent makes, whose frame is the colour of the tone of the mark, or `line_strong` while the mark is off screen |
+| Text in a panel | 8 px from the left and right frame; the messages of a chat 10 px; the title and the body of a dialog 16 px |
 | Icons | Phosphor Thin: 16 px by default, 20 px in the rail, 12 px in small controls (the icon before a title, the tab close button) |
 | Window buttons (Windows) | 46 x 38 px inside the top bar card; glyphs 10 px, from Segoe Fluent Icons where installed |
 | Splitter | the 4 px gap itself |

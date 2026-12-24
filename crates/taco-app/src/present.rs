@@ -15,6 +15,7 @@ use taco_agents::{
     UiSnapshot,
 };
 use taco_render::{Color, Rect, Scene, TextStyle};
+use taco_ui::tokens::layout;
 use taco_ui::widgets::{ButtonKind, PanelHeader, button, dock_panel_id};
 use taco_ui::{Access, Cx, Element, Id, Role, Theme, canvas, div, text};
 
@@ -1448,7 +1449,14 @@ impl App {
             return None;
         }
         let strip = if wide {
-            div().id(Id::new("agent-present-strip")).row().wrap_children().items_center().gap(6.0).px(10.0).py(4.0)
+            div()
+                .id(Id::new("agent-present-strip"))
+                .row()
+                .wrap_children()
+                .items_center()
+                .gap(6.0)
+                .px(layout::TEXT_INSET)
+                .py(4.0)
         } else {
             div().id(Id::new("agent-present-strip")).col().w_full().gap(4.0).px(8.0).py(4.0)
         };

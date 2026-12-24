@@ -131,10 +131,15 @@ impl Harness {
         self.frames(4);
     }
 
-    /// Whether a toggle button is on, with the colours of its fill and of its label or icon while the
-    /// pointer is elsewhere. A button without a fill shows the paper.
-    fn toggle_look(&mut self, label: &str) -> (bool, (Color, Color)) {
-        self.ui.pointer_move(1.0, 1.0, taco_ui::Modifiers::NONE, false);
+    /// Whether a toggle button is on, with the colours of its fill and of its label or icon, under the
+    /// pointer or not. A button without a fill shows the paper.
+    fn toggle_look(&mut self, label: &str, hovered: bool) -> (bool, (Color, Color)) {
+        let tree = self.tree();
+        let node = tree.find(Role::Button, label).unwrap_or_else(|| panic!("no {label:?}\n{}", tree.dump()));
+        let b = node.bounds().expect("bounds");
+        let over = (((b.x0 + b.x1) / 2.0) as f32, ((b.y0 + b.y1) / 2.0) as f32);
+        let (x, y) = if hovered { over } else { (1.0, 1.0) };
+        self.ui.pointer_move(x, y, taco_ui::Modifiers::NONE, false);
         self.frames(2);
         let tree = self.tree();
         let node = tree.find(Role::Button, label).unwrap_or_else(|| panic!("no {label:?}\n{}", tree.dump()));
@@ -458,14 +463,25 @@ fn a_button_that_is_on_looks_different_from_one_that_is_off_in_every_theme() {
         h.place_caret("src/lib.rs", 4);
         h.type_text("X");
         h.command("diff.saved");
-        for label in ["Wrap", "Side by side", "Match case", "Explorer"] {
-            let (was_on, before) = h.toggle_look(label);
+        h.app.handle(&mut h.ui.cx, Msg::ShowPanel(Panel::Problems));
+        h.frames(3);
+        // The template is last: its dialog covers the rest.
+        for label in ["Wrap", "Side by side", "Match case", "Show errors", "Explorer", "JSON"] {
+            if label == "JSON" {
+                h.command("file.new");
+            }
+            let (was_on, before) = h.toggle_look(label, false);
+            let (_, before_hovered) = h.toggle_look(label, true);
             h.click_labeled(Role::Button, label);
-            let (is_on, after) = h.toggle_look(label);
+            let (is_on, after) = h.toggle_look(label, false);
+            let (_, after_hovered) = h.toggle_look(label, true);
             assert_ne!(was_on, is_on, "{id}: {label} is a toggle");
-            let ((on, on_ink), (off, _)) = if is_on { (after, before) } else { (before, after) };
-            assert!(on.contrast(off) >= 1.5, "{id}: {label} looks the same on and off: {on:?} {off:?}");
-            assert!(on_ink.contrast(on) >= 3.0, "{id}: {label} does not read when it is on: {on_ink:?} on {on:?}");
+            for (what, before, after) in [("at rest", before, after), ("hovered", before_hovered, after_hovered)] {
+                let ((on, on_ink), (off, off_ink)) = if is_on { (after, before) } else { (before, after) };
+                assert!(on.contrast(off) >= 1.5, "{id}: {label} {what} looks the same on and off: {on:?} {off:?}");
+                assert!(on_ink.contrast(on) >= 3.0, "{id}: {label} {what} does not read on: {on_ink:?} on {on:?}");
+                assert!(off_ink.contrast(off) >= 2.0, "{id}: {label} {what} does not read off: {off_ink:?} on {off:?}");
+            }
         }
     }
 }

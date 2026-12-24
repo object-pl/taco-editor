@@ -1736,8 +1736,7 @@ impl App {
             .h(16.0)
             .px(4.0)
             .no_shrink()
-            .bg(if entry.ok { t.paper } else { Color::TRANSPARENT })
-            .border(t.line)
+            .bg(if entry.ok { t.control } else { Color::TRANSPARENT })
             .child(text("UI", t.small_mono().weight(600), t.text_muted));
         let mut row = div()
             .id(Id::new("ui-action-line").with(idx))

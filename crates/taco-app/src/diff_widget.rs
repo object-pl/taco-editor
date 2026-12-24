@@ -802,7 +802,15 @@ impl DiffHandles {
 
 // ---- widget ----
 
-fn chip(cx: &Cx, id: Id, label: &str, toggled: Option<bool>, on_press: impl Fn(&mut Cx) + 'static) -> Element {
+/// A small button with a label; `toggled` is `Some` for one that is on or off, and the on state has the
+/// cue as its fill.
+pub(crate) fn chip(
+    cx: &Cx,
+    id: Id,
+    label: &str,
+    toggled: Option<bool>,
+    on_press: impl Fn(&mut Cx) + 'static,
+) -> Element {
     let t = &cx.theme;
     let press: Rc<dyn Fn(&mut Cx)> = Rc::new(on_press);
     let click = press.clone();

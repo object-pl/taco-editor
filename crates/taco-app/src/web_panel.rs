@@ -7,6 +7,7 @@
 use std::rc::Rc;
 
 use taco_platform::{Platform, WebViewCommand, WebViewEvent, WebViewSync, split_display_url, validate_http_url};
+use taco_ui::tokens::layout;
 use taco_ui::widgets::{ButtonKind, InputHooks, InputState, PanelHeader, button, icon_button, input};
 use taco_ui::{Access, Cx, Element, Entity, Id, Role, div, text};
 
@@ -805,7 +806,7 @@ impl App {
                 .items_center()
                 .justify_between()
                 .gap(8.0)
-                .px(10.0)
+                .px(layout::TEXT_INSET)
                 .py(4.0)
                 .bg(t.selection)
                 .no_shrink()
@@ -835,7 +836,7 @@ impl App {
                 .items_center()
                 .justify_between()
                 .gap(8.0)
-                .px(10.0)
+                .px(layout::TEXT_INSET)
                 .py(4.0)
                 .bg(t.selection)
                 .no_shrink()
