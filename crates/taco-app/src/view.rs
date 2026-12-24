@@ -898,7 +898,7 @@ impl App {
         });
         let filter_pill =
             |id: &'static str, label: &str, active: bool, glyph: ExtraIcon, color: Color, n: usize, is_err: bool| {
-                div()
+                let pill = div()
                     .id(Id::new(id))
                     .focusable()
                     .key_context("Button")
@@ -916,7 +916,9 @@ impl App {
                     .child(text(n.to_string(), t.small_mono(), if active { t.paper } else { t.text_muted }))
                     .on_click(move |cx, _| send(cx, q, Msg::ToggleProblemFilter(is_err)))
                     .on_action("button::press", move |cx| send(cx, q, Msg::ToggleProblemFilter(is_err)))
-                    .access(Access::new(Role::Button).label(label).toggled(active))
+                    .access(Access::new(Role::Button).label(label).toggled(active));
+                // The ink does not read on the cue of a dark theme.
+                if active { pill.focus_outside() } else { pill }
             };
         let err_btn =
             filter_pill("problems-filter-errors", "Show errors", show_err, ExtraIcon::XCircle, t.note, err_n, true);
@@ -932,8 +934,7 @@ impl App {
         let header = PanelHeader::new("Problems")
             .icon(icon_sized(Icon::Problems, t.text, SIZE_SMALL))
             .counter(format!("{total} problems"))
-            .action(err_btn)
-            .action(warn_btn);
+            .action(div().row().items_center().gap(4.0).no_shrink().child(err_btn).child(warn_btn));
         (header, self.problems_body(cx))
     }
 

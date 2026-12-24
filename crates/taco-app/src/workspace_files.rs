@@ -1026,9 +1026,10 @@ impl App {
                     for &tpl in chunk {
                         let selected = *template == tpl;
                         let id = Id::new("file-template").with(tpl.label());
-                        row = row.child(chip(cx, id, tpl.label(), Some(selected), move |cx| {
+                        let btn = chip(cx, id, tpl.label(), Some(selected), move |cx| {
                             send(cx, q, Msg::Files(FileMsg::SelectTemplate(tpl)))
-                        }));
+                        });
+                        row = row.child(btn.h(t.control_height()));
                     }
                     body = body.child(row);
                 }

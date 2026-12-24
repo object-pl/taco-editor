@@ -262,6 +262,7 @@ impl App {
                         chip(cx, Id::new("agent-publish-remote").with(name), name, Some(selected), move |cx| {
                             send(cx, q, Msg::Agents(AgentsMsg::PickPublishRemote(pick.clone())))
                         })
+                        .h(t.control_height())
                         .access(Access::new(Role::Button).label(format!("Remote {name}")).toggled(selected))
                     });
                     body = body.child(

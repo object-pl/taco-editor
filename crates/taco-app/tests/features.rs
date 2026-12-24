@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use taco_app::{App, ExtMsg, HostPaths, LspHandle, Msg, Panel, WorkspaceSpec, ids, new_app};
 use taco_platform::headless::HeadlessPlatform;
 use taco_render::{Color, Primitive};
-use taco_ui::{A11yTree, Keystroke, Role, TextInput, Theme, Ui};
+use taco_ui::{A11yTree, Id, Keystroke, Role, TextInput, Theme, Ui};
 
 struct Project(PathBuf);
 
@@ -484,6 +484,23 @@ fn a_button_that_is_on_looks_different_from_one_that_is_off_in_every_theme() {
             }
         }
     }
+}
+
+#[test]
+fn the_focus_of_a_filter_that_is_on_stands_outside_its_fill() {
+    let dir = Project::new("filter-focus");
+    let mut h = Harness::new(&dir.0);
+    h.app.handle(&mut h.ui.cx, Msg::ShowPanel(Panel::Problems));
+    h.frames(3);
+    let (errors, warnings) = (Id::new("problems-filter-errors"), Id::new("problems-filter-warnings"));
+    h.ui.set_focus(Some(errors));
+    h.key("tab");
+    assert_eq!(h.ui.focused(), Some(warnings));
+    let at = h.ui.rect_of(warnings).unwrap().inflate(2.0);
+    let ring = h.ui.cx.theme.focus;
+    let drawn = |p: &Primitive| matches!(p, Primitive::Border { rect, color, .. } if *rect == at && *color == ring);
+    assert!(h.ui.scene().primitives().any(drawn), "an outline outside the button");
+    assert!(h.ui.rect_of(errors).unwrap().right() < at.x, "the other filter does not touch it");
 }
 
 fn have_git() -> bool {
