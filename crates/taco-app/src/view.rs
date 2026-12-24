@@ -2,14 +2,14 @@
 //!
 //! The layout is the shell of Phenome Volumetric (`@object/kit-editor`), in Rust: a grid of
 //! 4 px, 4 px of padding around the window and 4 px between all cards. A 40 px top bar with the
-//! Taco mark, the menus and the status line; a 44 px rail of 32 px icon
+//! Taco mark, the menus and the status line; a 42 px rail of 32 px icon
 //! buttons in its own card; cards for the side bar, the editor and the bottom panel with 32 px
 //! headers (icon, title in mono capitals, options, actions). Every card has a 1 px frame in the
 //! line colour, square corners and no shadow, and sits on the page colour. There is no status
 //! bar: the caret position and the like are in the header of the editor, what happens is in the
 //! top bar. A splitter is the 4 px gap between two cards. Text is 12 px on 16 px lines, rows 24
-//! px, controls 24 px, icons 16 px. The focus is a 1 px outline in the ink on the focused
-//! element and never on a whole panel.
+//! px, controls 24 px, icons 16 px and 20 px in the rail. The focus is a 1 px outline in the ink on
+//! the focused element and never on a whole panel.
 
 use std::rc::Rc;
 
@@ -199,7 +199,7 @@ impl App {
             .gap(8.0)
             .h(TOP_BAR_INNER + 2.0)
             .p(1.0)
-            .pl(10.0)
+            .pl((layout::RAIL_WIDTH - crate::logo::MARK_W) / 2.0)
             .pr(if chrome.client_decorations { 1.0 } else { 8.0 })
             .no_shrink()
             .bg(t.paper)
@@ -476,24 +476,15 @@ impl App {
             hooks,
             look,
         );
-        let case_btn = div()
-            .id(Id::new("search-case"))
-            .focusable()
-            .key_context("Button")
-            .row()
-            .items_center()
-            .justify_center()
-            .size(t.control_height(), t.control_height())
-            .no_shrink()
-            .bg(if case_sensitive { t.cue } else { Color::TRANSPARENT })
-            .hover_bg(if case_sensitive { t.cue_hover() } else { t.hover })
-            .active_bg(if case_sensitive { t.cue_active() } else { t.control_active() })
-            .focus_ring(t.focus)
-            .focus_outside()
-            .child(text("Aa", t.small_mono(), if case_sensitive { t.paper } else { t.text_muted.faded(strength) }))
-            .on_click(move |cx, _| send(cx, q, Msg::SearchToggleCase))
-            .on_action("button::press", move |cx| send(cx, q, Msg::SearchToggleCase))
-            .access(Access::new(Role::Button).label("Match case").toggled(case_sensitive));
+        let case_btn = icon_button(
+            cx,
+            Id::new("search-case"),
+            "Match case",
+            t.control_height(),
+            Some(case_sensitive),
+            text("Aa", t.small_mono(), if case_sensitive { t.paper } else { t.text_muted.faded(strength) }),
+            move |cx| send(cx, q, Msg::SearchToggleCase),
+        );
         let mut row = div().row().items_center().gap(4.0).child(field.grow(1.0)).child(case_btn);
         if has_query {
             row = row.child(icon_button(
@@ -1316,7 +1307,7 @@ impl App {
             .items_center()
             .justify_between()
             .h(22.0)
-            .px(10.0)
+            .px(layout::TEXT_INSET)
             .bg(t.raised)
             .no_shrink()
             .child(text("↑↓ navigate   Enter select   Esc close", t.small_mono(), t.text_muted))
@@ -1382,14 +1373,15 @@ fn rail_button(
     let mut btn = icon_button(cx, id, label, layout::RAIL_BUTTON, Some(active), glyph, on_press);
     if let Some((count, accent)) = badge.filter(|(c, _)| *c > 0) {
         let size = layout::RAIL_BUTTON.max(cx.theme.control_height());
-        btn = btn.child(rail_badge(count, accent).absolute(size - 16.0, size - 13.0).hit_transparent());
+        btn = btn.child(rail_badge(count, accent, active).absolute(size - 16.0, size - 13.0).hit_transparent());
     }
     btn
 }
 
 /// A compact numeric badge in the bottom-right corner of a rail button; drawn directly onto the
-/// scene so it adds no extra accessibility node.
-fn rail_badge(count: usize, accent: bool) -> Element {
+/// scene so it adds no extra accessibility node. On a button that is on it is paper with the ink: the
+/// action colour is close to the cue in some themes and equal to it in Contrast Night.
+fn rail_badge(count: usize, accent: bool, on: bool) -> Element {
     let label = if count > 9 { "9+".to_owned() } else { count.to_string() };
     canvas(move |rect: Rect, scene, cx| {
         let t = cx.theme.clone();
@@ -1398,13 +1390,13 @@ fn rail_badge(count: usize, accent: bool) -> Element {
         let w = (shaped.width + 4.0).ceil().max(11.0);
         let h = 11.0;
         let box_rect = Rect::new(rect.x + rect.w - w, rect.y + rect.h - h, w, h);
-        if accent {
-            scene.quad(box_rect, t.accent);
-            scene.text(&shaped, (box_rect.x + (w - shaped.width) / 2.0, box_rect.y), t.on_accent);
-        } else {
-            scene.quad(box_rect, t.control);
-            scene.text(&shaped, (box_rect.x + (w - shaped.width) / 2.0, box_rect.y), t.text);
-        }
+        let (fill, ink) = match (on, accent) {
+            (true, _) => (t.paper, t.text),
+            (false, true) => (t.accent, t.on_accent),
+            (false, false) => (t.control, t.text),
+        };
+        scene.quad(box_rect, fill);
+        scene.text(&shaped, (box_rect.x + (w - shaped.width) / 2.0, box_rect.y), ink);
     })
     .size(16.0, 12.0)
     .no_shrink()

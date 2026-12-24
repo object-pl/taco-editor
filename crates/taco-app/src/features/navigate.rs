@@ -285,7 +285,7 @@ impl App {
         let Some(live) = self.live() else { return div() };
         let Some((entries, state)) = cx.read(&live.ext, |s| s.refs.as_ref().map(|r| (r.entries.clone(), r.list)))
         else {
-            return div().col().p(12.0).child(text(
+            return div().col().p(layout::TEXT_INSET).child(text(
                 "Nothing listed yet. Shift+F12 lists references.",
                 t.ui_text(),
                 t.text_muted,

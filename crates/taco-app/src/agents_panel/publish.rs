@@ -268,8 +268,8 @@ impl App {
                             .px(8.0)
                             .no_shrink()
                             .bg(if selected { t.selection } else { t.paper })
-                            .border(if selected { t.line_strong } else { t.line })
-                            .hover_bg(t.hover)
+                            .hover_bg(if selected { t.selection } else { t.hover })
+                            .active_bg(t.control_active())
                             .focus_ring(t.focus)
                             .child(text(name, t.small_mono(), t.text))
                             .on_click({

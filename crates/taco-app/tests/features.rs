@@ -7,7 +7,8 @@ use std::time::{Duration, Instant};
 
 use taco_app::{App, ExtMsg, HostPaths, LspHandle, Msg, Panel, WorkspaceSpec, ids, new_app};
 use taco_platform::headless::HeadlessPlatform;
-use taco_ui::{A11yTree, Keystroke, Role, TextInput, Ui};
+use taco_render::{Color, Primitive};
+use taco_ui::{A11yTree, Keystroke, Role, TextInput, Theme, Ui};
 
 struct Project(PathBuf);
 
@@ -128,6 +129,37 @@ impl Harness {
         self.ui.pointer_down(x, y, taco_ui::Button::Primary, taco_ui::Modifiers::NONE, false);
         self.ui.pointer_up(x, y, taco_ui::Button::Primary, taco_ui::Modifiers::NONE, false);
         self.frames(4);
+    }
+
+    /// Whether a toggle button is on, with the colours of its fill and of its label or icon while the
+    /// pointer is elsewhere. A button without a fill shows the paper.
+    fn toggle_look(&mut self, label: &str) -> (bool, (Color, Color)) {
+        self.ui.pointer_move(1.0, 1.0, taco_ui::Modifiers::NONE, false);
+        self.frames(2);
+        let tree = self.tree();
+        let node = tree.find(Role::Button, label).unwrap_or_else(|| panic!("no {label:?}\n{}", tree.dump()));
+        let b = node.bounds().expect("bounds");
+        let (x0, y0, x1, y1) = (b.x0 as f32, b.y0 as f32, b.x1 as f32, b.y1 as f32);
+        let (mut fill, mut ink) = (self.ui.cx.theme.paper, None);
+        for p in self.ui.scene().primitives() {
+            match p {
+                Primitive::Quad { rect, color }
+                    if (rect.x - x0).abs() < 0.6
+                        && (rect.y - y0).abs() < 0.6
+                        && (rect.right() - x1).abs() < 0.6
+                        && (rect.bottom() - y1).abs() < 0.6 =>
+                {
+                    fill = *color;
+                }
+                Primitive::Glyphs { origin: (x, y), color, .. }
+                    if (x0..x1).contains(x) && (y0 - 4.0..y1).contains(y) =>
+                {
+                    ink = Some(*color);
+                }
+                _ => {}
+            }
+        }
+        (node.toggled() == Some(taco_ui::Toggled::True), (fill, ink.expect("a label or an icon")))
     }
 
     fn command(&mut self, id: &'static str) {
@@ -410,6 +442,32 @@ fn the_split_layout_pairs_lines_and_f7_moves_between_hunks() {
     let lines = lines_of(&h);
     assert!(lines.iter().any(|l| l == "removed: mod util;; added: mod Xutil;"), "{lines:?}");
     assert_eq!(h.tree().find(Role::Button, "Side by side").unwrap().toggled(), Some(taco_ui::Toggled::True));
+}
+
+#[test]
+fn a_button_that_is_on_looks_different_from_one_that_is_off_in_every_theme() {
+    use taco_ui::ThemeExt;
+    for id in Theme::ids() {
+        let dir = Project::new("toggles");
+        let settings = format!("auto_save = false\ntheme = \"{id}\"\n[lsp]\nrust = \"off\"\n");
+        std::fs::write(dir.0.join(".taco/settings.toml"), settings).unwrap();
+        let mut h = Harness::new(&dir.0);
+        assert_eq!(h.ui.cx.theme.id, id);
+        h.app.handle(&mut h.ui.cx, Msg::Open("src/lib.rs".into()));
+        h.frames(3);
+        h.place_caret("src/lib.rs", 4);
+        h.type_text("X");
+        h.command("diff.saved");
+        for label in ["Wrap", "Side by side", "Match case", "Explorer"] {
+            let (was_on, before) = h.toggle_look(label);
+            h.click_labeled(Role::Button, label);
+            let (is_on, after) = h.toggle_look(label);
+            assert_ne!(was_on, is_on, "{id}: {label} is a toggle");
+            let ((on, on_ink), (off, _)) = if is_on { (after, before) } else { (before, after) };
+            assert!(on.contrast(off) >= 1.5, "{id}: {label} looks the same on and off: {on:?} {off:?}");
+            assert!(on_ink.contrast(on) >= 3.0, "{id}: {label} does not read when it is on: {on_ink:?} on {on:?}");
+        }
+    }
 }
 
 fn have_git() -> bool {

@@ -540,7 +540,6 @@ impl App {
                 .px(6.0)
                 .no_shrink()
                 .bg(t.selection)
-                .border(t.cue)
                 .child(extra_icon_sized(ExtraIcon::Globe, t.cue, 11.0))
                 .child(text(badge_label, t.small_mono().weight(600), t.text));
 

@@ -11,6 +11,7 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
 
 use taco_node::shell::{RemoteTerminal, ShellConnector};
+use taco_ui::tokens::layout;
 use taco_ui::widgets::{ButtonKind, button};
 use taco_ui::{Access, Cx, Element, Id, Role, div, text};
 
@@ -196,7 +197,7 @@ impl App {
             None => (words, offer),
         };
         let note = text(&words, t.ui_text(), t.text_muted).wrapped().access(Access::new(Role::Label).label(&words));
-        let mut col = div().col().gap(8.0).p(12.0).child(note);
+        let mut col = div().col().gap(8.0).p(layout::TEXT_INSET).child(note);
         if offer {
             col = col.child(div().row().child(button(
                 cx,

@@ -2841,7 +2841,7 @@ impl App {
 
     fn no_connector_view(&self, cx: &Cx) -> Element {
         let t = &cx.theme;
-        div().col().p(12.0).child(
+        div().col().p(layout::TEXT_INSET).child(
             text(
                 "This device has no connection to the group's nodes, so there are no agents to show. \
                  Agents run on a node and are reached from a device that is in the group.",
@@ -2873,13 +2873,13 @@ impl App {
             .h(btn_h)
             .px(8.0)
             .no_shrink()
-            .bg(if active { t.selection } else { t.control })
-            .hover_bg(if active { t.selection } else { t.hover })
-            .active_bg(t.control_active())
+            .bg(if active { t.cue } else { t.control })
+            .hover_bg(if active { t.cue_hover() } else { t.hover })
+            .active_bg(if active { t.cue_active() } else { t.control_active() })
             .focus_ring(t.focus)
             .focus_outside()
-            .child(extra_icon_sized(ExtraIcon::Plus, t.text, SIZE_SMALL))
-            .child(text("New session", t.small_mono(), t.text))
+            .child(extra_icon_sized(ExtraIcon::Plus, t.toggle_icon(active), SIZE_SMALL))
+            .child(text("New session", t.small_mono(), t.toggle_icon(active)))
             .on_click(move |cx, _| send(cx, q, Msg::Agents(AgentsMsg::ToggleCreate)))
             .on_action("button::press", move |cx| send(cx, q, Msg::Agents(AgentsMsg::ToggleCreate)))
             .access(Access::new(Role::Button).label("New session").toggled(active));
@@ -2895,7 +2895,7 @@ impl App {
             };
             div()
                 .col()
-                .p(12.0)
+                .p(layout::TEXT_INSET)
                 .grow(1.0)
                 .child(text(&why, t.ui_text(), t.text_muted).wrapped().access(Access::new(Role::Label).label(why)))
         } else {
@@ -2922,7 +2922,7 @@ impl App {
             };
             div()
                 .col()
-                .p(12.0)
+                .p(layout::TEXT_INSET)
                 .grow(1.0)
                 .child(text(&why, t.ui_text(), t.text_muted).wrapped().access(Access::new(Role::Label).label(why)))
         } else {
@@ -4390,7 +4390,7 @@ impl App {
             Some(ReviewItem { path, model: Some((model, handles)), .. }) => {
                 diff_view(cx, Id::new("review-diff").with(path), path, handles, model, &[])
             }
-            _ => div().col().p(12.0).child(text("Loading the file...", t.ui_text(), t.text_muted)),
+            _ => div().col().p(layout::TEXT_INSET).child(text("Loading the file...", t.ui_text(), t.text_muted)),
         };
         let mut actions = self.review_publish_buttons(cx, r);
         if let Some(into) = &r.into {

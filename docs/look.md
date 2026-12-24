@@ -26,10 +26,11 @@ Dark is the default. The setting is `theme = "<id>"` in `machine.toml`, `group.t
 | `on_canvas` | `--text-main` | a line drawn on the page: the splitter line |
 | `paper` | `--paper` | every card and the editor |
 | `raised`, `raised_hover` | `--surface-section`, `-hover` | a section in a card, a hovered tab |
-| `hover`, `selection` | `--paper-fill-hover`, `-selected` | hovered and selected rows and tools, selected text, the current line |
+| `hover`, `selection` | `--paper-fill-hover`, `-selected` | hovered rows and controls, selected rows, the chosen option of a segmented control, selected text, the current line |
+| `control` | `--paper-card-hover` | the fill of a button that is not the primary one |
 | `line`, `line_strong` | `--paper-line`, `--paper-line-focus` | frames of cards and separators; frames of inputs and menus |
 | `text`, `text_muted`, `disabled` | ink, muted ink, disabled ink | text |
-| `cue` | `--paper-cue` | the fill of the selected tool; numbers, keywords and types in code |
+| `cue` | `--paper-cue` | the fill of a button that is on (a panel in the rail, "Aa", Wrap); numbers, keywords and types in code |
 | `note` | `--paper-orange` | warnings and problems; strings in code |
 | `tabs`, `tab_active` | `--paper-tabs`, `--paper-tab-active` | the tab strip and the open tab |
 | `accent`, `accent_hover`, `accent_active`, `on_accent` | action colours | the primary button |
@@ -53,7 +54,7 @@ A theme is one JSON file in the `themes` folder next to `machine.toml` (`%APPDAT
 }
 ```
 
-`id` (lowercase letters, digits and hyphens) and `base` (`light` or `dark`) are required, `name` and `highContrast` are not. `tokens` maps a role to `#rrggbb`; the roles are the custom properties of `@object/themes` without `--` (`paper`, `surface-section`, `paper-fill-selected`, `paper-line-focus`, `text-dark`, `paper-text-muted`, `text-main`, `bg-base`, `paper-cue`, `paper-orange`, `color-accent`, `color-accent-light`, `color-accent-active`, `color-on-accent` and the rest of the schema). A role left out is the one of Light or Dark by `base`.
+`id` (lowercase letters, digits and hyphens) and `base` (`light` or `dark`) are required, `name` and `highContrast` are not. `tokens` maps a role to `#rrggbb`; the roles are the custom properties of `@object/themes` without `--` (`paper`, `surface-section`, `paper-card-hover`, `paper-fill-selected`, `paper-line-focus`, `text-dark`, `paper-text-muted`, `text-main`, `bg-base`, `paper-cue`, `paper-orange`, `color-accent`, `color-accent-light`, `color-accent-active`, `color-on-accent` and the rest of the schema). A role left out is the one of Light or Dark by `base`.
 
 The theme is listed in `Theme: Choose theme` after the built-in ones, and `theme = "night-owl"` in `machine.toml` selects it. The folder is looked at about once a second: an edit, a new file or a removed file is applied while Taco runs. A file that cannot be read (not JSON, no `id`, a `base` that is neither `light` nor `dark`, an id that belongs to a built-in theme or to another file) is left out, and one line in the status bar names the file and the reason; the count shows with the settings problems. A file whose colours miss the checks of the kit (text 4.5:1, frames 3:1, 7:1 with `highContrast`) is still shown, with one line that names the file, the first failed check and how many more there are. A typo in a file that is being edited keeps the last good theme on screen.
 
@@ -90,7 +91,7 @@ A grid of 4 px. Checked by tests in `crates/taco-app/tests/ui.rs` (`every_gap_be
 | Panel header | 32 px and a 1 px line under it: a 12 px icon, the title in mono 11 px semibold capitals, options (segmented control), counter in muted mono, a status slot, icon buttons; 8 px from the frame to the icon and to text, 4 px to an icon button at the right end, 8 px between parts |
 | Text | 12 px sans on 16 px lines; 11 px mono for counters, status and key hints; code 12 px on 20 px lines |
 | Controls | 24 px high; rows of trees and lists 24 px; a highlighted row stops 4 px inside the frame of the panel and its text 8 px inside the row, 8 px more on every level of a tree |
-| Buttons | a fill or nothing, never a frame; the label in the regular weight; hover and pressed are shades of the fill; the focus outline stands 1 px outside a button with a fill. The same holds for badges, chips and key hints. Fields, cards and the drop-down fields of forms keep a fill and a frame |
+| Buttons | a fill or nothing, never a frame; the label in the regular weight; hover and pressed are shades of the fill; a button that is on has the `cue` fill and its label or icon in the paper colour; the focus outline stands 1 px outside a button with a fill. The same holds for badges, chips and key hints. Fields, cards and drop-downs (also the session and mode pickers of a chat) keep a fill and a frame, and so do the chips of the marks an agent makes, whose frame is the colour of the agent |
 | Text in a panel | 8 px from the left and right frame; the title and the body of a dialog 16 px |
 | Icons | Phosphor Thin: 16 px by default, 20 px in the rail, 12 px in small controls (the icon before a title, the tab close button) |
 | Window buttons (Windows) | 46 x 38 px inside the top bar card; glyphs 10 px, from Segoe Fluent Icons where installed |
@@ -105,7 +106,8 @@ node "Status" still carries every value, as the bar did.
 ### Focus
 
 The focus is a 1 px outline in the ink on the focused element: the button, the input, the current row of a tree or a list.
-It shows after a key and not after a press of the pointer; a text field shows it either way. The tab strip of an editor is
+It shows after a key and not after a press of the pointer; a text field and the current row of a tree or a list show it
+either way. The tab strip of an editor is
 one stop for the focus and has the outline around the whole strip; the frame of the panel covers its sides, so a line above
 and a line below show. The open tab in it is marked by its fill and the close button, with or without the focus (Ctrl+Tab
 and Ctrl+Shift+Tab step through the tabs, Ctrl+W closes one). Inside a frame the outline sits 1 px further in, so both lines show. A panel

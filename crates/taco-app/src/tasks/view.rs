@@ -6,6 +6,7 @@ use std::rc::Rc;
 
 use taco_render::{Color, Rect, Scene, TextStyle};
 use taco_term::Terminal;
+use taco_ui::tokens::layout;
 use taco_ui::widgets::{
     ButtonKind, InputHooks, InputLook, PanelHeader, TreeCallbacks, button, input, input_with, tree,
 };
@@ -331,7 +332,7 @@ impl App {
             .items_center()
             .justify_between()
             .gap(8.0)
-            .px(10.0)
+            .px(layout::TEXT_INSET)
             .py(4.0)
             .bg(t.raised)
             .no_shrink()
@@ -349,15 +350,15 @@ impl App {
         let mut right_col = div().col().grow(1.0).child(status_bar).child(div().h(1.0).bg(t.line).no_shrink());
         let notices: Vec<&String> = self.tasks.file_problems.iter().chain(self.tasks.notice.as_ref()).collect();
         for n in notices {
-            right_col =
-                right_col.child(div().px(10.0).py(4.0).no_shrink().child(text(n, t.ui_text(), t.note).wrapped()));
+            right_col = right_col
+                .child(div().px(layout::TEXT_INSET).py(4.0).no_shrink().child(text(n, t.ui_text(), t.note).wrapped()));
         }
         if !why.is_empty() && self.tasks.why_open {
             right_col = right_col
                 .child(
                     div()
                         .col()
-                        .px(10.0)
+                        .px(layout::TEXT_INSET)
                         .py(6.0)
                         .bg(t.raised)
                         .no_shrink()
@@ -380,12 +381,16 @@ impl App {
         let t = cx.theme.clone();
         let model: &Model = &self.tasks.model;
         let Some(node) = node else {
-            return div().col().p(12.0).child(text("Select a test to see its output.", t.ui_text(), t.text_muted));
+            return div().col().p(layout::TEXT_INSET).child(text(
+                "Select a test to see its output.",
+                t.ui_text(),
+                t.text_muted,
+            ));
         };
         let index =
             node.strip_prefix("t:").or_else(|| node.strip_prefix("s:")).and_then(|r| r.split(':').next()?.parse().ok());
         let Some(case) = index.and_then(|i| model.case(i)) else {
-            return div().col().p(12.0).child(text(
+            return div().col().p(layout::TEXT_INSET).child(text(
                 "A group: Run selected runs every test in it.",
                 t.ui_text(),
                 t.text_muted,
@@ -399,7 +404,7 @@ impl App {
             head.push_str(&format!(", ran on {p}"));
         }
         let mut details = head.clone();
-        let mut head_bar = div().col().gap(2.0).px(10.0).py(6.0).bg(t.raised).no_shrink().child(
+        let mut head_bar = div().col().gap(2.0).px(layout::TEXT_INSET).py(6.0).bg(t.raised).no_shrink().child(
             text(&head, t.ui_text().weight(600), if case.status == Status::Failed { t.note } else { t.text }).wrapped(),
         );
         if let Some(at) = case.target() {
@@ -415,7 +420,7 @@ impl App {
             col = col.child(
                 div()
                     .col()
-                    .p(10.0)
+                    .p(layout::TEXT_INSET)
                     .gap(2.0)
                     .grow(1.0)
                     .clip()
@@ -423,7 +428,11 @@ impl App {
                     .access(Access::new(Role::Group).label("Test output").value(output.clone())),
             );
         } else {
-            col = col.child(div().col().p(10.0).child(text("No output captured.", t.ui_text(), t.text_muted)));
+            col = col.child(div().col().p(layout::TEXT_INSET).child(text(
+                "No output captured.",
+                t.ui_text(),
+                t.text_muted,
+            )));
         }
         col.access(Access::new(Role::Group).label("Test details").value(details))
     }
@@ -566,8 +575,9 @@ impl App {
             .child(div().h(1.0).bg(t.line).no_shrink())
             .child(tests_tree.grow(1.0));
         if let Some(n) = &self.tasks.notice {
-            left_col =
-                left_col.child(div().px(10.0).py(2.0).no_shrink().child(text(n, t.ui_text(), t.text_muted).wrapped()));
+            left_col = left_col.child(
+                div().px(layout::TEXT_INSET).py(2.0).no_shrink().child(text(n, t.ui_text(), t.text_muted).wrapped()),
+            );
         }
         left_col = left_col.child(div().h(1.0).bg(t.line).no_shrink()).child(
             div().row().items_center().gap(6.0).px(8.0).py(4.0).no_shrink().child(import.grow(1.0)).child(import_btn),

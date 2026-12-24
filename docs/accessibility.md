@@ -29,7 +29,7 @@ the shell, a file, the palette, search, every panel, every menu and both themes.
 | Panels | Opening a panel from a command (Problems, Tasks, Tests, Agents, References, Changes) puts the focus in its body; Escape in a panel, or closing it, gives the focus back to the open file. Escape in the terminal goes to the program in it. |
 | Regions | F6 and Shift+F6 move the focus between the side panel, the editor and the bottom panel. Every region is a named landmark. |
 | Tabs, tree, lists, menus | Tab list "Open files" with tabs that say whether they are selected and a Close button each; a tree with levels, expanded state and positions; list boxes with positions; menus with shortcuts. |
-| Focus | Every focused element shows a one pixel ring in the focus colour; the text area and the terminal show their caret instead. |
+| Focus | The focused element shows a one pixel ring in the focus colour after a key; after a press of the pointer only text fields and the current row of a tree or a list show it (`docs/look.md`, "Focus"). The text area and the terminal show their caret instead. |
 | Contrast and motion | "Theme: Toggle high contrast" (Ctrl+Alt+H) switches to the matching high contrast theme, Contrast Night for a dark theme and Contrast Day for a light one (7:1 for text, tested for every theme; `docs/look.md`), "Theme: Choose theme" lists the eight themes, "Theme: Toggle reduced motion" (Ctrl+Alt+M) stops the caret blink and the fades. |
 | Text size | On Windows the window follows the display scaling (DPI) of the monitor. On Android the editor follows the density of the screen; the font size of the system settings is not followed yet (see the gaps). |
 
