@@ -918,7 +918,7 @@ impl App {
             .id(strip_id)
             .focusable()
             .key_context("TabList")
-            .focus_ring(Color::TRANSPARENT)
+            .focus_ring(t.focus)
             .col()
             .child(strip)
             .on_action("tabs::prev", move |cx| {
