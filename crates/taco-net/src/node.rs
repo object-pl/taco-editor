@@ -52,6 +52,17 @@ pub struct Node {
     conns: Arc<Conns>,
 }
 
+/// A node with a relay configured did not attach to it within the wait of [`Node::addr_within`].
+#[derive(Debug, Clone, thiserror::Error)]
+#[error("{device} has no relay connection after {limit:?}")]
+pub struct RelayNotReady {
+    pub device: String,
+    pub limit: Duration,
+    /// The address at the end of the wait: the IP addresses known by then, and the relay URL when the
+    /// node has selected its relay but the connection to it is not up.
+    pub addr: PeerAddr,
+}
+
 /// The connections that are open, so that closing for the background can name the reason on each
 /// (closing the endpoint alone closes them with code 0 and no reason), and the watch for the
 /// reason on the connections that others close.
@@ -182,14 +193,30 @@ impl Node {
     /// The address others can use to reach this node. With a relay configured it waits up to
     /// five seconds for the connection to the relay, so that the relay URL is included.
     pub async fn addr(&self) -> PeerAddr {
+        match self.addr_within(Duration::from_secs(5)).await {
+            Ok(addr) | Err(RelayNotReady { addr, .. }) => addr,
+        }
+    }
+
+    /// [`addr`](Self::addr) with the limit of the wait given, and with its outcome kept: `Err` when
+    /// a relay is configured and the connection to it did not come up within `limit`, carrying the
+    /// address as the node knows it then. A relay URL in it only says which relay the node selected.
+    /// A caller that needs the relay, such as a test that waits for both nodes before the first dial, tells this failure
+    /// from a failed connection.
+    pub async fn addr_within(&self, limit: Duration) -> std::result::Result<PeerAddr, RelayNotReady> {
+        let mut waited_out = false;
         if self.relay_enabled {
-            let _ = n0_future::time::timeout(Duration::from_secs(5), self.endpoint.online()).await;
+            waited_out = n0_future::time::timeout(limit, self.endpoint.online()).await.is_err();
         }
         let addr = self.endpoint.addr();
         let mut peer = PeerAddr::new(self.id);
         peer.direct = addr.ip_addrs().copied().collect();
         peer.relay = addr.relay_urls().next().map(|url| url.to_string());
-        peer
+        if waited_out {
+            tracing::debug!(device = %self.id.short(), ?limit, "the relay was not reachable within the wait");
+            return Err(RelayNotReady { device: self.id.short(), limit, addr: peer });
+        }
+        Ok(peer)
     }
 
     /// The address as the endpoint knows it now, without waiting: the relay it is attached to and

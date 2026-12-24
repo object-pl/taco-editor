@@ -40,7 +40,7 @@ pub use error::NetError;
 pub use layers::{Compressed, Logged, Reconnecting};
 pub use lsp::{LSP_ALPN, OpenSpec, RemoteLsp};
 pub use mirror::MirrorWorkspace;
-pub use node::{IrohTransport, Node, ServerBuilder, ServerHandle, set_path_hook};
+pub use node::{IrohTransport, Node, RelayNotReady, ServerBuilder, ServerHandle, set_path_hook};
 pub use peers::{PeerAddr, PeerList, PeerRecord, is_encrypted, members_ref, peers_ref};
 pub use shell::{RemoteShell, SHELL_ALPN, ShellEvent};
 pub use strategy::{Auto, Direct, PathStrategy, Paths, RelayOnly};
