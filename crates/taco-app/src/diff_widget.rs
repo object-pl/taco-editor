@@ -18,6 +18,7 @@ use std::rc::Rc;
 use rustaco_core::diff_view::revert_edit;
 use rustaco_core::{DiffOptions, LineChange, Rope, diff};
 use taco_render::Color;
+use taco_ui::tokens::layout;
 use taco_ui::widgets::{
     DiffMode, HasScroll, HunkAction, HunkInfo, HunkKind, ListState, Row, RowContent, RowKind, Scroll, Spans, list,
 };
@@ -801,7 +802,15 @@ impl DiffHandles {
 
 // ---- widget ----
 
-fn chip(cx: &Cx, id: Id, label: &str, toggled: Option<bool>, on_press: impl Fn(&mut Cx) + 'static) -> Element {
+/// A small button with a label; `toggled` is `Some` for one that is on or off, and the on state has the
+/// cue as its fill.
+pub(crate) fn chip(
+    cx: &Cx,
+    id: Id,
+    label: &str,
+    toggled: Option<bool>,
+    on_press: impl Fn(&mut Cx) + 'static,
+) -> Element {
     let t = &cx.theme;
     let press: Rc<dyn Fn(&mut Cx)> = Rc::new(on_press);
     let click = press.clone();
@@ -819,11 +828,12 @@ fn chip(cx: &Cx, id: Id, label: &str, toggled: Option<bool>, on_press: impl Fn(&
         .h(t.row_height() - 2.0)
         .px(8.0)
         .no_shrink()
-        .bg(if on { t.selection } else { Color::TRANSPARENT })
-        .border(t.line)
-        .hover_bg(t.hover)
+        .bg(if on { t.cue } else { t.control })
+        .hover_bg(if on { t.cue_hover() } else { t.hover })
+        .active_bg(if on { t.cue_active() } else { t.control_active() })
         .focus_ring(t.focus)
-        .child(text(label, t.ui_text(), t.text))
+        .focus_outside()
+        .child(text(label, t.ui_text(), t.toggle_icon(on)))
         .on_click(move |cx, _| click(cx))
         .on_action("button::press", move |cx| press(cx))
         .access(access)
@@ -924,7 +934,7 @@ pub fn diff_view(
             .row()
             .items_center()
             .gap(8.0)
-            .px(12.0)
+            .px(layout::TEXT_INSET)
             .h(t.bar_height())
             .no_shrink()
             .child(
@@ -946,7 +956,7 @@ pub fn diff_view(
     let body: Element = if n_hunks == 0 {
         div()
             .col()
-            .p(12.0)
+            .p(layout::TEXT_INSET)
             .child(text("The two sides are the same.", t.ui_text(), t.text_muted))
             .access(Access::new(Role::Status).label("No differences"))
     } else {
@@ -1033,7 +1043,7 @@ pub fn diff_view(
                     RowContent {
                         element: div()
                             .col()
-                            .px(10.0)
+                            .px(layout::TEXT_INSET)
                             .grow(1.0)
                             .justify_center()
                             .clip()

@@ -15,6 +15,7 @@ use taco_agents::{
     UiSnapshot,
 };
 use taco_render::{Color, Rect, Scene, TextStyle};
+use taco_ui::tokens::layout;
 use taco_ui::widgets::{ButtonKind, PanelHeader, button, dock_panel_id};
 use taco_ui::{Access, Cx, Element, Id, Role, Theme, canvas, div, text};
 
@@ -1322,16 +1323,19 @@ impl App {
             .gap(4.0)
             .h(action_h)
             .no_shrink()
-            .bg(if following { t.selection } else { Color::TRANSPARENT })
-            .hover_bg(if following { t.selection } else { t.hover })
-            .border(if following { t.line_strong } else { t.line })
+            .bg(if following { t.cue } else { Color::TRANSPARENT })
+            .hover_bg(if following { t.cue_hover() } else { t.hover })
+            .active_bg(if following { t.cue_active() } else { t.control_active() })
             .focus_ring(t.focus);
+        if following {
+            follow_btn = follow_btn.focus_outside();
+        }
         if wide {
-            follow_btn = follow_btn.px(6.0).child(text(follow_label, t.small_mono(), t.text));
+            follow_btn = follow_btn.px(6.0).child(text(follow_label, t.small_mono(), t.toggle_icon(following)));
         } else {
             follow_btn = follow_btn.w(action_h).child(extra_icon_sized(
                 ExtraIcon::Crosshair,
-                if following { t.cue } else { t.text_muted },
+                if following { t.paper } else { t.text_muted },
                 SIZE_SMALL,
             ));
         }
@@ -1359,7 +1363,7 @@ impl App {
                 .h(action_h)
                 .no_shrink()
                 .hover_bg(t.hover)
-                .border(t.line)
+                .active_bg(t.control_active())
                 .focus_ring(t.focus);
             if wide {
                 dismiss_btn = dismiss_btn.px(6.0).child(text("Dismiss marks", t.small_mono(), t.text));
@@ -1445,7 +1449,14 @@ impl App {
             return None;
         }
         let strip = if wide {
-            div().id(Id::new("agent-present-strip")).row().wrap_children().items_center().gap(6.0).px(10.0).py(4.0)
+            div()
+                .id(Id::new("agent-present-strip"))
+                .row()
+                .wrap_children()
+                .items_center()
+                .gap(6.0)
+                .px(layout::TEXT_INSET)
+                .py(4.0)
         } else {
             div().id(Id::new("agent-present-strip")).col().w_full().gap(4.0).px(8.0).py(4.0)
         };
@@ -1527,7 +1538,7 @@ fn mark_chip(
         chip = chip.w_full();
     }
     if off_screen {
-        chip = chip.child(div().px(4.0).no_shrink().bg(t.selection).border(t.line).child(text(
+        chip = chip.child(div().px(4.0).no_shrink().bg(t.selection).child(text(
             "off screen",
             t.small_mono(),
             t.text_muted,

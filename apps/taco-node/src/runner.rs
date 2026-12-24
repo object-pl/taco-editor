@@ -1354,43 +1354,6 @@ impl Announcer<'_> {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn chunk(node: &str, seq: u64) -> TaskOutput {
-        TaskOutput { task: TaskId(1), node: NodeId::new(node), seq, bytes: vec![b'x'] }
-    }
-
-    #[test]
-    fn a_repeated_chunk_is_dropped_and_a_new_node_starts_over() {
-        let mut order = OutputOrder::default();
-        let log = Logger::silent();
-        assert!(order.accept(&chunk("b", 0), &log));
-        assert!(order.accept(&chunk("b", 1), &log));
-        assert!(!order.accept(&chunk("b", 1), &log), "sent again after a lost acknowledgement");
-        assert!(!order.accept(&chunk("b", 0), &log));
-        assert!(order.accept(&chunk("b", 2), &log));
-        // A gap is shown anyway: later output is worth more than waiting for the lost one.
-        assert!(order.accept(&chunk("b", 5), &log));
-        // The task was announced again and another node runs it from the start.
-        assert!(order.accept(&chunk("c", 0), &log));
-        assert!(!order.accept(&chunk("c", 0), &log));
-    }
-
-    #[test]
-    fn peers_in_the_file_win_over_the_remote_list() {
-        let a = taco_identity::DeviceKey::generate().id();
-        let b = taco_identity::DeviceKey::generate().id();
-        let on_remote = PeerAddr::from_hints(a, &["addr=10.0.0.1:1".into()]);
-        let in_file = PeerAddr::from_hints(a, &["addr=10.0.0.2:2".into()]);
-        let only_remote = PeerAddr::from_hints(b, &["addr=10.0.0.3:3".into()]);
-        let merged = merge_peers(vec![on_remote, only_remote.clone()], vec![in_file.clone()]);
-        assert_eq!(merged.len(), 2);
-        assert!(merged.contains(&in_file) && merged.contains(&only_remote));
-    }
-}
-
 /// Stops a task when dropped.
 struct AbortOnDrop(tokio::task::JoinHandle<()>);
 
@@ -1446,5 +1409,42 @@ impl StateFile {
         self.seen = Some(stamp);
         // The first look is the state this node started with, or a change made right after it.
         Some((state, loud))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn chunk(node: &str, seq: u64) -> TaskOutput {
+        TaskOutput { task: TaskId(1), node: NodeId::new(node), seq, bytes: vec![b'x'] }
+    }
+
+    #[test]
+    fn a_repeated_chunk_is_dropped_and_a_new_node_starts_over() {
+        let mut order = OutputOrder::default();
+        let log = Logger::silent();
+        assert!(order.accept(&chunk("b", 0), &log));
+        assert!(order.accept(&chunk("b", 1), &log));
+        assert!(!order.accept(&chunk("b", 1), &log), "sent again after a lost acknowledgement");
+        assert!(!order.accept(&chunk("b", 0), &log));
+        assert!(order.accept(&chunk("b", 2), &log));
+        // A gap is shown anyway: later output is worth more than waiting for the lost one.
+        assert!(order.accept(&chunk("b", 5), &log));
+        // The task was announced again and another node runs it from the start.
+        assert!(order.accept(&chunk("c", 0), &log));
+        assert!(!order.accept(&chunk("c", 0), &log));
+    }
+
+    #[test]
+    fn peers_in_the_file_win_over_the_remote_list() {
+        let a = taco_identity::DeviceKey::generate().id();
+        let b = taco_identity::DeviceKey::generate().id();
+        let on_remote = PeerAddr::from_hints(a, &["addr=10.0.0.1:1".into()]);
+        let in_file = PeerAddr::from_hints(a, &["addr=10.0.0.2:2".into()]);
+        let only_remote = PeerAddr::from_hints(b, &["addr=10.0.0.3:3".into()]);
+        let merged = merge_peers(vec![on_remote, only_remote.clone()], vec![in_file.clone()]);
+        assert_eq!(merged.len(), 2);
+        assert!(merged.contains(&in_file) && merged.contains(&only_remote));
     }
 }

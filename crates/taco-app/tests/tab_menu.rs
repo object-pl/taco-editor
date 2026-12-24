@@ -6,6 +6,7 @@ use std::path::PathBuf;
 
 use taco_app::{App, HostPaths, Msg, TabMsg, WorkspaceSpec, ids, new_app};
 use taco_platform::headless::HeadlessPlatform;
+use taco_render::Primitive;
 use taco_ui::{A11yTree, Button, Id, Keystroke, Modifiers, Role, TextInput, Touch, TouchPhase, Ui};
 
 struct TempDir(PathBuf);
@@ -107,6 +108,15 @@ impl Harness {
     fn open(&mut self, path: &str) {
         self.app.handle(&mut self.ui.cx, Msg::Open(path.to_owned()));
         self.frames(4);
+    }
+
+    /// Whether the last frame drew the focus outline around the element.
+    fn has_outline(&self, id: Id) -> bool {
+        let (at, focus) = (self.ui.rect_of(id).expect("the element is shown"), self.ui.cx.theme.focus);
+        self.ui
+            .scene()
+            .primitives()
+            .any(|p| matches!(p, Primitive::Border { rect, color, .. } if rect == &at && color == &focus))
     }
 
     fn right_click(&mut self, id: Id) {
@@ -537,6 +547,31 @@ fn command_palette_exposes_and_runs_all_tab_commands_on_active_tab() {
     h.key("ctrl-s");
     h.run_palette("View: Close all");
     assert!(h.tab_labels().is_empty());
+}
+
+#[test]
+fn the_tab_strip_shows_the_focus_after_a_key_and_not_after_a_click() {
+    let dir = project("strip-focus");
+    let (host, _host_dir) = host_in("strip-focus");
+    let mut h = Harness::desktop(&dir, host);
+    h.open("Cargo.toml");
+    h.open("README.md");
+    let strip = ids::tabs_in("editor").with("strip");
+
+    // A click leaves the focus on the strip, without an outline.
+    h.click_accessible(Role::Tab, "Cargo.toml");
+    assert_eq!(h.ui.focused(), Some(strip));
+    assert!(!h.has_outline(strip), "no outline after a click");
+
+    // An arrow key opens the next tab, and the outline says where the keys go.
+    h.key("right");
+    assert_eq!(h.ui.focused(), Some(strip));
+    assert!(h.has_outline(strip), "an outline after a key");
+
+    // The outline goes with the focus.
+    h.key("tab");
+    assert_ne!(h.ui.focused(), Some(strip));
+    assert!(!h.has_outline(strip), "no outline without the focus");
 }
 
 #[test]

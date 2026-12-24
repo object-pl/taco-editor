@@ -26,6 +26,7 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError};
 
 use taco_platform::{InstallOutcome, Platform};
+use taco_ui::tokens::layout;
 use taco_ui::widgets::{ButtonKind, button};
 use taco_ui::{Access, Cx, Element, Id, Live, Role, WindowRequest, div, text};
 use taco_update::{CHECK_EVERY, Channel, CheckResult, Download, DownloadEvent, Update, UpdateSource};
@@ -623,7 +624,7 @@ impl App {
                 .items_center()
                 .gap(12.0)
                 .min_h(t.control_height() + 8.0)
-                .px(12.0)
+                .px(layout::TEXT_INSET)
                 .py(4.0)
                 .no_shrink()
                 .bg(t.paper)

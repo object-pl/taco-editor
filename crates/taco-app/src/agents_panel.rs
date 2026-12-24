@@ -34,6 +34,7 @@ use taco_agents::{
 };
 use taco_identity::DeviceKey;
 use taco_render::{Color, Rect};
+use taco_ui::tokens::layout;
 use taco_ui::widgets::{
     ButtonKind, InputHooks, InputState, ListState, MenuItem, MenuState, PanelHeader, RowContent, button, dialog,
     icon_button, input, list, menu,
@@ -2840,7 +2841,7 @@ impl App {
 
     fn no_connector_view(&self, cx: &Cx) -> Element {
         let t = &cx.theme;
-        div().col().p(12.0).child(
+        div().col().p(layout::TEXT_INSET).child(
             text(
                 "This device has no connection to the group's nodes, so there are no agents to show. \
                  Agents run on a node and are reached from a device that is in the group.",
@@ -2872,12 +2873,13 @@ impl App {
             .h(btn_h)
             .px(8.0)
             .no_shrink()
-            .bg(if active { t.selection } else { t.paper })
-            .hover_bg(if active { t.selection } else { t.hover })
-            .border(if active { t.line_strong } else { t.line })
+            .bg(if active { t.cue } else { t.control })
+            .hover_bg(if active { t.cue_hover() } else { t.hover })
+            .active_bg(if active { t.cue_active() } else { t.control_active() })
             .focus_ring(t.focus)
-            .child(extra_icon_sized(ExtraIcon::Plus, t.text, SIZE_SMALL))
-            .child(text("New session", t.small_mono(), t.text))
+            .focus_outside()
+            .child(extra_icon_sized(ExtraIcon::Plus, t.toggle_icon(active), SIZE_SMALL))
+            .child(text("New session", t.small_mono(), t.toggle_icon(active)))
             .on_click(move |cx, _| send(cx, q, Msg::Agents(AgentsMsg::ToggleCreate)))
             .on_action("button::press", move |cx| send(cx, q, Msg::Agents(AgentsMsg::ToggleCreate)))
             .access(Access::new(Role::Button).label("New session").toggled(active));
@@ -2893,7 +2895,7 @@ impl App {
             };
             div()
                 .col()
-                .p(12.0)
+                .p(layout::TEXT_INSET)
                 .grow(1.0)
                 .child(text(&why, t.ui_text(), t.text_muted).wrapped().access(Access::new(Role::Label).label(why)))
         } else {
@@ -2920,7 +2922,7 @@ impl App {
             };
             div()
                 .col()
-                .p(12.0)
+                .p(layout::TEXT_INSET)
                 .grow(1.0)
                 .child(text(&why, t.ui_text(), t.text_muted).wrapped().access(Access::new(Role::Label).label(why)))
         } else {
@@ -2996,13 +2998,11 @@ impl App {
             .focus_ring(t.focus)
             .child(div().row().min_w(0.0).clip().child(text(title, t.ui_text().weight(600), t.text).no_shrink()));
         if let Some(node) = machine {
-            btn = btn.child(
-                div().row().items_center().h(16.0).px(4.0).no_shrink().bg(t.raised).border(t.line).child(text(
-                    node,
-                    t.small_mono(),
-                    t.text_muted,
-                )),
-            );
+            btn = btn.child(div().row().items_center().h(16.0).px(4.0).no_shrink().bg(t.raised).child(text(
+                node,
+                t.small_mono(),
+                t.text_muted,
+            )));
         }
         btn.child(icon_sized(Icon::CaretDown, t.text_muted, SIZE_SMALL).no_shrink())
             .on_click(move |cx, _| press(cx))
@@ -3071,7 +3071,6 @@ impl App {
                         .px(4.0)
                         .no_shrink()
                         .bg(if is_selected { t.paper } else { t.raised })
-                        .border(t.line)
                         .child(text(node, t.small_mono(), t.text_muted)),
                 );
 
@@ -3371,9 +3370,11 @@ impl App {
             .h(action_h)
             .px(if review_text.is_some() { 6.0 } else { 0.0 })
             .no_shrink()
+            .bg(t.control)
             .hover_bg(t.hover)
-            .border(if files_n > 0 { t.line_strong } else { t.line })
+            .active_bg(t.control_active())
             .focus_ring(t.focus)
+            .focus_outside()
             .child(icon_sized(Icon::Changes, if files_n > 0 { t.cue } else { t.text_muted }, SIZE_SMALL));
         if let Some(label_text) = review_text {
             review_btn = review_btn.child(text(label_text, t.small_mono(), t.text));
@@ -3498,7 +3499,7 @@ impl App {
                     .access(Access::new(Role::Label).label(format!("Sent at {full_t}")).value(shown.to_owned()));
             }
             if expanded {
-                el = el.bg(t.paper).border(t.line);
+                el = el.bg(t.control);
             }
             el
         };
@@ -4128,7 +4129,7 @@ impl App {
                 .items_center()
                 .justify_between()
                 .gap(8.0)
-                .px(10.0)
+                .px(layout::TEXT_INSET)
                 .py(8.0)
                 .bg(t.raised)
                 .no_shrink()
@@ -4274,7 +4275,7 @@ impl App {
             .on_action("button::press", move |cx| send(cx, q, Msg::Agents(AgentsMsg::ToggleMore)))
             .access(Access::new(Role::Button).label("More options").expanded(more_open));
 
-        let mut form_body = div().col().grow(1.0).gap(10.0).p(12.0).clip().child(pickers_row);
+        let mut form_body = div().col().grow(1.0).gap(10.0).p(layout::TEXT_INSET).clip().child(pickers_row);
 
         let mut more_row = div().row().items_center().gap(8.0).no_shrink().child(more_toggle);
         if !more_open {
@@ -4373,7 +4374,7 @@ impl App {
                         .row()
                         .items_center()
                         .gap(8.0)
-                        .px(12.0)
+                        .px(layout::TEXT_INSET)
                         .grow(1.0)
                         .child(text(kind, t.code_text().line_height(16.0), t.text_muted).w(64.0).no_shrink())
                         .child(text(path, t.ui_text(), t.text).grow(1.0)),
@@ -4389,7 +4390,7 @@ impl App {
             Some(ReviewItem { path, model: Some((model, handles)), .. }) => {
                 diff_view(cx, Id::new("review-diff").with(path), path, handles, model, &[])
             }
-            _ => div().col().p(12.0).child(text("Loading the file...", t.ui_text(), t.text_muted)),
+            _ => div().col().p(layout::TEXT_INSET).child(text("Loading the file...", t.ui_text(), t.text_muted)),
         };
         let mut actions = self.review_publish_buttons(cx, r);
         if let Some(into) = &r.into {

@@ -16,6 +16,7 @@ use taco_ui::{Access, Cx, Element, Id, Role, div, text};
 
 use super::{AgentsMsg, Event, Review};
 use crate::app::{App, Msg, send};
+use crate::diff_widget::chip;
 use crate::view::modal_width;
 use crate::web_panel::{UrlProposal, WebMsg};
 
@@ -258,28 +259,11 @@ impl App {
                     let chips = info.remotes.iter().map(|name| {
                         let selected = info.remote.as_deref() == Some(name.as_str());
                         let pick = name.clone();
-                        div()
-                            .id(Id::new("agent-publish-remote").with(name))
-                            .focusable()
-                            .key_context("Button")
-                            .row()
-                            .items_center()
-                            .h(t.control_height())
-                            .px(8.0)
-                            .no_shrink()
-                            .bg(if selected { t.selection } else { t.paper })
-                            .border(if selected { t.line_strong } else { t.line })
-                            .hover_bg(t.hover)
-                            .focus_ring(t.focus)
-                            .child(text(name, t.small_mono(), t.text))
-                            .on_click({
-                                let pick = pick.clone();
-                                move |cx, _| send(cx, q, Msg::Agents(AgentsMsg::PickPublishRemote(pick.clone())))
-                            })
-                            .on_action("button::press", move |cx| {
-                                send(cx, q, Msg::Agents(AgentsMsg::PickPublishRemote(pick.clone())))
-                            })
-                            .access(Access::new(Role::Button).label(format!("Remote {name}")).toggled(selected))
+                        chip(cx, Id::new("agent-publish-remote").with(name), name, Some(selected), move |cx| {
+                            send(cx, q, Msg::Agents(AgentsMsg::PickPublishRemote(pick.clone())))
+                        })
+                        .h(t.control_height())
+                        .access(Access::new(Role::Button).label(format!("Remote {name}")).toggled(selected))
                     });
                     body = body.child(
                         div()

@@ -19,6 +19,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use taco_node::group::{DeviceView, GroupConnector, GroupView};
+use taco_ui::tokens::layout;
 use taco_ui::widgets::{ButtonKind, PanelHeader, TreeCallbacks, TreeNode, TreeState, button, tree};
 use taco_ui::{Access, Cx, Element, Entity, Id, Role, div, text};
 
@@ -368,7 +369,7 @@ impl App {
         let q = self.queue;
         let muted = |s: &str| {
             let note = text(s, t.ui_text(), t.text_muted).wrapped().access(Access::new(Role::Label).label(s));
-            div().col().p(12.0).no_shrink().child(note)
+            div().col().p(layout::TEXT_INSET).no_shrink().child(note)
         };
         // What the host and the link say about the state of the group, one line each.
         let mut notes: Vec<String> = self.group.note.iter().cloned().collect();
@@ -403,7 +404,7 @@ impl App {
                 .gap(4.0)
                 .child(notes_col(&notes))
                 .child(muted(explanation))
-                .child(div().row().gap(8.0).px(12.0).no_shrink().child(pair).child(join));
+                .child(div().row().gap(8.0).px(layout::TEXT_INSET).no_shrink().child(pair).child(join));
         };
         let roots = nodes_of(view);
         let list = tree(
@@ -423,7 +424,7 @@ impl App {
             });
             col = col
                 .child(muted("No other device is in the group yet. Pair one to see it here."))
-                .child(div().row().px(12.0).pb(8.0).no_shrink().child(pair));
+                .child(div().row().px(layout::TEXT_INSET).pb(8.0).no_shrink().child(pair));
         }
         let leave = button(cx, Id::new("group-leave"), "Leave this group", ButtonKind::Ghost, move |cx| {
             send(cx, q, Msg::Command("group.leave"))
@@ -446,14 +447,14 @@ impl App {
             .items_center()
             .justify_between()
             .gap(8.0)
-            .px(12.0)
+            .px(layout::TEXT_INSET)
             .py(6.0)
             .no_shrink()
             .child(rename)
             .child(leave);
         let mut col = col.child(list).child(div().h(1.0).bg(t.line).no_shrink());
         if let Some(remove) = remove {
-            col = col.child(div().row().px(12.0).pt(6.0).no_shrink().child(remove));
+            col = col.child(div().row().px(layout::TEXT_INSET).pt(6.0).no_shrink().child(remove));
         }
         col.child(footer)
     }

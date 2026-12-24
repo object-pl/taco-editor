@@ -20,6 +20,7 @@ use std::rc::Rc;
 use rustaco_core::{Edit, Rope};
 #[cfg(feature = "grammars")]
 use taco_render::Color;
+use taco_ui::tokens::layout;
 use taco_ui::widgets::{
     HunkAction, ListState, PanelHeader, RowContent, Spans, Tab, TabsLook, TabsState, icon_button, list,
 };
@@ -523,17 +524,17 @@ impl App {
         let Some((entries, state, error)) =
             cx.read(&live.ext, |s| s.changes.as_ref().map(|c| (c.entries.clone(), c.list, c.error.clone())))
         else {
-            return div().col().p(12.0).child(text(
+            return div().col().p(layout::TEXT_INSET).child(text(
                 "Run Source control: Changes (git) to list the changed files.",
                 t.ui_text(),
                 t.text_muted,
             ));
         };
         if let Some(e) = error {
-            return div().col().p(12.0).child(text(e, t.ui_text(), t.note).wrapped());
+            return div().col().p(layout::TEXT_INSET).child(text(e, t.ui_text(), t.note).wrapped());
         }
         if entries.is_empty() {
-            return div().col().p(12.0).child(text(
+            return div().col().p(layout::TEXT_INSET).child(text(
                 "No changes: the working tree matches the index and HEAD.",
                 t.ui_text(),
                 t.text_muted,
@@ -572,7 +573,7 @@ impl App {
                         .items_center()
                         .justify_between()
                         .gap(12.0)
-                        .px(10.0)
+                        .px(layout::TEXT_INSET)
                         .grow(1.0)
                         .child(left)
                         .child(
@@ -590,7 +591,6 @@ impl App {
                                         .w(18.0)
                                         .h(16.0)
                                         .bg(t.raised)
-                                        .border(t.line)
                                         .child(text(letter.to_string(), t.small_mono().weight(600), badge_color)),
                                 ),
                         ),

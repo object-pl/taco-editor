@@ -5800,8 +5800,8 @@ dependencies = [
 
 [[package]]
 name = "object-kit-apps"
-version = "0.3.6"
-source = "git+https://github.com/object-pl/object-kit-apps?tag=v0.3.6#6c0f5c57ccf594ffcaf9ffd88a3550da1e1978a8"
+version = "0.4.0"
+source = "git+https://github.com/object-pl/object-kit-apps?tag=v0.4.0#d8230ffad5894c6cd8a1531eb0aa09273a9aa868"
 dependencies = [
  "accesskit",
  "bytemuck",

@@ -1160,7 +1160,7 @@ fn every_gap_between_cards_is_4_px_and_a_splitter_is_that_gap() {
     eq(divider_y.h, 4.0, "bottom splitter height");
     // The top bar, the rail and the panels are the sizes of the kit.
     eq(top.h, 40.0, "top bar");
-    eq(rail.w, 44.0, "rail");
+    eq(rail.w, 42.0, "rail");
     let explorer_header = h.ui.rect_of(Panel::Explorer.element().with("header")).unwrap();
     eq(explorer_header.h, 32.0, "panel header");
 }

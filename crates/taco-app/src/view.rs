@@ -2,22 +2,23 @@
 //!
 //! The layout is the shell of Phenome Volumetric (`@object/kit-editor`), in Rust: a grid of
 //! 4 px, 4 px of padding around the window and 4 px between all cards. A 40 px top bar with the
-//! Taco mark, the menus and the status line; a 44 px rail of 32 px icon
+//! Taco mark, the menus and the status line; a 42 px rail of 32 px icon
 //! buttons in its own card; cards for the side bar, the editor and the bottom panel with 32 px
 //! headers (icon, title in mono capitals, options, actions). Every card has a 1 px frame in the
 //! line colour, square corners and no shadow, and sits on the page colour. There is no status
 //! bar: the caret position and the like are in the header of the editor, what happens is in the
 //! top bar. A splitter is the 4 px gap between two cards. Text is 12 px on 16 px lines, rows 24
-//! px, controls 24 px, icons 16 px. The focus is a 1 px outline in the ink on the focused
-//! element and never on a whole panel.
+//! px, controls 24 px, icons 16 px and 20 px in the rail. The focus is a 1 px outline in the ink on
+//! the focused element and never on a whole panel.
 
 use std::rc::Rc;
 
 use taco_render::{Color, Rect};
+use taco_ui::tokens::layout;
 use taco_ui::widgets::{
     BarMenu, ButtonKind, DockPanel, GAP, InputHooks, InputLook, MenuEdges, MenuItem, PanelHeader, RowContent, TabsLook,
-    TreeCallbacks, button, dialog, dock_rounded, editor_slot_with, icon_button, input_with, list, menu_bar, menu_with,
-    status_region, tree,
+    TreeCallbacks, button, dock_rounded, editor_slot_with, icon_button, input_with, list, list_dialog, menu_bar,
+    menu_with, status_region, tree,
 };
 use taco_ui::{Access, Button, Cx, Element, Id, PointerPhase, Role, Side, WindowRequest, canvas, div, text};
 
@@ -25,7 +26,7 @@ use crate::app::{App, MenuKind, Msg, PaletteMode, display_keys, ids, send};
 use crate::caption::caption_glyph;
 use crate::commands;
 use crate::editors::pane_title;
-use crate::icons::{ExtraIcon, Icon, SIZE, SIZE_SMALL, extra_icon_sized, icon_sized};
+use crate::icons::{ExtraIcon, Icon, SIZE_SMALL, extra_icon_sized, icon_sized};
 use crate::panels::{Panel, editor_number};
 use crate::settings::{AgentOpenPages, AgentUiControl};
 use crate::termview::terminal_view;
@@ -198,7 +199,7 @@ impl App {
             .gap(8.0)
             .h(TOP_BAR_INNER + 2.0)
             .p(1.0)
-            .pl(10.0)
+            .pl((layout::RAIL_WIDTH - crate::logo::MARK_W) / 2.0)
             .pr(if chrome.client_decorations { 1.0 } else { 8.0 })
             .no_shrink()
             .bg(t.paper)
@@ -242,7 +243,9 @@ impl App {
                 .no_shrink()
                 .bg(t.accent)
                 .hover_bg(t.accent_hover)
+                .active_bg(t.accent_active)
                 .focus_ring(t.focus)
+                .focus_outside()
                 .child(icon_sized(Icon::Agents, t.on_accent, SIZE_SMALL))
                 .child(text(format!("{waiting} {word}"), t.small_mono(), t.on_accent))
                 .on_click(move |cx, _| send(cx, q, Msg::Agents(crate::agents_panel::AgentsMsg::OpenPending)))
@@ -263,10 +266,11 @@ impl App {
                 .h(24.0)
                 .px(6.0)
                 .no_shrink()
-                .bg(t.raised)
-                .hover_bg(t.raised_hover)
-                .border(t.line)
+                .bg(t.control)
+                .hover_bg(t.hover)
+                .active_bg(t.control_active())
                 .focus_ring(t.focus)
+                .focus_outside()
                 .child(icon_sized(Icon::Group, t.text_muted, SIZE_SMALL))
                 .child(text(format!("{online}/{total}"), t.small_mono(), t.text))
                 .on_click(move |cx, _| send(cx, q, Msg::ShowPanel(Panel::Group)))
@@ -298,7 +302,7 @@ impl App {
                 cx,
                 Id::new("rail").with(p.id()),
                 &label,
-                p.icon_element(t.text, SIZE),
+                p.icon_element(t.toggle_icon(open), layout::RAIL_ICON),
                 open,
                 badge,
                 move |cx| send(cx, q, Msg::TogglePanel(p)),
@@ -308,10 +312,10 @@ impl App {
             .id(Id::new("rail"))
             .col()
             .items_center()
-            .w(44.0)
+            .w(layout::RAIL_WIDTH)
             .no_shrink()
-            .p(5.0)
-            .gap(GAP)
+            .p((layout::RAIL_WIDTH - layout::RAIL_BUTTON) / 2.0)
+            .gap(layout::RAIL_GAP)
             .bg(t.paper)
             .border(t.line)
             .rounded([0.0, 0.0, 0.0, cx.chrome().outer_radius()], t.canvas);
@@ -416,7 +420,7 @@ impl App {
         let body = if searching {
             self.search_results(cx)
         } else if live.scan.nodes.is_empty() {
-            div().col().p(12.0).child(text("This folder is empty.", t.ui_text(), t.text_muted))
+            div().col().p(layout::TEXT_INSET).child(text("This folder is empty.", t.ui_text(), t.text_muted))
         } else {
             let callbacks = TreeCallbacks {
                 on_open: Some(Rc::new(move |cx, path| send(cx, q, Msg::Open(path.to_owned())))),
@@ -472,23 +476,15 @@ impl App {
             hooks,
             look,
         );
-        let case_btn = div()
-            .id(Id::new("search-case"))
-            .focusable()
-            .key_context("Button")
-            .row()
-            .items_center()
-            .justify_center()
-            .size(t.control_height(), t.control_height())
-            .no_shrink()
-            .bg(if case_sensitive { t.selection } else { Color::TRANSPARENT })
-            .hover_bg(if case_sensitive { t.selection } else { t.hover })
-            .border(if case_sensitive { t.cue } else { t.line.faded(strength) })
-            .focus_ring(t.focus)
-            .child(text("Aa", t.small_mono(), if case_sensitive { t.text } else { t.text_muted.faded(strength) }))
-            .on_click(move |cx, _| send(cx, q, Msg::SearchToggleCase))
-            .on_action("button::press", move |cx| send(cx, q, Msg::SearchToggleCase))
-            .access(Access::new(Role::Button).label("Match case").toggled(case_sensitive));
+        let case_btn = icon_button(
+            cx,
+            Id::new("search-case"),
+            "Match case",
+            t.control_height(),
+            Some(case_sensitive),
+            text("Aa", t.small_mono(), if case_sensitive { t.paper } else { t.text_muted.faded(strength) }),
+            move |cx| send(cx, q, Msg::SearchToggleCase),
+        );
         let mut row = div().row().items_center().gap(4.0).child(field.grow(1.0)).child(case_btn);
         if has_query {
             row = row.child(icon_button(
@@ -760,7 +756,7 @@ impl App {
                     .justify_between()
                     .w(320.0)
                     .child(text(what, t.ui_text(), t.text_muted))
-                    .child(div().px(6.0).py(2.0).bg(t.raised).border(t.line).child(text(keys, t.small_mono(), t.text)))
+                    .child(div().px(6.0).py(2.0).bg(t.raised).child(text(keys, t.small_mono(), t.text)))
             };
             let body = div()
                 .col()
@@ -791,7 +787,7 @@ impl App {
                 .items_center()
                 .justify_between()
                 .gap(8.0)
-                .px(12.0)
+                .px(layout::TEXT_INSET)
                 .py(6.0)
                 .bg(t.raised)
                 .no_shrink()
@@ -902,7 +898,7 @@ impl App {
         });
         let filter_pill =
             |id: &'static str, label: &str, active: bool, glyph: ExtraIcon, color: Color, n: usize, is_err: bool| {
-                div()
+                let pill = div()
                     .id(Id::new(id))
                     .focusable()
                     .key_context("Button")
@@ -912,14 +908,17 @@ impl App {
                     .h(22.0)
                     .px(6.0)
                     .no_shrink()
-                    .bg(if active { t.selection } else { Color::TRANSPARENT })
-                    .hover_bg(if active { t.selection } else { t.hover })
+                    .bg(if active { t.cue } else { Color::TRANSPARENT })
+                    .hover_bg(if active { t.cue_hover() } else { t.hover })
+                    .active_bg(if active { t.cue_active() } else { t.control_active() })
                     .focus_ring(t.focus)
-                    .child(extra_icon_sized(glyph, color, SIZE_SMALL))
-                    .child(text(n.to_string(), t.small_mono(), if active { t.text } else { t.text_muted }))
+                    .child(extra_icon_sized(glyph, if active { t.paper } else { color }, SIZE_SMALL))
+                    .child(text(n.to_string(), t.small_mono(), if active { t.paper } else { t.text_muted }))
                     .on_click(move |cx, _| send(cx, q, Msg::ToggleProblemFilter(is_err)))
                     .on_action("button::press", move |cx| send(cx, q, Msg::ToggleProblemFilter(is_err)))
-                    .access(Access::new(Role::Button).label(label).toggled(active))
+                    .access(Access::new(Role::Button).label(label).toggled(active));
+                // The ink does not read on the cue of a dark theme.
+                if active { pill.focus_outside() } else { pill }
             };
         let err_btn =
             filter_pill("problems-filter-errors", "Show errors", show_err, ExtraIcon::XCircle, t.note, err_n, true);
@@ -935,8 +934,7 @@ impl App {
         let header = PanelHeader::new("Problems")
             .icon(icon_sized(Icon::Problems, t.text, SIZE_SMALL))
             .counter(format!("{total} problems"))
-            .action(err_btn)
-            .action(warn_btn);
+            .action(div().row().items_center().gap(4.0).no_shrink().child(err_btn).child(warn_btn));
         (header, self.problems_body(cx))
     }
 
@@ -945,7 +943,11 @@ impl App {
         let q = self.queue;
         let Some(live) = self.live() else { return div() };
         if live.problems.is_empty() {
-            return div().col().p(12.0).child(text("No problems have been reported.", t.ui_text(), t.text_muted));
+            return div().col().p(layout::TEXT_INSET).child(text(
+                "No problems have been reported.",
+                t.ui_text(),
+                t.text_muted,
+            ));
         }
         let filtered: Vec<(usize, crate::app::Problem)> = live
             .problems
@@ -955,7 +957,7 @@ impl App {
             .filter(|(_, p)| if p.error { live.problems_errors } else { live.problems_warnings })
             .collect();
         if filtered.is_empty() {
-            return div().col().p(12.0).child(text("No matching problems.", t.ui_text(), t.text_muted));
+            return div().col().p(layout::TEXT_INSET).child(text("No matching problems.", t.ui_text(), t.text_muted));
         }
         let rows = Rc::new(filtered);
         let source = rows.clone();
@@ -981,7 +983,7 @@ impl App {
                         .row()
                         .items_center()
                         .gap(8.0)
-                        .px(10.0)
+                        .px(layout::TEXT_INSET)
                         .grow(1.0)
                         .child(sev_icon)
                         .child(
@@ -1270,18 +1272,17 @@ impl App {
             move |cx, i, _| {
                 let t = &cx.theme;
                 let item = &source[i];
-                let mut row = div().row().items_center().justify_between().gap(12.0).px(10.0).grow(1.0).child(text(
-                    &item.label,
-                    t.ui_text(),
-                    t.text,
-                ));
+                let mut row = div()
+                    .row()
+                    .items_center()
+                    .justify_between()
+                    .gap(12.0)
+                    .px(layout::TEXT_INSET)
+                    .grow(1.0)
+                    .child(text(&item.label, t.ui_text(), t.text));
                 if let Some(d) = &item.detail {
                     let detail_el = if is_commands {
-                        div().px(5.0).py(1.0).bg(t.raised).border(t.line).no_shrink().child(text(
-                            d,
-                            t.small_mono(),
-                            t.text_muted,
-                        ))
+                        div().px(5.0).py(1.0).bg(t.raised).no_shrink().child(text(d, t.small_mono(), t.text_muted))
                     } else {
                         div().no_shrink().child(text(d, t.small_mono(), t.text_muted))
                     };
@@ -1308,7 +1309,7 @@ impl App {
             .items_center()
             .justify_between()
             .h(22.0)
-            .px(10.0)
+            .px(layout::TEXT_INSET)
             .bg(t.raised)
             .no_shrink()
             .child(text("↑↓ navigate   Enter select   Esc close", t.small_mono(), t.text_muted))
@@ -1319,14 +1320,18 @@ impl App {
             .child(div().p(8.0).child(field.grow(1.0)))
             .child(div().h(1.0).bg(t.line).no_shrink())
             .child(if n == 0 {
-                div().h(height).px(12.0).items_center().child(text("No matches.", t.ui_text(), t.text_muted))
+                div().h(height).px(layout::TEXT_INSET).items_center().child(text(
+                    "No matches.",
+                    t.ui_text(),
+                    t.text_muted,
+                ))
             } else {
                 div().h(height).child(results.grow(1.0))
             })
             .child(div().h(1.0).bg(t.line).no_shrink())
             .child(footer);
         let dismiss: Rc<dyn Fn(&mut Cx)> = Rc::new(move |cx| send(cx, q, Msg::PaletteClose));
-        dialog(cx, ids::palette(), title, dismiss, content)
+        list_dialog(cx, ids::palette(), title, dismiss, content)
     }
 }
 
@@ -1366,18 +1371,19 @@ fn rail_button(
     badge: Option<(usize, bool)>,
     on_press: impl Fn(&mut Cx) + 'static,
 ) -> Element {
-    // The glyph is the text colour whether the button is on or off; the fill tells them apart.
-    let mut btn = icon_button(cx, id, label, 32.0, Some(active), glyph, on_press);
+    // The caller draws the glyph in `toggle_icon`: the paper on the cue of a button that is on.
+    let mut btn = icon_button(cx, id, label, layout::RAIL_BUTTON, Some(active), glyph, on_press);
     if let Some((count, accent)) = badge.filter(|(c, _)| *c > 0) {
-        let size = 32.0f32.max(cx.theme.control_height());
-        btn = btn.child(rail_badge(count, accent).absolute(size - 16.0, size - 13.0).hit_transparent());
+        let size = layout::RAIL_BUTTON.max(cx.theme.control_height());
+        btn = btn.child(rail_badge(count, accent, active).absolute(size - 16.0, size - 13.0).hit_transparent());
     }
     btn
 }
 
 /// A compact numeric badge in the bottom-right corner of a rail button; drawn directly onto the
-/// scene so it adds no extra accessibility node.
-fn rail_badge(count: usize, accent: bool) -> Element {
+/// scene so it adds no extra accessibility node. On a button that is on it is paper with the ink: the
+/// action colour is close to the cue in some themes and equal to it in Contrast Night.
+fn rail_badge(count: usize, accent: bool, on: bool) -> Element {
     let label = if count > 9 { "9+".to_owned() } else { count.to_string() };
     canvas(move |rect: Rect, scene, cx| {
         let t = cx.theme.clone();
@@ -1386,14 +1392,13 @@ fn rail_badge(count: usize, accent: bool) -> Element {
         let w = (shaped.width + 4.0).ceil().max(11.0);
         let h = 11.0;
         let box_rect = Rect::new(rect.x + rect.w - w, rect.y + rect.h - h, w, h);
-        if accent {
-            scene.quad(box_rect, t.accent);
-            scene.text(&shaped, (box_rect.x + (w - shaped.width) / 2.0, box_rect.y), t.on_accent);
-        } else {
-            scene.quad(box_rect, t.line);
-            scene.quad(Rect::new(box_rect.x + 1.0, box_rect.y + 1.0, box_rect.w - 2.0, box_rect.h - 2.0), t.raised);
-            scene.text(&shaped, (box_rect.x + (w - shaped.width) / 2.0, box_rect.y), t.text);
-        }
+        let (fill, ink) = match (on, accent) {
+            (true, _) => (t.paper, t.text),
+            (false, true) => (t.accent, t.on_accent),
+            (false, false) => (t.control, t.text),
+        };
+        scene.quad(box_rect, fill);
+        scene.text(&shaped, (box_rect.x + (w - shaped.width) / 2.0, box_rect.y), ink);
     })
     .size(16.0, 12.0)
     .no_shrink()

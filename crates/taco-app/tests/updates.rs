@@ -391,7 +391,8 @@ fn a_failed_automatic_check_is_quiet_and_a_failed_manual_check_says_why() {
     *source.answer.lock().unwrap() = Err("HTTP 404".into());
     let mut h = H::build(&dir, host(false, ""), HeadlessPlatform::default(), Some(source.clone()));
     assert_eq!(source.checks(), 1);
-    assert!(!h.status().contains("404"), "{}", h.status());
+    // The whole answer and not only the number: the status line also names the folder, whose name has digits of the clock.
+    assert!(!h.status().contains("HTTP 404"), "{}", h.status());
     h.command("updates.check");
     assert!(h.status().contains("Could not check for updates: HTTP 404"), "{}", h.status());
 }

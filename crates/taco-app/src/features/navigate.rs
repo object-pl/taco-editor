@@ -10,6 +10,7 @@ use std::rc::Rc;
 
 use rustaco_core::Rope;
 use rustaco_lsp::{JsonValue, Location, PositionEncoding};
+use taco_ui::tokens::layout;
 use taco_ui::widgets::{ListState, RowContent, list};
 use taco_ui::{Cx, Element, Entity, div, text};
 
@@ -284,7 +285,7 @@ impl App {
         let Some(live) = self.live() else { return div() };
         let Some((entries, state)) = cx.read(&live.ext, |s| s.refs.as_ref().map(|r| (r.entries.clone(), r.list)))
         else {
-            return div().col().p(12.0).child(text(
+            return div().col().p(layout::TEXT_INSET).child(text(
                 "Nothing listed yet. Shift+F12 lists references.",
                 t.ui_text(),
                 t.text_muted,
@@ -307,7 +308,7 @@ impl App {
                         .row()
                         .items_center()
                         .gap(10.0)
-                        .px(10.0)
+                        .px(layout::TEXT_INSET)
                         .grow(1.0)
                         .child(text(format!("{:>4}", r.line + 1), t.small_mono(), t.cue).w(36.0).no_shrink())
                         .child(text(&r.preview, t.code_text().line_height(16.0), t.text).grow(1.0))

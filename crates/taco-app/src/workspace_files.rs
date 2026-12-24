@@ -10,9 +10,10 @@ use taco_render::Rect;
 use taco_ui::widgets::{
     ButtonKind, InputHooks, InputState, MenuItem, MenuState, TreeNode, button, dialog, input, menu,
 };
-use taco_ui::{Access, Cx, Element, Entity, Id, Role, Side, Touch, TouchPhase, div, text};
+use taco_ui::{Cx, Element, Entity, Id, Side, Touch, TouchPhase, div, text};
 
 use crate::app::{App, BufferKind, Msg, ids, send};
+use crate::diff_widget::chip;
 use crate::fs::{local_path_in_folders, resolve_in_folders};
 use crate::syntax::{FileSyntax, language_id};
 use crate::view::modal_width;
@@ -1024,16 +1025,11 @@ impl App {
                     let mut row = div().row().items_center().gap(6.0);
                     for &tpl in chunk {
                         let selected = *template == tpl;
-                        let kind = if selected { ButtonKind::Secondary } else { ButtonKind::Ghost };
-                        let mut btn =
-                            button(cx, Id::new("file-template").with(tpl.label()), tpl.label(), kind, move |cx| {
-                                send(cx, q, Msg::Files(FileMsg::SelectTemplate(tpl)))
-                            })
-                            .access(Access::new(Role::Button).label(tpl.label()).toggled(selected));
-                        if selected {
-                            btn = btn.bg(t.selection);
-                        }
-                        row = row.child(btn);
+                        let id = Id::new("file-template").with(tpl.label());
+                        let btn = chip(cx, id, tpl.label(), Some(selected), move |cx| {
+                            send(cx, q, Msg::Files(FileMsg::SelectTemplate(tpl)))
+                        });
+                        row = row.child(btn.h(t.control_height()));
                     }
                     body = body.child(row);
                 }

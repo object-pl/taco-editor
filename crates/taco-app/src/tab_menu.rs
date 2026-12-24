@@ -5,6 +5,7 @@ use std::rc::Rc;
 
 use taco_render::{Color, Rect};
 use taco_ui::dock::DockSide;
+use taco_ui::tokens::layout;
 use taco_ui::widgets::{ButtonKind, MenuItem, MenuState, TabsLook, button, dialog, menu};
 use taco_ui::{Access, Button, Cx, Element, Entity, PointerPhase, Role, Side, TouchPhase, div, text};
 
@@ -741,8 +742,7 @@ impl App {
                 .row()
                 .items_center()
                 .gap(8.0)
-                .pl(12.0)
-                .pr(8.0)
+                .px(layout::TEXT_INSET)
                 .h(t.bar_height())
                 .no_shrink()
                 .bg(if is_active { t.tab_active } else { Color::TRANSPARENT })
@@ -902,7 +902,7 @@ impl App {
         }
         strip = strip.child(tab_row).child(div().grow(1.0));
         if let Some(status) = status {
-            strip = strip.child(div().row().items_center().pl(8.0).pr(12.0).clip().child(status));
+            strip = strip.child(div().row().items_center().px(layout::TEXT_INSET).clip().child(status));
         }
 
         let (st_prev, st_next, st_first, st_last, st_menu) = (state, state, state, state, state);
@@ -918,7 +918,7 @@ impl App {
             .id(strip_id)
             .focusable()
             .key_context("TabList")
-            .focus_ring(Color::TRANSPARENT)
+            .focus_ring(t.focus)
             .col()
             .child(strip)
             .on_action("tabs::prev", move |cx| {
