@@ -39,6 +39,22 @@ fn zip_entries(entries: &[(&str, &[u8])]) -> Vec<u8> {
     writer.finish().unwrap().into_inner()
 }
 
+/// An archive with a valid signature over whatever `manifest` and `payload` hold.
+fn signed(manifest: &[u8], payload: &[(&str, &[u8])]) -> Vec<u8> {
+    let files: BTreeMap<String, Vec<u8>> = payload.iter().map(|(n, d)| ((*n).to_owned(), d.to_vec())).collect();
+    let signature = STANDARD.encode(signing_key().sign(&signing_input(manifest, &files)).to_bytes());
+    let public_key = STANDARD.encode(signing_key().verifying_key().to_bytes());
+    let mut entries: Vec<(&str, &[u8])> = vec![(MANIFEST_FILE, manifest)];
+    entries.extend_from_slice(payload);
+    entries.push((SIGNATURE_FILE, signature.as_bytes()));
+    entries.push((PUBLIC_KEY_FILE, public_key.as_bytes()));
+    zip_entries(&entries)
+}
+
+fn built() -> Vec<u8> {
+    Module::build(&language_manifest(), &language_payload(), &signing_key()).unwrap()
+}
+
 fn read_entries(bytes: &[u8]) -> Vec<(String, Vec<u8>)> {
     let mut archive = ZipArchive::new(Cursor::new(bytes)).unwrap();
     let mut entries = Vec::new();
@@ -74,7 +90,7 @@ fn language_pack_round_trip_preserves_the_manifest() {
     let payload = language_payload();
     let bytes = Module::build(&manifest, &payload, &signing_key()).unwrap();
     let opened = Module::open(&bytes).unwrap();
-    assert_eq!(opened, manifest);
+    assert_eq!(opened, OpenedModule { manifest, signer: signing_key().verifying_key(), payload });
 }
 
 #[test]
@@ -95,7 +111,7 @@ fn code_module_round_trip_with_named_hosts() {
     let mut payload = BTreeMap::new();
     payload.insert("module.wasm".into(), b"\0asmcomponent".to_vec());
     let bytes = Module::build(&manifest, &payload, &signing_key()).unwrap();
-    assert_eq!(Module::open(&bytes).unwrap(), manifest);
+    assert_eq!(Module::open(&bytes).unwrap().manifest, manifest);
 }
 
 #[test]
@@ -143,22 +159,136 @@ fn wasm_inside_a_zip_without_manifest_is_refused() {
 
 #[test]
 fn bad_toml_is_refused() {
-    let bytes =
-        zip_entries(&[("module.toml", b"name = [\n"), ("grammar.wasm", b"\0asmgrammar"), ("signature", b"AAAA")]);
+    let bytes = signed(b"name = [\n", &[("grammar.wasm", b"\0asmgrammar")]);
     assert!(matches!(Module::open(&bytes), Err(ModuleError::BadManifest(_))));
 }
 
 #[test]
 fn unknown_manifest_field_is_refused() {
-    let bytes = zip_entries(&[
-        (
-            "module.toml",
-            b"name = \"x\"\nversion = \"1\"\nlicense = \"MIT\"\nkind = \"code\"\nruns = [\"node\"]\nextra = true\n",
-        ),
-        ("module.wasm", b"\0asmcomponent"),
-        ("signature", b"AAAA"),
-    ]);
+    let known = "name = \"x\"\nversion = \"1\"\nlicense = \"MIT\"\nkind = \"code\"\nruns = [\"node\"]\n";
+    let payload: [(&str, &[u8]); 1] = [("module.wasm", b"\0asmcomponent")];
+    assert!(Module::open(&signed(known.as_bytes(), &payload)).is_ok());
+    let bytes = signed(format!("{known}extra = true\n").as_bytes(), &payload);
     assert!(matches!(Module::open(&bytes), Err(ModuleError::BadManifest(_))));
+}
+
+#[test]
+fn an_oversized_manifest_is_refused() {
+    let manifest = "#".repeat(MAX_MANIFEST_BYTES + 1);
+    let bytes = signed(manifest.as_bytes(), &[("grammar.wasm", b"\0asmgrammar")]);
+    assert!(matches!(Module::open(&bytes), Err(ModuleError::BadManifest(_))));
+}
+
+#[test]
+fn a_changed_manifest_is_refused() {
+    let mut asked = language_manifest();
+    asked.permissions.write_project_files = true;
+    asked.permissions.programs = vec!["example-program".into()];
+    let asked = toml::to_string_pretty(&asked).unwrap();
+    let tampered = rewrite_entry(&built(), MANIFEST_FILE, Some(asked.as_bytes()));
+    assert!(matches!(Module::open(&tampered), Err(ModuleError::BadSignature(_))));
+    // Also when it only reads the same: the signature covers the bytes.
+    let same = format!("{}\n", toml::to_string_pretty(&language_manifest()).unwrap());
+    let tampered = rewrite_entry(&built(), MANIFEST_FILE, Some(same.as_bytes()));
+    assert!(matches!(Module::open(&tampered), Err(ModuleError::BadSignature(_))));
+}
+
+#[test]
+fn another_signer_is_reported() {
+    let other = SigningKey::from_bytes(&[9u8; 32]);
+    let bytes = Module::build(&language_manifest(), &language_payload(), &other).unwrap();
+    let opened = Module::open(&bytes).unwrap();
+    assert_eq!(opened.signer, other.verifying_key());
+    assert_ne!(opened.signer, signing_key().verifying_key());
+}
+
+#[test]
+fn unsafe_and_colliding_names_are_refused() {
+    let unsafe_names = [
+        "",
+        "/x",
+        "../x",
+        "a/../x",
+        "a//x",
+        "./x",
+        "a\\x",
+        "C:/x",
+        "module.wasm:evil",
+        "a.",
+        "a ",
+        "a\0",
+        "a\n",
+        "\u{e9}",
+        "NUL",
+        "nul.scm",
+        "queries/con.scm",
+        "COM1",
+        "lpt9.txt",
+    ];
+    for name in unsafe_names {
+        assert!(!valid_entry_name(name), "{name:?}");
+    }
+    for name in ["grammar.wasm", "queries/phl.scm", "a-b_c.d", ".hidden", "console.scm", "com10", "null"] {
+        assert!(valid_entry_name(name), "{name:?}");
+    }
+    let manifest = toml::to_string_pretty(&language_manifest()).unwrap();
+    let grammar: (&str, &[u8]) = ("grammar.wasm", b"\0asmgrammar");
+    for extra in ["../x", "C:/x", "NUL", "Grammar.wasm", "Module.toml", "SIGNATURE", "public_key/x", "grammar.wasm/x"] {
+        let bytes = signed(manifest.as_bytes(), &[grammar, (extra, b"data")]);
+        assert!(matches!(Module::open(&bytes), Err(ModuleError::BadArchive(_))), "open took {extra:?}");
+        let mut payload = language_payload();
+        payload.insert(extra.into(), b"data".to_vec());
+        let built = Module::build(&language_manifest(), &payload, &signing_key());
+        assert!(matches!(built, Err(ModuleError::BadArchive(_))), "build took {extra:?}");
+    }
+    let mut payload = language_payload();
+    payload.insert(MANIFEST_FILE.into(), b"data".to_vec());
+    let built = Module::build(&language_manifest(), &payload, &signing_key());
+    assert!(matches!(built, Err(ModuleError::BadArchive(_))));
+}
+
+/// Copies the built archive and lets `add` write one more thing into it.
+fn with_addition(add: impl FnOnce(&mut ZipWriter<Cursor<Vec<u8>>>)) -> Vec<u8> {
+    let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
+    let options = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+    for (name, data) in read_entries(&built()) {
+        writer.start_file(name, options).unwrap();
+        writer.write_all(&data).unwrap();
+    }
+    add(&mut writer);
+    writer.finish().unwrap().into_inner()
+}
+
+#[test]
+fn everything_unsigned_in_the_container_is_refused() {
+    let options = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+    assert!(Module::open(&with_addition(|_| {})).is_ok(), "the copy itself is a valid module");
+    let folder = with_addition(|w| w.add_directory("queries/", options).unwrap());
+    let link = with_addition(|w| w.add_symlink("link", "/etc/passwd", options).unwrap());
+    let comment = with_addition(|w| w.set_comment("a comment").unwrap());
+    let mut before = b"#!/bin/sh\n".to_vec();
+    before.extend_from_slice(&built());
+    let mut after = built();
+    after.extend_from_slice(b"more");
+    for (what, bytes) in
+        [("folder", folder), ("link", link), ("comment", comment), ("bytes before", before), ("bytes after", after)]
+    {
+        let error = Module::open(&bytes).unwrap_err();
+        assert!(matches!(error, ModuleError::BadArchive(_)), "{what}: {error}");
+    }
+}
+
+#[test]
+fn too_many_entries_are_refused() {
+    let names: Vec<String> = (0..MAX_ENTRIES).map(|i| format!("f{i}")).collect();
+    let entries: Vec<(&str, &[u8])> =
+        std::iter::once(MANIFEST_FILE).chain(names.iter().map(String::as_str)).map(|n| (n, b"".as_slice())).collect();
+    assert!(matches!(Module::open(&zip_entries(&entries)), Err(ModuleError::BadArchive(_))));
+}
+
+#[test]
+fn an_oversized_file_is_refused_before_it_is_read() {
+    assert!(matches!(Module::open(&vec![0; MAX_FILE_BYTES + 1]), Err(ModuleError::BadArchive(_))));
 }
 
 #[test]
@@ -178,6 +308,8 @@ fn missing_signature_is_refused() {
     let bytes = Module::build(&manifest, &payload, &signing_key()).unwrap();
     let unsigned = rewrite_entry(&bytes, SIGNATURE_FILE, None);
     assert!(matches!(Module::open(&unsigned), Err(ModuleError::BadSignature(_))));
+    let keyless = rewrite_entry(&bytes, PUBLIC_KEY_FILE, None);
+    assert!(matches!(Module::open(&keyless), Err(ModuleError::BadSignature(_))));
 }
 
 #[test]
@@ -208,8 +340,7 @@ fn missing_payload_is_refused() {
     assert!(matches!(Module::build(&manifest, &payload, &signing_key()), Err(ModuleError::MissingPayload(_))));
 
     let manifest_toml = toml::to_string(&manifest).unwrap();
-    let bytes =
-        zip_entries(&[("module.toml", manifest_toml.as_bytes()), ("queries/phl.scm", b"(highlights) @keyword")]);
+    let bytes = signed(manifest_toml.as_bytes(), &[("queries/phl.scm", b"(highlights) @keyword")]);
     assert!(matches!(Module::open(&bytes), Err(ModuleError::MissingPayload(_))));
 }
 
@@ -225,7 +356,7 @@ fn inconsistent_local_header_is_refused() {
     let mut tampered = bytes.clone();
     tampered[position + MANIFEST_FILE.len() - 1] = b'X';
     let error = Module::open(&tampered).unwrap_err();
-    assert!(matches!(error, ModuleError::BadManifest(_)), "unexpected error: {error}");
+    assert!(matches!(error, ModuleError::BadArchive(_)), "unexpected error: {error}");
 }
 
 #[test]

@@ -1,31 +1,46 @@
 //! The `.taco` module container (ROADMAP.md, Phase 11).
 //!
 //! A `.taco` file is a ZIP archive with a `module.toml` manifest, a payload and an ed25519
-//! signature over the payload. The manifest declares the name, version, licence, kind, where the
-//! module runs and the permissions it asks for. A language pack carries `grammar.wasm` (plus,
-//! when present, `queries/*.scm` and editing rules); a module with code carries `module.wasm`.
+//! signature. The manifest declares the name, version, licence, kind, where the module runs and the
+//! permissions it asks for. A language pack carries `grammar.wasm` (plus, when present,
+//! `queries/*.scm` and editing rules); a module with code carries `module.wasm`.
 //!
 //! The archive holds the signer's public key in `public_key`, next to the `signature` entry, both
-//! in standard base64. A caller that needs a specific publisher checks the key separately; this
-//! crate only refuses an archive whose signature does not match its own key and payload.
+//! in standard base64. The signature covers the exact bytes of `module.toml` and the name, length
+//! and SHA-256 of every payload file, so neither a permission nor a file can be changed without it.
+//! It proves that the archive is whole, not who made it: anyone can sign with a key of their own.
+//! [`Module::open`] returns the key as [`OpenedModule::signer`], and the caller decides whether it
+//! trusts that key.
+//!
+//! The container has one strict layout: stored (uncompressed) files only, no folder entries, no
+//! symbolic links, no comments, no extra fields and no other bytes. Timestamps and file modes are
+//! ignored and not signed, so a hash of the whole file does not identify a module.
 //!
 //! A bare `.wasm` file is not a module: without `module.toml` there is no name and no permission
 //! list, so [`Module::open`] refuses it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Cursor, Read, Write};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use ed25519_dalek::{Signature, Signer as _, SigningKey, VerifyingKey};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest as _, Sha256};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
 const MANIFEST_FILE: &str = "module.toml";
 const SIGNATURE_FILE: &str = "signature";
 const PUBLIC_KEY_FILE: &str = "public_key";
-const SIGNING_CONTEXT: &[u8] = b"taco.module.payload.v1\0";
+const SIGNING_CONTEXT: &[u8] = b"taco.module.v1\0";
+
+/// The largest `.taco` file that is read or built.
+pub const MAX_FILE_BYTES: usize = 64 * 1024 * 1024;
+/// The largest `module.toml`.
+pub const MAX_MANIFEST_BYTES: usize = 64 * 1024;
+/// The most entries in one file, with the manifest, the signature and the key.
+pub const MAX_ENTRIES: usize = 1024;
 
 /// Everything that can go wrong with a `.taco` file, with one variant per refusal reason.
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
@@ -33,10 +48,13 @@ pub enum ModuleError {
     /// The archive has no `module.toml`, or the bytes are a bare `.wasm` file and not a module.
     #[error("module.toml is missing; a bare .wasm file is not a module")]
     MissingManifest,
-    /// The container or `module.toml` is malformed (not a ZIP, bad TOML, invalid manifest).
+    /// The container is not a ZIP archive of the layout a `.taco` file has.
+    #[error("invalid .taco file: {0}")]
+    BadArchive(String),
+    /// `module.toml` is malformed or declares something invalid.
     #[error("invalid module manifest: {0}")]
     BadManifest(String),
-    /// The signature is missing, malformed or does not verify against the payload and key.
+    /// The signature is missing, malformed or does not verify against the contents and key.
     #[error("invalid module signature: {0}")]
     BadSignature(String),
     /// The payload is missing or does not match what the module kind requires.
@@ -112,66 +130,48 @@ pub struct ModuleManifest {
     pub permissions: Permissions,
 }
 
+/// A `.taco` file whose signature matches its contents.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OpenedModule {
+    pub manifest: ModuleManifest,
+    /// The key the file is signed with. It is not trusted yet: compare it with the publisher's key.
+    pub signer: VerifyingKey,
+    /// The payload files the signature covers, by name.
+    pub payload: BTreeMap<String, Vec<u8>>,
+}
+
 /// Namespace for reading and building `.taco` files.
 pub struct Module;
 
 impl Module {
-    /// Opens a `.taco` file and returns its manifest after the container, manifest, payload and
-    /// signature have all passed validation.
-    pub fn open(bytes: &[u8]) -> Result<ModuleManifest, ModuleError> {
-        let mut archive = ZipArchive::new(Cursor::new(bytes)).map_err(|err| {
-            if bytes.starts_with(b"\0asm") {
-                ModuleError::MissingManifest
-            } else {
-                ModuleError::BadManifest(format!("not a .taco ZIP archive: {err}"))
-            }
-        })?;
-        // `.taco` files come from outside, so local headers must agree with the central directory
-        // and no local entry may be missing from it (zip >= 9.0.5, RUSTSEC-2026-0548).
-        archive
-            .validate_header_consistency()
-            .map_err(|err| ModuleError::BadManifest(format!("inconsistent ZIP headers: {err}")))?;
+    /// Opens a `.taco` file and returns its contents after the container, signature, manifest and
+    /// payload have all passed validation. The caller still has to check [`OpenedModule::signer`].
+    pub fn open(bytes: &[u8]) -> Result<OpenedModule, ModuleError> {
+        if bytes.starts_with(b"\0asm") {
+            return Err(ModuleError::MissingManifest);
+        }
+        let mut files = read_archive(bytes)?;
+        let manifest_bytes = files.remove(MANIFEST_FILE).ok_or(ModuleError::MissingManifest)?;
+        let signature_text = files
+            .remove(SIGNATURE_FILE)
+            .ok_or_else(|| ModuleError::BadSignature("signature entry is missing".into()))?;
+        let public_key_text = files
+            .remove(PUBLIC_KEY_FILE)
+            .ok_or_else(|| ModuleError::BadSignature("public_key entry is missing".into()))?;
+        let payload = files;
+        // Nothing is parsed before the signature over it holds.
+        let signer = verify_signature(&signature_text, &public_key_text, &manifest_bytes, &payload)?;
 
-        let manifest_text = read_entry(&mut archive, MANIFEST_FILE)?.ok_or(ModuleError::MissingManifest)?;
-        let manifest_text = String::from_utf8(manifest_text)
+        if manifest_bytes.len() > MAX_MANIFEST_BYTES {
+            return Err(ModuleError::BadManifest(format!("module.toml is larger than {MAX_MANIFEST_BYTES} bytes")));
+        }
+        let manifest_text = std::str::from_utf8(&manifest_bytes)
             .map_err(|e| ModuleError::BadManifest(format!("module.toml is not UTF-8: {e}")))?;
         let manifest: ModuleManifest =
-            toml::from_str(&manifest_text).map_err(|e| ModuleError::BadManifest(e.to_string()))?;
+            toml::from_str(manifest_text).map_err(|e| ModuleError::BadManifest(e.to_string()))?;
         validate(&manifest)?;
-
-        let mut payload = BTreeMap::new();
-        for index in 0..archive.len() {
-            let mut entry = archive
-                .by_index(index)
-                .map_err(|e| ModuleError::BadManifest(format!("cannot read archive entry: {e}")))?;
-            if entry.is_dir() {
-                continue;
-            }
-            let name = entry
-                .name()
-                .map_err(|e| ModuleError::BadManifest(format!("cannot decode archive entry name: {e}")))?
-                .into_owned();
-            if matches!(name.as_str(), MANIFEST_FILE | SIGNATURE_FILE | PUBLIC_KEY_FILE) {
-                continue;
-            }
-            if !valid_entry_name(&name) {
-                return Err(ModuleError::BadManifest(format!("unsafe archive entry name: {name}")));
-            }
-            let mut data = Vec::new();
-            entry.read_to_end(&mut data).map_err(|e| ModuleError::BadManifest(format!("cannot read {name}: {e}")))?;
-            if payload.insert(name.clone(), data).is_some() {
-                return Err(ModuleError::BadManifest(format!("duplicate archive entry: {name}")));
-            }
-        }
         validate_payload(manifest.kind, &payload)?;
-
-        let signature_text = read_entry(&mut archive, SIGNATURE_FILE)?
-            .ok_or_else(|| ModuleError::BadSignature("signature entry is missing".into()))?;
-        let public_key_text = read_entry(&mut archive, PUBLIC_KEY_FILE)?
-            .ok_or_else(|| ModuleError::BadSignature("public_key entry is missing".into()))?;
-        verify_signature(&signature_text, &public_key_text, &payload)?;
-
-        Ok(manifest)
+        Ok(OpenedModule { manifest, signer, payload })
     }
 
     /// Builds a `.taco` file from a manifest, payload files and a signing key. Every payload entry
@@ -182,19 +182,16 @@ impl Module {
         signing_key: &SigningKey,
     ) -> Result<Vec<u8>, ModuleError> {
         validate(manifest)?;
-        for name in payload.keys() {
-            if matches!(name.as_str(), MANIFEST_FILE | SIGNATURE_FILE | PUBLIC_KEY_FILE) {
-                return Err(ModuleError::BadManifest(format!("reserved payload entry name: {name}")));
-            }
-            if !valid_entry_name(name) {
-                return Err(ModuleError::BadManifest(format!("unsafe payload entry name: {name}")));
-            }
-        }
+        let reserved = [MANIFEST_FILE, SIGNATURE_FILE, PUBLIC_KEY_FILE];
+        check_names(reserved.into_iter().chain(payload.keys().map(String::as_str)))?;
         validate_payload(manifest.kind, payload)?;
 
         let manifest_toml = toml::to_string_pretty(manifest)
             .map_err(|e| ModuleError::BadManifest(format!("cannot serialize module.toml: {e}")))?;
-        let signature = signing_key.sign(&signing_input(payload));
+        if manifest_toml.len() > MAX_MANIFEST_BYTES {
+            return Err(ModuleError::BadManifest(format!("module.toml is larger than {MAX_MANIFEST_BYTES} bytes")));
+        }
+        let signature = signing_key.sign(&signing_input(manifest_toml.as_bytes(), payload));
         let signature_base64 = STANDARD.encode(signature.to_bytes());
         let public_key_base64 = STANDARD.encode(signing_key.verifying_key().to_bytes());
 
@@ -205,9 +202,14 @@ impl Module {
         }
         write_entry(&mut writer, SIGNATURE_FILE, signature_base64.as_bytes())?;
         write_entry(&mut writer, PUBLIC_KEY_FILE, public_key_base64.as_bytes())?;
-        let cursor =
-            writer.finish().map_err(|e| ModuleError::BadManifest(format!("cannot finish .taco archive: {e}")))?;
-        Ok(cursor.into_inner())
+        let bytes = writer
+            .finish()
+            .map_err(|e| ModuleError::BadArchive(format!("cannot finish the archive: {e}")))?
+            .into_inner();
+        if bytes.len() > MAX_FILE_BYTES {
+            return Err(ModuleError::BadArchive(format!("larger than {MAX_FILE_BYTES} bytes")));
+        }
+        Ok(bytes)
     }
 }
 
@@ -253,20 +255,107 @@ fn validate_payload(kind: ModuleKind, payload: &BTreeMap<String, Vec<u8>>) -> Re
     Ok(())
 }
 
-fn valid_entry_name(name: &str) -> bool {
-    !name.is_empty()
-        && !name.starts_with('/')
-        && !name.contains('\\')
-        && !name.split('/').any(|part| part.is_empty() || part == "." || part == "..")
+/// Reads every file of the archive and refuses anything a `.taco` file does not have.
+fn read_archive(bytes: &[u8]) -> Result<BTreeMap<String, Vec<u8>>, ModuleError> {
+    // Sizes of the fixed parts of a ZIP record, for the layout check below.
+    const LOCAL_HEADER: u64 = 30;
+    const CENTRAL_HEADER: u64 = 46;
+    const END_RECORD: u64 = 22;
+
+    let bad = |why: String| ModuleError::BadArchive(why);
+    if bytes.len() > MAX_FILE_BYTES {
+        return Err(bad(format!("larger than {MAX_FILE_BYTES} bytes")));
+    }
+    let mut archive = ZipArchive::new(Cursor::new(bytes)).map_err(|e| bad(format!("not a ZIP archive: {e}")))?;
+    if archive.len() > MAX_ENTRIES {
+        return Err(bad(format!("more than {MAX_ENTRIES} entries")));
+    }
+    // `.taco` files come from outside, so local headers must agree with the central directory
+    // and no local entry may be missing from it (zip >= 9.0.5, RUSTSEC-2026-0548).
+    archive.validate_header_consistency().map_err(|e| bad(format!("inconsistent ZIP headers: {e}")))?;
+
+    let mut files = BTreeMap::new();
+    let mut accounted = END_RECORD;
+    for index in 0..archive.len() {
+        let mut entry = archive.by_index(index).map_err(|e| bad(format!("cannot read an entry: {e}")))?;
+        let name = entry.name().map_err(|e| bad(format!("cannot decode an entry name: {e}")))?.into_owned();
+        if !entry.is_file() {
+            return Err(bad(format!("{name:?} is a folder or a symbolic link")));
+        }
+        if entry.compression() != CompressionMethod::Stored {
+            return Err(bad(format!("{name:?} is compressed; the files must be stored")));
+        }
+        let mut data = Vec::new();
+        entry.read_to_end(&mut data).map_err(|e| bad(format!("cannot read {name:?}: {e}")))?;
+        accounted += LOCAL_HEADER + CENTRAL_HEADER + 2 * name.len() as u64 + data.len() as u64;
+        if files.insert(name.clone(), data).is_some() {
+            return Err(bad(format!("{name:?} is there twice")));
+        }
+    }
+    check_names(files.keys().map(String::as_str))?;
+    // The headers, names and files must account for every byte. What is left would be unsigned: a
+    // comment, an extra field, or bytes before, between or after the records.
+    if accounted != bytes.len() as u64 {
+        return Err(bad("it holds bytes that belong to no file (a comment, an extra field or added data)".into()));
+    }
+    Ok(files)
 }
 
-fn signing_input(payload: &BTreeMap<String, Vec<u8>>) -> Vec<u8> {
+/// Every name must be safe on each system Taco runs on, and no two may be one path on a system
+/// that ignores case.
+fn check_names<'a>(names: impl Iterator<Item = &'a str>) -> Result<(), ModuleError> {
+    let mut seen = BTreeSet::new();
+    for name in names {
+        if !valid_entry_name(name) {
+            return Err(ModuleError::BadArchive(format!("unsafe file name {name:?}")));
+        }
+        if !seen.insert(name.to_ascii_lowercase()) {
+            return Err(ModuleError::BadArchive(format!("{name:?} is there twice, or only its case differs")));
+        }
+    }
+    for name in &seen {
+        if name.match_indices('/').any(|(at, _)| seen.contains(&name[..at])) {
+            return Err(ModuleError::BadArchive(format!("a folder of {name:?} is also a file")));
+        }
+    }
+    Ok(())
+}
+
+/// A relative path of ASCII letters, digits, `.`, `_`, `-` and `/`, without the parts that mean
+/// something else on Windows: a trailing dot (which also covers `.` and `..`) and device names.
+fn valid_entry_name(name: &str) -> bool {
+    name.split('/').all(|part| {
+        !part.is_empty()
+            && !part.ends_with('.')
+            && part.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+            && !is_device_name(part)
+    })
+}
+
+/// Windows opens a device for these names, with any extension.
+fn is_device_name(part: &str) -> bool {
+    let stem = part.split('.').next().unwrap_or(part).to_ascii_uppercase();
+    match stem.as_str() {
+        "CON" | "PRN" | "AUX" | "NUL" => true,
+        _ => {
+            stem.len() == 4
+                && (stem.starts_with("COM") || stem.starts_with("LPT"))
+                && stem.ends_with(|c: char| c.is_ascii_digit())
+        }
+    }
+}
+
+/// What is signed: the context, the manifest as it is in the file, then each payload file in name
+/// order. Every part has a fixed length or its length in front, so bytes cannot move between parts.
+fn signing_input(manifest: &[u8], payload: &BTreeMap<String, Vec<u8>>) -> Vec<u8> {
     let mut input = SIGNING_CONTEXT.to_vec();
+    input.extend_from_slice(&(manifest.len() as u64).to_le_bytes());
+    input.extend_from_slice(manifest);
     for (name, data) in payload {
         input.extend_from_slice(&(name.len() as u64).to_le_bytes());
         input.extend_from_slice(name.as_bytes());
         input.extend_from_slice(&(data.len() as u64).to_le_bytes());
-        input.extend_from_slice(data);
+        input.extend_from_slice(&Sha256::digest(data));
     }
     input
 }
@@ -274,8 +363,9 @@ fn signing_input(payload: &BTreeMap<String, Vec<u8>>) -> Vec<u8> {
 fn verify_signature(
     signature_text: &[u8],
     public_key_text: &[u8],
+    manifest: &[u8],
     payload: &BTreeMap<String, Vec<u8>>,
-) -> Result<(), ModuleError> {
+) -> Result<VerifyingKey, ModuleError> {
     let signature_text = std::str::from_utf8(signature_text)
         .map_err(|_| ModuleError::BadSignature("signature entry is not UTF-8".into()))?;
     let signature_bytes = STANDARD
@@ -295,28 +385,17 @@ fn verify_signature(
         .map_err(|e| ModuleError::BadSignature(format!("public_key is not an ed25519 key: {e}")))?;
 
     public_key
-        .verify_strict(&signing_input(payload), &signature)
-        .map_err(|_| ModuleError::BadSignature("signature does not match the payload".into()))
-}
-
-fn read_entry(archive: &mut ZipArchive<Cursor<&[u8]>>, name: &str) -> Result<Option<Vec<u8>>, ModuleError> {
-    match archive.by_name(name) {
-        Ok(mut entry) => {
-            let mut data = Vec::new();
-            entry.read_to_end(&mut data).map_err(|e| ModuleError::BadManifest(format!("cannot read {name}: {e}")))?;
-            Ok(Some(data))
-        }
-        Err(zip::result::ZipError::FileNotFound) => Ok(None),
-        Err(e) => Err(ModuleError::BadManifest(format!("cannot open archive entry {name}: {e}"))),
-    }
+        .verify_strict(&signing_input(manifest, payload), &signature)
+        .map_err(|_| ModuleError::BadSignature("signature does not match the contents".into()))?;
+    Ok(public_key)
 }
 
 fn write_entry(writer: &mut ZipWriter<Cursor<Vec<u8>>>, name: &str, data: &[u8]) -> Result<(), ModuleError> {
     let options = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
     writer
         .start_file(name, options)
-        .map_err(|e| ModuleError::BadManifest(format!("cannot start archive entry {name}: {e}")))?;
-    writer.write_all(data).map_err(|e| ModuleError::BadManifest(format!("cannot write archive entry {name}: {e}")))
+        .map_err(|e| ModuleError::BadArchive(format!("cannot start archive entry {name}: {e}")))?;
+    writer.write_all(data).map_err(|e| ModuleError::BadArchive(format!("cannot write archive entry {name}: {e}")))
 }
 
 #[cfg(test)]
