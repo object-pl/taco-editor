@@ -689,7 +689,7 @@ impl App {
         let same = self.live().and_then(|l| l.buffer(&path)).is_some_and(|b| {
             cx.read(&b.editor, |e| {
                 let rope = e.doc.rope();
-                at <= rope.len_chars() && rope.slice(word_bounds(rope, at)).to_string() == current
+                at <= rope.len_chars() && rope.slice(word_bounds(rope, at)) == current
             })
         });
         if !same {
