@@ -8,7 +8,8 @@
 //! Prompt caching is on by default: the stable prefix (the system prompt and the tool definitions)
 //! gets `cache_control: {"type": "ephemeral"}`, so later requests of a long conversation read it
 //! from the provider's cache. The conversation history stays uncached, and `--no-prompt-cache`
-//! turns the markers off.
+//! turns the markers off. A prefix shorter than the model's minimum (512 to 4096 tokens, depending
+//! on the model) is not cached; the API reports no error then.
 
 use std::sync::atomic::AtomicBool;
 
@@ -169,11 +170,7 @@ impl Stream {
         match text_of(event, "type").unwrap_or("") {
             "message_start" => {
                 if let Some(u) = event.get("message").and_then(|m| m.get("usage")) {
-                    // Cached prompt tokens are still prompt tokens of this request.
-                    let n = |k: &str| u.get(k).and_then(Value::as_u64).unwrap_or(0);
-                    self.usage.prompt_tokens =
-                        n("input_tokens") + n("cache_read_input_tokens") + n("cache_creation_input_tokens");
-                    self.usage.completion_tokens = n("output_tokens");
+                    self.usage = usage_of(u);
                     self.seen_usage = true;
                 }
             }
@@ -257,6 +254,16 @@ impl Stream {
     }
 }
 
+/// `input_tokens` counts only what was not cached; tokens written to or read from the cache are
+/// prompt tokens of the request too.
+fn usage_of(u: &Value) -> Usage {
+    let n = |k: &str| u.get(k).and_then(Value::as_u64).unwrap_or(0);
+    Usage {
+        prompt_tokens: n("input_tokens") + n("cache_read_input_tokens") + n("cache_creation_input_tokens"),
+        completion_tokens: n("output_tokens"),
+    }
+}
+
 /// A server that ignores `stream: true` answers with one `message` object.
 fn whole_answer(value: &Value, on_delta: &mut dyn FnMut(Delta<'_>)) -> Result<Completion, ChatError> {
     if text_of(value, "type") == Some("error") {
@@ -284,10 +291,7 @@ fn whole_answer(value: &Value, on_delta: &mut dyn FnMut(Delta<'_>)) -> Result<Co
         }
     }
     if let Some(u) = value.get("usage") {
-        done.usage = Some(Usage {
-            prompt_tokens: u.get("input_tokens").and_then(Value::as_u64).unwrap_or(0),
-            completion_tokens: u.get("output_tokens").and_then(Value::as_u64).unwrap_or(0),
-        });
+        done.usage = Some(usage_of(u));
     }
     Ok(done)
 }
@@ -448,6 +452,21 @@ mod tests {
         assert_eq!(listed[1]["cache_control"], json!({"type": "ephemeral"}));
         // Conversation messages are never marked.
         assert!(!body["messages"].to_string().contains("cache_control"));
+    }
+
+    #[test]
+    fn cached_prompt_tokens_count_as_prompt_tokens_in_both_answer_forms() {
+        let usage =
+            r#"{"input_tokens":7,"cache_read_input_tokens":2000,"cache_creation_input_tokens":300,"output_tokens":5}"#;
+        let start = format!(r#"{{"type":"message_start","message":{{"usage":{usage}}}}}"#);
+        let (streamed, _) = events(&[&start, r#"{"type":"message_stop"}"#]);
+        let whole: Value =
+            serde_json::from_str(&format!(r#"{{"type":"message","content":[],"usage":{usage}}}"#)).unwrap();
+        let whole = whole_answer(&whole, &mut |_| {}).unwrap();
+        for usage in [streamed.usage.unwrap(), whole.usage.unwrap()] {
+            assert_eq!(usage.prompt_tokens, 2307);
+            assert_eq!(usage.completion_tokens, 5);
+        }
     }
 
     #[test]

@@ -682,12 +682,14 @@ fn a_missing_endpoint_is_reported_on_stderr_with_exit_status_2() {
 // The Anthropic Messages API.
 
 fn anthropic(server: &FakeServer, cwd: &Path) -> Agent {
+    anthropic_with(server, &[], cwd)
+}
+
+fn anthropic_with(server: &FakeServer, extra: &[&str], cwd: &Path) -> Agent {
     let url = server.url();
-    let cmd = agent_command(
-        &["--provider", "anthropic", "--endpoint", url.as_str()],
-        &[("ANTHROPIC_API_KEY", "fake-anthropic-key")],
-    );
-    Agent::spawn(cmd, cwd)
+    let mut args = vec!["--provider", "anthropic", "--endpoint", url.as_str()];
+    args.extend_from_slice(extra);
+    Agent::spawn(agent_command(&args, &[("ANTHROPIC_API_KEY", "fake-anthropic-key")]), cwd)
 }
 
 #[test]
@@ -713,12 +715,16 @@ fn the_anthropic_provider_sends_messages_with_tools_and_reads_tool_use() {
     assert_eq!(first.body["model"], "claude-sonnet-5-5");
     assert_eq!(first.body["stream"], true);
     assert_eq!(first.body["max_tokens"], 8192);
-    let system = first.body["system"].as_str().or_else(|| first.body["system"][0]["text"].as_str()).unwrap();
-    assert!(system.contains("Taco's coding agent"));
+    assert!(first.body["system"][0]["text"].as_str().unwrap().contains("Taco's coding agent"));
+    assert_eq!(first.body["system"][0]["cache_control"], json!({"type": "ephemeral"}));
     assert_eq!(first.body["messages"][0]["role"], "user");
     assert_eq!(first.body["tools"].as_array().unwrap().len(), 6);
     assert_eq!(first.body["tools"][0]["input_schema"]["type"], "object");
+    assert_eq!(first.body["tools"][5]["cache_control"], json!({"type": "ephemeral"}));
     let second = &requests[1];
+    // The cached prefix has to be the same in every request, or nothing is read from the cache.
+    assert_eq!(second.body["system"], first.body["system"]);
+    assert_eq!(second.body["tools"], first.body["tools"]);
     let m = second.body["messages"].as_array().unwrap();
     assert_eq!(m[1]["role"], "assistant");
     assert_eq!(m[1]["content"][0]["type"], "text");
@@ -729,6 +735,28 @@ fn the_anthropic_provider_sends_messages_with_tools_and_reads_tool_use() {
     assert_eq!(m[2]["content"][0]["tool_use_id"], m[1]["content"][1]["id"]);
     assert!(m[2]["content"][0]["content"].as_str().unwrap().contains("pub fn add"));
     assert!(!agent.errors().contains("fake-anthropic-key"));
+}
+
+#[test]
+fn no_prompt_cache_sends_no_cache_marker() {
+    let server = FakeServer::start(Wire::Anthropic, vec![Reply::Text("Hello.".into())]);
+    let tmp = Tmp::new();
+    let mut agent = anthropic_with(&server, &["--no-prompt-cache"], &tmp.0);
+    assert_eq!(agent.prompt("hello", |_| "reject").stop(), "end_turn");
+    let requests = server.requests();
+    assert!(requests[0].body["system"].as_str().unwrap().contains("Taco's coding agent"));
+    assert!(!requests[0].body.to_string().contains("cache_control"));
+}
+
+#[test]
+fn a_refused_cache_marker_is_reported_and_not_taken_for_missing_tool_support() {
+    let body = r#"{"type":"error","error":{"type":"invalid_request_error","message":"tools.5.cache_control: Extra inputs are not permitted"}}"#;
+    let server = FakeServer::start(Wire::Anthropic, vec![Reply::Status(400, body.into())]);
+    let tmp = Tmp::new();
+    let mut agent = anthropic(&server, &tmp.0);
+    let run = agent.prompt("hello", |_| "reject");
+    assert!(run.result["error"]["message"].as_str().unwrap().contains("cache_control"), "{}", run.result);
+    assert_eq!(server.requests().len(), 1);
 }
 
 #[test]
