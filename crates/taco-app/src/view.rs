@@ -116,6 +116,7 @@ impl App {
         let own_border = cfg!(not(windows)) && chrome.client_decorations && !chrome.maximized;
         let mut root = if own_border { frame.border(t.line_strong) } else { frame }.access(access);
         root = root.on_key(self.chord_handler());
+        root = root.on_action("editor::rename", move |cx| send(cx, q, Msg::Ext(crate::features::ExtMsg::RenameHere)));
         for command in commands::COMMANDS {
             let id = command.id;
             root = root.on_action(command.action, move |cx| send(cx, q, Msg::Command(id)));

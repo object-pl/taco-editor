@@ -55,8 +55,13 @@ impl Completion {
 
     /// The first visible row, so that the selected row is inside the window.
     fn window_start(&self) -> usize {
-        self.selected.saturating_sub(ROWS - 1).min(self.filtered.len().saturating_sub(ROWS))
+        window_start(self.selected, self.filtered.len())
     }
+}
+
+/// The first of the [`ROWS`] rows shown of a list of `n` with row `selected` in sight.
+pub(super) fn window_start(selected: usize, n: usize) -> usize {
+    selected.saturating_sub(ROWS - 1).min(n.saturating_sub(ROWS))
 }
 
 pub(super) fn is_word(c: char) -> bool {

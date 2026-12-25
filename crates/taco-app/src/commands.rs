@@ -30,7 +30,7 @@ macro_rules! c {
 pub const COMMANDS: &[Command] = &[
     c!("file.new", "File: New file...", Some("ctrl-n")),
     c!("folder.new", "File: New folder...", None),
-    c!("file.rename", "File: Rename...", None),
+    c!("file.rename", "File: Rename...", Some("f2")),
     c!("file.delete", "File: Delete...", None),
     c!("file.save", "File: Save", Some("ctrl-s")),
     c!("file.save_all", "File: Save all", Some("ctrl-shift-s")),
@@ -98,7 +98,7 @@ pub const COMMANDS: &[Command] = &[
     c!("editor.back", "Editor: Go back", Some("alt-left")),
     c!("editor.signature_help", "Editor: Show signature help", Some("ctrl-shift-space")),
     c!("editor.quick_fix", "Editor: Show code actions", Some("ctrl-.")),
-    c!("lsp.rename", "Editor: Rename symbol", Some("f2")),
+    c!("lsp.rename", "Editor: Rename symbol (F2)", None),
     c!("editor.format", "Editor: Format document", Some("shift-alt-f")),
     c!("problem.next", "Problems: Next problem", Some("f8")),
     c!("problem.previous", "Problems: Previous problem", Some("shift-f8")),
@@ -329,6 +329,8 @@ pub fn keymap() -> Keymap {
     // Second keys for the tabs, as in other editors: Ctrl+Tab and Ctrl+Shift+Tab step through them.
     k.bind("ctrl-tab", "command::tab.next", Some("App"));
     k.bind("ctrl-shift-tab", "command::tab.previous", Some("App"));
+    // F2 renames the file; in a text a language server works on it renames the symbol.
+    k.bind("f2", "editor::rename", Some("Editor"));
     // Context menu for the focused tab strip, mirroring `tree::menu` in the Explorer tree.
     k.bind("shift-f10", "tabs::menu", Some("TabList"));
     k.bind("alt-enter", "tabs::menu", Some("TabList"));
@@ -351,6 +353,14 @@ mod tests {
         let resolve = |keys: &str| k.resolve(&taco_ui::Keystroke::parse(keys).unwrap(), &["App"]);
         assert!(resolve("ctrl-tab").contains(&"command::tab.next"));
         assert!(resolve("ctrl-shift-tab").contains(&"command::tab.previous"));
+    }
+
+    #[test]
+    fn f2_asks_the_text_area_first_and_renames_the_file_elsewhere() {
+        let k = keymap();
+        let f2 = taco_ui::Keystroke::parse("f2").unwrap();
+        assert_eq!(k.resolve(&f2, &["App", "Editor"]).first(), Some(&"editor::rename"));
+        assert_eq!(k.resolve(&f2, &["App", "Tree"]), ["command::file.rename"]);
     }
 
     #[test]

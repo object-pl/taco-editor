@@ -167,6 +167,31 @@ impl Harness {
         (node.toggled() == Some(taco_ui::Toggled::True), (fill, ink.expect("a label or an icon")))
     }
 
+    fn status(&self) -> String {
+        self.tree().expect(Role::Status, "Status").value().unwrap_or("").to_owned()
+    }
+
+    fn wait_status(&mut self, text: &str) {
+        self.wait(text, |t| t.expect(Role::Status, "Status").value().is_some_and(|v| v.contains(text)));
+    }
+
+    /// Renames the symbol under the caret through the dialog.
+    fn rename_to(&mut self, name: &str) {
+        self.key("f2");
+        assert!(self.tree().find(Role::Dialog, "Rename symbol").is_some(), "{}", self.tree().dump());
+        self.type_text(name);
+        self.key("enter");
+    }
+
+    fn set_text(&mut self, path: &str, text: &str) {
+        let b = self.app.live().unwrap().buffer(path).unwrap();
+        self.ui.cx.update(&b.editor, |e, _| {
+            let len = e.doc.len_chars();
+            e.doc.apply_edits(vec![rustaco_core::Edit::new(0, len, text)]);
+        });
+        self.frames(3);
+    }
+
     fn command(&mut self, id: &'static str) {
         self.app.handle(&mut self.ui.cx, Msg::Command(id));
         self.frames(4);
@@ -695,4 +720,316 @@ fn f2_opens_the_rename_prompt_on_the_symbol_under_the_caret() {
     h.place_caret("src/lib.rs", text.find("\n\n").unwrap() + 1);
     h.command("lsp.rename");
     assert!(h.tree().find(Role::Dialog, "Rename symbol").is_none(), "{}", h.tree().dump());
+}
+
+#[test]
+fn f2_in_the_explorer_and_in_a_file_without_a_server_renames_the_file() {
+    let dir = Project::new("rename-file");
+    let mut h = Harness::with_server(&dir.0);
+    h.ui.cx.request_focus(ids::tree());
+    h.frames(3);
+    h.key("f2");
+    assert!(h.tree().find(Role::Dialog, "Rename file").is_some(), "{}", h.tree().dump());
+    h.key("escape");
+    h.app.handle(&mut h.ui.cx, Msg::Open("Cargo.toml".into()));
+    h.frames(4);
+    assert_eq!(h.tree().focused().label(), Some("Cargo.toml"));
+    h.key("f2");
+    assert!(h.tree().find(Role::Dialog, "Rename file").is_some(), "{}", h.tree().dump());
+}
+
+#[test]
+fn a_rename_reaches_the_file_that_is_not_open_and_is_one_undo_step_in_each() {
+    let dir = Project::new("rename-two");
+    let mut h = Harness::with_server(&dir.0);
+    let (lib, util) = (h.text_of("src/lib.rs"), std::fs::read_to_string(dir.0.join("src/util/mod.rs")).unwrap());
+    h.place_caret("src/lib.rs", lib.find("answer").unwrap() + 1);
+    h.rename_to("reply");
+    h.wait_status("Renamed to reply in 2 files");
+    assert_eq!(h.text_of("src/lib.rs"), lib.replace("answer", "reply"));
+    assert_eq!(h.text_of("src/util/mod.rs"), util.replace("answer", "reply"));
+    // The other file is a tab that can be seen and saved; the one in front stays in front.
+    assert!(h.tree().by_role(Role::Tab).iter().any(|t| t.label().is_some_and(|l| l.contains("mod.rs"))));
+    assert_eq!(h.tree().focused().label(), Some("src/lib.rs"));
+    h.key("ctrl-z");
+    assert_eq!(h.text_of("src/lib.rs"), lib);
+    h.app.handle(&mut h.ui.cx, Msg::Open("src/util/mod.rs".into()));
+    h.frames(4);
+    h.key("ctrl-z");
+    assert_eq!(h.text_of("src/util/mod.rs"), util);
+}
+
+#[test]
+fn a_rename_in_a_workspace_of_two_folders_finds_the_files_of_the_first() {
+    let (dir, other) = (Project::new("rename-multi"), Project::new("rename-multi-b"));
+    let mut h = Harness::with_server(&dir.0);
+    h.app.handle(&mut h.ui.cx, Msg::AddFolder(other.0.clone()));
+    h.frames(4);
+    let id = |h: &Harness, end: &str| {
+        let live = h.app.live().unwrap();
+        live.buffers.iter().map(|b| b.id.clone()).find(|b| b.ends_with(end))
+    };
+    let lib = id(&h, "/src/lib.rs").expect("the ids got the folder in front");
+    let at = h.text_of(&lib).find("answer").unwrap() + 1;
+    h.place_caret(&lib, at);
+    h.rename_to("reply");
+    h.wait_status("Renamed to reply in 2 files");
+    assert!(h.text_of(&lib).contains("util::reply()"));
+    let util = id(&h, "/src/util/mod.rs").expect("the other file is open");
+    assert_eq!(lib.split('/').next(), util.split('/').next(), "both are in the first folder");
+    assert!(h.text_of(&util).starts_with("pub fn reply()"));
+}
+
+#[test]
+fn nothing_is_renamed_when_one_of_the_files_cannot_be() {
+    let dir = Project::new("rename-refused");
+    let mut h = Harness::with_server(&dir.0);
+    let lib = h.text_of("src/lib.rs");
+    std::fs::remove_file(dir.0.join("src/util/mod.rs")).unwrap();
+    h.place_caret("src/lib.rs", lib.find("answer").unwrap() + 1);
+    h.rename_to("reply");
+    h.wait_status("Not renamed: cannot open src/util/mod.rs");
+    assert_eq!(h.text_of("src/lib.rs"), lib);
+}
+
+#[test]
+fn a_read_only_text_is_neither_renamed_nor_formatted() {
+    let dir = Project::new("read-only");
+    let mut h = Harness::with_server(&dir.0);
+    let lib = "pub fn run() {}   \n".to_owned();
+    h.set_text("src/lib.rs", &lib);
+    let editor = h.app.live().unwrap().buffer("src/lib.rs").unwrap().editor;
+    h.place_caret("src/lib.rs", 8);
+    h.ui.cx.update(&editor, |e, _| e.read_only = true);
+    // One command at a time, before the session's upkeep gives the text back.
+    h.app.handle(&mut h.ui.cx, Msg::Command("lsp.rename"));
+    h.ui.cx.update(&editor, |e, _| e.read_only = true);
+    h.app.handle(&mut h.ui.cx, Msg::Command("editor.format"));
+    h.frames(6);
+    assert!(h.tree().find(Role::Dialog, "Rename symbol").is_none());
+    assert!(h.status().contains("src/lib.rs is read-only"), "{}", h.status());
+    assert_eq!(h.text_of("src/lib.rs"), lib);
+}
+
+#[test]
+fn formatting_is_one_undo_step() {
+    let dir = Project::new("format");
+    let mut h = Harness::with_server(&dir.0);
+    h.set_text("src/lib.rs", "pub fn run() {  \n    1;\t\n}\n");
+    h.key("shift-alt-f");
+    h.wait_status("Formatted the document");
+    assert_eq!(h.text_of("src/lib.rs"), "pub fn run() {\n    1;\n}\n");
+    h.key("ctrl-z");
+    assert_eq!(h.text_of("src/lib.rs"), "pub fn run() {  \n    1;\t\n}\n");
+    h.key("ctrl-y");
+    h.key("shift-alt-f");
+    h.wait_status("Already formatted");
+}
+
+#[test]
+fn the_code_action_list_works_from_the_keyboard_and_is_announced() {
+    let dir = Project::new("actions");
+    let mut h = Harness::with_server(&dir.0);
+    h.set_text("src/lib.rs", "// FIXME this\n");
+    h.place_caret("src/lib.rs", 5);
+    h.key("ctrl-.");
+    h.wait("the list", |t| has_list(t, "Code actions"));
+    h.frames(2);
+    let active = |h: &Harness| {
+        let tree = h.tree();
+        tree.validate().expect("the tree with the list is consistent");
+        assert_eq!(tree.focused().label(), Some("src/lib.rs"), "the focus stays in the text");
+        tree.focused().active_descendant().and_then(|n| n.label().map(str::to_owned))
+    };
+    assert_eq!(active(&h).as_deref(), Some("Fix number 1"));
+    // Ten actions, eight rows: the list moves with the selection.
+    assert_eq!(h.options().len(), 8);
+    h.key("arrowdown");
+    assert_eq!(active(&h).as_deref(), Some("Fix number 2"));
+    h.key("pagedown");
+    assert_eq!(active(&h).as_deref(), Some("Fix number 10"));
+    h.key("arrowup");
+    h.key("enter");
+    h.wait_status("Applied Fix number 9");
+    assert_eq!(h.text_of("src/lib.rs"), "// fixed_9 this\n");
+    h.key("ctrl-z");
+    assert_eq!(h.text_of("src/lib.rs"), "// FIXME this\n");
+}
+
+#[test]
+fn the_code_action_list_closes_when_its_text_is_not_there_any_more() {
+    let dir = Project::new("actions-stale");
+    let mut h = Harness::with_server(&dir.0);
+    let open = |h: &mut Harness| {
+        h.set_text("src/lib.rs", "// TODO this\n");
+        h.place_caret("src/lib.rs", 5);
+        h.key("ctrl-.");
+        h.wait("the list", |t| has_list(t, "Code actions"));
+    };
+    // Another tab.
+    open(&mut h);
+    h.app.handle(&mut h.ui.cx, Msg::Open("src/util/mod.rs".into()));
+    h.frames(4);
+    assert!(!has_list(&h.tree(), "Code actions"));
+    h.app.handle(&mut h.ui.cx, Msg::Open("src/lib.rs".into()));
+    h.frames(4);
+    assert!(!has_list(&h.tree(), "Code actions"), "it does not come back with the tab");
+    // A text changed by something else than the keyboard.
+    open(&mut h);
+    h.set_text("src/lib.rs", "// a TODO that moved\n");
+    assert!(!has_list(&h.tree(), "Code actions"));
+    // Escape.
+    open(&mut h);
+    h.key("escape");
+    assert!(!has_list(&h.tree(), "Code actions"));
+    assert_eq!(h.text_of("src/lib.rs"), "// TODO this\n");
+}
+
+#[test]
+fn signature_help_follows_the_call_and_closes_after_it() {
+    let dir = Project::new("signature");
+    let mut h = Harness::with_server(&dir.0);
+    h.set_text("src/lib.rs", "add()\n");
+    h.place_caret("src/lib.rs", 4);
+    h.key("ctrl-shift-space");
+    let card = |part: &'static str| {
+        move |t: &A11yTree| t.by_role(Role::Tooltip).iter().any(|n| n.label().is_some_and(|l| l.contains(part)))
+    };
+    h.wait("the first parameter", card("Parameter: left"));
+    h.type_text("1, ");
+    h.wait("the second parameter", card("Parameter: right"));
+    h.key("arrowleft");
+    h.key("arrowleft");
+    h.wait("the first parameter again", card("Parameter: left"));
+    h.key("end");
+    h.wait("no card after the call", |t| t.by_role(Role::Tooltip).is_empty());
+    assert_eq!(h.text_of("src/lib.rs"), "add(1, )\n");
+}
+
+/// A server of one test: `answer` gets every request (after the handshake) and a way to send.
+fn scripted(
+    dir: &Path,
+    capabilities: serde_json::Value,
+    mut answer: impl FnMut(&serde_json::Value, &mut dyn FnMut(serde_json::Value)) + Send + 'static,
+) -> LspHandle {
+    let (client_in, mut to_client) = std::io::pipe().unwrap();
+    let (server_in, client_out) = std::io::pipe().unwrap();
+    std::thread::spawn(move || {
+        let mut input = std::io::BufReader::new(server_in);
+        while let Ok(Some(msg)) = rustaco_lsp::read_message(&mut input) {
+            let mut send = |m: serde_json::Value| {
+                let _ = rustaco_lsp::write_message(&mut to_client, &m);
+            };
+            if msg["method"] == "initialize" {
+                send(
+                    serde_json::json!({ "jsonrpc": "2.0", "id": msg["id"], "result": { "capabilities": capabilities } }),
+                );
+            } else {
+                answer(&msg, &mut send);
+            }
+        }
+    });
+    let mut client = rustaco_lsp::LspClient::new(rustaco_lsp::Connection::new(client_in, client_out));
+    client.initialize(None).unwrap();
+    LspHandle::attach(client, "rust", dir)
+}
+
+/// An edit that puts `text` at the start of the document `uri`.
+fn insert_at_start(uri: &serde_json::Value, text: &str) -> serde_json::Value {
+    let zero = serde_json::json!({ "line": 0, "character": 0 });
+    let edit = serde_json::json!({ "range": { "start": zero, "end": zero }, "newText": text });
+    serde_json::json!({ "changes": { uri.as_str().unwrap(): [edit] } })
+}
+
+#[test]
+fn an_answer_for_a_text_that_changed_renames_nothing() {
+    let dir = Project::new("rename-late");
+    let mut h = Harness::new(&dir.0);
+    h.app.handle(&mut h.ui.cx, Msg::Open("src/lib.rs".into()));
+    h.frames(3);
+    let (go, wait) = std::sync::mpsc::channel::<()>();
+    let server = scripted(&dir.0, serde_json::json!({ "renameProvider": true }), move |msg, send| {
+        if msg["method"] == "textDocument/rename" {
+            wait.recv().unwrap();
+            let edit = insert_at_start(&msg["params"]["textDocument"]["uri"], "late");
+            send(serde_json::json!({ "jsonrpc": "2.0", "id": msg["id"], "result": edit }));
+        }
+    });
+    h.app.set_language_server(&mut h.ui.cx, server);
+    h.frames(3);
+    let at = h.text_of("src/lib.rs").find("run").unwrap() + 1;
+    h.place_caret("src/lib.rs", at);
+    h.rename_to("walk");
+    h.set_text("src/lib.rs", "// other\n");
+    go.send(()).unwrap();
+    h.wait_status("Not renamed: src/lib.rs changed in the meantime");
+    assert_eq!(h.text_of("src/lib.rs"), "// other\n");
+    // What this server does not offer is said and not asked for.
+    h.command("editor.format");
+    assert!(h.status().contains("does not offer formatting"), "{}", h.status());
+}
+
+#[test]
+fn the_edit_of_a_command_is_applied_and_one_nobody_asked_for_is_refused() {
+    let dir = Project::new("apply-edit");
+    let mut h = Harness::new(&dir.0);
+    h.app.handle(&mut h.ui.cx, Msg::Open("src/lib.rs".into()));
+    h.frames(3);
+    let lib = h.text_of("src/lib.rs");
+    let (tell, told) = std::sync::mpsc::channel::<serde_json::Value>();
+    let capabilities = serde_json::json!({
+        "codeActionProvider": true, "executeCommandProvider": { "commands": ["demo.fix"] },
+    });
+    let mut uri = serde_json::Value::Null;
+    let mut running = serde_json::Value::Null;
+    let server = scripted(&dir.0, capabilities, move |msg, send| {
+        let apply = |id: &str, uri: &serde_json::Value, text: &str| {
+            serde_json::json!({ "jsonrpc": "2.0", "id": id, "method": "workspace/applyEdit",
+                "params": { "edit": insert_at_start(uri, text) } })
+        };
+        match msg["method"].as_str() {
+            Some("textDocument/didOpen") => {
+                uri = msg["params"]["textDocument"]["uri"].clone();
+                send(apply("unasked", &uri, "no"));
+            }
+            Some("textDocument/codeAction") => send(serde_json::json!({ "jsonrpc": "2.0", "id": msg["id"],
+                "result": [{ "title": "Run the fix", "command": { "title": "fix", "command": "demo.fix" } }] })),
+            Some("workspace/executeCommand") => {
+                running = msg["id"].clone();
+                send(apply("first", &uri, "// one\n"));
+            }
+            // An answer of the editor to one of the edits.
+            None => {
+                tell.send(msg.clone()).unwrap();
+                match msg["id"].as_str() {
+                    Some("first") => send(apply("second", &uri, "// two\n")),
+                    Some("second") => send(serde_json::json!({ "jsonrpc": "2.0", "id": running, "result": null })),
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+    });
+    h.app.set_language_server(&mut h.ui.cx, server);
+    h.frames(3);
+    let answer = |h: &mut Harness, id: &str| {
+        let start = Instant::now();
+        loop {
+            h.frames(1);
+            if let Ok(m) = told.recv_timeout(Duration::from_millis(15)) {
+                assert_eq!(m["id"], id, "{m}");
+                return m["result"]["applied"].as_bool();
+            }
+            assert!(start.elapsed() < Duration::from_secs(5), "no answer to {id}");
+        }
+    };
+    assert_eq!(answer(&mut h, "unasked"), Some(false));
+    assert_eq!(h.text_of("src/lib.rs"), lib);
+    h.key("ctrl-.");
+    h.wait("the list", |t| has_list(t, "Code actions"));
+    h.key("enter");
+    assert_eq!(answer(&mut h, "first"), Some(true));
+    assert_eq!(answer(&mut h, "second"), Some(true));
+    h.wait_status("Applied Run the fix");
+    assert_eq!(h.text_of("src/lib.rs"), format!("// two\n// one\n{lib}"));
 }

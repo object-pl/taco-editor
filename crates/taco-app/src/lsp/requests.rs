@@ -15,7 +15,7 @@ use std::sync::mpsc::Receiver;
 use rustaco_core::TextModel;
 use rustaco_lsp::{
     CodeAction, CompletionItem, Diagnostic, Hover, JsonValue, Location, PositionEncoding, RpcError, Session,
-    SignatureHelp, TextEdit, WorkspaceEdit,
+    SignatureHelp, TextEdit,
 };
 use serde_json::json;
 
@@ -139,17 +139,9 @@ impl LspHandle {
         self.session().and_then(|s| s.signature_help(v))
     }
 
-    pub(crate) fn text_edits_of(&self, model: &TextModel, v: &JsonValue) -> Vec<TextEdit> {
-        self.session().map(|s| s.text_edits(model, v)).unwrap_or_default()
-    }
-
-    /// A `WorkspaceEdit` from a rename or a code action, with the edits for `path` in char
-    /// offsets and the other documents as the server sent them.
-    pub(crate) fn workspace_edit_of(&self, path: &str, model: &TextModel, v: &JsonValue) -> WorkspaceEdit {
-        match (self.session(), self.docs.get(path)) {
-            (Some(s), Some(doc)) => s.workspace_edit(doc, model, v),
-            _ => WorkspaceEdit::default(),
-        }
+    /// The server's `TextEdit`s with their ranges as char offsets of `model`.
+    pub(crate) fn text_edits_of(&self, model: &TextModel, edits: &[JsonValue]) -> Vec<TextEdit> {
+        self.session().map(|s| s.text_edits(model, &JsonValue::from(edits.to_vec()))).unwrap_or_default()
     }
 
     pub(crate) fn code_actions_of(&self, path: &str, model: &TextModel, v: &JsonValue) -> Vec<CodeAction> {
@@ -157,11 +149,6 @@ impl LspHandle {
             (Some(s), Some(doc)) => s.code_actions(doc, model, v),
             _ => Vec::new(),
         }
-    }
-
-    /// A raw LSP range as char offsets of `model`.
-    pub(crate) fn char_range_of(&self, model: &TextModel, range: &JsonValue) -> Option<Range<usize>> {
-        self.session().map(|s| s.char_range(model, range))
     }
 
     pub(crate) fn encoding(&self) -> PositionEncoding {

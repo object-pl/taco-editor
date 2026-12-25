@@ -2,30 +2,44 @@
 //! `textDocument/signatureHelp`, `textDocument/codeAction`, `textDocument/rename` and
 //! `textDocument/formatting`.
 //!
-//! Signature help reuses the hover card and stays open while the call is typed.
-//! Code actions open a list at the caret; the chosen one applies its edit and runs its command.
-//! Rename asks for the new name in a dialog, then applies the workspace edit to the open buffers.
-//! Formatting applies the edits of the whole document in one undo step.
+//! Signature help reuses the hover card and follows the caret through the call.
+//! Code actions open a list at the caret; the chosen one applies its edit and runs its command,
+//! whose edits come back as `workspace/applyEdit`.
+//! Rename asks for the new name in a dialog. Formatting edits the whole document.
+//!
+//! Every edit of the server goes through [`App::apply_workspace_edit`] or the same checks: a
+//! request remembers the versions of the open buffers, and an answer for a text that changed
+//! since then, for a read-only text or for a file outside the workspace is refused as a whole,
+//! with the reason in the status bar. A file that is not open is opened in a tab and edited
+//! there, so the change can be seen, undone and saved like any other.
 
+use std::collections::HashMap;
 use std::ops::Range;
+use std::path::Path;
 use std::rc::Rc;
 
-use rustaco_core::{Document, Edit};
-use rustaco_lsp::{JsonValue, SignatureHelp, TextEdit, WorkspaceEdit};
+use rustaco_core::{Document, Edit, TextModel};
+use rustaco_lsp::{JsonValue, SignatureHelp, TextEdit};
 use taco_render::{Color, Rect};
 use taco_ui::widgets::{ButtonKind, InputHooks, InputState, button, dialog, input};
 use taco_ui::{Access, Cx, Element, Entity, Role, Side, div, text};
 
+use super::completion::{ROWS, window_start};
 use super::hover::{Block, HoverCard, parse_markdown, word_bounds};
 use super::{
-    ExtMsg, Kind, Pending, QuickFixList, RenamePrompt, quick_fix_list_id, quick_fix_option_id, rename_cancel_id,
-    rename_confirm_id, rename_dialog_id, rename_input_id,
+    ExtMsg, Kind, Pending, QuickFix, QuickFixList, REQUEST_TIMEOUT, RenamePrompt, RunningCommand, Versions,
+    quick_fix_list_id, quick_fix_option_id, rename_cancel_id, rename_confirm_id, rename_dialog_id, rename_input_id,
 };
-use crate::app::{App, Msg, ids, send};
+use crate::app::{App, BufferKind, Msg, ids, send};
+use crate::lsp::{Answer, LspHandle};
+use crate::media::{FileContent, classify_file};
 use crate::view::modal_width;
 
 /// Width of the rename dialog, clamped to narrow phone viewports.
 const DIALOG_WIDTH: f32 = 440.0;
+/// Seconds after the answer of a command in which its edits are still taken: a server may send
+/// them without waiting for each other.
+const COMMAND_GRACE: f64 = 1.0;
 
 /// The active signature, its active parameter and its documentation as card blocks.
 fn signature_blocks(help: &SignatureHelp) -> Vec<Block> {
@@ -59,37 +73,132 @@ fn apply_lsp_edits(doc: &mut Document, edits: &[TextEdit]) -> usize {
     doc.selections().primary().head
 }
 
+/// The edits of a `WorkspaceEdit` per document, as the server sent them. `Err` says what in it
+/// cannot be done here.
+fn edits_by_uri(edit: &JsonValue) -> Result<Vec<(String, Vec<JsonValue>)>, String> {
+    let list = |v: &JsonValue| v.as_array().cloned().unwrap_or_default();
+    if let Some(changes) = edit["documentChanges"].as_array() {
+        return changes
+            .iter()
+            .map(|c| match c["textDocument"]["uri"].as_str() {
+                Some(uri) => Ok((uri.to_owned(), list(&c["edits"]))),
+                None => Err("it creates, renames or deletes files, which is not supported".to_owned()),
+            })
+            .collect();
+    }
+    Ok(edit["changes"]
+        .as_object()
+        .map(|m| m.iter().map(|(uri, edits)| (uri.clone(), list(edits))).collect())
+        .unwrap_or_default())
+}
+
 /// A word that can be renamed: non-empty and made of letters, digits or underscores.
 fn is_symbol_word(s: &str) -> bool {
     !s.is_empty() && s.chars().all(|c| c.is_alphanumeric() || c == '_')
 }
 
 impl App {
-    /// Asks the server for the signature of the call at the caret (Ctrl+Shift+Space).
-    pub(crate) fn request_signature_help(&mut self, cx: &mut Cx) {
-        let Some(path) = self.active_buffer_id(cx) else { return };
+    /// The open buffers' versions, after bringing the server up to date with them: what an
+    /// answer to a request sent now is about.
+    fn sync_versions(&mut self, cx: &mut Cx) -> Versions {
+        let Some(live) = self.live_mut() else { return Versions::new() };
+        let mut versions = Versions::new();
+        for b in &live.buffers {
+            cx.read(&b.editor, |e| {
+                if let Some(lsp) = live.lsp.as_mut() {
+                    lsp.sync(&b.id, e.doc.model());
+                }
+                versions.insert(b.id.clone(), e.doc.model().version());
+            });
+        }
+        versions
+    }
+
+    /// Sends a request about buffer `path` when the server offers `provider`. `ask` gets the
+    /// caret; `Err` is the sentence for the status bar.
+    fn ask_server(
+        &mut self,
+        cx: &mut Cx,
+        path: &str,
+        (provider, what): (&str, &str),
+        ask: impl FnOnce(&mut LspHandle, &TextModel, usize) -> Option<Answer>,
+        kind: impl FnOnce(usize) -> Kind,
+    ) -> Result<(), String> {
         let now = cx.now();
-        let Some(live) = self.slots.get_mut(self.active).and_then(|s| s.live.as_mut()) else { return };
-        let (ext, Some(buffer)) = (live.ext, live.buffers.iter().find(|b| b.id == path)) else { return };
-        let editor = buffer.editor;
-        let asked = match live.lsp.as_mut() {
-            Some(lsp) => cx.read(&editor, |e| {
-                let caret = e.doc.selections().primary().head;
-                let version = e.doc.model().version();
-                lsp.ask_signature_help(&path, e.doc.model(), caret).map(|rx| (caret, version, rx))
-            }),
-            None => {
-                self.say("No language server for this file");
-                return;
-            }
-        };
+        let live = self.live_mut().ok_or("No workspace is open")?;
+        let ext = live.ext;
+        let lsp = live.lsp.as_mut().ok_or("No language server for this file")?;
+        if !lsp.is_ready() {
+            return Err(format!("The language server is not ready for {what}"));
+        }
+        let buffer = live.buffers.iter().find(|b| b.id == path).filter(|b| lsp.serves(&b.id));
+        let editor = buffer.ok_or("No language server for this file")?.editor;
+        if !lsp.offers(provider) {
+            return Err(format!("The language server does not offer {what}"));
+        }
+        let (caret, version, rx) = cx.read(&editor, |e| {
+            let caret = e.doc.selections().primary().head;
+            (caret, e.doc.model().version(), ask(lsp, e.doc.model(), caret))
+        });
+        let rx = rx.ok_or_else(|| format!("The language server is not ready for {what}"))?;
+        let p = Pending::new(kind(caret), path, version, rx, now);
+        cx.update(&ext, |s, _| s.pending.push(p));
+        cx.request_frame_at(now + 0.03);
+        Ok(())
+    }
+
+    /// Whether buffer `path` takes no edits, said in the status bar.
+    fn refuse_read_only(&mut self, cx: &Cx, path: &str) -> bool {
+        let read_only = self.live().and_then(|l| l.buffer(path)).is_some_and(|b| cx.read(&b.editor, |e| e.read_only));
+        if read_only {
+            self.say(format!("{path} is read-only"));
+        }
+        read_only
+    }
+
+    // ---- signature help ----
+
+    /// Asks the server for the signature of the call at the caret. `manual` says a person asked
+    /// (Ctrl+Shift+Space), so an empty answer is reported; otherwise an open card is followed.
+    pub(crate) fn request_signature_help(&mut self, cx: &mut Cx, manual: bool) {
+        let Some(path) = self.active_buffer_id(cx) else { return };
+        let asked = self.ask_server(
+            cx,
+            &path,
+            ("signatureHelpProvider", "signature help"),
+            |lsp, model, caret| lsp.ask_signature_help(&path, model, caret),
+            |at| Kind::SignatureHelp { at, manual },
+        );
         match asked {
-            Some((at, version, rx)) => {
-                let p = Pending::new(Kind::SignatureHelp { at }, &path, version, rx, now);
-                cx.update(&ext, |s, _| s.pending.push(p));
-                cx.request_frame_at(now + 0.03);
+            Ok(()) => {
+                if let Some(ext) = self.live().map(|l| l.ext) {
+                    let at = self.caret_and_version(cx, &path);
+                    cx.update(&ext, |s, _| s.signature_asked = at);
+                }
             }
-            None => self.say("The language server is not ready for signature help"),
+            Err(why) if manual => self.say(why),
+            Err(_) => self.close_hover(cx),
+        }
+    }
+
+    fn caret_and_version(&self, cx: &Cx, path: &str) -> Option<(usize, u64)> {
+        let buffer = self.live()?.buffer(path)?;
+        Some(cx.read(&buffer.editor, |e| (e.doc.selections().primary().head, e.doc.model().version())))
+    }
+
+    /// Asks again for an open signature card when the caret or the text moved on, one request at
+    /// a time, so the marked parameter is the one being typed.
+    pub(super) fn signature_upkeep(&mut self, cx: &mut Cx) {
+        let Some(path) = self.active_buffer_id(cx) else { return };
+        let Some(ext) = self.live().map(|l| l.ext) else { return };
+        let here = self.caret_and_version(cx, &path);
+        let follow = cx.read(&ext, |s| {
+            s.hover.as_ref().is_some_and(|h| h.signature && h.path == path)
+                && s.signature_asked != here
+                && !s.pending.iter().any(|p| matches!(p.kind, Kind::SignatureHelp { .. }))
+        });
+        if follow {
+            self.request_signature_help(cx, false);
         }
     }
 
@@ -99,6 +208,7 @@ impl App {
         path: &str,
         version: u64,
         at: usize,
+        manual: bool,
         value: &JsonValue,
     ) {
         let Some(live) = self.live() else { return };
@@ -106,11 +216,28 @@ impl App {
         let (Some(buffer), Some(lsp)) = (live.buffer(path), live.lsp.as_ref()) else { return };
         let (stale, help) =
             cx.read(&buffer.editor, |e| (e.doc.model().version() != version, lsp.signature_help_of(value)));
-        if stale || self.active_buffer_id(cx).as_deref() != Some(path) {
+        if self.active_buffer_id(cx).as_deref() != Some(path) {
+            return;
+        }
+        let open = cx.read(&ext, |s| s.hover.as_ref().is_some_and(|h| h.signature));
+        if stale {
+            // An open card is asked for again by `signature_upkeep`.
+            if manual && !open {
+                self.request_signature_help(cx, true);
+            }
+            return;
+        }
+        // The card was closed while its next answer was on the way.
+        if !manual && !open {
             return;
         }
         let Some(help) = help.filter(|h| !h.signatures.is_empty()) else {
-            self.say("No signature help here");
+            if manual {
+                self.say("No signature help here");
+            }
+            if open {
+                self.close_hover(cx);
+            }
             return;
         };
         let card = HoverCard {
@@ -124,39 +251,42 @@ impl App {
             s.hover = Some(card);
             s.over_card = false;
         });
-        self.close_completion(cx);
+        if manual {
+            self.close_completion(cx);
+        }
     }
+
+    // ---- code actions ----
 
     /// Asks the server for the code actions at the diagnostic under the caret, or at the caret.
     pub(crate) fn request_code_actions(&mut self, cx: &mut Cx) {
         let Some(path) = self.active_buffer_id(cx) else { return };
-        let now = cx.now();
-        let Some(live) = self.slots.get_mut(self.active).and_then(|s| s.live.as_mut()) else { return };
-        let (ext, Some(buffer)) = (live.ext, live.buffers.iter().find(|b| b.id == path)) else { return };
+        let Some(live) = self.live() else { return };
+        let (ext, Some(buffer)) = (live.ext, live.buffer(&path)) else { return };
         let editor = buffer.editor;
         let caret = cx.read(&editor, |e| e.doc.selections().primary().head);
         let range = code_action_range(cx, ext, &editor, &path, caret);
-        let asked = match live.lsp.as_mut() {
-            Some(lsp) => cx.read(&editor, |e| {
-                let version = e.doc.model().version();
-                lsp.ask_code_actions(&path, e.doc.model(), range.clone()).map(|rx| (version, rx))
-            }),
-            None => {
-                self.say("No language server for this file");
-                return;
-            }
-        };
-        match asked {
-            Some((version, rx)) => {
-                let p = Pending::new(Kind::CodeActions, &path, version, rx, now);
-                cx.update(&ext, |s, _| s.pending.push(p));
-                cx.request_frame_at(now + 0.03);
-            }
-            None => self.say("The language server is not ready for code actions"),
+        let versions = self.sync_versions(cx);
+        let asked = self.ask_server(
+            cx,
+            &path,
+            ("codeActionProvider", "code actions"),
+            |lsp, model, _| lsp.ask_code_actions(&path, model, range),
+            |_| Kind::CodeActions { versions },
+        );
+        if let Err(why) = asked {
+            self.say(why);
         }
     }
 
-    pub(crate) fn finish_code_actions(&mut self, cx: &mut Cx, path: &str, version: u64, value: &JsonValue) {
+    pub(crate) fn finish_code_actions(
+        &mut self,
+        cx: &mut Cx,
+        path: &str,
+        version: u64,
+        versions: Versions,
+        value: &JsonValue,
+    ) {
         let Some(live) = self.live() else { return };
         let (Some(buffer), Some(lsp)) = (live.buffer(path), live.lsp.as_ref()) else { return };
         let ext = live.ext;
@@ -170,22 +300,61 @@ impl App {
             self.say("No code actions here");
             return;
         }
+        let raw = value.as_array().map(Vec::as_slice).unwrap_or(&[]);
+        let actions = actions
+            .into_iter()
+            .zip(raw)
+            .map(|(a, raw)| QuickFix {
+                title: a.title,
+                edit: raw.get("edit").filter(|e| !e.is_null()).cloned(),
+                command: a.command,
+            })
+            .collect();
         cx.update(&ext, |s, _| {
-            s.quick_fixes = Some(QuickFixList { path: path.to_owned(), actions, selected: 0 });
+            s.quick_fixes =
+                Some(QuickFixList { path: path.to_owned(), version, versions, actions, selected: 0, focused: false });
         });
         self.close_completion(cx);
+        self.close_hover(cx);
+        self.focus_buffer(cx, path);
+    }
+
+    /// Closes the quick fix list when it is not about what is on screen any more: another tab,
+    /// a changed text, or a text area that lost the focus.
+    pub(super) fn quick_fix_upkeep(&mut self, cx: &mut Cx) {
+        let Some(ext) = self.live().map(|l| l.ext) else { return };
+        let Some((path, version, was_focused)) =
+            cx.read(&ext, |s| s.quick_fixes.as_ref().map(|l| (l.path.clone(), l.version, l.focused)))
+        else {
+            return;
+        };
+        let current = self.active_buffer_id(cx).as_deref() == Some(path.as_str())
+            && self.caret_and_version(cx, &path).is_some_and(|(_, v)| v == version);
+        let focused = self.active_editor_element(cx).is_some_and(|e| cx.is_focused(e));
+        if !current || (was_focused && !focused) {
+            self.close_code_actions(cx);
+        } else if focused && !was_focused {
+            cx.update(&ext, |s, _| {
+                if let Some(l) = s.quick_fixes.as_mut() {
+                    l.focused = true;
+                }
+            });
+        }
     }
 
     /// The quick fix list as a floating card at the caret, if one is open.
     pub(crate) fn quick_fix_card(&self, cx: &mut Cx) -> Option<Element> {
         let live = self.live()?;
         let path = self.active_buffer_id(cx)?;
-        let (titles, selected) = cx.read(&live.ext, |s| {
+        let (titles, selected, n) = cx.read(&live.ext, |s| {
             let l = s.quick_fixes.as_ref()?;
             if l.path != path {
                 return None;
             }
-            Some((l.actions.iter().map(|a| a.title.clone()).collect::<Vec<_>>(), l.selected))
+            // The rows around the selected one, as in the completion list.
+            let n = l.actions.len();
+            let rows = l.actions.iter().enumerate().skip(window_start(l.selected, n)).take(ROWS);
+            Some((rows.map(|(k, a)| (k, a.title.clone())).collect::<Vec<_>>(), l.selected, n))
         })?;
         let buffer = live.buffer(&path)?;
         let area = cx.rect_of(self.active_editor_element(cx)?)?;
@@ -197,9 +366,8 @@ impl App {
         let t = cx.theme.clone();
         let q = self.queue;
         let row_h = t.row_height();
-        let n = titles.len();
         let mut column = div().col().py(2.0).w(380.0);
-        for (k, title) in titles.into_iter().enumerate() {
+        for (k, title) in titles {
             let is_selected = k == selected;
             let row = div()
                 .id(quick_fix_option_id(k))
@@ -231,44 +399,98 @@ impl App {
     /// Applies the code action at index `i` of the visible list: its edit, then its command.
     pub(crate) fn apply_code_action(&mut self, cx: &mut Cx, i: usize) {
         let Some(ext) = self.live().map(|l| l.ext) else { return };
-        let picked = cx.read(&ext, |s| {
-            let l = s.quick_fixes.as_ref()?;
-            l.actions.get(i).cloned().map(|a| (l.path.clone(), a))
-        });
-        let Some((path, action)) = picked else { return };
-        cx.update(&ext, |s, _| s.quick_fixes = None);
+        let Some(list) = cx.update(&ext, |s, _| s.quick_fixes.take()) else { return };
+        let Some(action) = list.actions.get(i) else { return };
         self.close_completion(cx);
+        self.focus_buffer(cx, &list.path);
         if let Some(edit) = &action.edit
-            && self.apply_workspace_edit(cx, &path, edit) > 0
+            && let Err(why) = self.apply_workspace_edit(cx, edit, &list.versions)
         {
-            self.focus_buffer(cx, &path);
+            self.say(format!("{} was not applied: {why}", action.title));
+            return;
         }
-        let mut failure = None;
-        if let Some(command) = &action.command {
-            let now = cx.now();
-            let asked = match self.slots.get_mut(self.active).and_then(|s| s.live.as_mut()) {
-                Some(live) => {
-                    let version =
-                        live.buffer(&path).map(|b| cx.read(&b.editor, |e| e.doc.model().version())).unwrap_or(0);
-                    match live.lsp.as_mut() {
-                        Some(lsp) => lsp.ask_execute_command(command).map(|rx| (version, rx)),
-                        None => None,
+        match &action.command {
+            Some(command) => self.run_server_command(cx, &list.path, &action.title, command),
+            None if action.edit.is_some() => self.say(format!("Applied {}", action.title)),
+            None => self.say(format!("{} came without an edit", action.title)),
+        }
+    }
+
+    /// Runs a command of a code action on the server. Its edits come back through
+    /// [`App::apply_server_edit`] before or shortly after its answer.
+    fn run_server_command(&mut self, cx: &mut Cx, path: &str, title: &str, command: &JsonValue) {
+        let versions = self.sync_versions(cx);
+        let asked = self.ask_server(
+            cx,
+            path,
+            ("executeCommandProvider", "commands"),
+            |lsp, _, _| lsp.ask_execute_command(command),
+            |_| Kind::ExecuteCommand,
+        );
+        if let Err(why) = asked {
+            self.say(why);
+            return;
+        }
+        let until = cx.now() + REQUEST_TIMEOUT;
+        let Some(ext) = self.live().map(|l| l.ext) else { return };
+        cx.update(&ext, |s, _| {
+            s.command = Some(RunningCommand { title: title.to_owned(), versions, until, failed: false });
+        });
+    }
+
+    pub(crate) fn finish_command(&mut self, cx: &mut Cx) {
+        let until = cx.now() + COMMAND_GRACE;
+        let Some(ext) = self.live().map(|l| l.ext) else { return };
+        let done = cx.update(&ext, |s, _| {
+            let c = s.command.as_mut()?;
+            c.until = until;
+            (!c.failed).then(|| c.title.clone())
+        });
+        if let Some(title) = done {
+            self.say(format!("Applied {title}"));
+        }
+    }
+
+    /// Answers `workspace/applyEdit`: the edit of the command that runs is applied, one that
+    /// nobody asked for is refused, and the server is told which.
+    pub(crate) fn apply_server_edit(&mut self, cx: &mut Cx, id: JsonValue, params: &JsonValue) {
+        let Some(ext) = self.live().map(|l| l.ext) else { return };
+        let now = cx.now();
+        let running = cx.read(&ext, |s| {
+            s.command.as_ref().filter(|c| now < c.until).map(|c| (c.title.clone(), c.versions.clone()))
+        });
+        let result = match &running {
+            Some((_, versions)) => self.apply_workspace_edit(cx, &params["edit"], versions),
+            None => Err("no command is running".to_owned()),
+        };
+        let answer = match &result {
+            Ok(_) => serde_json::json!({ "applied": true }),
+            Err(why) => serde_json::json!({ "applied": false, "failureReason": why }),
+        };
+        if let Some(lsp) = self.live().and_then(|l| l.lsp.as_ref()) {
+            lsp.respond(id, answer);
+        }
+        match result {
+            Ok(files) => {
+                // The next edit of the same command is about the text as it is now.
+                let fresh: Vec<_> =
+                    files.into_iter().filter_map(|f| self.caret_and_version(cx, &f).map(|(_, v)| (f, v))).collect();
+                cx.update(&ext, |s, _| {
+                    if let Some(c) = s.command.as_mut() {
+                        c.versions.extend(fresh);
                     }
-                }
-                None => None,
-            };
-            match asked {
-                Some((version, rx)) => {
-                    let p = Pending::new(Kind::ExecuteCommand, &path, version, rx, now);
-                    cx.update(&ext, |s, _| s.pending.push(p));
-                    cx.request_frame_at(now + 0.03);
-                }
-                None => failure = Some("The language server is not ready for the command"),
+                });
             }
-        }
-        match failure {
-            Some(msg) => self.say(msg),
-            None => self.say(format!("Applied {}", action.title)),
+            Err(why) => {
+                if let Some((title, _)) = running {
+                    cx.update(&ext, |s, _| {
+                        if let Some(c) = s.command.as_mut() {
+                            c.failed = true;
+                        }
+                    });
+                    self.say(format!("{title} was not applied: {why}"));
+                }
+            }
         }
     }
 
@@ -279,55 +501,140 @@ impl App {
         }
     }
 
-    /// Applies a workspace edit to the buffer it was asked about and to the other open buffers.
-    /// Returns how many buffers changed.
-    fn apply_workspace_edit(&mut self, cx: &mut Cx, path: &str, edit: &WorkspaceEdit) -> usize {
-        let Some(live) = self.live() else { return 0 };
-        let mut changed = 0;
-        if !edit.local.is_empty()
-            && let Some(buffer) = live.buffer(path)
-        {
-            let caret = cx.update(&buffer.editor, |e, _| apply_lsp_edits(&mut e.doc, &edit.local));
-            cx.update(&buffer.editor, |e, _| e.view.reveal(e.doc.rope(), caret));
-            changed += 1;
-        }
-        if let Some(lsp) = live.lsp.as_ref() {
-            for (uri, raw) in &edit.other {
-                let Some(rel) = lsp.relative_path(uri) else { continue };
-                let Some(buffer) = live.buffer(&rel) else { continue };
-                let edits: Vec<TextEdit> = cx.read(&buffer.editor, |e| {
-                    let model = e.doc.model();
-                    raw.iter()
-                        .filter_map(|v| {
-                            let range = lsp.char_range_of(model, &v["range"])?;
-                            Some(TextEdit::new(range, v["newText"].as_str().unwrap_or("")))
-                        })
-                        .collect()
-                });
-                if edits.is_empty() {
-                    continue;
-                }
-                cx.update(&buffer.editor, |e, _| {
-                    apply_lsp_edits(&mut e.doc, &edits);
-                });
-                changed += 1;
+    // ---- edits of the server ----
+
+    /// Applies a `WorkspaceEdit` that answers a request sent when the open buffers had
+    /// `versions`: all of it, one undo step per file, or none of it with the reason. Returns
+    /// the ids of the changed buffers; a file that was not open is opened in a tab.
+    fn apply_workspace_edit(
+        &mut self,
+        cx: &mut Cx,
+        edit: &JsonValue,
+        versions: &Versions,
+    ) -> Result<Vec<String>, String> {
+        let mut files: Vec<(String, Vec<JsonValue>)> = Vec::new();
+        for (uri, edits) in edits_by_uri(edit)? {
+            if edits.is_empty() {
+                continue;
+            }
+            let id = self.lsp_buffer_id(&uri).ok_or_else(|| format!("{uri} is outside the workspace"))?;
+            match files.iter_mut().find(|(f, _)| *f == id) {
+                Some((_, list)) => list.extend(edits),
+                None => files.push((id, edits)),
             }
         }
-        changed
+        let mut unopened = Vec::new();
+        for (id, _) in &files {
+            if let Some(text) = self.check_editable(cx, id, versions)? {
+                unopened.push((id.clone(), text));
+            }
+        }
+        // Nothing below refuses: from here on the whole edit is applied.
+        for (id, text) in &unopened {
+            let label = id.rsplit('/').next().unwrap_or(id);
+            let buffer = self.make_buffer(cx, id, label, BufferKind::File, text);
+            if let Some(live) = self.live_mut() {
+                live.buffers.push(buffer);
+            }
+            self.lsp_did_open(cx, id);
+        }
+        if !unopened.is_empty() {
+            self.sync_panes(cx);
+        }
+        let active = self.active_buffer_id(cx);
+        let live = self.live().ok_or("no workspace is open")?;
+        let lsp = live.lsp.as_ref().ok_or("the language server is gone")?;
+        for (id, raw) in &files {
+            let Some(buffer) = live.buffer(id) else { continue };
+            let edits: Vec<TextEdit> = cx.read(&buffer.editor, |e| lsp.text_edits_of(e.doc.model(), raw));
+            cx.update(&buffer.editor, |e, _| {
+                let caret = apply_lsp_edits(&mut e.doc, &edits);
+                if active.as_ref() == Some(id) {
+                    e.view.reveal(e.doc.rope(), caret);
+                }
+            });
+        }
+        Ok(files.into_iter().map(|(id, _)| id).collect())
     }
 
+    /// Checks that the server's edits of file `id` are about the text there is now. Returns the
+    /// text of a file that has to be opened first.
+    fn check_editable(&self, cx: &Cx, id: &str, versions: &Versions) -> Result<Option<String>, String> {
+        let live = self.live().ok_or("no workspace is open")?;
+        let lsp = live.lsp.as_ref().ok_or("the language server is gone")?;
+        if let Some(buffer) = live.buffer(id) {
+            let (version, read_only) = cx.read(&buffer.editor, |e| (e.doc.model().version(), e.read_only));
+            if read_only {
+                return Err(format!("{id} is read-only"));
+            }
+            if versions.get(id) != Some(&version) {
+                return Err(format!("{id} changed in the meantime"));
+            }
+            // The server read a file it was not given from the disk.
+            if !lsp.serves(id) && buffer.is_dirty(cx) {
+                return Err(format!("{id} has unsaved changes the language server does not know"));
+            }
+            return Ok(None);
+        }
+        if versions.contains_key(id) {
+            return Err(format!("{id} was closed in the meantime"));
+        }
+        if self.session().is_some_and(|s| s.read_only()) {
+            return Err(format!("{id} is read-only"));
+        }
+        let bytes = self.slots[self.active].ws.read(Path::new(id)).map_err(|e| format!("cannot open {id}: {e}"))?;
+        match classify_file(id, &bytes) {
+            FileContent::Text(text) => Ok(Some(text)),
+            _ => Err(format!("{id} is not a text file")),
+        }
+    }
+
+    /// Puts the focus on the text area if it shows `path`.
     fn focus_buffer(&mut self, cx: &mut Cx, path: &str) {
-        let id = self.active_editor_element(cx).unwrap_or_else(|| ids::editor(path));
-        cx.request_focus(id);
+        if self.active_buffer_id(cx).as_deref() == Some(path) {
+            let id = self.active_editor_element(cx).unwrap_or_else(|| ids::editor(path));
+            cx.request_focus(id);
+        }
     }
 
-    /// Opens the rename prompt with the word under the caret filled in (F2).
+    // ---- rename ----
+
+    /// F2 in the text: renames the symbol in a file the language server works on, the file
+    /// otherwise, as everywhere else in the window.
+    pub(crate) fn rename_here(&mut self, cx: &mut Cx) {
+        let symbol = self.active_buffer_id(cx).is_some_and(|path| {
+            let Some(live) = self.live() else { return false };
+            let (Some(buffer), Some(lsp)) = (live.buffer(&path), live.lsp.as_ref()) else { return false };
+            lsp.serves(&path) || (lsp.is_starting() && buffer.language == Some(lsp.language))
+        });
+        if symbol {
+            self.open_rename_prompt(cx);
+        } else {
+            self.run_command(cx, "file.rename");
+        }
+    }
+
+    /// Opens the rename prompt with the word under the caret filled in.
     pub(crate) fn open_rename_prompt(&mut self, cx: &mut Cx) {
         let Some(path) = self.active_buffer_id(cx) else { return };
+        if self.refuse_read_only(cx, &path) {
+            return;
+        }
         let Some(live) = self.live() else { return };
         let Some(buffer) = live.buffer(&path) else { return };
         let ext = live.ext;
         let editor = buffer.editor;
+        let refusal = match &live.lsp {
+            None => Some("No language server for this file"),
+            Some(l) if !l.is_ready() => Some("The language server is not ready for rename"),
+            Some(l) if !l.serves(&path) => Some("No language server for this file"),
+            Some(l) if !l.offers("renameProvider") => Some("The language server does not offer rename"),
+            Some(_) => None,
+        };
+        if let Some(why) = refusal {
+            self.say(why);
+            return;
+        }
         let (at, current) = cx.read(&editor, |e| {
             let rope = e.doc.rope();
             let caret = e.doc.selections().primary().head;
@@ -377,37 +684,29 @@ impl App {
             cx.request_focus(rename_input_id());
             return;
         }
-        let now = cx.now();
-        let (asked, failure) = {
-            let Some(live) = self.slots.get_mut(self.active).and_then(|s| s.live.as_mut()) else {
-                return;
-            };
-            let editor = live.buffer(&path).map(|b| b.editor);
-            match (live.lsp.as_mut(), editor) {
-                (Some(lsp), Some(editor)) => cx.read(&editor, |e| {
-                    let version = e.doc.model().version();
-                    (lsp.ask_rename(&path, e.doc.model(), at, &name).map(|rx| (version, rx)), None)
-                }),
-                (None, _) => (None, Some("No language server for this file")),
-                (Some(_), None) => (None, Some("The language server is not ready for rename")),
-            }
-        };
-        if let Some(old) = cx.update(&ext, |s, _| s.rename.take()) {
-            cx.remove(old.input);
+        self.close_rename_prompt(cx);
+        // The text can change under the dialog: an agent writes, a file is loaded again.
+        let same = self.live().and_then(|l| l.buffer(&path)).is_some_and(|b| {
+            cx.read(&b.editor, |e| {
+                let rope = e.doc.rope();
+                at <= rope.len_chars() && rope.slice(word_bounds(rope, at)).to_string() == current
+            })
+        });
+        if !same {
+            self.say(format!("Not renamed: {path} changed in the meantime"));
+            return;
         }
-        match asked {
-            Some((version, rx)) => {
-                let p = Pending::new(Kind::Rename { at, new_name: name }, &path, version, rx, now);
-                cx.update(&ext, |s, _| s.pending.push(p));
-                cx.request_frame_at(now + 0.03);
-                self.focus_buffer(cx, &path);
-            }
-            None => {
-                self.focus_buffer(cx, &path);
-                if let Some(msg) = failure {
-                    self.say(msg);
-                }
-            }
+        let versions = self.sync_versions(cx);
+        let new_name = name.clone();
+        let asked = self.ask_server(
+            cx,
+            &path,
+            ("renameProvider", "rename"),
+            |lsp, model, _| lsp.ask_rename(&path, model, at, &name),
+            |_| Kind::Rename { new_name, versions },
+        );
+        if let Err(why) = asked {
+            self.say(why);
         }
     }
 
@@ -421,84 +720,57 @@ impl App {
         }
     }
 
-    pub(crate) fn finish_rename(
-        &mut self,
-        cx: &mut Cx,
-        path: &str,
-        version: u64,
-        _at: usize,
-        new_name: &str,
-        value: &JsonValue,
-    ) {
-        let (stale, edit) = {
-            let Some(live) = self.live() else { return };
-            let (Some(buffer), Some(lsp)) = (live.buffer(path), live.lsp.as_ref()) else { return };
-            cx.read(&buffer.editor, |e| {
-                (e.doc.model().version() != version, lsp.workspace_edit_of(path, e.doc.model(), value))
-            })
-        };
-        if stale || self.active_buffer_id(cx).as_deref() != Some(path) {
-            return;
+    pub(crate) fn finish_rename(&mut self, cx: &mut Cx, new_name: &str, versions: &Versions, value: &JsonValue) {
+        match self.apply_workspace_edit(cx, value, versions) {
+            Ok(files) if files.is_empty() => self.say("The language server returned no edits"),
+            Ok(files) if files.len() == 1 => self.say(format!("Renamed to {new_name}")),
+            Ok(files) => self.say(format!("Renamed to {new_name} in {} files", files.len())),
+            Err(why) => self.say(format!("Not renamed: {why}")),
         }
-        if edit.local.is_empty() && edit.other.is_empty() {
-            self.say("The language server returned no edits");
-            return;
-        }
-        let changed = self.apply_workspace_edit(cx, path, &edit);
-        if changed == 0 {
-            self.say("The renamed files are not open");
-            return;
-        }
-        self.focus_buffer(cx, path);
-        self.say(format!("Renamed to {new_name}"));
     }
+
+    // ---- formatting ----
 
     /// Formats the active document with the server (Shift+Alt+F).
     pub(crate) fn format_document(&mut self, cx: &mut Cx) {
         let Some(path) = self.active_buffer_id(cx) else { return };
-        let now = cx.now();
+        if self.refuse_read_only(cx, &path) {
+            return;
+        }
         let tab_size = self.settings.tab_size;
-        let Some(live) = self.slots.get_mut(self.active).and_then(|s| s.live.as_mut()) else { return };
-        let (ext, Some(buffer)) = (live.ext, live.buffers.iter().find(|b| b.id == path)) else { return };
-        let editor = buffer.editor;
-        let asked = match live.lsp.as_mut() {
-            Some(lsp) => cx.read(&editor, |e| {
-                let version = e.doc.model().version();
-                lsp.ask_formatting(&path, e.doc.model(), tab_size).map(|rx| (version, rx))
-            }),
-            None => {
-                self.say("No language server for this file");
-                return;
-            }
-        };
-        match asked {
-            Some((version, rx)) => {
-                let p = Pending::new(Kind::Formatting, &path, version, rx, now);
-                cx.update(&ext, |s, _| s.pending.push(p));
-                cx.request_frame_at(now + 0.03);
-            }
-            None => self.say("The language server is not ready for formatting"),
+        let asked = self.ask_server(
+            cx,
+            &path,
+            ("documentFormattingProvider", "formatting"),
+            |lsp, model, _| lsp.ask_formatting(&path, model, tab_size),
+            |_| Kind::Formatting,
+        );
+        if let Err(why) = asked {
+            self.say(why);
         }
     }
 
     pub(crate) fn finish_formatting(&mut self, cx: &mut Cx, path: &str, version: u64, value: &JsonValue) {
-        let (stale, edits) = {
-            let Some(live) = self.live() else { return };
-            let (Some(buffer), Some(lsp)) = (live.buffer(path), live.lsp.as_ref()) else { return };
-            cx.read(&buffer.editor, |e| (e.doc.model().version() != version, lsp.text_edits_of(e.doc.model(), value)))
-        };
-        if stale || self.active_buffer_id(cx).as_deref() != Some(path) {
+        let versions = HashMap::from([(path.to_owned(), version)]);
+        if let Err(why) = self.check_editable(cx, path, &versions) {
+            self.say(format!("Not formatted: {why}"));
             return;
         }
+        let active = self.active_buffer_id(cx).as_deref() == Some(path);
+        let Some(live) = self.live() else { return };
+        let (Some(buffer), Some(lsp)) = (live.buffer(path), live.lsp.as_ref()) else { return };
+        let raw = value.as_array().map(Vec::as_slice).unwrap_or(&[]);
+        let edits = cx.read(&buffer.editor, |e| lsp.text_edits_of(e.doc.model(), raw));
         if edits.is_empty() {
             self.say("Already formatted");
             return;
         }
-        if let Some(buffer) = self.live().and_then(|l| l.buffer(path)) {
-            let caret = cx.update(&buffer.editor, |e, _| apply_lsp_edits(&mut e.doc, &edits));
-            cx.update(&buffer.editor, |e, _| e.view.reveal(e.doc.rope(), caret));
-        }
-        self.focus_buffer(cx, path);
+        cx.update(&buffer.editor, |e, _| {
+            let caret = apply_lsp_edits(&mut e.doc, &edits);
+            if active {
+                e.view.reveal(e.doc.rope(), caret);
+            }
+        });
         self.say("Formatted the document");
     }
 
@@ -623,80 +895,22 @@ mod tests {
     }
 
     #[test]
-    fn rename_decodes_local_and_other_documents_and_applies_local_edits() {
-        let session = Session::new();
-        let model = rustaco_core::TextModel::new("fn foo() {}\n");
-        let (doc, _) = session.open("file:///work/src/lib.rs", "rust", &model);
-        let edit = session.workspace_edit(
-            &doc,
-            &model,
-            &json!({
-                "changes": {
-                    "file:///work/src/lib.rs": [{
-                        "range": range(0, 3, 0, 6),
-                        "newText": "bar"
-                    }],
-                    "file:///work/src/main.rs": [{
-                        "range": range(0, 3, 0, 6),
-                        "newText": "bar"
-                    }]
-                }
-            }),
+    fn a_workspace_edit_is_read_per_document_and_file_operations_are_refused() {
+        let edit = |text: &str| json!({ "range": range(0, 0, 0, 0), "newText": text });
+        let changes = json!({ "changes": { "file:///w/a.rs": [edit("x")], "file:///w/b.rs": [edit("y"), edit("z")] } });
+        let mut read = edits_by_uri(&changes).unwrap();
+        read.sort_by(|a, b| a.0.cmp(&b.0));
+        assert_eq!(
+            read.iter().map(|(u, e)| (u.as_str(), e.len())).collect::<Vec<_>>(),
+            [("file:///w/a.rs", 1), ("file:///w/b.rs", 2)]
         );
-        assert_eq!(edit.local.len(), 1);
-        assert_eq!(edit.local[0].range, 3..6);
-        assert_eq!(edit.local[0].text, "bar");
-        assert_eq!(edit.other.len(), 1);
-        let mut doc = Document::new("fn foo() {}\n");
-        apply_lsp_edits(&mut doc, &edit.local);
-        assert_eq!(doc.text(), "fn bar() {}\n");
-
-        let (uri, raw) = &edit.other[0];
-        assert_eq!(uri, "file:///work/src/main.rs");
-        let other_model = rustaco_core::TextModel::new("fn foo() {}\n");
-        let other_range = session.char_range(&other_model, &raw[0]["range"]);
-        assert_eq!(other_range, 3..6);
-        let mut other = Document::new("fn foo() {}\n");
-        apply_lsp_edits(&mut other, &[TextEdit::new(other_range, raw[0]["newText"].as_str().unwrap_or(""))]);
-        assert_eq!(other.text(), "fn bar() {}\n");
-    }
-
-    #[test]
-    fn code_actions_decode_edits_and_commands() {
-        let session = Session::new();
-        let model = rustaco_core::TextModel::new("fn main() { foo(); }\n");
-        let (doc, _) = session.open("file:///work/src/lib.rs", "rust", &model);
-        let actions = session.code_actions(
-            &doc,
-            &model,
-            &json!([
-                {
-                    "title": "Import foo",
-                    "kind": "quickfix",
-                    "edit": {
-                        "changes": {
-                            "file:///work/src/lib.rs": [{
-                                "range": range(0, 0, 0, 0),
-                                "newText": "use foo;\n"
-                            }]
-                        }
-                    }
-                },
-                {
-                    "title": "Run the fix",
-                    "command": { "title": "Run the fix", "command": "demo.fix", "arguments": [7] }
-                }
-            ]),
-        );
-        assert_eq!(actions.len(), 2);
-        assert_eq!(actions[0].title, "Import foo");
-        let edit = actions[0].edit.as_ref().expect("edit");
-        assert_eq!(edit.local.len(), 1);
-        let mut doc = Document::new("fn main() { foo(); }\n");
-        apply_lsp_edits(&mut doc, &edit.local);
-        assert_eq!(doc.text(), "use foo;\nfn main() { foo(); }\n");
-        assert!(actions[1].edit.is_none());
-        let command = actions[1].command.as_ref().expect("command");
-        assert_eq!(Session::execute_command_params(command)["command"], "demo.fix");
+        // With both forms present, `documentChanges` is the one to use.
+        let both = json!({
+            "changes": { "file:///w/a.rs": [edit("x")] },
+            "documentChanges": [{ "textDocument": { "uri": "file:///w/c.rs", "version": 1 }, "edits": [edit("y")] }],
+        });
+        assert_eq!(edits_by_uri(&both).unwrap()[0].0, "file:///w/c.rs");
+        let moves = json!({ "documentChanges": [{ "kind": "rename", "oldUri": "file:///w/a.rs", "newUri": "file:///w/b.rs" }] });
+        assert!(edits_by_uri(&moves).is_err());
     }
 }

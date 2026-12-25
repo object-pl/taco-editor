@@ -473,6 +473,11 @@ impl Slot {
         self.folders.len() > 1
     }
 
+    /// What the ids of the first folder's files start with when there are several folders.
+    pub(crate) fn primary_prefix(&self) -> Option<String> {
+        self.folders.first().filter(|_| self.is_multi_root()).map(|f| format!("{}/", f.key))
+    }
+
     /// The primary (first) folder's [`Workspace`] adapter.
     pub fn primary_ws(&self) -> &dyn Workspace {
         self.folders.first().map_or(&*self.ws, |f| &*f.ws)
