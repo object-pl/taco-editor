@@ -293,7 +293,11 @@ impl App {
         let (stale, actions) = cx.read(&buffer.editor, |e| {
             (e.doc.model().version() != version, lsp.code_actions_of(path, e.doc.model(), value))
         });
-        if stale || self.active_buffer_id(cx).as_deref() != Some(path) {
+        if self.active_buffer_id(cx).as_deref() != Some(path) {
+            return;
+        }
+        if stale {
+            self.say("No code actions: the text changed in the meantime");
             return;
         }
         if actions.is_empty() {
@@ -410,7 +414,7 @@ impl App {
             return;
         }
         match &action.command {
-            Some(command) => self.run_server_command(cx, &list.path, &action.title, command),
+            Some(command) => self.run_server_command(cx, &list.path, action, command),
             None if action.edit.is_some() => self.say(format!("Applied {}", action.title)),
             None => self.say(format!("{} came without an edit", action.title)),
         }
@@ -418,7 +422,7 @@ impl App {
 
     /// Runs a command of a code action on the server. Its edits come back through
     /// [`App::apply_server_edit`] before or shortly after its answer.
-    fn run_server_command(&mut self, cx: &mut Cx, path: &str, title: &str, command: &JsonValue) {
+    fn run_server_command(&mut self, cx: &mut Cx, path: &str, action: &QuickFix, command: &JsonValue) {
         let versions = self.sync_versions(cx);
         let asked = self.ask_server(
             cx,
@@ -428,13 +432,17 @@ impl App {
             |_| Kind::ExecuteCommand,
         );
         if let Err(why) = asked {
-            self.say(why);
+            // The edit of the action, if it had one, is in the text by now.
+            self.say(match action.edit {
+                Some(_) => format!("Applied the edit of {}, but not its command: {why}", action.title),
+                None => why,
+            });
             return;
         }
         let until = cx.now() + REQUEST_TIMEOUT;
         let Some(ext) = self.live().map(|l| l.ext) else { return };
         cx.update(&ext, |s, _| {
-            s.command = Some(RunningCommand { title: title.to_owned(), versions, until, failed: false });
+            s.command = Some(RunningCommand { title: action.title.clone(), versions, until, failed: false });
         });
     }
 

@@ -770,6 +770,9 @@ fn a_rename_in_a_workspace_of_two_folders_finds_the_files_of_the_first() {
         live.buffers.iter().map(|b| b.id.clone()).find(|b| b.ends_with(end))
     };
     let lib = id(&h, "/src/lib.rs").expect("the ids got the folder in front");
+    // The text area has a new id, so the focus has to go to it again.
+    h.app.handle(&mut h.ui.cx, Msg::Open(lib.clone()));
+    h.frames(4);
     let at = h.text_of(&lib).find("answer").unwrap() + 1;
     h.place_caret(&lib, at);
     h.rename_to("reply");
@@ -904,6 +907,24 @@ fn signature_help_follows_the_call_and_closes_after_it() {
     h.key("end");
     h.wait("no card after the call", |t| t.by_role(Role::Tooltip).is_empty());
     assert_eq!(h.text_of("src/lib.rs"), "add(1, )\n");
+}
+
+#[test]
+fn escape_closes_the_completion_list_before_the_signature_card() {
+    let dir = Project::new("signature-completion");
+    let mut h = Harness::with_server(&dir.0);
+    h.set_text("src/lib.rs", "add()\n");
+    h.place_caret("src/lib.rs", 4);
+    h.key("ctrl-shift-space");
+    h.wait("the card", |t| !t.by_role(Role::Tooltip).is_empty());
+    h.key("ctrl-space");
+    h.wait("the completion list", |t| has_list(t, "Completions"));
+    assert!(!h.tree().by_role(Role::Tooltip).is_empty(), "both are open");
+    h.key("escape");
+    assert!(!has_list(&h.tree(), "Completions"));
+    assert!(!h.tree().by_role(Role::Tooltip).is_empty(), "the card stays");
+    h.key("escape");
+    assert!(h.tree().by_role(Role::Tooltip).is_empty());
 }
 
 /// A server of one test: `answer` gets every request (after the handshake) and a way to send.

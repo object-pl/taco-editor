@@ -618,9 +618,10 @@ fn before_key(cx: &mut Cx, ext: Entity<EditorExt>, q: Entity<Queue>, path: &str,
         }
         return true;
     }
-    // A signature card closes on Escape; typing the call keeps it open.
+    // A signature card closes on Escape, after a completion list over it; typing the call keeps it open.
+    let completing = cx.read(&ext, |s| s.completion.is_some());
     match cx.read(&ext, |s| s.hover.as_ref().map(|h| h.signature)) {
-        Some(true) if key.key == "escape" => {
+        Some(true) if key.key == "escape" && !completing => {
             send(cx, q, Msg::Ext(ExtMsg::CloseHover));
             return true;
         }
