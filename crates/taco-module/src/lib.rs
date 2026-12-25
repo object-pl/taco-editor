@@ -13,8 +13,9 @@
 //! trusts that key.
 //!
 //! The container has one strict layout: stored (uncompressed) files only, no folder entries, no
-//! symbolic links, no comments, no extra fields and no other bytes. Timestamps and file modes are
-//! ignored and not signed, so a hash of the whole file does not identify a module.
+//! symbolic links, no comments, no extra fields and no other bytes. The order of the files, their
+//! timestamps and modes, and the ZIP version numbers are ignored and not signed, so a hash of the
+//! whole file does not identify a module.
 //!
 //! A bare `.wasm` file is not a module: without `module.toml` there is no name and no permission
 //! list, so [`Module::open`] refuses it.
@@ -219,25 +220,36 @@ impl Module {
 }
 
 fn validate(manifest: &ModuleManifest) -> Result<(), ModuleError> {
-    if manifest.name.trim().is_empty() {
-        return Err(ModuleError::BadManifest("name must not be empty".into()));
-    }
-    if manifest.version.trim().is_empty() {
-        return Err(ModuleError::BadManifest("version must not be empty".into()));
-    }
-    if manifest.license.trim().is_empty() {
-        return Err(ModuleError::BadManifest("license must not be empty".into()));
-    }
+    check_text("name", &manifest.name)?;
+    check_text("version", &manifest.version)?;
+    check_text("license", &manifest.license)?;
     if manifest.runs.is_empty() {
         return Err(ModuleError::BadManifest("runs must name at least one target".into()));
+    }
+    for program in &manifest.permissions.programs {
+        check_text("a program", program)?;
     }
     if let NetworkPermission::Hosts(hosts) = &manifest.permissions.network {
         if hosts.is_empty() {
             return Err(ModuleError::BadManifest("network host list must not be empty".into()));
         }
-        if hosts.iter().any(|host| host.trim().is_empty()) {
-            return Err(ModuleError::BadManifest("network host list contains an empty host".into()));
+        for host in hosts {
+            check_text("a network host", host)?;
         }
+    }
+    Ok(())
+}
+
+/// A person decides on a module by these texts, so none may be empty or change how the line around
+/// it reads: no control characters and none that turn the direction of the text.
+fn check_text(what: &str, value: &str) -> Result<(), ModuleError> {
+    let turns =
+        |c| matches!(c, '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
+    if value.trim().is_empty() {
+        return Err(ModuleError::BadManifest(format!("{what} must not be empty")));
+    }
+    if value.chars().any(|c| c.is_control() || turns(c)) {
+        return Err(ModuleError::BadManifest(format!("{what} {value:?} has a control character")));
     }
     Ok(())
 }
@@ -264,6 +276,7 @@ fn validate_payload(kind: ModuleKind, payload: &BTreeMap<String, Vec<u8>>) -> Re
 const LOCAL_HEADER: u64 = 30;
 const CENTRAL_HEADER: u64 = 46;
 const END_RECORD: usize = 22;
+const LOCAL_SIGNATURE: &[u8] = b"PK\x03\x04";
 const CENTRAL_SIGNATURE: &[u8] = b"PK\x01\x02";
 
 /// What the last bytes of the archive say about its list of files (the central directory).
@@ -303,6 +316,48 @@ fn read_end_record(bytes: &[u8]) -> Result<EndRecord, ModuleError> {
     Ok(EndRecord { entries: usize::from(entries), directory_size, directory_start })
 }
 
+/// Checks every header before the ZIP library sees the file: the files follow one another from the
+/// first byte, stored, and the list names them in the same order without comments and extra fields.
+/// So no byte is left over that nobody signed, and the library, which keeps all extra fields in
+/// memory, never meets one.
+fn check_headers(bytes: &[u8], end: &EndRecord) -> Result<(), ModuleError> {
+    let part = |at: u64, len: u64| bytes.get(usize::try_from(at).ok()?..usize::try_from(at + len).ok()?);
+    let (mut file_at, mut header_at) = (0, end.directory_start);
+    for index in 0..end.entries {
+        let bad = |why: &str| ModuleError::BadArchive(format!("file {index}: {why}"));
+        let header = part(header_at, CENTRAL_HEADER)
+            .filter(|h| h.starts_with(CENTRAL_SIGNATURE))
+            .ok_or_else(|| bad("its header is missing from the list of files"))?;
+        let short = |at: usize| u16::from_le_bytes([header[at], header[at + 1]]);
+        let long = |at: usize| u32::from_le_bytes([header[at], header[at + 1], header[at + 2], header[at + 3]]);
+        if short(30) != 0 || short(32) != 0 {
+            return Err(bad("it has a comment or an extra field"));
+        }
+        let (stored_size, size) = (long(20), long(24));
+        if short(10) != 0 || stored_size != size {
+            return Err(bad("it is compressed; the files must be stored"));
+        }
+        // Flags mean encryption, sizes written after the data, or a name that is not ASCII.
+        if short(8) != 0 || short(34) != 0 || u64::from(long(42)) != file_at {
+            return Err(bad("its header is not that of a plain file at its place"));
+        }
+        // From the version to the length of the extra field, both headers have the same fields.
+        let name_len = u64::from(short(28));
+        let local = part(file_at, LOCAL_HEADER);
+        let same_fields = local.is_some_and(|l| l.starts_with(LOCAL_SIGNATURE) && l[4..30] == header[6..32]);
+        let name = part(file_at + LOCAL_HEADER, name_len);
+        if !same_fields || name.is_none() || name != part(header_at + CENTRAL_HEADER, name_len) {
+            return Err(bad("its two headers differ"));
+        }
+        file_at += LOCAL_HEADER + name_len + u64::from(size);
+        header_at += CENTRAL_HEADER + name_len;
+    }
+    if file_at != end.directory_start || header_at != end.directory_start + end.directory_size {
+        return Err(ModuleError::BadArchive("it holds bytes that belong to no file".into()));
+    }
+    Ok(())
+}
+
 /// Reads every file of the archive and refuses anything a `.taco` file does not have.
 fn read_archive(bytes: &[u8]) -> Result<BTreeMap<String, Vec<u8>>, ModuleError> {
     let bad = |why: String| ModuleError::BadArchive(why);
@@ -310,51 +365,28 @@ fn read_archive(bytes: &[u8]) -> Result<BTreeMap<String, Vec<u8>>, ModuleError> 
         return Err(bad(format!("larger than {MAX_FILE_BYTES} bytes")));
     }
     let end = read_end_record(bytes)?;
+    check_headers(bytes, &end)?;
     let mut archive = ZipArchive::new(Cursor::new(bytes)).map_err(|e| bad(format!("not a ZIP archive: {e}")))?;
     // The library must have used the same end record, not a ZIP64 one it found elsewhere.
     if archive.len() != end.entries || archive.central_directory_start() != end.directory_start {
         return Err(bad("its end record does not match the file".into()));
     }
-    // `.taco` files come from outside, so local headers must agree with the central directory
-    // and no local entry may be missing from it (zip >= 9.0.5, RUSTSEC-2026-0548).
-    archive.validate_header_consistency().map_err(|e| bad(format!("inconsistent ZIP headers: {e}")))?;
 
     let mut files = BTreeMap::new();
-    let (mut local_bytes, mut directory_bytes) = (0, 0);
     for index in 0..archive.len() {
         let mut entry = archive.by_index(index).map_err(|e| bad(format!("cannot read an entry: {e}")))?;
         let name = entry.name().map_err(|e| bad(format!("cannot decode an entry name: {e}")))?.into_owned();
         if !entry.is_file() {
             return Err(bad(format!("{name:?} is a folder or a symbolic link")));
         }
-        if entry.compression() != CompressionMethod::Stored {
-            return Err(bad(format!("{name:?} is compressed; the files must be stored")));
-        }
         let mut data = Vec::new();
         entry.read_to_end(&mut data).map_err(|e| bad(format!("cannot read {name:?}: {e}")))?;
-        local_bytes += LOCAL_HEADER + name.len() as u64 + data.len() as u64;
-        // Each header of the list starts where the one before it ends and holds only the name.
-        let header = end.directory_start + directory_bytes;
-        if entry.central_header_start() != header || !is_plain_header(bytes, header as usize) {
-            return Err(bad(format!("{name:?} has a comment or an extra field")));
-        }
-        directory_bytes += CENTRAL_HEADER + name.len() as u64;
         if files.insert(name.clone(), data).is_some() {
             return Err(bad(format!("{name:?} is there twice")));
         }
     }
     check_names(files.keys().map(String::as_str))?;
-    // The headers, names and files must account for every byte of both parts, and the end record
-    // closes the file. What is left would be unsigned: a comment, an extra field, or added bytes.
-    if local_bytes != end.directory_start || directory_bytes != end.directory_size {
-        return Err(bad("it holds bytes that belong to no file (a comment, an extra field or added data)".into()));
-    }
     Ok(files)
-}
-
-/// Whether the central header at `at` has neither an extra field nor a comment.
-fn is_plain_header(bytes: &[u8], at: usize) -> bool {
-    bytes.get(at..at + CENTRAL_HEADER as usize).is_some_and(|h| h.starts_with(CENTRAL_SIGNATURE) && h[30..34] == [0; 4])
 }
 
 /// Every name must be safe on each system Taco runs on, and no two may be one path on a system
@@ -427,7 +459,7 @@ fn verify_signature(
     let signature_text = std::str::from_utf8(signature_text)
         .map_err(|_| ModuleError::BadSignature("signature entry is not UTF-8".into()))?;
     let signature_bytes = STANDARD
-        .decode(signature_text.trim())
+        .decode(signature_text)
         .map_err(|e| ModuleError::BadSignature(format!("signature is not base64: {e}")))?;
     let signature = Signature::from_slice(&signature_bytes)
         .map_err(|e| ModuleError::BadSignature(format!("signature is not an ed25519 signature: {e}")))?;
@@ -435,7 +467,7 @@ fn verify_signature(
     let public_key_text = std::str::from_utf8(public_key_text)
         .map_err(|_| ModuleError::BadSignature("public_key entry is not UTF-8".into()))?;
     let public_key_bytes = STANDARD
-        .decode(public_key_text.trim())
+        .decode(public_key_text)
         .map_err(|e| ModuleError::BadSignature(format!("public_key is not base64: {e}")))?;
     let public_key_array: [u8; 32] =
         public_key_bytes.try_into().map_err(|_| ModuleError::BadSignature("public_key is not 32 bytes".into()))?;

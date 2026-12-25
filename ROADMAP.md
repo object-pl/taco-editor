@@ -555,7 +555,8 @@ Check: all seven alpha criteria.
 
 ## Phase 11: modules (L, after alpha)
 
-A plan agreed with the owner on 2026-12-02; nothing of it is implemented. Taco gets no plugin API in the
+A plan agreed with the owner on 2026-12-02; of it only the `.taco` file format exists (`crates/taco-module`,
+not used by the editor yet). Taco gets no plugin API in the
 VS Code sense. An extension is a module like the ones Taco is already built from, and the editor and
 its UI are modules too. The phase turns the crates that `taco-app` wires by hand today into modules
 behind one contract, then lets modules come from outside the repository as `.taco` files.

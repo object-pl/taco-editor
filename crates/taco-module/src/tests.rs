@@ -367,7 +367,12 @@ fn bytes_hidden_behind_a_correct_end_record_are_refused() {
 
 #[test]
 fn an_oversized_file_is_refused_before_it_is_read() {
-    assert!(matches!(Module::open(&vec![0; MAX_FILE_BYTES + 1]), Err(ModuleError::BadArchive(_))));
+    // A module that is right in everything but its size.
+    let manifest = toml::to_string_pretty(&language_manifest()).unwrap();
+    let grammar = vec![0; MAX_FILE_BYTES];
+    let bytes = signed(manifest.as_bytes(), &[("grammar.wasm", &grammar)]);
+    let error = Module::open(&bytes).unwrap_err();
+    assert_eq!(error, ModuleError::BadArchive(format!("larger than {MAX_FILE_BYTES} bytes")));
 }
 
 #[test]
@@ -451,4 +456,82 @@ fn code_module_requires_module_wasm() {
     let mut payload = BTreeMap::new();
     payload.insert("grammar.wasm".into(), b"\0asmgrammar".to_vec());
     assert!(matches!(Module::build(&manifest, &payload, &signing_key()), Err(ModuleError::MissingPayload(_))));
+}
+
+/// Where the headers of the first file are: the local one is at 0, this is the one in the list.
+fn first_header(bytes: &[u8]) -> usize {
+    read_end_record(bytes).unwrap().directory_start as usize
+}
+
+#[test]
+fn extra_fields_are_refused_before_the_library_reads_them() {
+    // In the list of files: the case that costs the library many times the size of the file.
+    let mut bytes = built();
+    let end = read_end_record(&bytes).unwrap();
+    let list = first_header(&bytes);
+    bytes[list + 30..list + 32].copy_from_slice(&u16::MAX.to_le_bytes());
+    let error = check_headers(&bytes, &end).unwrap_err();
+    assert_eq!(error, ModuleError::BadArchive("file 0: it has a comment or an extra field".into()));
+    // In front of the data of a file, with the numbers after it moved along.
+    let mut bytes = built();
+    let list = first_header(&bytes);
+    bytes[28] = 4;
+    bytes.splice(30 + MANIFEST_FILE.len()..30 + MANIFEST_FILE.len(), *b"\xfe\xca\0\0");
+    let record = bytes.len() - END_RECORD;
+    bytes[record + 16..record + 20].copy_from_slice(&(list as u32 + 4).to_le_bytes());
+    assert!(read_end_record(&bytes).is_ok(), "the end record itself is right");
+    assert!(matches!(Module::open(&bytes), Err(ModuleError::BadArchive(_))));
+}
+
+#[test]
+fn headers_of_anything_but_a_plain_stored_file_are_refused() {
+    let bytes = built();
+    let list = first_header(&bytes);
+    // (offset in the local header, offset in the list, what it is); both headers say the same.
+    for (local, central, what) in [(6, 8, "flags"), (8, 10, "method"), (18, 20, "stored size"), (22, 24, "size")] {
+        let mut changed = bytes.clone();
+        changed[local] ^= 8;
+        changed[list + central] ^= 8;
+        let error = check_headers(&changed, &read_end_record(&changed).unwrap()).unwrap_err();
+        assert!(matches!(error, ModuleError::BadArchive(_)), "{what}: {error}");
+        assert!(matches!(Module::open(&changed), Err(ModuleError::BadArchive(_))), "{what}");
+    }
+    // One header alone: every byte of the local header counts.
+    for at in 0..LOCAL_HEADER as usize {
+        let mut changed = bytes.clone();
+        changed[at] ^= 1;
+        assert!(matches!(Module::open(&changed), Err(ModuleError::BadArchive(_))), "local header, byte {at}");
+    }
+}
+
+#[test]
+fn space_around_the_signature_or_the_key_is_refused() {
+    for name in [SIGNATURE_FILE, PUBLIC_KEY_FILE] {
+        let text = read_entries(&built()).into_iter().find(|(n, _)| n == name).unwrap().1;
+        for (before, after) in [(" ", ""), ("", "\n"), ("\u{2003}", "")] {
+            let spaced = [before.as_bytes(), &text, after.as_bytes()].concat();
+            let error = Module::open(&rewrite_entry(&built(), name, Some(&spaced))).unwrap_err();
+            assert!(matches!(error, ModuleError::BadSignature(_)), "{name}: {error}");
+        }
+    }
+}
+
+#[test]
+fn manifest_texts_that_mislead_a_reader_are_refused() {
+    let with = |change: &dyn Fn(&mut ModuleManifest, String)| {
+        for text in ["", "  ", "a\nb", "a\u{1b}[2Jb", "a\u{202e}b"] {
+            let mut manifest = language_manifest();
+            change(&mut manifest, text.to_owned());
+            let built = Module::build(&manifest, &language_payload(), &signing_key());
+            assert!(matches!(built, Err(ModuleError::BadManifest(_))), "{manifest:?}");
+        }
+    };
+    with(&|m, text| m.name = text);
+    with(&|m, text| m.version = text);
+    with(&|m, text| m.license = text);
+    with(&|m, text| m.permissions.programs = vec!["cargo".into(), text]);
+    with(&|m, text| m.permissions.network = NetworkPermission::Hosts(vec!["one.example".into(), text]));
+    let mut manifest = language_manifest();
+    manifest.name = "J\u{119}zyk PHL".into();
+    assert!(Module::build(&manifest, &language_payload(), &signing_key()).is_ok());
 }
