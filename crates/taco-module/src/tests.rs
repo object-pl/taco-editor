@@ -328,6 +328,44 @@ fn a_changed_end_record_is_refused() {
 }
 
 #[test]
+fn an_earlier_end_record_is_not_used() {
+    // An end record of its own after a whole archive: one entry, an empty list, no header there.
+    let mut bytes = built();
+    let start = bytes.len() as u32;
+    bytes.extend_from_slice(b"PK\x05\x06\0\0\0\0\x01\0\x01\0\0\0\0\0");
+    bytes.extend_from_slice(&start.to_le_bytes());
+    bytes.extend_from_slice(&[0, 0]);
+    assert!(matches!(read_end_record(&bytes), Err(ModuleError::BadArchive(_))));
+    assert!(matches!(Module::open(&bytes), Err(ModuleError::BadArchive(_))));
+}
+
+#[test]
+fn bytes_hidden_behind_a_correct_end_record_are_refused() {
+    let bytes = built();
+    let end = read_end_record(&bytes).unwrap();
+    let (list, record) = (end.directory_start as usize, bytes.len() - END_RECORD);
+    let last = bytes.windows(4).rposition(|w| w == CENTRAL_SIGNATURE).unwrap();
+    // `at`: where the bytes go; `field`: the end record's number that grows with them.
+    let hide = |at: usize, hidden: &[u8], field: usize| {
+        let mut out = bytes.clone();
+        let value = u32::from_le_bytes(out[record + field..record + field + 4].try_into().unwrap());
+        out[record + field..record + field + 4].copy_from_slice(&(value + hidden.len() as u32).to_le_bytes());
+        out.splice(at..at, hidden.iter().copied());
+        out
+    };
+    let gap = hide(list, b"gap", 16);
+    let mut comment = hide(record, b"note", 12);
+    comment[last + 32] = 4;
+    let mut extra = hide(record, b"\xfe\xca\0\0", 12);
+    extra[last + 30] = 4;
+    for (what, bytes) in [("gap", gap), ("comment", comment), ("extra field", extra)] {
+        assert!(read_end_record(&bytes).is_ok(), "{what}: the end record itself is right");
+        let error = Module::open(&bytes).unwrap_err();
+        assert!(matches!(error, ModuleError::BadArchive(_)), "{what}: {error}");
+    }
+}
+
+#[test]
 fn an_oversized_file_is_refused_before_it_is_read() {
     assert!(matches!(Module::open(&vec![0; MAX_FILE_BYTES + 1]), Err(ModuleError::BadArchive(_))));
 }

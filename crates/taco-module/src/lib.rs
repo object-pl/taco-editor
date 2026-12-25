@@ -264,6 +264,7 @@ fn validate_payload(kind: ModuleKind, payload: &BTreeMap<String, Vec<u8>>) -> Re
 const LOCAL_HEADER: u64 = 30;
 const CENTRAL_HEADER: u64 = 46;
 const END_RECORD: usize = 22;
+const CENTRAL_SIGNATURE: &[u8] = b"PK\x01\x02";
 
 /// What the last bytes of the archive say about its list of files (the central directory).
 struct EndRecord {
@@ -290,6 +291,11 @@ fn read_end_record(bytes: &[u8]) -> Result<EndRecord, ModuleError> {
     let plain = short(4) == 0 && short(6) == 0 && short(8) == entries && short(20) == 0;
     if !plain || directory_start + directory_size != start as u64 {
         return Err(bad("its end record does not match the file"));
+    }
+    // Without a header there the ZIP library would look for an earlier end record, with a count
+    // nobody checked.
+    if !bytes[directory_start as usize..].starts_with(CENTRAL_SIGNATURE) {
+        return Err(bad("its end record does not point at the list of files"));
     }
     if usize::from(entries) > MAX_ENTRIES {
         return Err(ModuleError::BadArchive(format!("more than {MAX_ENTRIES} entries")));
@@ -327,6 +333,11 @@ fn read_archive(bytes: &[u8]) -> Result<BTreeMap<String, Vec<u8>>, ModuleError> 
         let mut data = Vec::new();
         entry.read_to_end(&mut data).map_err(|e| bad(format!("cannot read {name:?}: {e}")))?;
         local_bytes += LOCAL_HEADER + name.len() as u64 + data.len() as u64;
+        // Each header of the list starts where the one before it ends and holds only the name.
+        let header = end.directory_start + directory_bytes;
+        if entry.central_header_start() != header || !is_plain_header(bytes, header as usize) {
+            return Err(bad(format!("{name:?} has a comment or an extra field")));
+        }
         directory_bytes += CENTRAL_HEADER + name.len() as u64;
         if files.insert(name.clone(), data).is_some() {
             return Err(bad(format!("{name:?} is there twice")));
@@ -339,6 +350,11 @@ fn read_archive(bytes: &[u8]) -> Result<BTreeMap<String, Vec<u8>>, ModuleError> 
         return Err(bad("it holds bytes that belong to no file (a comment, an extra field or added data)".into()));
     }
     Ok(files)
+}
+
+/// Whether the central header at `at` has neither an extra field nor a comment.
+fn is_plain_header(bytes: &[u8], at: usize) -> bool {
+    bytes.get(at..at + CENTRAL_HEADER as usize).is_some_and(|h| h.starts_with(CENTRAL_SIGNATURE) && h[30..34] == [0; 4])
 }
 
 /// Every name must be safe on each system Taco runs on, and no two may be one path on a system
