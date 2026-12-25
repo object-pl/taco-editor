@@ -231,9 +231,16 @@ fn unsafe_and_colliding_names_are_refused() {
     for name in ["grammar.wasm", "queries/phl.scm", "a-b_c.d", ".hidden", "console.scm", "com10", "null"] {
         assert!(valid_entry_name(name), "{name:?}");
     }
+    let longest = "a/".repeat(MAX_NAME_BYTES / 2 - 1) + "bb";
+    assert_eq!(longest.len(), MAX_NAME_BYTES);
+    assert!(valid_entry_name(&longest));
+    let too_long = longest + "b";
+    assert!(!valid_entry_name(&too_long));
     let manifest = toml::to_string_pretty(&language_manifest()).unwrap();
     let grammar: (&str, &[u8]) = ("grammar.wasm", b"\0asmgrammar");
-    for extra in ["../x", "C:/x", "NUL", "Grammar.wasm", "Module.toml", "SIGNATURE", "public_key/x", "grammar.wasm/x"] {
+    for extra in
+        ["../x", "C:/x", "NUL", "Grammar.wasm", "Module.toml", "SIGNATURE", "public_key/x", "grammar.wasm/x", &too_long]
+    {
         let bytes = signed(manifest.as_bytes(), &[grammar, (extra, b"data")]);
         assert!(matches!(Module::open(&bytes), Err(ModuleError::BadArchive(_))), "open took {extra:?}");
         let mut payload = language_payload();
@@ -284,6 +291,40 @@ fn too_many_entries_are_refused() {
     let entries: Vec<(&str, &[u8])> =
         std::iter::once(MANIFEST_FILE).chain(names.iter().map(String::as_str)).map(|n| (n, b"".as_slice())).collect();
     assert!(matches!(Module::open(&zip_entries(&entries)), Err(ModuleError::BadArchive(_))));
+}
+
+#[test]
+fn build_and_open_agree_on_the_most_entries() {
+    let mut payload = language_payload();
+    // The manifest, the signature and the key are entries too.
+    for i in payload.len()..MAX_ENTRIES - 3 {
+        payload.insert(format!("queries/f{i}"), Vec::new());
+    }
+    let bytes = Module::build(&language_manifest(), &payload, &signing_key()).unwrap();
+    assert_eq!(Module::open(&bytes).unwrap().payload, payload);
+    payload.insert("queries/one-more".into(), Vec::new());
+    let built = Module::build(&language_manifest(), &payload, &signing_key());
+    assert!(matches!(built, Err(ModuleError::BadArchive(_))));
+}
+
+#[test]
+fn a_changed_end_record_is_refused() {
+    let bytes = built();
+    let start = bytes.len() - END_RECORD;
+    for at in start..bytes.len() {
+        let mut changed = bytes.clone();
+        changed[at] ^= 1;
+        let error = Module::open(&changed).unwrap_err();
+        assert!(matches!(error, ModuleError::BadArchive(_)), "byte {}: {error}", at - start);
+    }
+    // The directory start and size moved together still add up, but no longer match the records.
+    let mut moved = bytes.clone();
+    let field = |at: usize| u32::from_le_bytes(bytes[start + at..start + at + 4].try_into().unwrap());
+    moved[start + 12..start + 16].copy_from_slice(&(field(12) - 1).to_le_bytes());
+    moved[start + 16..start + 20].copy_from_slice(&(field(16) + 1).to_le_bytes());
+    assert!(matches!(Module::open(&moved), Err(ModuleError::BadArchive(_))));
+    // Shorter than the record.
+    assert!(matches!(Module::open(&bytes[start + 1..]), Err(ModuleError::BadArchive(_))));
 }
 
 #[test]

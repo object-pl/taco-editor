@@ -41,6 +41,8 @@ pub const MAX_FILE_BYTES: usize = 64 * 1024 * 1024;
 pub const MAX_MANIFEST_BYTES: usize = 64 * 1024;
 /// The most entries in one file, with the manifest, the signature and the key.
 pub const MAX_ENTRIES: usize = 1024;
+/// The longest name of an entry, with its folders.
+pub const MAX_NAME_BYTES: usize = 200;
 
 /// Everything that can go wrong with a `.taco` file, with one variant per refusal reason.
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
@@ -185,6 +187,9 @@ impl Module {
         let reserved = [MANIFEST_FILE, SIGNATURE_FILE, PUBLIC_KEY_FILE];
         check_names(reserved.into_iter().chain(payload.keys().map(String::as_str)))?;
         validate_payload(manifest.kind, payload)?;
+        if reserved.len() + payload.len() > MAX_ENTRIES {
+            return Err(ModuleError::BadArchive(format!("more than {MAX_ENTRIES} entries")));
+        }
 
         let manifest_toml = toml::to_string_pretty(manifest)
             .map_err(|e| ModuleError::BadManifest(format!("cannot serialize module.toml: {e}")))?;
@@ -255,27 +260,61 @@ fn validate_payload(kind: ModuleKind, payload: &BTreeMap<String, Vec<u8>>) -> Re
     Ok(())
 }
 
+// Sizes of the fixed parts of the ZIP records, for the layout checks.
+const LOCAL_HEADER: u64 = 30;
+const CENTRAL_HEADER: u64 = 46;
+const END_RECORD: usize = 22;
+
+/// What the last bytes of the archive say about its list of files (the central directory).
+struct EndRecord {
+    entries: usize,
+    directory_size: u64,
+    directory_start: u64,
+}
+
+/// Reads the end record and refuses one that does not close the file exactly: the list of files
+/// must end where the record starts, on one disk, without a comment. Read before the ZIP library
+/// sees the file, so the entry count is known to be small by then.
+fn read_end_record(bytes: &[u8]) -> Result<EndRecord, ModuleError> {
+    let bad = |why: &str| ModuleError::BadArchive(why.to_owned());
+    let start = bytes.len().checked_sub(END_RECORD).ok_or_else(|| bad("not a ZIP archive"))?;
+    let record = &bytes[start..];
+    let short = |at: usize| u16::from_le_bytes([record[at], record[at + 1]]);
+    let long = |at: usize| u32::from_le_bytes([record[at], record[at + 1], record[at + 2], record[at + 3]]);
+    if !record.starts_with(b"PK\x05\x06") {
+        return Err(bad("not a ZIP archive, or it has a comment or added data at the end"));
+    }
+    let entries = short(10);
+    let (directory_size, directory_start) = (u64::from(long(12)), u64::from(long(16)));
+    // Two disk numbers, the count on this disk and the length of the comment.
+    let plain = short(4) == 0 && short(6) == 0 && short(8) == entries && short(20) == 0;
+    if !plain || directory_start + directory_size != start as u64 {
+        return Err(bad("its end record does not match the file"));
+    }
+    if usize::from(entries) > MAX_ENTRIES {
+        return Err(ModuleError::BadArchive(format!("more than {MAX_ENTRIES} entries")));
+    }
+    Ok(EndRecord { entries: usize::from(entries), directory_size, directory_start })
+}
+
 /// Reads every file of the archive and refuses anything a `.taco` file does not have.
 fn read_archive(bytes: &[u8]) -> Result<BTreeMap<String, Vec<u8>>, ModuleError> {
-    // Sizes of the fixed parts of a ZIP record, for the layout check below.
-    const LOCAL_HEADER: u64 = 30;
-    const CENTRAL_HEADER: u64 = 46;
-    const END_RECORD: u64 = 22;
-
     let bad = |why: String| ModuleError::BadArchive(why);
     if bytes.len() > MAX_FILE_BYTES {
         return Err(bad(format!("larger than {MAX_FILE_BYTES} bytes")));
     }
+    let end = read_end_record(bytes)?;
     let mut archive = ZipArchive::new(Cursor::new(bytes)).map_err(|e| bad(format!("not a ZIP archive: {e}")))?;
-    if archive.len() > MAX_ENTRIES {
-        return Err(bad(format!("more than {MAX_ENTRIES} entries")));
+    // The library must have used the same end record, not a ZIP64 one it found elsewhere.
+    if archive.len() != end.entries || archive.central_directory_start() != end.directory_start {
+        return Err(bad("its end record does not match the file".into()));
     }
     // `.taco` files come from outside, so local headers must agree with the central directory
     // and no local entry may be missing from it (zip >= 9.0.5, RUSTSEC-2026-0548).
     archive.validate_header_consistency().map_err(|e| bad(format!("inconsistent ZIP headers: {e}")))?;
 
     let mut files = BTreeMap::new();
-    let mut accounted = END_RECORD;
+    let (mut local_bytes, mut directory_bytes) = (0, 0);
     for index in 0..archive.len() {
         let mut entry = archive.by_index(index).map_err(|e| bad(format!("cannot read an entry: {e}")))?;
         let name = entry.name().map_err(|e| bad(format!("cannot decode an entry name: {e}")))?.into_owned();
@@ -287,15 +326,16 @@ fn read_archive(bytes: &[u8]) -> Result<BTreeMap<String, Vec<u8>>, ModuleError> 
         }
         let mut data = Vec::new();
         entry.read_to_end(&mut data).map_err(|e| bad(format!("cannot read {name:?}: {e}")))?;
-        accounted += LOCAL_HEADER + CENTRAL_HEADER + 2 * name.len() as u64 + data.len() as u64;
+        local_bytes += LOCAL_HEADER + name.len() as u64 + data.len() as u64;
+        directory_bytes += CENTRAL_HEADER + name.len() as u64;
         if files.insert(name.clone(), data).is_some() {
             return Err(bad(format!("{name:?} is there twice")));
         }
     }
     check_names(files.keys().map(String::as_str))?;
-    // The headers, names and files must account for every byte. What is left would be unsigned: a
-    // comment, an extra field, or bytes before, between or after the records.
-    if accounted != bytes.len() as u64 {
+    // The headers, names and files must account for every byte of both parts, and the end record
+    // closes the file. What is left would be unsigned: a comment, an extra field, or added bytes.
+    if local_bytes != end.directory_start || directory_bytes != end.directory_size {
         return Err(bad("it holds bytes that belong to no file (a comment, an extra field or added data)".into()));
     }
     Ok(files)
@@ -323,13 +363,15 @@ fn check_names<'a>(names: impl Iterator<Item = &'a str>) -> Result<(), ModuleErr
 
 /// A relative path of ASCII letters, digits, `.`, `_`, `-` and `/`, without the parts that mean
 /// something else on Windows: a trailing dot (which also covers `.` and `..`) and device names.
+/// The length is limited because the check for a folder that is also a file grows with its square.
 fn valid_entry_name(name: &str) -> bool {
-    name.split('/').all(|part| {
-        !part.is_empty()
-            && !part.ends_with('.')
-            && part.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
-            && !is_device_name(part)
-    })
+    name.len() <= MAX_NAME_BYTES
+        && name.split('/').all(|part| {
+            !part.is_empty()
+                && !part.ends_with('.')
+                && part.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+                && !is_device_name(part)
+        })
 }
 
 /// Windows opens a device for these names, with any extension.
