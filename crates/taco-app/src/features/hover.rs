@@ -29,7 +29,7 @@ pub(crate) enum Block {
     Heading(String),
     Text(String),
     Code(String),
-    /// The parameter of the active call, shown in the accent colour.
+    /// The parameter of the active call, shown in the cue colour.
     ActiveParameter(String),
     Rule,
 }
@@ -380,7 +380,7 @@ impl App {
                 }
                 Block::ActiveParameter(p) => {
                     spoken.push(p.clone());
-                    column = column.child(text(p, t.ui_text().weight(600), t.accent).wrapped());
+                    column = column.child(text(p, t.ui_text().weight(600), t.cue).wrapped());
                     lines += 1;
                 }
                 Block::Rule => column = column.child(div().h(1.0).bg(t.line).no_shrink()),
