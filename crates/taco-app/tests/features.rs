@@ -1054,3 +1054,36 @@ fn the_edit_of_a_command_is_applied_and_one_nobody_asked_for_is_refused() {
     h.wait_status("Applied Run the fix");
     assert_eq!(h.text_of("src/lib.rs"), format!("// two\n// one\n{lib}"));
 }
+
+#[test]
+fn a_late_code_action_and_a_command_that_cannot_run_are_explained() {
+    let dir = Project::new("actions-explained");
+    let mut h = Harness::new(&dir.0);
+    h.app.handle(&mut h.ui.cx, Msg::Open("src/lib.rs".into()));
+    h.frames(3);
+    let (go, wait) = std::sync::mpsc::channel::<()>();
+    // Code actions, but no commands.
+    let server = scripted(&dir.0, serde_json::json!({ "codeActionProvider": true }), move |msg, send| {
+        if msg["method"] == "textDocument/codeAction" {
+            wait.recv().unwrap();
+            let edit = insert_at_start(&msg["params"]["textDocument"]["uri"], "// one\n");
+            send(serde_json::json!({ "jsonrpc": "2.0", "id": msg["id"], "result": [
+                { "title": "Fix it", "edit": edit, "command": { "title": "fix", "command": "demo.fix" } }
+            ] }));
+        }
+    });
+    h.app.set_language_server(&mut h.ui.cx, server);
+    h.frames(3);
+    h.place_caret("src/lib.rs", 0);
+    h.key("ctrl-.");
+    h.set_text("src/lib.rs", "// other\n");
+    go.send(()).unwrap();
+    h.wait_status("No code actions: the text changed in the meantime");
+    assert!(!has_list(&h.tree(), "Code actions"));
+    h.key("ctrl-.");
+    go.send(()).unwrap();
+    h.wait("the list", |t| has_list(t, "Code actions"));
+    h.key("enter");
+    h.wait_status("Applied the edit of Fix it, but not its command");
+    assert_eq!(h.text_of("src/lib.rs"), "// one\n// other\n");
+}
