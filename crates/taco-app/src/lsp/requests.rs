@@ -8,11 +8,16 @@
 //! This is a child of `lsp` to reach the handle's private state; the transport underneath is
 //! the client's connection, whatever it is attached to (a child process or a node).
 
+use std::ops::Range;
 use std::path::Path;
 use std::sync::mpsc::Receiver;
 
 use rustaco_core::TextModel;
-use rustaco_lsp::{CompletionItem, Diagnostic, Hover, JsonValue, Location, PositionEncoding, RpcError, Session};
+use rustaco_lsp::{
+    CodeAction, CompletionItem, Diagnostic, Hover, JsonValue, Location, PositionEncoding, RpcError, Session,
+    SignatureHelp, TextEdit,
+};
+use serde_json::json;
 
 use super::{LspHandle, State, file_uri};
 
@@ -47,6 +52,48 @@ impl LspHandle {
         trigger: Option<char>,
     ) -> Option<Answer> {
         self.ask(path, model, at, "textDocument/completion", Session::completion_context(trigger))
+    }
+
+    /// Sends `method` about the whole open document `path`, after bringing the server up to
+    /// date with `model`.
+    pub(crate) fn ask_doc(&mut self, path: &str, model: &TextModel, method: &str, extra: JsonValue) -> Option<Answer> {
+        let State::Ready { client, .. } = &self.state else { return None };
+        let doc = self.docs.get_mut(path)?;
+        client.sync(doc, model).ok()?;
+        let params = client.session().doc_params(doc, extra);
+        Some(client.connection().request_async(method, params))
+    }
+
+    pub(crate) fn ask_signature_help(&mut self, path: &str, model: &TextModel, at: usize) -> Option<Answer> {
+        self.ask(path, model, at, "textDocument/signatureHelp", json!({}))
+    }
+
+    pub(crate) fn ask_rename(&mut self, path: &str, model: &TextModel, at: usize, new_name: &str) -> Option<Answer> {
+        self.ask(path, model, at, "textDocument/rename", json!({ "newName": new_name }))
+    }
+
+    pub(crate) fn ask_formatting(&mut self, path: &str, model: &TextModel, tab_size: usize) -> Option<Answer> {
+        let extra = json!({ "options": { "tabSize": tab_size, "insertSpaces": true } });
+        self.ask_doc(path, model, "textDocument/formatting", extra)
+    }
+
+    pub(crate) fn ask_code_actions(&mut self, path: &str, model: &TextModel, range: Range<usize>) -> Option<Answer> {
+        let State::Ready { client, .. } = &self.state else { return None };
+        let doc = self.docs.get_mut(path)?;
+        client.sync(doc, model).ok()?;
+        let session = client.session();
+        let extra = json!({
+            "range": session.range(model, range),
+            "context": { "diagnostics": [] },
+        });
+        let params = session.doc_params(doc, extra);
+        Some(client.connection().request_async("textDocument/codeAction", params))
+    }
+
+    pub(crate) fn ask_execute_command(&mut self, command: &JsonValue) -> Option<Answer> {
+        let State::Ready { client, .. } = &self.state else { return None };
+        let params = Session::execute_command_params(command);
+        Some(client.connection().request_async("workspace/executeCommand", params))
     }
 
     fn session(&self) -> Option<&Session> {
@@ -86,6 +133,22 @@ impl LspHandle {
 
     pub(crate) fn diagnostics_of(&self, model: &TextModel, params: &JsonValue) -> Vec<Diagnostic> {
         self.session().map(|s| s.diagnostics(model, params)).unwrap_or_default()
+    }
+
+    pub(crate) fn signature_help_of(&self, v: &JsonValue) -> Option<SignatureHelp> {
+        self.session().and_then(|s| s.signature_help(v))
+    }
+
+    /// The server's `TextEdit`s with their ranges as char offsets of `model`.
+    pub(crate) fn text_edits_of(&self, model: &TextModel, edits: &[JsonValue]) -> Vec<TextEdit> {
+        self.session().map(|s| s.text_edits(model, &JsonValue::from(edits.to_vec()))).unwrap_or_default()
+    }
+
+    pub(crate) fn code_actions_of(&self, path: &str, model: &TextModel, v: &JsonValue) -> Vec<CodeAction> {
+        match (self.session(), self.docs.get(path)) {
+            (Some(s), Some(doc)) => s.code_actions(doc, model, v),
+            _ => Vec::new(),
+        }
     }
 
     pub(crate) fn encoding(&self) -> PositionEncoding {

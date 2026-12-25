@@ -1,6 +1,6 @@
 [package]
 name = "taco-fake-lsp"
-description = "A scripted language server for tests and device runs: completion, hover, definitions, references and diagnostics on plain words, over stdio or in process"
+description = "A scripted language server for tests and device runs: completion, hover, definitions, references, diagnostics, rename, code actions, signature help and formatting on plain words, over stdio or in process"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

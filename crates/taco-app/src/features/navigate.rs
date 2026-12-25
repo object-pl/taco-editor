@@ -166,7 +166,7 @@ impl App {
         let mut outside = 0;
         let mut out = Vec::new();
         for loc in locations.iter().take(MAX_TARGETS) {
-            let Some(target_path) = lsp.relative_path(&loc.uri) else {
+            let Some(target_path) = self.lsp_buffer_id(&loc.uri) else {
                 outside += 1;
                 continue;
             };

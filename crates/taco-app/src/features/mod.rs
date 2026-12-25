@@ -1,5 +1,6 @@
 //! What the language server gives the text area, and the diff view: completion, hover,
-//! definitions and references, diagnostics underlined in the text.
+//! definitions and references, diagnostics underlined in the text, signature help, rename,
+//! code actions and formatting.
 //!
 //! The state is one entity per workspace (`Live::ext`), so the hooks of the text area (which run
 //! with the context and no `&mut App`) can read and change it; what needs the application (an
@@ -11,6 +12,7 @@
 //! [`EditorHooks`]; the popups are floating cards (`Element::floating`) that leave the focus
 //! in the text area, so the soft keyboard and the IME are not disturbed.
 
+mod actions;
 mod completion;
 mod diff;
 pub(crate) mod hover;
@@ -21,7 +23,7 @@ use std::rc::Rc;
 
 use rustaco_core::DecorationId;
 use rustaco_lsp::JsonValue;
-use taco_ui::widgets::EditorHooks;
+use taco_ui::widgets::{EditorHooks, InputState};
 use taco_ui::{Cx, DiagnosticSeverity, Element, Entity, Id, Keystroke, PointerPhase};
 
 use crate::app::{App, Msg, Queue, send};
@@ -73,6 +75,24 @@ pub enum ExtMsg {
         op: HunkOp,
         hunk: usize,
     },
+    /// Show the signature of the call at the caret (Ctrl+Shift+Space).
+    SignatureHelp,
+    /// Ask for the code actions at the caret or the diagnostic under it (Ctrl+.).
+    CodeActions,
+    /// Apply the quick fix at this index in the visible list.
+    ApplyCodeAction(usize),
+    /// Close the quick fix list.
+    CloseCodeActions,
+    /// Ask for the new name of the symbol at the caret.
+    Rename,
+    /// F2 in the text: the symbol where a language server works on the file, else the file.
+    RenameHere,
+    /// Confirm the rename prompt with the name in its field.
+    SubmitRename,
+    /// Close the rename prompt.
+    CancelRename,
+    /// Format the active document (Shift+Alt+F).
+    FormatDocument,
 }
 
 /// The state of the features of the active workspace.
@@ -105,6 +125,55 @@ pub(crate) struct EditorExt {
     pub diffs: Vec<diff::DiffTab>,
     /// The list of changed files shown in the bottom panel.
     pub changes: Option<diff::ChangeList>,
+    /// The quick fix list at the caret.
+    pub quick_fixes: Option<QuickFixList>,
+    /// The rename prompt of the active buffer.
+    pub rename: Option<RenamePrompt>,
+    /// The caret and the version of the text signature help was asked for last.
+    pub signature_asked: Option<(usize, u64)>,
+    /// The command of a code action that runs on the server.
+    pub command: Option<RunningCommand>,
+}
+
+/// The versions of the open buffers when a request went out, by buffer id.
+pub(crate) type Versions = HashMap<String, u64>;
+
+/// A code action as the server offered it, with its `WorkspaceEdit` and its `Command`.
+pub(crate) struct QuickFix {
+    pub title: String,
+    pub edit: Option<JsonValue>,
+    pub command: Option<JsonValue>,
+}
+
+pub(crate) struct RunningCommand {
+    pub title: String,
+    /// What the edits of the command are about.
+    pub versions: Versions,
+    /// Until when its edits are taken.
+    pub until: f64,
+    /// An edit of it was refused.
+    pub failed: bool,
+}
+
+pub(crate) struct QuickFixList {
+    pub path: String,
+    /// The version of the text the actions are for.
+    pub version: u64,
+    pub versions: Versions,
+    pub actions: Vec<QuickFix>,
+    pub selected: usize,
+    /// The text area had the focus since the list opened; losing it closes the list.
+    pub focused: bool,
+}
+
+pub(crate) struct RenamePrompt {
+    pub path: String,
+    /// The char offset whose symbol is renamed.
+    pub at: usize,
+    /// The word under the caret when the prompt opened.
+    pub current: String,
+    pub input: Entity<InputState>,
+    pub error: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -146,6 +215,11 @@ pub(crate) enum Kind {
     Hover { at: usize, manual: bool },
     Definition { from: usize },
     References,
+    SignatureHelp { at: usize, manual: bool },
+    CodeActions { versions: Versions },
+    Rename { new_name: String, versions: Versions },
+    Formatting,
+    ExecuteCommand,
 }
 
 impl Pending {
@@ -170,15 +244,45 @@ pub(crate) fn references_id() -> Id {
     Id::new("references")
 }
 
+pub(crate) fn quick_fix_list_id() -> Id {
+    Id::new("quick-fix-list")
+}
+
+pub fn quick_fix_option_id(i: usize) -> Id {
+    quick_fix_list_id().with(i)
+}
+
+pub(crate) fn rename_dialog_id() -> Id {
+    Id::new("rename-dialog")
+}
+
+pub(crate) fn rename_input_id() -> Id {
+    Id::new("rename-input")
+}
+
+pub(crate) fn rename_confirm_id() -> Id {
+    Id::new("rename-confirm")
+}
+
+pub(crate) fn rename_cancel_id() -> Id {
+    Id::new("rename-cancel")
+}
+
 impl App {
     /// The hooks that connect the text area of buffer `path` to the features.
     pub(crate) fn editor_hooks(&self, cx: &Cx, path: &str) -> EditorHooks {
         let Some(live) = self.live() else { return EditorHooks::default() };
         let (ext, q) = (live.ext, self.queue);
         let editor = live.buffer(path).map(|b| b.editor);
-        let selected = cx.read(&ext, |s| s.completion.as_ref().map(|c| c.selected_option()));
+        let selected = cx.read(&ext, |s| match (&s.completion, &s.quick_fixes) {
+            (Some(c), _) => Some(completion_option_id(c.selected_option())),
+            (None, Some(l)) if l.path == path => Some(quick_fix_option_id(l.selected)),
+            _ => None,
+        });
+        let of = path.to_owned();
         let key = {
-            let hook: Rc<dyn Fn(&mut Cx, &Keystroke) -> bool> = Rc::new(move |cx, key| before_key(cx, ext, q, key));
+            let hook: Rc<dyn Fn(&mut Cx, &Keystroke) -> bool> =
+                Rc::new(move |cx, key| before_key(cx, ext, q, &of, key));
             hook
         };
         let pointer = editor.map(|editor| {
@@ -212,18 +316,21 @@ impl App {
             on_hover: Some(hover),
             on_hover_leave: Some(leave),
             on_long_press: Some(long_press),
-            active_descendant: selected.map(completion_option_id),
+            active_descendant: selected,
             mirror: None,
         }
     }
 
-    /// The floating cards over the text area: completion list and hover card.
+    /// The floating cards over the text area: completion list, hover card and quick fixes.
     pub(crate) fn editor_cards(&self, cx: &mut Cx) -> Vec<Element> {
         let mut cards = Vec::new();
         if let Some(c) = self.completion_card(cx) {
             cards.push(c);
         }
         if let Some(c) = self.hover_card(cx) {
+            cards.push(c);
+        }
+        if let Some(c) = self.quick_fix_card(cx) {
             cards.push(c);
         }
         cards
@@ -245,6 +352,15 @@ impl App {
             ExtMsg::ShowChanges => self.show_changes(cx),
             ExtMsg::OpenChange(i) => self.open_change(cx, i),
             ExtMsg::HunkAction { tab, op, hunk } => self.hunk_action(cx, &tab, op, hunk),
+            ExtMsg::SignatureHelp => self.request_signature_help(cx, true),
+            ExtMsg::CodeActions => self.request_code_actions(cx),
+            ExtMsg::ApplyCodeAction(i) => self.apply_code_action(cx, i),
+            ExtMsg::CloseCodeActions => self.close_code_actions(cx),
+            ExtMsg::Rename => self.open_rename_prompt(cx),
+            ExtMsg::RenameHere => self.rename_here(cx),
+            ExtMsg::SubmitRename => self.submit_symbol_rename(cx),
+            ExtMsg::CancelRename => self.close_rename_prompt(cx),
+            ExtMsg::FormatDocument => self.format_document(cx),
         }
     }
 
@@ -260,6 +376,10 @@ impl App {
             "problem.previous" => ExtMsg::Problem(false),
             "diff.saved" => ExtMsg::CompareSaved,
             "git.changes" => ExtMsg::ShowChanges,
+            "editor.signature_help" => ExtMsg::SignatureHelp,
+            "editor.quick_fix" => ExtMsg::CodeActions,
+            "lsp.rename" => ExtMsg::Rename,
+            "editor.format" => ExtMsg::FormatDocument,
             _ => return false,
         };
         self.handle_ext(cx, msg);
@@ -272,6 +392,8 @@ impl App {
         self.apply_fresh_diagnostics(cx);
         self.poll_features(cx);
         self.watch_typing(cx);
+        self.signature_upkeep(cx);
+        self.quick_fix_upkeep(cx);
         self.announce_diagnostic(cx);
         self.hover_upkeep(cx);
         self.diff_upkeep(cx);
@@ -364,6 +486,15 @@ impl App {
                     Kind::Hover { at, manual } => self.finish_hover(cx, &p.path, p.version, at, manual, &value),
                     Kind::Definition { from } => self.finish_definition(cx, &p.path, from, &value),
                     Kind::References => self.finish_references(cx, &p.path, &value),
+                    Kind::SignatureHelp { at, manual } => {
+                        self.finish_signature_help(cx, &p.path, p.version, at, manual, &value)
+                    }
+                    Kind::CodeActions { versions } => {
+                        self.finish_code_actions(cx, &p.path, p.version, versions, &value)
+                    }
+                    Kind::Rename { new_name, versions } => self.finish_rename(cx, &new_name, &versions, &value),
+                    Kind::Formatting => self.finish_formatting(cx, &p.path, p.version, &value),
+                    Kind::ExecuteCommand => self.finish_command(cx),
                 },
                 Err(e) => self.say(format!("The language server: {e}")),
             }
@@ -441,7 +572,7 @@ impl App {
 
 /// Keys the text area offers the features first: the completion list takes the arrows,
 /// Enter, Tab and Escape; Ctrl+K Ctrl+I shows the hover.
-fn before_key(cx: &mut Cx, ext: Entity<EditorExt>, q: Entity<Queue>, key: &Keystroke) -> bool {
+fn before_key(cx: &mut Cx, ext: Entity<EditorExt>, q: Entity<Queue>, path: &str, key: &Keystroke) -> bool {
     let now = cx.now();
     let plain = !key.mods.ctrl && !key.mods.alt && !key.mods.meta;
     if let Some(at) = cx.read(&ext, |s| s.chord) {
@@ -459,8 +590,44 @@ fn before_key(cx: &mut Cx, ext: Entity<EditorExt>, q: Entity<Queue>, key: &Keyst
         cx.update(&ext, |s, _| s.chord = Some(now));
         return true;
     }
-    if cx.read(&ext, |s| s.hover.is_some()) {
-        send(cx, q, Msg::Ext(ExtMsg::CloseHover));
+    // The quick fix list of this text takes the arrows, Enter and Escape while it is open.
+    let list = cx.read(&ext, |s| {
+        s.quick_fixes.as_ref().filter(|l| l.path == path).map(|l| (l.selected, l.actions.len().saturating_sub(1)))
+    });
+    if let Some((selected, last)) = list {
+        let select = |cx: &mut Cx, i: usize| {
+            cx.update(&ext, |s, _| {
+                if let Some(l) = s.quick_fixes.as_mut() {
+                    l.selected = i.min(last);
+                }
+            });
+        };
+        match key.key.as_str() {
+            "escape" => send(cx, q, Msg::Ext(ExtMsg::CloseCodeActions)),
+            "arrowdown" if plain && !key.mods.shift => select(cx, selected + 1),
+            "arrowup" if plain && !key.mods.shift => select(cx, selected.saturating_sub(1)),
+            "pagedown" if plain => select(cx, selected + completion::ROWS),
+            "pageup" if plain => select(cx, selected.saturating_sub(completion::ROWS)),
+            "enter" if plain && !key.mods.shift => {
+                send(cx, q, Msg::Ext(ExtMsg::ApplyCodeAction(selected)));
+            }
+            _ => {
+                send(cx, q, Msg::Ext(ExtMsg::CloseCodeActions));
+                return false;
+            }
+        }
+        return true;
+    }
+    // A signature card closes on Escape, after a completion list over it; typing the call keeps it open.
+    let completing = cx.read(&ext, |s| s.completion.is_some());
+    match cx.read(&ext, |s| s.hover.as_ref().map(|h| h.signature)) {
+        Some(true) if key.key == "escape" && !completing => {
+            send(cx, q, Msg::Ext(ExtMsg::CloseHover));
+            return true;
+        }
+        Some(true) => {}
+        Some(false) => send(cx, q, Msg::Ext(ExtMsg::CloseHover)),
+        None => {}
     }
     let Some(count) = cx.read(&ext, |s| s.completion.as_ref().map(|c| c.filtered.len())) else { return false };
     let step = |cx: &mut Cx, by: isize| {
@@ -511,6 +678,9 @@ fn before_pointer(
             if cx.read(&ext, |s| s.hover.is_some()) {
                 send(cx, q, Msg::Ext(ExtMsg::CloseHover));
             }
+            if cx.read(&ext, |s| s.quick_fixes.is_some()) {
+                send(cx, q, Msg::Ext(ExtMsg::CloseCodeActions));
+            }
             false
         }
         _ => false,
@@ -523,6 +693,10 @@ pub(crate) fn release(cx: &mut Cx, ext: Entity<EditorExt>) {
     if let Some(r) = state.refs.take() {
         cx.remove(r.list);
     }
+    if let Some(r) = state.rename.take() {
+        cx.remove(r.input);
+    }
+    state.quick_fixes = None;
     diff::release_all(cx, &mut state);
     cx.remove(ext);
 }

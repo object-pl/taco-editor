@@ -3,9 +3,9 @@
 //! The server is a child process on stdio. Starting it (the handshake of rust-analyzer takes
 //! seconds) runs on a thread; the application polls for the result every frame. Open buffers of
 //! the server's language are opened on it and kept in sync from the editor's edit log, and the
-//! diagnostics it publishes become the problems list. Completion, hover, definitions and
-//! references are requested through `requests` (without waiting on the UI thread) and shown by
-//! `features`; rename, code actions and formatting are in `LspClient` and not in the UI yet.
+//! diagnostics it publishes become the problems list. Completion, hover, definitions,
+//! references, signature help, rename, code actions and formatting are requested through
+//! `requests` (without waiting on the UI thread) and shown by `features`.
 //!
 //! The same client can sit on a connection to a server on another node, which is why the
 //! application holds an [`LspHandle`] and not a process.
@@ -134,6 +134,29 @@ impl LspHandle {
 
     pub fn is_ready(&self) -> bool {
         matches!(self.state, State::Ready { .. })
+    }
+
+    pub(crate) fn is_starting(&self) -> bool {
+        matches!(self.state, State::Starting(_))
+    }
+
+    /// Whether buffer `id` is open on the server.
+    pub(crate) fn serves(&self, id: &str) -> bool {
+        self.docs.contains_key(id)
+    }
+
+    /// Sends the edits of buffer `id` that the server does not have yet.
+    pub(crate) fn sync(&mut self, id: &str, model: &rustaco_core::TextModel) {
+        if let (State::Ready { client, .. }, Some(doc)) = (&self.state, self.docs.get_mut(id)) {
+            let _ = client.sync(doc, model);
+        }
+    }
+
+    /// Answers a request of the server.
+    pub(crate) fn respond(&self, id: JsonValue, result: JsonValue) {
+        if let State::Ready { client, .. } = &self.state {
+            let _ = client.connection().respond(id, result);
+        }
     }
 
     pub(crate) fn remap_paths(&mut self, map: &impl Fn(&str) -> Option<String>) {
@@ -313,13 +336,27 @@ impl App {
         self.open_documents_on_server(cx);
     }
 
+    /// The buffer id of a file the server names: under the folder the server runs in, or under
+    /// another folder of the workspace. `None` for a file elsewhere. Where the file system
+    /// folds case, an open buffer is found under any spelling.
+    pub(crate) fn lsp_buffer_id(&self, uri: &str) -> Option<String> {
+        let slot = self.active_slot()?;
+        let live = slot.live.as_ref()?;
+        let primary = live.lsp.as_ref()?.relative_path(uri);
+        let id = match primary {
+            Some(rel) => slot.primary_prefix().unwrap_or_default() + &rel,
+            None => slot.local_roots().into_iter().find_map(|(key, root)| {
+                let rel = requests::relative_path(&root, uri)?;
+                Some(key.map_or(rel.clone(), |k| format!("{k}/{rel}")))
+            })?,
+        };
+        let open =
+            live.buffers.iter().find(|b| b.id == id || (cfg!(windows) && b.id.to_lowercase() == id.to_lowercase()));
+        Some(open.map_or(id, |b| b.id.clone()))
+    }
+
     fn open_documents_on_server(&mut self, cx: &mut Cx) {
-        let primary_prefix = self
-            .slots
-            .get(self.active)
-            .filter(|s| s.is_multi_root())
-            .and_then(|s| s.folders.first())
-            .map(|f| format!("{}/", f.key));
+        let primary_prefix = self.active_slot().and_then(|s| s.primary_prefix());
         let Some(live) = self.slots.get_mut(self.active).and_then(|s| s.live.as_mut()) else { return };
         let Some(lsp) = live.lsp.as_mut() else { return };
         let State::Ready { client, .. } = &lsp.state else { return };
@@ -383,15 +420,11 @@ impl App {
         let mut message = None;
         let mut opened = false;
         let mut no_group = false;
+        let mut edits = Vec::new();
         // The server is being asked for and a device is being dialed (it slept): said once, below.
         let mut waiting = false;
         let mut settled = false;
-        let primary_prefix = self
-            .slots
-            .get(self.active)
-            .filter(|s| s.is_multi_root())
-            .and_then(|s| s.folders.first())
-            .map(|f| format!("{}/", f.key));
+        let primary_prefix = self.active_slot().and_then(|s| s.primary_prefix());
         {
             let Some(live) = self.slots.get_mut(self.active).and_then(|s| s.live.as_mut()) else { return };
             let Some(lsp) = live.lsp.as_mut() else { return };
@@ -451,6 +484,10 @@ impl App {
                                 changed = true;
                             }
                         }
+                        // Applied below, where the application is at hand; the answer says how it went.
+                        ServerMessage::Request { id, method, params } if method == "workspace/applyEdit" => {
+                            edits.push((id, params));
+                        }
                         ServerMessage::Request { id, .. } => {
                             let _ = client.connection().respond(id, JsonValue::Null);
                         }
@@ -470,6 +507,9 @@ impl App {
                     cx.notify();
                 }
             }
+        }
+        for (id, params) in edits {
+            self.apply_server_edit(cx, id, &params);
         }
         if no_group && let Some(live) = self.live_mut() {
             live.lsp = None;
