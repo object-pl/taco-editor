@@ -241,14 +241,16 @@ fn validate(manifest: &ModuleManifest) -> Result<(), ModuleError> {
 }
 
 /// A person decides on a module by these texts, so none may be empty or change how the line around
-/// it reads: no control characters and none that turn the direction of the text.
+/// it reads: no control characters or line separators, none without a width and none that turn the
+/// direction of the text.
 fn check_text(what: &str, value: &str) -> Result<(), ModuleError> {
     let turns =
-        |c| matches!(c, '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
+        |c| matches!(c, '\u{61c}' | '\u{200e}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
+    let unseen = |c| matches!(c, '\u{200b}'..='\u{200d}' | '\u{2028}' | '\u{2029}' | '\u{2060}' | '\u{feff}');
     if value.trim().is_empty() {
         return Err(ModuleError::BadManifest(format!("{what} must not be empty")));
     }
-    if value.chars().any(|c| c.is_control() || turns(c)) {
+    if value.chars().any(|c| c.is_control() || turns(c) || unseen(c)) {
         return Err(ModuleError::BadManifest(format!("{what} {value:?} has a control character")));
     }
     Ok(())
@@ -338,7 +340,7 @@ fn check_headers(bytes: &[u8], end: &EndRecord) -> Result<(), ModuleError> {
             return Err(bad("it is compressed; the files must be stored"));
         }
         // Flags mean encryption, sizes written after the data, or a name that is not ASCII.
-        if short(8) != 0 || short(34) != 0 || u64::from(long(42)) != file_at {
+        if short(8) != 0 || short(34) != 0 || short(36) != 0 || u64::from(long(42)) != file_at {
             return Err(bad("its header is not that of a plain file at its place"));
         }
         // From the version to the length of the extra field, both headers have the same fields.

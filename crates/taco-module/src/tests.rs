@@ -472,15 +472,15 @@ fn extra_fields_are_refused_before_the_library_reads_them() {
     bytes[list + 30..list + 32].copy_from_slice(&u16::MAX.to_le_bytes());
     let error = check_headers(&bytes, &end).unwrap_err();
     assert_eq!(error, ModuleError::BadArchive("file 0: it has a comment or an extra field".into()));
-    // In front of the data of a file, with the numbers after it moved along.
+    // In front of the data of the first file.
     let mut bytes = built();
     let list = first_header(&bytes);
     bytes[28] = 4;
     bytes.splice(30 + MANIFEST_FILE.len()..30 + MANIFEST_FILE.len(), *b"\xfe\xca\0\0");
     let record = bytes.len() - END_RECORD;
     bytes[record + 16..record + 20].copy_from_slice(&(list as u32 + 4).to_le_bytes());
-    assert!(read_end_record(&bytes).is_ok(), "the end record itself is right");
-    assert!(matches!(Module::open(&bytes), Err(ModuleError::BadArchive(_))));
+    let error = Module::open(&bytes).unwrap_err();
+    assert_eq!(error, ModuleError::BadArchive("file 0: its two headers differ".into()));
 }
 
 #[test]
@@ -496,6 +496,10 @@ fn headers_of_anything_but_a_plain_stored_file_are_refused() {
         assert!(matches!(error, ModuleError::BadArchive(_)), "{what}: {error}");
         assert!(matches!(Module::open(&changed), Err(ModuleError::BadArchive(_))), "{what}");
     }
+    // The attributes that only the list has.
+    let mut changed = bytes.clone();
+    changed[list + 36] = 1;
+    assert!(matches!(Module::open(&changed), Err(ModuleError::BadArchive(_))), "attributes");
     // One header alone: every byte of the local header counts.
     for at in 0..LOCAL_HEADER as usize {
         let mut changed = bytes.clone();
@@ -519,7 +523,7 @@ fn space_around_the_signature_or_the_key_is_refused() {
 #[test]
 fn manifest_texts_that_mislead_a_reader_are_refused() {
     let with = |change: &dyn Fn(&mut ModuleManifest, String)| {
-        for text in ["", "  ", "a\nb", "a\u{1b}[2Jb", "a\u{202e}b"] {
+        for text in ["", "  ", "a\nb", "a\u{1b}[2Jb", "a\u{202e}b", "\u{200b}", "a\u{2028}b"] {
             let mut manifest = language_manifest();
             change(&mut manifest, text.to_owned());
             let built = Module::build(&manifest, &language_payload(), &signing_key());
