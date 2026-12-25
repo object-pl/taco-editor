@@ -1147,6 +1147,7 @@ impl GroupState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::signed::work::{self, Work};
 
     struct Setup {
         code: RecoveryKey,
@@ -1325,5 +1326,63 @@ mod tests {
     fn a_state_of_the_earlier_format_is_refused() {
         assert!(GroupState::from_bytes(&[1, 2, 3, 4]).is_err());
         assert!(GroupState::from_bytes(&vec![0u8; MAX_STATE_BYTES + 1]).is_err());
+    }
+
+    /// Review point 4 of PR 132: R adds K1, K1 adds K2, and so on. Takes a chain of `links` such entries in, loads
+    /// the state and takes one more entry in, and answers what each step cost. The node does all three under the
+    /// write lock that `admits()` waits for.
+    fn work_for_a_chain(links: usize) -> [(&'static str, Work); 3] {
+        let code = RecoveryKey::generate();
+        let a = DeviceKey::generate();
+        let mut state = GroupState::create(&code, &a, "desktop", 100).unwrap();
+        let r = DeviceKey::generate();
+        state.add_device(&a, r.id(), "stolen laptop", 200).unwrap();
+        let (group, epoch) = (state.group(), state.epoch());
+        let entry = |by: &DeviceKey, device: DeviceId| {
+            let add = Add { group, epoch, device, name: "k".into(), machine: None, browser: false, at: u64::MAX };
+            Signed::sign(by, &add).unwrap()
+        };
+        let message = |adds: Vec<Signed<Add>>| {
+            RawState { group, lists: Vec::new(), removals: Vec::new(), adds, records: Vec::new() }.to_bytes().unwrap()
+        };
+        let keys: Vec<DeviceKey> = (0..links).map(|_| DeviceKey::generate()).collect();
+        let authors = std::iter::once(&r).chain(&keys);
+        let mut chain: Vec<Signed<Add>> = authors.zip(&keys).map(|(by, k)| entry(by, k.id())).collect();
+        // In reverse, so that each entry waits for the one before it.
+        chain.reverse();
+        let chain = message(chain);
+
+        let (changed, merge) = work::of(|| state.merge_bytes(&chain).unwrap());
+        assert!(changed);
+        assert_eq!(state.members().unwrap().len(), 2 + links);
+        assert!(state.admits(&keys.last().unwrap().id()), "the whole chain counts");
+        assert_eq!(merge.signatures, links, "each entry of the message is checked once");
+
+        let saved = state.to_bytes().unwrap();
+        let (loaded, load) = work::of(|| GroupState::from_bytes(&saved).unwrap());
+        let held = state.stored.lists.len() + state.stored.adds.len() + state.stored.records.len();
+        assert_eq!(load.signatures, held, "each document of the state is checked once");
+
+        let mut loaded = loaded;
+        let late = message(vec![entry(&a, DeviceKey::generate().id())]);
+        let (changed, one_more) = work::of(|| loaded.merge_bytes(&late).unwrap());
+        assert!(changed);
+        assert_eq!(one_more.signatures, 1, "the entries held are not checked again");
+        [("merge", merge), ("load", load), ("one more", one_more)]
+    }
+
+    #[test]
+    fn a_chain_of_adds_as_long_as_the_epoch_allows_costs_each_entry_no_more_than_a_short_one() {
+        // The first entry of the epoch brought R in.
+        let long = MAX_ADDS_PER_EPOCH - 1;
+        let short = long / 4;
+        for ((step, few), (_, many)) in work_for_a_chain(short).into_iter().zip(work_for_a_chain(long)) {
+            eprintln!("{step}: {short} links {few:?}, {long} links {many:?}");
+            // Sorting reads an entry a little more often in a long chain, by the logarithm of the length. Computing the
+            // members again for every link, as before the fix, reads each entry four times as often in a chain four
+            // times as long. Twice as often lies between the two. Work that reads no `Signed`, such as a scan of the
+            // decoded entries, is not counted.
+            assert!(many.reads * short < 2 * few.reads * long, "{step}: {few:?} for {short}, {many:?} for {long}");
+        }
     }
 }

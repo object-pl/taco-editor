@@ -69,6 +69,40 @@ pub fn verify_raw(signer: &[u8; 32], context: &str, bytes: &[u8], signature: &[u
     key.verify_strict(&signing_input(context, bytes), &signature).map_err(|_| IdentityError::BadSignature)
 }
 
+/// Counts what a test makes [`Signed`] do on its own thread. A test of the cost of a computation compares
+/// counts, which do not depend on the machine or on what else runs on it.
+#[cfg(test)]
+pub(crate) mod work {
+    use std::cell::Cell;
+
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub(crate) struct Work {
+        /// Signatures checked.
+        pub(crate) signatures: usize,
+        /// Bodies decoded without a check, and hashes made.
+        pub(crate) reads: usize,
+    }
+
+    thread_local! {
+        static DONE: Cell<Work> = const { Cell::new(Work { signatures: 0, reads: 0 }) };
+    }
+
+    pub(super) fn signature() {
+        DONE.with(|d| d.set(Work { signatures: d.get().signatures + 1, ..d.get() }));
+    }
+
+    pub(super) fn read() {
+        DONE.with(|d| d.set(Work { reads: d.get().reads + 1, ..d.get() }));
+    }
+
+    /// What `f` answers and what it made [`Signed`](super::Signed) do.
+    pub(crate) fn of<R>(f: impl FnOnce() -> R) -> (R, Work) {
+        DONE.with(|d| d.set(Work::default()));
+        let answer = f();
+        (answer, DONE.with(Cell::get))
+    }
+}
+
 impl<T: Document> Signed<T> {
     pub fn sign(signer: &impl Signer, document: &T) -> Result<Self> {
         let body = postcard::to_stdvec(document).map_err(|e| IdentityError::Encoding(e.to_string()))?;
@@ -84,6 +118,8 @@ impl<T: Document> Signed<T> {
     /// Checks the signature against the signer named in the document and returns the body.
     /// The caller still has to decide whether that signer is allowed to sign this document.
     pub fn verify(&self) -> Result<T> {
+        #[cfg(test)]
+        work::signature();
         let key = VerifyingKey::from_bytes(&self.signer).map_err(|_| IdentityError::BadSignature)?;
         let signature = Signature::from_slice(&self.signature).map_err(|_| IdentityError::BadSignature)?;
         key.verify_strict(&signing_input(T::CONTEXT, &self.body), &signature)
@@ -95,12 +131,16 @@ impl<T: Document> Signed<T> {
     /// The body without checking the signature: for the checks that decide whether a document is
     /// worth verifying at all (its epoch, its group, who signed it). Never for anything else.
     pub(crate) fn peek(&self) -> Result<T> {
+        #[cfg(test)]
+        work::read();
         postcard::from_bytes(&self.body).map_err(|_| IdentityError::Malformed("document body"))
     }
 
     /// SHA-256 of the encoded document: its identity in a set, and the order of the budget.
     pub fn hash(&self) -> [u8; 32] {
         use sha2::Digest;
+        #[cfg(test)]
+        work::read();
         let mut h = sha2::Sha256::new();
         h.update(T::CONTEXT.as_bytes());
         h.update((self.body.len() as u64).to_be_bytes());
