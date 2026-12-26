@@ -361,6 +361,7 @@ table says so.
 | `--max-steps` | model requests in one turn | 40 |
 | `--command-timeout` | seconds a command may run | 120 |
 | `--no-thinking` | `chat_template_kwargs.enable_thinking = false` for a model that thinks first (`openai` only) | off |
+| `--no-prompt-cache` | send no `cache_control` markers (`anthropic` only); for a server that refuses them | off: the system prompt and the tools are marked for caching |
 
 Notes on the Taco agent:
 

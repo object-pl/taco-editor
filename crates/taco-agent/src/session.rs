@@ -155,9 +155,12 @@ impl<'a> Batcher<'a> {
     }
 }
 
-/// A server that does not accept tools says so with a 400 or 422 that mentions them.
+/// A server that does not accept tools says so with a 400 or 422 that mentions them. One that refuses
+/// the cache marker names `tools.N.cache_control`; it can call tools, so that error is shown instead.
 fn rejects_tools(e: &ChatError) -> bool {
-    matches!(e, ChatError::Http { status: 400 | 422, body } if body.to_ascii_lowercase().contains("tool"))
+    let ChatError::Http { status: 400 | 422, body } = e else { return false };
+    let body = body.to_ascii_lowercase();
+    body.contains("tool") && !body.contains("cache_control")
 }
 
 /// Some servers hand the model's tool call back as text between `<tool_call>` tags (the Hermes format
