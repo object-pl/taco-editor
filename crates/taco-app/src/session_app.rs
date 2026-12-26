@@ -15,7 +15,8 @@
 //! A restore that met this device's own change to a file gives the session's version as a buffer
 //! marked "changed on disk", and the text on disk as a read-only buffer next to it, to compare.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver};
@@ -75,6 +76,8 @@ pub struct RestoreSummary {
 /// The session of one workspace.
 pub struct SessionSlot {
     pub client: SessionClient,
+    /// The folder root the session's coordinator runs in.
+    pub root: PathBuf,
     pub phase: Phase,
     pub status: Option<Status>,
     /// Unix seconds of the last snapshot that reached the remote.
@@ -85,6 +88,11 @@ pub struct SessionSlot {
     pub opened_after: Option<Duration>,
     /// Warnings and other lines of the coordinator's log, for the info dialog.
     pub log: Vec<String>,
+    /// Events read while the workspace was in the background waiting for a task snapshot.
+    pub(crate) pending: VecDeque<Event>,
+    /// Number of `SnapshotNow` requests sent to `client` and answered by `Event::Snapshot`.
+    pub(crate) snapshots_sent: u64,
+    pub(crate) snapshots_answered: u64,
     asked_at: Instant,
     sent: HashMap<String, u64>,
     sent_ui: Option<UiState>,
@@ -95,9 +103,10 @@ pub struct SessionSlot {
 }
 
 impl SessionSlot {
-    fn new(client: SessionClient) -> SessionSlot {
+    fn new(client: SessionClient, root: PathBuf) -> SessionSlot {
         SessionSlot {
             client,
+            root,
             phase: Phase::Opening,
             status: None,
             last_pushed: None,
@@ -105,6 +114,9 @@ impl SessionSlot {
             restored: None,
             opened_after: None,
             log: Vec::new(),
+            pending: VecDeque::new(),
+            snapshots_sent: 0,
+            snapshots_answered: 0,
             asked_at: Instant::now(),
             sent: HashMap::new(),
             sent_ui: None,
@@ -112,6 +124,21 @@ impl SessionSlot {
             waiting: None,
             snapshot_asked: f64::NEG_INFINITY,
         }
+    }
+
+    /// Sends `Command::SnapshotNow` and returns its 1-based sequence number.
+    pub(crate) fn request_snapshot(&mut self) -> u64 {
+        self.snapshots_sent += 1;
+        self.client.send(Command::SnapshotNow);
+        self.snapshots_sent
+    }
+
+    /// Records one `Event::Snapshot` answer and returns the number of requests answered so far.
+    pub(crate) fn note_snapshot_answered(&mut self) -> u64 {
+        if self.snapshots_answered < self.snapshots_sent {
+            self.snapshots_answered += 1;
+        }
+        self.snapshots_answered
     }
 
     /// True when edits must be refused: the device was cut off, or it released the session.
@@ -286,7 +313,7 @@ impl App {
         let identity = self.identity.as_ref().expect("loaded above");
         let token = self.settings.session_token();
         let config = SessionConfig {
-            workdir: root,
+            workdir: root.clone(),
             remote,
             adapter: self.settings.session_adapter,
             token,
@@ -295,7 +322,7 @@ impl App {
         match SessionClient::start(config) {
             Ok(client) => {
                 client.send(Command::Open);
-                self.slots[index].session = Some(SessionSlot::new(client));
+                self.slots[index].session = Some(SessionSlot::new(client, root));
                 self.say("Session: opening");
             }
             Err(e) => self.say(format!("Session: cannot start: {e}")),
@@ -317,7 +344,8 @@ impl App {
     pub(crate) fn pump_session(&mut self, cx: &mut Cx) {
         self.pump_pairing(cx);
         let Some(slot) = self.session_mut() else { return };
-        let events = slot.client.poll();
+        let mut events: Vec<Event> = slot.pending.drain(..).collect();
+        events.extend(slot.client.poll());
         for event in events {
             self.on_session_event(cx, event);
         }
@@ -613,7 +641,7 @@ impl App {
         let due = snapshot || now - slot.snapshot_asked >= crate::autosave::SNAPSHOT_EVERY;
         if due {
             slot.snapshot_asked = now;
-            slot.client.send(Command::SnapshotNow);
+            slot.request_snapshot();
         }
     }
 
@@ -933,7 +961,11 @@ impl App {
         if matches!(command, Command::Open | Command::TakeOver) {
             slot.asked_at = Instant::now();
         }
-        slot.client.send(command);
+        if matches!(command, Command::SnapshotNow) {
+            slot.request_snapshot();
+        } else {
+            slot.client.send(command);
+        }
         self.say(said);
     }
 

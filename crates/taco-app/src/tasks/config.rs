@@ -210,6 +210,10 @@ pub fn parse(text: &str) -> (Tasks, Vec<String>) {
             problems.push(format!("tasks.toml: task {} needs a name and a command", i + 1));
             continue;
         }
+        if tasks.defs.iter().any(|d| d.name == name) {
+            problems.push(format!("tasks.toml: task `{name}` is defined more than once"));
+            continue;
+        }
         let kind = match t.get("kind").and_then(toml::Value::as_str).map(str::parse::<WorkKind>) {
             None => WorkKind::Build,
             Some(Ok(k @ (WorkKind::Build | WorkKind::Test | WorkKind::Format))) => k,
@@ -321,5 +325,17 @@ features = "spec/"
         assert_eq!(all.iter().filter(|t| t.name == "cargo build").count(), 1);
         assert_eq!(all.iter().find(|t| t.name == "cargo build").unwrap().command.program, "make");
         assert!(offered(&file, false).iter().all(|t| t.name == "cargo build"));
+    }
+
+    #[test]
+    fn duplicate_task_names_report_a_problem_and_keep_the_first() {
+        let (file, problems) = parse(
+            "[[task]]\nname = \"deploy\"\ncommand = \"make first\"\n\
+             [[task]]\nname = \"deploy\"\ncommand = \"make second\"\n",
+        );
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(problems[0].contains("deploy"), "{problems:?}");
+        assert_eq!(file.defs.len(), 1);
+        assert_eq!(file.defs[0].command.args, ["first"]);
     }
 }

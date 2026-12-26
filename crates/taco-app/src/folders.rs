@@ -294,8 +294,10 @@ impl App {
             let removed_name = self.slots[self.active].folders[0].label.clone();
             self.deactivate(cx);
             self.slots.remove(self.active);
+            self.tasks.retain_diagnostics_for_slots(&self.slots);
             if self.slots.is_empty() {
                 self.active = 0;
+                self.tasks_clear_workspace(cx);
             } else {
                 let next = self.active.min(self.slots.len() - 1);
                 self.activate(cx, next);
@@ -352,6 +354,7 @@ impl App {
             .collect();
         self.slots[self.active].folders.remove(index);
         self.slots[self.active].rebuild_workspace();
+        self.tasks.retain_diagnostics_for_slots(&self.slots);
         let new_keys: Vec<String> = self.slots[self.active].folders.iter().map(|f| f.key.clone()).collect();
         if self.slots[self.active].folders.len() == 1 {
             let remaining_old = format!("{}/", old_keys[0]);
@@ -451,7 +454,8 @@ impl App {
         self.read_project_settings();
         self.apply_settings(cx);
         self.services.watch = None;
-        self.tasks.loaded_for = None;
+        self.tasks_load(true);
+        self.refresh_problems(cx);
         cx.notify();
     }
 

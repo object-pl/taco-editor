@@ -84,7 +84,9 @@ impl App {
     pub fn view(&mut self, cx: &mut Cx) -> Element {
         // The panel that has the focus is the active editor before the queued commands run.
         self.adopt_focus(cx);
+        self.tasks.take_run_selection(cx);
         self.drain(cx);
+        self.tasks.place_run_selection(cx);
         self.sync_panes(cx);
         self.upkeep(cx);
         let t = cx.theme.clone();
@@ -123,7 +125,11 @@ impl App {
         }
         // Escape ends a drag of a panel and restores a maximized one, unless something nearer took the key.
         let dock_state = self.dock;
+        let tasks_open = self.panel_open(cx, Panel::Tasks);
         root = root.on_key(move |cx, key| {
+            if tasks_open && key.key == "tab" && !key.mods.ctrl && !key.mods.alt && !key.mods.meta {
+                cx.request_frame_at(cx.now());
+            }
             let plain = !key.mods.ctrl && !key.mods.alt && !key.mods.shift && !key.mods.meta;
             key.key == "escape" && plain && cx.update(&dock_state, |d, _| d.escape())
         });

@@ -1341,6 +1341,10 @@ impl TaskLauncher for IpcTasks {
         !self.alone()
     }
 
+    fn max_parallel(&self) -> usize {
+        if self.alone() { LocalLauncher::new("local").max_parallel() } else { 1 }
+    }
+
     fn launch(&self, spec: LaunchSpec) -> io::Result<LaunchHandle> {
         if self.alone() {
             return LocalLauncher::new("local").launch(spec);

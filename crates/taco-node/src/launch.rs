@@ -117,6 +117,9 @@ impl LaunchHandle {
     }
 }
 
+/// How many tasks the editor runs at the same time when the launcher does not ask for fewer.
+pub const MAX_PARALLEL: usize = 4;
+
 pub trait TaskLauncher: Send + Sync {
     /// Where tasks of this launcher run, for the panel: "this device" or "the group".
     fn place(&self) -> String;
@@ -125,6 +128,11 @@ pub trait TaskLauncher: Send + Sync {
     /// its session for one first) rather than in the project folder as it is.
     fn needs_snapshot(&self) -> bool {
         true
+    }
+
+    /// How many tasks this launcher runs at once; any further runs wait in the editor's queue.
+    fn max_parallel(&self) -> usize {
+        MAX_PARALLEL
     }
 
     fn launch(&self, spec: LaunchSpec) -> io::Result<LaunchHandle>;
