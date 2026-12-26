@@ -167,6 +167,8 @@ struct Activity {
     pending_message: Option<(u64, String)>,
     /// Tool call id -> human title, so `ToolUpdate` completion lines use the title instead of raw ids.
     tool_titles: HashMap<String, String>,
+    /// Recent tool call ids whose terminal (`Completed` / `Failed`) line was already logged, oldest first.
+    tool_finished: VecDeque<String>,
 }
 
 impl Activity {
@@ -234,7 +236,13 @@ impl Activity {
             let drain = entries.len() - ACTIVITY_LINES;
             entries.drain(..drain);
         }
-        Self { first: 0, entries: entries.into(), pending_message: None, tool_titles: HashMap::new() }
+        Self {
+            first: 0,
+            entries: entries.into(),
+            pending_message: None,
+            tool_titles: HashMap::new(),
+            tool_finished: VecDeque::new(),
+        }
     }
 
     fn all_entries(&self) -> Vec<ActivityEntry> {
@@ -507,41 +515,64 @@ fn lock(state: &Mutex<State>) -> MutexGuard<'_, State> {
     state.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+fn log_tool_end(activity: &mut Activity, now: u64, id: &str, status: ToolStatus, title: Option<&str>) {
+    let verb = match status {
+        ToolStatus::Completed => "done",
+        ToolStatus::Failed => "failed",
+        ToolStatus::Pending | ToolStatus::InProgress => return,
+    };
+    activity.tool_titles.remove(id);
+    if activity.tool_finished.iter().any(|done| done == id) {
+        return;
+    }
+    activity.tool_finished.push_back(id.to_owned());
+    while activity.tool_finished.len() > ACTIVITY_LINES {
+        activity.tool_finished.pop_front();
+    }
+    match title {
+        Some(title) => activity.push(now, format!("tool {verb}: {title}")),
+        None => activity.push(now, format!("tool {verb}")),
+    }
+}
+
 fn describe(event: &AgentEvent, activity: &mut Activity, now: u64) {
     match event {
         AgentEvent::Message(t) => activity.message(now, t),
         AgentEvent::ToolCall(c) => {
-            if !c.title.trim().is_empty() {
-                activity.tool_titles.insert(c.id.clone(), c.title.clone());
+            activity.tool_finished.retain(|done| done != &c.id);
+            let trimmed = Some(c.title.trim()).filter(|s| !s.is_empty());
+            match trimmed {
+                Some(title) => {
+                    activity.tool_titles.insert(c.id.clone(), title.to_owned());
+                }
+                None => {
+                    activity.tool_titles.remove(&c.id);
+                }
             }
             activity.push(now, format!("tool {}: {}", c.kind.as_str(), c.title));
+            log_tool_end(activity, now, &c.id, c.status, trimmed);
         }
         AgentEvent::ToolUpdate(u) => {
-            if let Some(title) = u.title.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                activity.tool_titles.insert(u.id.clone(), title.to_owned());
-            }
-            let title = u
-                .title
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .or_else(|| activity.tool_titles.get(&u.id).map(String::as_str));
+            let fresh = u.title.as_deref().map(str::trim).filter(|s| !s.is_empty());
             match u.status {
-                Some(ToolStatus::Completed) => {
-                    if let Some(title) = title {
-                        activity.push(now, format!("tool done: {title}"));
-                    } else {
-                        activity.push(now, "tool done".to_owned());
+                Some(status @ (ToolStatus::Completed | ToolStatus::Failed)) => {
+                    let saved = activity.tool_titles.remove(&u.id);
+                    let title = fresh.or(saved.as_deref());
+                    log_tool_end(activity, now, &u.id, status, title);
+                }
+                Some(ToolStatus::Pending | ToolStatus::InProgress) => {
+                    activity.tool_finished.retain(|done| done != &u.id);
+                    if let Some(title) = fresh {
+                        activity.tool_titles.insert(u.id.clone(), title.to_owned());
                     }
                 }
-                Some(ToolStatus::Failed) => {
-                    if let Some(title) = title {
-                        activity.push(now, format!("tool failed: {title}"));
-                    } else {
-                        activity.push(now, "tool failed".to_owned());
+                None => {
+                    if let Some(title) = fresh
+                        && !activity.tool_finished.iter().any(|done| done == &u.id)
+                    {
+                        activity.tool_titles.insert(u.id.clone(), title.to_owned());
                     }
                 }
-                _ => {}
             }
         }
         AgentEvent::PermissionRequested(id) => activity.push(now, format!("waiting for approval {id}")),
@@ -1251,11 +1282,14 @@ fn drive(shared: &Shared, stop: &AtomicBool) {
                 for step in 0..64 {
                     let wait = if step == 0 { PUMP } else { Duration::ZERO };
                     match live.pump_step(inbox, now, wait) {
-                        Ok((events, received)) => {
-                            if received {
+                        Ok(pumped) => {
+                            if pumped.received {
                                 busy = true;
                             }
-                            for event in &events {
+                            if pumped.flush_before {
+                                slot.activity.flush_message();
+                            }
+                            for event in &pumped.events {
                                 busy = true;
                                 describe(event, &mut slot.activity, now);
                                 match event {
@@ -1279,7 +1313,11 @@ fn drive(shared: &Shared, stop: &AtomicBool) {
                                     _ => {}
                                 }
                             }
-                            if !received {
+                            if pumped.flush_after {
+                                slot.activity.flush_message();
+                                dirty = true;
+                            }
+                            if !pumped.received {
                                 break;
                             }
                         }
@@ -1445,5 +1483,207 @@ mod tests {
                 "turn ended: EndTurn",
             ]
         );
+    }
+
+    #[test]
+    fn completed_and_failed_tool_calls_log_their_end_once() {
+        use crate::model::{ToolCall, ToolKind, ToolUpdate};
+
+        let mut activity = Activity::default();
+
+        // A ToolCall that arrives already completed logs "tool done" right away, before any update,
+        // drops its title from tool_titles, and ignores a repeated completed update without title.
+        describe(
+            &AgentEvent::ToolCall(ToolCall {
+                id: "c-done".into(),
+                title: "Read src/lib.rs".into(),
+                kind: ToolKind::Read,
+                status: ToolStatus::Completed,
+                paths: vec!["src/lib.rs".into()],
+            }),
+            &mut activity,
+            10,
+        );
+        assert_eq!(activity.since(0).0, vec!["tool read: Read src/lib.rs", "tool done: Read src/lib.rs"]);
+        assert!(!activity.tool_titles.contains_key("c-done"));
+        describe(
+            &AgentEvent::ToolUpdate(ToolUpdate {
+                id: "c-done".into(),
+                title: None,
+                kind: None,
+                status: Some(ToolStatus::Completed),
+                paths: Vec::new(),
+            }),
+            &mut activity,
+            11,
+        );
+
+        // The same for a ToolCall that arrives already failed.
+        describe(
+            &AgentEvent::ToolCall(ToolCall {
+                id: "c-fail".into(),
+                title: "Run cargo test".into(),
+                kind: ToolKind::Execute,
+                status: ToolStatus::Failed,
+                paths: Vec::new(),
+            }),
+            &mut activity,
+            12,
+        );
+        assert_eq!(
+            activity.since(0).0,
+            vec![
+                "tool read: Read src/lib.rs",
+                "tool done: Read src/lib.rs",
+                "tool execute: Run cargo test",
+                "tool failed: Run cargo test",
+            ]
+        );
+        assert!(!activity.tool_titles.contains_key("c-fail"));
+        describe(
+            &AgentEvent::ToolUpdate(ToolUpdate {
+                id: "c-fail".into(),
+                title: None,
+                kind: None,
+                status: Some(ToolStatus::Failed),
+                paths: Vec::new(),
+            }),
+            &mut activity,
+            13,
+        );
+
+        // A live call stores its trimmed title, logs once when completed, drops its title, and a
+        // second completed update without title logs nothing.
+        describe(
+            &AgentEvent::ToolCall(ToolCall {
+                id: "c-live".into(),
+                title: "  Edit src/lib.rs  ".into(),
+                kind: ToolKind::Edit,
+                status: ToolStatus::InProgress,
+                paths: vec!["src/lib.rs".into()],
+            }),
+            &mut activity,
+            14,
+        );
+        assert_eq!(activity.tool_titles.get("c-live").map(String::as_str), Some("Edit src/lib.rs"));
+        describe(
+            &AgentEvent::ToolUpdate(ToolUpdate {
+                id: "c-live".into(),
+                title: None,
+                kind: None,
+                status: Some(ToolStatus::Completed),
+                paths: Vec::new(),
+            }),
+            &mut activity,
+            15,
+        );
+        assert!(!activity.tool_titles.contains_key("c-live"));
+        describe(
+            &AgentEvent::ToolUpdate(ToolUpdate {
+                id: "c-live".into(),
+                title: None,
+                kind: None,
+                status: Some(ToolStatus::Completed),
+                paths: Vec::new(),
+            }),
+            &mut activity,
+            16,
+        );
+
+        let (lines, _) = activity.since(0);
+        assert_eq!(
+            lines,
+            vec![
+                "tool read: Read src/lib.rs",
+                "tool done: Read src/lib.rs",
+                "tool execute: Run cargo test",
+                "tool failed: Run cargo test",
+                "tool edit:   Edit src/lib.rs  ",
+                "tool done: Edit src/lib.rs",
+            ]
+        );
+    }
+
+    #[test]
+    fn reused_tool_call_ids_log_again_without_stale_titles_and_stay_bounded() {
+        use crate::model::{ToolCall, ToolKind, ToolUpdate};
+
+        let mut activity = Activity::default();
+
+        // A reused id starts a new call: both finished calls log their end.
+        for title in ["First", "Second"] {
+            describe(
+                &AgentEvent::ToolCall(ToolCall {
+                    id: "call-1".into(),
+                    title: title.into(),
+                    kind: ToolKind::Read,
+                    status: ToolStatus::Completed,
+                    paths: Vec::new(),
+                }),
+                &mut activity,
+                20,
+            );
+        }
+        assert_eq!(
+            activity.since(0).0,
+            vec!["tool read: First", "tool done: First", "tool read: Second", "tool done: Second"]
+        );
+
+        // Reusing an unfinished id with an empty title forgets the old title.
+        describe(
+            &AgentEvent::ToolCall(ToolCall {
+                id: "call-2".into(),
+                title: "  Stale title  ".into(),
+                kind: ToolKind::Edit,
+                status: ToolStatus::InProgress,
+                paths: Vec::new(),
+            }),
+            &mut activity,
+            21,
+        );
+        assert_eq!(activity.tool_titles.get("call-2").map(String::as_str), Some("Stale title"));
+        describe(
+            &AgentEvent::ToolCall(ToolCall {
+                id: "call-2".into(),
+                title: "   ".into(),
+                kind: ToolKind::Edit,
+                status: ToolStatus::InProgress,
+                paths: Vec::new(),
+            }),
+            &mut activity,
+            22,
+        );
+        assert!(!activity.tool_titles.contains_key("call-2"));
+        describe(
+            &AgentEvent::ToolUpdate(ToolUpdate {
+                id: "call-2".into(),
+                title: None,
+                kind: None,
+                status: Some(ToolStatus::Completed),
+                paths: Vec::new(),
+            }),
+            &mut activity,
+            23,
+        );
+        assert_eq!(activity.since(0).0.last().map(String::as_str), Some("tool done"));
+
+        // Finishing more than ACTIVITY_LINES calls drops every title and evicts the oldest ids.
+        for i in 0..(ACTIVITY_LINES + 25) {
+            describe(
+                &AgentEvent::ToolCall(ToolCall {
+                    id: format!("bounded-{i}"),
+                    title: format!("Task {i}"),
+                    kind: ToolKind::Other,
+                    status: ToolStatus::Completed,
+                    paths: Vec::new(),
+                }),
+                &mut activity,
+                30,
+            );
+        }
+        assert!(activity.tool_titles.is_empty());
+        assert_eq!(activity.tool_finished.len(), ACTIVITY_LINES);
+        assert!(!activity.tool_finished.iter().any(|id| id == "bounded-0"));
+        assert!(activity.tool_finished.iter().any(|id| id == &format!("bounded-{}", ACTIVITY_LINES + 24)));
     }
 }

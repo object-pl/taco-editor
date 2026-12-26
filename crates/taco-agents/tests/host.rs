@@ -1217,3 +1217,363 @@ fn the_sessions_of_a_repository_build_into_one_shared_cargo_target() {
         fx.wait("the agent says its target directory", |fx| activity_lines(fx, name).contains(&want).then_some(()));
     }
 }
+
+#[test]
+fn resumed_session_without_saved_transcript_splits_replayed_replies_and_tracks_live_edits() {
+    use serde_json::json;
+
+    if !have_git() {
+        return;
+    }
+    let mut fx = Fixture::new();
+    fx.host.shutdown();
+
+    let worktrees = fx.root.join("worktrees");
+    let wt = taco_agents::WorktreeManager::new(&fx.repo, worktrees.join("demo")).create("replayed", "main").unwrap();
+    let old_file = wt.path.join("README.md").to_string_lossy().into_owned();
+
+    let replay_path = fx.root.join("replay.jsonl");
+    let script_lines = [
+        json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "result": {
+                "protocolVersion": 1,
+                "agentCapabilities": {"loadSession": true},
+                "agentInfo": {"name": "fake", "version": "0"}
+            }
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": "sess-replay-42",
+                "update": {"sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": "first prompt"}}
+            }
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": "sess-replay-42",
+                "update": {
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "old-edit-1",
+                    "title": "edit README.md",
+                    "kind": "edit",
+                    "status": "completed",
+                    "locations": [{"path": old_file}]
+                }
+            }
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": "sess-replay-42",
+                "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "first reply"}}
+            }
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": "sess-replay-42",
+                "update": {"sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": "second prompt"}}
+            }
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": "sess-replay-42",
+                "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "second reply"}}
+            }
+        }),
+        json!({"jsonrpc": "2.0", "id": 2, "result": {"sessionId": "sess-replay-42"}}),
+        json!({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": "sess-replay-42",
+                "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "ack"}}
+            }
+        }),
+        json!({"jsonrpc": "2.0", "id": 3, "result": {"stopReason": "end_turn"}}),
+    ];
+    let script = script_lines.iter().map(ToString::to_string).collect::<Vec<_>>().join("\n");
+    std::fs::write(&replay_path, script).unwrap();
+
+    let store = json!({
+        "sessions": {
+            "replayed": {
+                "name": "replayed",
+                "kind": "claude-like",
+                "repo": "demo",
+                "base": "main",
+                "last_status": "stopped",
+                "acp_session_id": "sess-replay-42",
+                "activity": []
+            }
+        }
+    });
+    std::fs::write(worktrees.join("sessions.json"), serde_json::to_vec_pretty(&store).unwrap()).unwrap();
+
+    let recovery = RecoveryKey::generate();
+    let desktop = DeviceKey::generate();
+    let group = GroupState::create(&recovery, &desktop, "desktop", 1).unwrap();
+    fx.desktop = desktop;
+    let mut loadable = taco_exec::Command::new(FAKE, &[]);
+    loadable.env.push(("TACO_FAKE_REPLAY_FILE".into(), replay_path.to_string_lossy().into_owned()));
+    let config = HostConfig::new("node-a", &worktrees, Arc::new(move || group.clone()))
+        .repo("demo", &fx.repo)
+        .kind("claude-like", loadable);
+    let host = AgentHost::start(config);
+    fx.connector = InProcess::new(vec![host.clone()]);
+    fx.host = host;
+
+    assert_eq!(fx.snapshot("replayed").status, AgentStatus::Stopped);
+    assert!(activity_lines(&fx, "replayed").is_empty());
+
+    assert_eq!(
+        fx.call(AgentRequest::Resume { agent: "replayed".into(), kind: None }),
+        AgentResponse::Resumed { loaded_conversation: true }
+    );
+
+    // Without sending any new prompt, both replayed replies appear on separate lines and the last
+    // reply is already committed rather than stuck pending.
+    let lines = fx.wait("replayed last reply", |fx| {
+        let lines = activity_lines(fx, "replayed");
+        lines.iter().any(|l| l.contains("second reply")).then_some(lines)
+    });
+    assert!(lines.contains(&"tool edit: edit README.md".to_owned()), "{lines:?}");
+    assert!(lines.contains(&"tool done: edit README.md".to_owned()), "{lines:?}");
+    assert!(lines.contains(&"agent: first reply".to_owned()), "{lines:?}");
+    assert!(lines.contains(&"agent: second reply".to_owned()), "{lines:?}");
+    assert!(fx.snapshot("replayed").changed_files.is_empty(), "{:?}", fx.snapshot("replayed").changed_files);
+
+    // Consume the scripted prompt reply, then run a live edit turn and verify changed_files updates.
+    assert_eq!(fx.call(AgentRequest::Prompt { agent: "replayed".into(), text: "say ack".into() }), AgentResponse::Done);
+    fx.wait("ack turn idle", |fx| {
+        (fx.snapshot("replayed").status == AgentStatus::Idle
+            && activity_lines(fx, "replayed").contains(&"agent: ack".to_owned()))
+        .then_some(())
+    });
+
+    assert_eq!(
+        fx.call(AgentRequest::Prompt {
+            agent: "replayed".into(),
+            text: "edit src/live.rs pub fn live() -> u32 { 7 }".into(),
+        }),
+        AgentResponse::Done
+    );
+    let view = fx.wait("live edit approval", |fx| fx.pending().into_iter().next());
+    assert_eq!(fx.snapshot("replayed").changed_files, ["src/live.rs"]);
+    assert_eq!(fx.decide(&view, &fx.desktop, OptionKind::AllowOnce), AgentResponse::Decided(view.id));
+    fx.wait("live edit turn idle", |fx| (fx.snapshot("replayed").status == AgentStatus::Idle).then_some(()));
+    assert_eq!(fx.snapshot("replayed").changed_files, ["src/live.rs"]);
+}
+
+#[test]
+fn replayed_history_preserves_thoughts_message_ids_and_handshake_mode() {
+    use serde_json::json;
+
+    if !have_git() {
+        return;
+    }
+    let mut fx = Fixture::new();
+    fx.host.shutdown();
+
+    let worktrees = fx.root.join("worktrees");
+    taco_agents::WorktreeManager::new(&fx.repo, worktrees.join("demo")).create("history-check", "main").unwrap();
+
+    let replay_path = fx.root.join("history_mode.jsonl");
+    let script_lines = [
+        json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "result": {
+                "protocolVersion": 1,
+                "agentCapabilities": {"loadSession": true},
+                "agentInfo": {"name": "fake", "version": "0"}
+            }
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": "sess-history-mode",
+                "update": {"sessionUpdate": "current_mode_update", "currentModeId": "acceptEdits"}
+            }
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": "sess-history-mode",
+                "update": {
+                    "sessionUpdate": "agent_message_chunk",
+                    "content": {"type": "text", "text": "Answer: "},
+                    "messageId": "m1"
+                }
+            }
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": "sess-history-mode",
+                "update": {
+                    "sessionUpdate": "agent_thought_chunk",
+                    "content": {"type": "text", "text": "checking"}
+                }
+            }
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": "sess-history-mode",
+                "update": {
+                    "sessionUpdate": "agent_message_chunk",
+                    "content": {"type": "text", "text": "42."},
+                    "messageId": "m1"
+                }
+            }
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": "sess-history-mode",
+                "update": {
+                    "sessionUpdate": "agent_message_chunk",
+                    "content": {"type": "text", "text": "Next: "},
+                    "messageId": "m2"
+                }
+            }
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": "sess-history-mode",
+                "update": {
+                    "sessionUpdate": "tool_call_update",
+                    "toolCallId": "bg-1",
+                    "status": "in_progress"
+                }
+            }
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": "sess-history-mode",
+                "update": {
+                    "sessionUpdate": "agent_message_chunk",
+                    "content": {"type": "text", "text": "ok."},
+                    "messageId": "m2"
+                }
+            }
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": "sess-history-mode",
+                "update": {"sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": "more"}}
+            }
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": "sess-history-mode",
+                "update": {
+                    "sessionUpdate": "agent_message_chunk",
+                    "content": {"type": "text", "text": "No id"}
+                }
+            }
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": "sess-history-mode",
+                "update": {
+                    "sessionUpdate": "agent_message_chunk",
+                    "content": {"type": "text", "text": "With id"},
+                    "messageId": "m3"
+                }
+            }
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "result": {
+                "sessionId": "sess-history-mode",
+                "modes": {
+                    "currentModeId": "auto",
+                    "availableModes": [
+                        {"id": "auto", "name": "Auto"},
+                        {"id": "default", "name": "Default"},
+                        {"id": "acceptEdits", "name": "Accept Edits"},
+                        {"id": "plan", "name": "Plan"}
+                    ]
+                }
+            }
+        }),
+    ];
+    let script = script_lines.iter().map(ToString::to_string).collect::<Vec<_>>().join("\n");
+    std::fs::write(&replay_path, script).unwrap();
+
+    let store = json!({
+        "sessions": {
+            "history-check": {
+                "name": "history-check",
+                "kind": "claude-like",
+                "repo": "demo",
+                "base": "main",
+                "last_status": "stopped",
+                "acp_session_id": "sess-history-mode",
+                "mode": "plan",
+                "activity": []
+            }
+        }
+    });
+    std::fs::write(worktrees.join("sessions.json"), serde_json::to_vec_pretty(&store).unwrap()).unwrap();
+
+    let recovery = RecoveryKey::generate();
+    let desktop = DeviceKey::generate();
+    let group = GroupState::create(&recovery, &desktop, "desktop", 1).unwrap();
+    let mut loadable = taco_exec::Command::new(FAKE, &[]);
+    loadable.env.push(("TACO_FAKE_REPLAY_FILE".into(), replay_path.to_string_lossy().into_owned()));
+    let config = HostConfig::new("node-a", &worktrees, Arc::new(move || group.clone()))
+        .repo("demo", &fx.repo)
+        .kind("claude-like", loadable);
+    let host = AgentHost::start(config);
+    fx.connector = InProcess::new(vec![host.clone()]);
+    fx.host = host;
+
+    assert_eq!(
+        fx.call(AgentRequest::Resume { agent: "history-check".into(), kind: None }),
+        AgentResponse::Resumed { loaded_conversation: true }
+    );
+
+    let lines = fx.wait("history pumped", |fx| {
+        let lines = activity_lines(fx, "history-check");
+        lines.iter().any(|l| l.contains("With id")).then_some(lines)
+    });
+    assert_eq!(
+        lines,
+        vec![
+            "resumed session on agent/history-check",
+            "agent: Answer: 42.",
+            "agent: Next: ok.",
+            "agent: No id",
+            "agent: With id",
+        ]
+    );
+    assert_eq!(fx.snapshot("history-check").mode, Some(SessionMode::Plan));
+}

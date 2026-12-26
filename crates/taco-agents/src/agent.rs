@@ -77,9 +77,22 @@ pub struct Agent {
     /// When the turn the agent started without a prompt last showed activity; `None` outside
     /// such a turn.
     agent_turn: Option<Instant>,
-    /// Notifications stashed during the handshake (the replay of `session/load`), which never
-    /// start a turn of the agent.
+    /// Notifications stashed during the handshake, which never start a turn of the agent.
     replayed: usize,
+    /// Notifications stashed directly by `session/load` when its replay is kept.
+    history: usize,
+    /// Open message of the `session/load` history: `None` when no message is open, `Some(None)`
+    /// for an open message without `messageId`, `Some(Some(id))` for one with `messageId`.
+    history_message: Option<Option<String>>,
+    /// Pending activity-message flushes for [`Agent::pump_step`] (before and after this step's events).
+    replay_flush: (bool, bool),
+}
+
+pub(crate) struct PumpStep {
+    pub events: Vec<AgentEvent>,
+    pub received: bool,
+    pub flush_before: bool,
+    pub flush_after: bool,
 }
 
 /// Splits a path into components with `.` and `..` resolved, without touching the disk.
@@ -260,7 +273,9 @@ impl Agent {
                 .into_iter()
                 .collect();
             let supports_load = dialect.supports_load_session(&answer);
-            let (session, mode_source, resume_mode) = if let Some(prev) = previous_session.filter(|s| !s.is_empty()) {
+            let (session, mode_source, resume_mode, history) = if let Some(prev) =
+                previous_session.filter(|s| !s.is_empty())
+            {
                 if supports_load {
                     match conn.call(
                         dialect.methods().load_session,
@@ -268,19 +283,23 @@ impl Agent {
                         handshake_timeout,
                     ) {
                         Ok(loaded) => {
-                            if discard_replay {
+                            let history = if discard_replay {
                                 conn.discard_stashed_notifications(dialect.methods().update);
-                            }
-                            (prev.to_owned(), loaded, ResumeMode::Loaded)
+                                0
+                            } else {
+                                conn.stashed_notifications(dialect.methods().update)
+                            };
+                            (prev.to_owned(), loaded, ResumeMode::Loaded, history)
                         }
                         Err(_) => {
+                            conn.discard_stashed_notifications(dialect.methods().update);
                             let created = conn.call(
                                 dialect.methods().new_session,
                                 dialect.new_session_params_with_mcp(&cwd, &mcp_servers),
                                 handshake_timeout,
                             )?;
                             let session = dialect.session_id(&created)?;
-                            (session, created, ResumeMode::FreshConversation)
+                            (session, created, ResumeMode::FreshConversation, 0)
                         }
                     }
                 } else {
@@ -290,7 +309,7 @@ impl Agent {
                         handshake_timeout,
                     )?;
                     let session = dialect.session_id(&created)?;
-                    (session, created, ResumeMode::UnsupportedNewConversation)
+                    (session, created, ResumeMode::UnsupportedNewConversation, 0)
                 }
             } else {
                 let created = conn.call(
@@ -301,7 +320,7 @@ impl Agent {
                 let session = dialect.session_id(&created)?;
                 let mode =
                     if supports_load { ResumeMode::FreshConversation } else { ResumeMode::UnsupportedNewConversation };
-                (session, created, mode)
+                (session, created, mode, 0)
             };
             // Best effort: an agent that refuses keeps its own mode, and whatever it asks still reaches the inbox.
             // A mode the agent does not offer (Plan of an agent without it) starts the session in `default`.
@@ -312,9 +331,9 @@ impl Agent {
             {
                 mode_id = Some(wanted.acp_id().to_owned());
             }
-            Ok::<_, AgentError>((dialect, session, resume_mode, modes, mode_id))
+            Ok::<_, AgentError>((dialect, session, resume_mode, modes, mode_id, history))
         })();
-        let (dialect, session, resume_mode, modes, mode_id) = match handshake {
+        let (dialect, session, resume_mode, modes, mode_id, history) = match handshake {
             Ok(ok) => ok,
             Err(e) => {
                 let _ = child.kill();
@@ -356,6 +375,9 @@ impl Agent {
             mode_request: None,
             agent_turn: None,
             replayed,
+            history,
+            history_message: None,
+            replay_flush: (false, false),
         };
         agent.set_status(AgentStatus::Idle);
         Ok((agent, resume_mode))
@@ -443,12 +465,22 @@ impl Agent {
         Ok(())
     }
 
-    /// Takes the changed files from git, which is the truth about the worktree. The files the
-    /// agent announced are forgotten; new announcements add to the git list again.
+    /// Takes the changed files from git, which is the truth about finished work in the worktree.
+    /// Finished tool calls are forgotten; calls that are still open stay until they or the turn end.
     pub fn refresh_changed_files(&mut self) -> Result<()> {
         self.git_files = worktree::changed_files(&self.worktree.path)?.into_iter().collect();
-        self.calls.clear();
+        self.calls.retain(|_, (_, status, _)| matches!(status, ToolStatus::Pending | ToolStatus::InProgress));
         Ok(())
+    }
+
+    /// Closes the calls that are still open when a turn ends: the end of an interrupted call may
+    /// never be reported, and it must not reach into the next turn.
+    fn close_calls(&mut self) {
+        for (_, status, _) in self.calls.values_mut() {
+            if matches!(status, ToolStatus::Pending | ToolStatus::InProgress) {
+                *status = ToolStatus::Completed;
+            }
+        }
     }
 
     /// The version of the newest event; it grows with every event the agent reports.
@@ -509,6 +541,7 @@ impl Agent {
         self.conn.notify(methods.cancel, params)?;
         self.answer_all_cancelled(inbox, now)?;
         if self.prompt.is_none() && self.agent_turn.take().is_some() {
+            self.close_calls();
             self.emit(AgentEvent::TurnEnded(StopReason::Cancelled));
             self.set_status(AgentStatus::Idle);
         }
@@ -533,18 +566,15 @@ impl Agent {
     /// inbox are delivered first, so a decision made on a tablet reaches the agent on the next
     /// call. Returns the events this call produced.
     pub fn pump(&mut self, inbox: &mut Inbox, now: u64, timeout: Duration) -> Result<Vec<AgentEvent>> {
-        self.pump_step(inbox, now, timeout).map(|(events, _)| events)
+        self.pump_step(inbox, now, timeout).map(|step| step.events)
     }
 
     /// Like [`Agent::pump`], also reporting whether a protocol message was received (even if it
-    /// produced no `AgentEvent`, e.g. `available_commands_update` or auth status notifications).
-    pub(crate) fn pump_step(
-        &mut self,
-        inbox: &mut Inbox,
-        now: u64,
-        timeout: Duration,
-    ) -> Result<(Vec<AgentEvent>, bool)> {
+    /// produced no `AgentEvent`, e.g. `available_commands_update` or auth status notifications)
+    /// and whether replayed history crossed a turn boundary or ended.
+    pub(crate) fn pump_step(&mut self, inbox: &mut Inbox, now: u64, timeout: Duration) -> Result<PumpStep> {
         let before = self.version;
+        self.replay_flush = (false, false);
         self.deliver(inbox)?;
         let mut received = false;
         if self.alive
@@ -554,7 +584,13 @@ impl Agent {
             self.handle(message, inbox, now)?;
         }
         self.end_quiet_agent_turn();
-        Ok((self.changes_since(before).into_iter().map(|(_, e)| e).collect(), received))
+        let (flush_before, flush_after) = std::mem::take(&mut self.replay_flush);
+        Ok(PumpStep {
+            events: self.changes_since(before).into_iter().map(|(_, e)| e).collect(),
+            received,
+            flush_before,
+            flush_after,
+        })
     }
 
     fn deliver(&mut self, inbox: &mut Inbox) -> Result<()> {
@@ -577,11 +613,53 @@ impl Agent {
             Message::Notification { method, params } if method == methods.update => {
                 let replay = self.replayed > 0;
                 self.replayed = self.replayed.saturating_sub(1);
+                let in_history = self.history > 0;
+                self.history = self.history.saturating_sub(1);
+                if in_history && self.dialect.is_user_message(&params) {
+                    self.history_message = None;
+                    self.replay_flush.0 = true;
+                }
                 if let Some(update) = self.dialect.decode_update(&params) {
-                    if !replay && update.is_activity() {
+                    if in_history {
+                        match &update {
+                            Update::Message(t) if !t.is_empty() => {
+                                let msg_id = self.dialect.message_id(&params);
+                                if let Some(open) = &self.history_message
+                                    && open.as_deref() != msg_id
+                                {
+                                    self.replay_flush.0 = true;
+                                }
+                                self.history_message = Some(msg_id.map(str::to_owned));
+                            }
+                            Update::ToolCall(_) => {
+                                self.history_message = None;
+                                self.replay_flush.0 = true;
+                            }
+                            Update::ToolUpdate(up)
+                                if matches!(up.status, Some(ToolStatus::Completed | ToolStatus::Failed)) =>
+                            {
+                                self.history_message = None;
+                                self.replay_flush.0 = true;
+                            }
+                            Update::Plan(entries) if !entries.is_empty() => {
+                                self.history_message = None;
+                                self.replay_flush.0 = true;
+                            }
+                            Update::Message(_)
+                            | Update::Thought(_)
+                            | Update::ToolUpdate(_)
+                            | Update::Plan(_)
+                            | Update::Usage(_)
+                            | Update::Mode(_) => {}
+                        }
+                    } else if !replay && update.is_activity() {
                         self.note_agent_activity();
                     }
-                    self.apply(update);
+                    self.apply(update, in_history);
+                }
+                if in_history && self.history == 0 {
+                    self.history_message = None;
+                    self.replay_flush.1 = true;
                 }
             }
             Message::Notification { .. } => {}
@@ -599,6 +677,7 @@ impl Agent {
             Message::Response { id, result } if Some(&id) == self.prompt.map(Value::from).as_ref() => {
                 self.prompt = None;
                 self.task = None;
+                self.close_calls();
                 match result {
                     Ok(value) => {
                         let done = self.dialect.decode_prompt_result(&value);
@@ -624,6 +703,7 @@ impl Agent {
                 self.agent_turn = None;
                 self.prompt = None;
                 self.task = None;
+                self.close_calls();
                 self.answer_all_cancelled(inbox, now).ok();
                 let status = if self.stopping {
                     AgentStatus::Stopped
@@ -692,32 +772,36 @@ impl Agent {
         Ok(())
     }
 
-    fn apply(&mut self, update: Update) {
+    fn apply(&mut self, update: Update, in_history: bool) {
         match update {
             Update::Message(t) => self.emit(AgentEvent::Message(t)),
             Update::Thought(t) => self.emit(AgentEvent::Thought(t)),
             Update::ToolCall(call) => {
-                self.calls.insert(call.id.clone(), (call.kind, call.status, call.paths.clone()));
+                if !in_history {
+                    self.calls.insert(call.id.clone(), (call.kind, call.status, call.paths.clone()));
+                }
                 self.emit(AgentEvent::ToolCall(call));
             }
             Update::ToolUpdate(up) => {
-                let entry =
-                    self.calls.entry(up.id.clone()).or_insert((ToolKind::Other, ToolStatus::Pending, Vec::new()));
-                if let Some(kind) = up.kind {
-                    entry.0 = kind;
-                }
-                if let Some(status) = up.status {
-                    entry.1 = status;
-                }
-                if !up.paths.is_empty() {
-                    entry.2 = up.paths.clone();
+                if !in_history {
+                    let entry =
+                        self.calls.entry(up.id.clone()).or_insert((ToolKind::Other, ToolStatus::Pending, Vec::new()));
+                    if let Some(kind) = up.kind {
+                        entry.0 = kind;
+                    }
+                    if let Some(status) = up.status {
+                        entry.1 = status;
+                    }
+                    if !up.paths.is_empty() {
+                        entry.2 = up.paths.clone();
+                    }
                 }
                 self.emit(AgentEvent::ToolUpdate(up));
             }
             Update::Plan(entries) => self.emit(AgentEvent::Plan(entries)),
             Update::Usage(report) => self.add_usage(report),
             Update::Mode(id) => {
-                if self.mode_id.as_deref() != Some(id.as_str()) {
+                if !in_history && self.mode_id.as_deref() != Some(id.as_str()) {
                     self.mode_id = Some(id);
                     self.emit(AgentEvent::ModeChanged(self.mode()));
                 }
@@ -752,6 +836,7 @@ impl Agent {
             return;
         }
         self.agent_turn = None;
+        self.close_calls();
         self.emit(AgentEvent::TurnEnded(StopReason::EndTurn));
         if self.status == AgentStatus::Working {
             self.set_status(AgentStatus::Idle);

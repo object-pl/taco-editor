@@ -63,6 +63,15 @@ pub trait Dialect: Send + Sync {
     fn cancel_params(&self, session: &str) -> Value;
     /// `None` for updates Taco has no use for (user message echoes, command lists).
     fn decode_update(&self, params: &Value) -> Option<Update>;
+    /// Whether a `session/update` notification is a user prompt chunk (`user_message_chunk`),
+    /// which separates turns when `session/load` replays a conversation.
+    fn is_user_message(&self, _params: &Value) -> bool {
+        false
+    }
+    /// The protocol message id of an `agent_message_chunk`, when the agent sends one.
+    fn message_id<'a>(&self, _params: &'a Value) -> Option<&'a str> {
+        None
+    }
     fn decode_permission(&self, params: &Value) -> Result<RawPermission>;
     fn encode_outcome(&self, outcome: &Outcome) -> Value;
     fn decode_prompt_result(&self, result: &Value) -> PromptResult;
@@ -277,6 +286,15 @@ impl Dialect for V1 {
             "current_mode_update" => text(update, "currentModeId").map(|id| Update::Mode(id.to_owned())),
             _ => None,
         }
+    }
+
+    fn is_user_message(&self, params: &Value) -> bool {
+        params.get("update").and_then(|u| text(u, "sessionUpdate")) == Some("user_message_chunk")
+    }
+
+    fn message_id<'a>(&self, params: &'a Value) -> Option<&'a str> {
+        let update = params.get("update")?;
+        (text(update, "sessionUpdate") == Some("agent_message_chunk")).then(|| text(update, "messageId")).flatten()
     }
 
     fn decode_permission(&self, params: &Value) -> Result<RawPermission> {
