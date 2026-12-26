@@ -25,7 +25,7 @@ Taco opens one or more folders as a workspace, manages files and folders inside 
 | New file / New folder / Rename / Delete | Folder of the selected/context-clicked node (falling back to active file's folder, then primary root) | Unchanged |
 | Terminal | Active file's root folder (falling back to primary root) | Unchanged |
 | Source control (Git changes) & Diff | Active file's root folder (falling back to primary root) | Unchanged |
-| Tasks & Test explorer | Active file's root folder (falling back to primary root) for running tasks; test discovery scans all roots | Unchanged |
+| Tasks & Test explorer | Active file's root folder (falling back to primary root) for reading `.taco/tasks.toml` and `Cargo.toml` and running tasks, with that folder's key shown in the Tasks header; test discovery scans all roots | Unchanged |
 | Project settings (`.taco/settings.toml`) | Primary (first) root | Unchanged |
 | Language server (LSP) | Primary (first) root (translating primary-root buffer ids to and from `file://` URIs) | Unchanged |
 | Session (git handover) | Primary (first) root (one git repository per session, see `docs/spec.md` §6) | Unchanged |

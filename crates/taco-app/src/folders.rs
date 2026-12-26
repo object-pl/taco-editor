@@ -454,7 +454,7 @@ impl App {
         self.read_project_settings();
         self.apply_settings(cx);
         self.services.watch = None;
-        self.tasks_load(true);
+        self.tasks_load(cx, true);
         self.refresh_problems(cx);
         cx.notify();
     }

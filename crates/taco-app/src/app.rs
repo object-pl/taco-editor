@@ -1660,11 +1660,11 @@ impl App {
     /// true when the panel was shown too (the agents panel and the list of changes show themselves).
     pub(crate) fn prepare_panel(&mut self, cx: &mut Cx, p: Panel) -> bool {
         match p {
-            Panel::Tasks => self.tasks_load(false),
+            Panel::Tasks => self.tasks_load(cx, false),
             // The panel shows what the node knows now.
             Panel::Group => self.group.next_poll = 0.0,
             Panel::Tests => {
-                self.tasks_load(false);
+                self.tasks_load(cx, false);
                 if self.tasks.model.is_empty() {
                     self.tests_discover(cx);
                 }

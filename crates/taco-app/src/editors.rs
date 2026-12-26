@@ -336,6 +336,9 @@ impl App {
         {
             self.claim_view(cx, &pane, &buffer);
         }
+        if self.panel_open(cx, crate::panels::Panel::Tasks) {
+            self.tasks_load(cx, false);
+        }
     }
 
     /// A view for every buffer of every pane; none for a buffer that left the pane.
