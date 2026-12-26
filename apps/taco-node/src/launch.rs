@@ -26,6 +26,10 @@ impl TaskLauncher for NodeLauncher {
         format!("the group, through node {}", self.handles.name)
     }
 
+    fn max_parallel(&self) -> usize {
+        1
+    }
+
     fn launch(&self, spec: LaunchSpec) -> io::Result<LaunchHandle> {
         let args: Vec<&str> = spec.command.args.iter().map(String::as_str).collect();
         let mut announce = Announce::new(&spec.command.program, &args, spec.kind, &spec.project);

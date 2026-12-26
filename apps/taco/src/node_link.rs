@@ -330,6 +330,10 @@ impl TaskLauncher for Handle {
         self.0.with(|s| s.tasks.needs_snapshot()).unwrap_or(true)
     }
 
+    fn max_parallel(&self) -> usize {
+        self.0.with(|s| s.tasks.max_parallel()).unwrap_or(1)
+    }
+
     /// Called on the window's thread: it does not wait for the network to come up, it says so.
     fn launch(&self, spec: LaunchSpec) -> io::Result<LaunchHandle> {
         match self.0.with(|s| s.tasks.launch(spec)) {

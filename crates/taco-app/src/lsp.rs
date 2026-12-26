@@ -392,9 +392,9 @@ impl App {
     }
 
     /// Rebuilds the problems list from the language server's diagnostics and the compiler
-    /// messages of the last task.
+    /// messages of tasks in the active workspace's folders.
     pub(crate) fn refresh_problems(&mut self, cx: &mut Cx) {
-        let extra = self.tasks.diagnostics.clone();
+        let extra = self.active_task_problems();
         let Some(live) = self.slots.get_mut(self.active).and_then(|s| s.live.as_mut()) else { return };
         let mut all: Vec<Problem> =
             live.lsp.as_ref().map(|l| l.diagnostics.values().flatten().cloned().collect()).unwrap_or_default();
@@ -424,6 +424,7 @@ impl App {
         // The server is being asked for and a device is being dialed (it slept): said once, below.
         let mut waiting = false;
         let mut settled = false;
+        let mut changed = false;
         let primary_prefix = self.active_slot().and_then(|s| s.primary_prefix());
         {
             let Some(live) = self.slots.get_mut(self.active).and_then(|s| s.live.as_mut()) else { return };
@@ -458,7 +459,6 @@ impl App {
                     Err(TryRecvError::Disconnected) => lsp.state = State::Failed,
                 }
             }
-            let mut changed = false;
             if let State::Ready { client, .. } = &lsp.state {
                 for b in &live.buffers {
                     if let Some(doc) = lsp.docs.get_mut(&b.id) {
@@ -498,15 +498,9 @@ impl App {
                 let at = cx.now() + 0.25;
                 cx.request_frame_at(at);
             }
-            if changed {
-                let mut all: Vec<Problem> = lsp.diagnostics.values().flatten().cloned().collect();
-                all.extend(self.tasks.diagnostics.iter().cloned());
-                all.sort_by(|a, b| (&a.path, a.line, a.column).cmp(&(&b.path, b.line, b.column)));
-                if all != live.problems {
-                    live.problems = all;
-                    cx.notify();
-                }
-            }
+        }
+        if changed {
+            self.refresh_problems(cx);
         }
         for (id, params) in edits {
             self.apply_server_edit(cx, id, &params);

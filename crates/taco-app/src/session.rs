@@ -13,6 +13,7 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -92,6 +93,7 @@ pub struct SessionClient {
     tx: Sender<Wire>,
     rx: Receiver<Event>,
     done: Receiver<()>,
+    closed: AtomicBool,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -104,16 +106,34 @@ impl SessionClient {
             run(config, commands, events);
             let _ = finished.send(());
         })?;
-        Ok(SessionClient { tx, rx, done, thread: Some(thread) })
+        Ok(SessionClient { tx, rx, done, closed: AtomicBool::new(false), thread: Some(thread) })
     }
 
     pub fn send(&self, command: Command) {
-        let _ = self.tx.send(Wire::Command(command));
+        if self.tx.send(Wire::Command(command)).is_err() {
+            self.closed.store(true, Ordering::Relaxed);
+        }
     }
 
-    /// Everything that arrived since the last call.
+    /// Everything that arrived since the last call. Notes when the session thread has exited.
     pub fn poll(&self) -> Vec<Event> {
-        self.rx.try_iter().collect()
+        let mut out = Vec::new();
+        loop {
+            match self.rx.try_recv() {
+                Ok(event) => out.push(event),
+                Err(mpsc::TryRecvError::Empty) => break,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.closed.store(true, Ordering::Relaxed);
+                    break;
+                }
+            }
+        }
+        out
+    }
+
+    /// True once the session thread has disconnected either channel.
+    pub fn is_closed(&self) -> bool {
+        self.closed.load(Ordering::Relaxed)
     }
 }
 

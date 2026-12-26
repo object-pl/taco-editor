@@ -859,6 +859,8 @@ impl App {
         }
         self.start_language_server();
         self.ensure_session();
+        self.tasks_on_workspace_activated(cx);
+        self.refresh_problems(cx);
     }
 
     /// Drops the active workspace's `Live`. Unsaved buffers are the caller's to check.
@@ -1767,7 +1769,7 @@ impl App {
             "view.move_editor" => self.move_editor(cx),
             "view.close_editor" => self.close_editor_panel(cx),
             "task.stop" => self.handle_tasks(cx, crate::tasks::TaskMsg::Stop),
-            "task.build" => self.handle_tasks(cx, crate::tasks::TaskMsg::Run(0)),
+            "task.build" => self.run_build_command(cx),
             "tests.run_all" => self.handle_tasks(cx, crate::tasks::TaskMsg::TestsRunAll),
             "tests.run_failed" => self.handle_tasks(cx, crate::tasks::TaskMsg::TestsRunFailed),
             "tests.run_caret" => self.handle_tasks(cx, crate::tasks::TaskMsg::TestsRunAtCaret),
