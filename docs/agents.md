@@ -362,6 +362,8 @@ table says so.
 | `--command-timeout` | seconds a command may run | 120 |
 | `--no-thinking` | `chat_template_kwargs.enable_thinking = false` for a model that thinks first (`openai` only) | off |
 | `--no-prompt-cache` | send no `cache_control` markers (`anthropic` only); for a server that refuses them | off: the system prompt and the tools are marked for caching |
+| `--session-dir PATH` (`TACO_AGENT_SESSION_DIR`) | folder for saved session histories | `sessions` in `$XDG_STATE_HOME/taco-agent` or `~/.local/state/taco-agent` on Unix, `%LOCALAPPDATA%\taco-agent` on Windows |
+| `--no-save-sessions` | turn session saving off | off |
 
 Notes on the Taco agent:
 
@@ -379,6 +381,16 @@ Notes on the Taco agent:
   because Taco offers none yet. The command does not inherit the key. A timeout of 120 seconds ends it with its
   process tree, and so does a cancel.
 - `AGENTS.md` in the worktree (8,000 bytes at most) is added to the system prompt.
+- Each session gets a random `taco-<32 hex>` id. Its `<id>.json` file in the session folder is created at `session/new`
+  and updated after every tool step and every turn. On Unix the file is `0600`, a new folder gets `0700` and an
+  existing one is left alone; on Windows a folder given with `--session-dir` takes the access rights of its parent
+  folder. `taco-agent` does not write its own key or its environment to the file, but prompts, file contents that were
+  read and the output of commands are part of the conversation and are saved as they are. One session must not be used
+  by two processes at the same time, because the last one to write wins. `session/load` replays the saved messages and
+  tool calls as `session/update` notifications and continues the conversation when the file exists, is at most 16 MiB,
+  and its folder matches `cwd`; otherwise it returns an error so the node starts a fresh session. Own session and
+  `.tmp` files untouched for 30 days are deleted at start without following symlinks inside the folder.
+  `--no-save-sessions` (or an unusable folder) announces `loadSession: false`.
 - The Anthropic provider has been run against the scripted server only; no key has been used with the real service.
   To turn it on, add a kind with `args = ["--provider", "anthropic"]` and the key in `[agents.kinds.NAME.env]` as
   `ANTHROPIC_API_KEY`, and check the first session by hand. The current ids are `claude-opus-5-5`,

@@ -4,29 +4,377 @@
 //! stays free for `session/cancel` and for the answers to the permission requests the turn sent.
 //! Everything written to the client goes through one lock, so lines never mix.
 //!
-//! Methods answered: `initialize`, `session/new`, `session/prompt`, `session/set_mode` (a no-op:
-//! the agent offers no modes) and the notification `session/cancel`. The agent asks the client for
-//! `session/request_permission` and for nothing else; it uses neither the client's file system nor
-//! its terminal (Taco offers neither), so edits and commands happen in the agent's own process,
-//! after the client allowed them.
+//! Methods answered: `initialize`, `session/new`, `session/load`, `session/prompt`, `session/set_mode`
+//! (a no-op: the agent offers no modes) and the notification `session/cancel`. The agent asks the
+//! client for `session/request_permission` and for nothing else; it uses neither the client's file
+//! system nor its terminal (Taco offers neither), so edits and commands happen in the agent's own
+//! process, after the client allowed them.
+//!
+//! Each session gets a random `taco-<32 hex>` id. Its file `<session-dir>/<id>.json` is created at
+//! `session/new` and updated after every tool step and at the end of every turn through a `0600`
+//! temporary file in the same folder, before `session/prompt` is answered; new folders get `0700`,
+//! and existing ones are not changed. When the agent starts, its own session and `.tmp` files in
+//! the session folder untouched for 30 days are removed without following symlinks inside the
+//! folder. `initialize` announces `loadSession: true` only when saving is on and the folder can be
+//! written. `session/load` keeps a live session or reads `<id>.json` (up to 16 MiB) when its
+//! version and `cwd` match, repairs the history, replays the conversation as `session/update`
+//! notifications, and answers `{}`.
 
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader, Read, Write};
-use std::path::PathBuf;
+use std::io::{self, BufRead, BufReader, Read, Write};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
+use rand::RngCore;
 use serde_json::{Value, json};
 use taco_agents::rpc::{self, Message, RpcError};
 
 use crate::config::Config;
-use crate::provider::Provider;
+use crate::provider::{Msg, Provider, ToolCall};
 use crate::session::{self, Events, Session, Stop, Turn};
-use crate::tools::{Approval, Approver, Ask, Described};
+use crate::tools::{self, Approval, Approver, Ask, Described};
 
 const NOTES_BYTES: usize = 8000;
+const SESSION_FORMAT_VERSION: u64 = 1;
+const SESSION_PREFIX: &str = "taco-";
+const SESSION_HEX_LEN: usize = 32;
+const TMP_HEX_LEN: usize = 16;
+const MAX_SESSION_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_SESSION_AGE: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+
+fn to_hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn is_hex(s: &str, len: usize) -> bool {
+    s.len() == len && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+fn new_session_id() -> String {
+    let mut bytes = [0u8; 16];
+    rand::rngs::OsRng.fill_bytes(&mut bytes);
+    format!("{SESSION_PREFIX}{}", to_hex(&bytes))
+}
+
+pub(crate) fn valid_session_id(id: &str) -> bool {
+    id.strip_prefix(SESSION_PREFIX).is_some_and(|hex| is_hex(hex, SESSION_HEX_LEN))
+}
+
+fn is_own_session_file(name: &str) -> bool {
+    if let Some(id) = name.strip_suffix(".json") {
+        return valid_session_id(id);
+    }
+    if let Some(hex) = name.strip_prefix(".check.").and_then(|s| s.strip_suffix(".tmp")) {
+        return is_hex(hex, TMP_HEX_LEN);
+    }
+    if let Some(rest) = name.strip_prefix('.').and_then(|s| s.strip_suffix(".tmp"))
+        && let Some((id, hex)) = rest.rsplit_once('.')
+    {
+        return valid_session_id(id) && is_hex(hex, TMP_HEX_LEN);
+    }
+    false
+}
+
+fn encode_messages(history: &[Msg]) -> Vec<Value> {
+    history
+        .iter()
+        .map(|msg| match msg {
+            Msg::User(text) => json!({"role": "user", "text": text}),
+            Msg::Assistant { text, calls } => json!({
+                "role": "assistant",
+                "text": text,
+                "calls": calls
+                    .iter()
+                    .map(|c| json!({"id": c.id, "name": c.name, "arguments": c.arguments}))
+                    .collect::<Vec<_>>(),
+            }),
+            Msg::ToolResult { call_id, name, text, error } => json!({
+                "role": "tool",
+                "call_id": call_id,
+                "name": name,
+                "text": text,
+                "error": error,
+            }),
+        })
+        .collect()
+}
+
+fn decode_message(item: &Value) -> Option<Msg> {
+    match item.get("role")?.as_str()? {
+        "user" => Some(Msg::User(item.get("text")?.as_str()?.to_owned())),
+        "assistant" => {
+            let text = item.get("text")?.as_str()?.to_owned();
+            let raw_calls = item.get("calls")?.as_array()?;
+            let mut calls = Vec::with_capacity(raw_calls.len());
+            for c in raw_calls {
+                let id = c.get("id")?.as_str().filter(|s| !s.is_empty())?.to_owned();
+                let name = c.get("name")?.as_str().filter(|s| !s.is_empty())?.to_owned();
+                let arguments = c.get("arguments")?.as_str()?.to_owned();
+                calls.push(ToolCall { id, name, arguments });
+            }
+            Some(Msg::Assistant { text, calls })
+        }
+        "tool" => Some(Msg::ToolResult {
+            call_id: item.get("call_id")?.as_str()?.to_owned(),
+            name: item.get("name")?.as_str()?.to_owned(),
+            text: item.get("text")?.as_str()?.to_owned(),
+            error: item.get("error")?.as_bool()?,
+        }),
+        _ => None,
+    }
+}
+
+fn ensure_session_dir(dir: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        let mut builder = std::fs::DirBuilder::new();
+        builder.recursive(true).mode(0o700);
+        builder.create(dir)?;
+    }
+    #[cfg(not(unix))]
+    std::fs::create_dir_all(dir)?;
+    if !std::fs::metadata(dir)?.is_dir() {
+        return Err(io::Error::other("the session folder is not a directory"));
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn open_new_private_file(path: &Path) -> io::Result<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(path)
+}
+
+#[cfg(not(unix))]
+fn open_new_private_file(path: &Path) -> io::Result<std::fs::File> {
+    std::fs::OpenOptions::new().write(true).create_new(true).open(path)
+}
+
+fn prune_old_sessions(dir: &Path) {
+    if !std::fs::metadata(dir).is_ok_and(|m| m.is_dir()) {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    let now = SystemTime::now();
+    for entry in entries.flatten() {
+        let file_name = entry.file_name();
+        let Some(name) = file_name.to_str() else { continue };
+        if !is_own_session_file(name) {
+            continue;
+        }
+        let path = entry.path();
+        let Ok(meta) = std::fs::symlink_metadata(&path) else { continue };
+        if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+            continue;
+        }
+        let Ok(modified) = meta.modified() else { continue };
+        if let Ok(age) = now.duration_since(modified)
+            && age > MAX_SESSION_AGE
+        {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+}
+
+fn prepare_session_dir(dir: &Path) -> bool {
+    if ensure_session_dir(dir).is_err() {
+        return false;
+    }
+    let mut rand_bytes = [0u8; 8];
+    rand::rngs::OsRng.fill_bytes(&mut rand_bytes);
+    let probe = dir.join(format!(".check.{}.tmp", to_hex(&rand_bytes)));
+    let Ok(file) = open_new_private_file(&probe) else {
+        return false;
+    };
+    drop(file);
+    let _ = std::fs::remove_file(&probe);
+    prune_old_sessions(dir);
+    true
+}
+
+fn same_root(a: &Path, b: &Path) -> bool {
+    if a == b {
+        return true;
+    }
+    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        (Ok(ca), Ok(cb)) => ca == cb,
+        _ => false,
+    }
+}
+
+fn rename_session_file(from: &Path, to: &Path) -> io::Result<()> {
+    let mut attempts = if cfg!(windows) { 5 } else { 1 };
+    loop {
+        match std::fs::rename(from, to) {
+            Ok(()) => return Ok(()),
+            Err(e) => {
+                attempts -= 1;
+                if attempts == 0 {
+                    return Err(e);
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+    }
+}
+
+fn write_session_file(dir: &Path, session_id: &str, root: &Path, history: &[Msg]) -> io::Result<()> {
+    if !valid_session_id(session_id) {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid session id"));
+    }
+    let root = root
+        .to_str()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "the session root is not valid UTF-8"))?;
+    ensure_session_dir(dir)?;
+    let payload = json!({
+        "version": SESSION_FORMAT_VERSION,
+        "session_id": session_id,
+        "root": root,
+        "messages": encode_messages(history),
+    });
+    let bytes = serde_json::to_vec(&payload).map_err(io::Error::other)?;
+    let mut rand_bytes = [0u8; 8];
+    rand::rngs::OsRng.fill_bytes(&mut rand_bytes);
+    let tmp_path = dir.join(format!(".{session_id}.{}.tmp", to_hex(&rand_bytes)));
+    let mut file = open_new_private_file(&tmp_path)?;
+    let written = (|| -> io::Result<()> {
+        file.write_all(&bytes)?;
+        file.sync_all()
+    })();
+    drop(file);
+    if let Err(e) = written {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(e);
+    }
+    let final_path = dir.join(format!("{session_id}.json"));
+    if let Err(e) = rename_session_file(&tmp_path, &final_path) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(e);
+    }
+    Ok(())
+}
+
+fn read_session_file(dir: &Path, session_id: &str, expected_cwd: &Path) -> Result<Vec<Msg>, String> {
+    if !valid_session_id(session_id) {
+        return Err("invalid session id".into());
+    }
+    let path = dir.join(format!("{session_id}.json"));
+    let meta = std::fs::symlink_metadata(&path).map_err(|_| "unknown session".to_owned())?;
+    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+        return Err("session entry is not a regular file".into());
+    }
+    if meta.len() > MAX_SESSION_BYTES {
+        return Err("session file exceeds 16 MiB".into());
+    }
+    let file = std::fs::File::open(&path).map_err(|e| format!("could not open session file: {e}"))?;
+    let opened_meta = file.metadata().map_err(|e| format!("could not inspect session file: {e}"))?;
+    if !opened_meta.is_file() {
+        return Err("session entry is not a regular file".into());
+    }
+    if opened_meta.len() > MAX_SESSION_BYTES {
+        return Err("session file exceeds 16 MiB".into());
+    }
+    let mut bytes = Vec::with_capacity(opened_meta.len() as usize);
+    file.take(MAX_SESSION_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("could not read session file: {e}"))?;
+    if bytes.len() as u64 > MAX_SESSION_BYTES {
+        return Err("session file exceeds 16 MiB".into());
+    }
+    let doc: Value = serde_json::from_slice(&bytes).map_err(|_| "damaged session file".to_owned())?;
+    let Some(version) = doc.get("version").and_then(Value::as_u64) else {
+        return Err("damaged session file: missing version".into());
+    };
+    if version != SESSION_FORMAT_VERSION {
+        return Err(format!("unsupported session format version {version}"));
+    }
+    let Some(saved_id) = doc.get("session_id").and_then(Value::as_str) else {
+        return Err("damaged session file: missing session_id".into());
+    };
+    if saved_id != session_id {
+        return Err("damaged session file: session_id mismatch".into());
+    }
+    let Some(saved_root) = doc.get("root").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
+        return Err("damaged session file: missing root".into());
+    };
+    let saved_root_path = PathBuf::from(saved_root);
+    if !saved_root_path.is_absolute() {
+        return Err("damaged session file: root is not absolute".into());
+    }
+    if !same_root(&saved_root_path, expected_cwd) {
+        return Err("session belongs to another root folder".into());
+    }
+    let Some(items) = doc.get("messages").and_then(Value::as_array) else {
+        return Err("damaged session file: missing messages".into());
+    };
+    let mut history = Vec::with_capacity(items.len());
+    for item in items {
+        history.push(decode_message(item).ok_or_else(|| "damaged session file: invalid message".to_owned())?);
+    }
+    session::repair_history(&mut history);
+    Ok(history)
+}
+
+fn replay_history(out: &Out, session_id: &str, root: &Path, history: &[Msg]) {
+    let mut i = 0;
+    while i < history.len() {
+        match &history[i] {
+            Msg::User(text) => {
+                out.update(
+                    session_id,
+                    json!({"sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": text}}),
+                );
+                i += 1;
+            }
+            Msg::Assistant { text, calls } => {
+                if !text.is_empty() {
+                    out.update(
+                        session_id,
+                        json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}}),
+                    );
+                }
+                let mut j = i + 1;
+                while j < history.len() && matches!(history[j], Msg::ToolResult { .. }) {
+                    j += 1;
+                }
+                let results = &history[i + 1..j];
+                for call in calls {
+                    let failed = results
+                        .iter()
+                        .find_map(|r| match r {
+                            Msg::ToolResult { call_id, error, .. } if call_id == &call.id => Some(*error),
+                            _ => None,
+                        })
+                        .unwrap_or(true);
+                    let arguments = if call.arguments.trim().is_empty() { "{}" } else { call.arguments.as_str() };
+                    let args: Value =
+                        serde_json::from_str(arguments).ok().filter(Value::is_object).unwrap_or_else(|| json!({}));
+                    let described = tools::describe(root, &call.name, &args);
+                    let locations: Vec<Value> = described.paths.iter().map(|p| json!({"path": p})).collect();
+                    out.update(
+                        session_id,
+                        json!({
+                            "sessionUpdate": "tool_call",
+                            "toolCallId": call.id,
+                            "title": described.title,
+                            "kind": described.kind,
+                            "status": if failed { "failed" } else { "completed" },
+                            "locations": locations,
+                        }),
+                    );
+                }
+                i = j;
+            }
+            Msg::ToolResult { .. } => {
+                i += 1;
+            }
+        }
+    }
+}
 
 struct Out(Mutex<Box<dyn Write + Send>>);
 
@@ -34,6 +382,15 @@ impl Out {
     fn send(&self, value: &Value) {
         if let Ok(mut w) = self.0.lock() {
             // A closed pipe ends the reader too; there is nobody left to tell.
+            let _ = writeln!(w, "{value}");
+            let _ = w.flush();
+        }
+    }
+
+    fn finish_turn(&self, busy: &AtomicBool, value: &Value) {
+        let guard = self.0.lock();
+        busy.store(false, Ordering::SeqCst);
+        if let Ok(mut w) = guard {
             let _ = writeln!(w, "{value}");
             let _ = w.flush();
         }
@@ -68,11 +425,12 @@ struct Shared {
     out: Out,
     provider: Arc<dyn Provider>,
     config: Config,
+    can_load: bool,
     sessions: Mutex<HashMap<String, Arc<Slot>>>,
     waiting: Waiting,
     next_request: AtomicU64,
-    next_session: AtomicU64,
     running: AtomicUsize,
+    save_warned: AtomicBool,
 }
 
 struct AcpEvents<'a> {
@@ -196,51 +554,146 @@ fn project_notes(root: &std::path::Path) -> Option<String> {
     Some(String::from_utf8_lossy(&bytes).into_owned())
 }
 
+/// Turns Windows verbatim prefixes (`\\?\C:\...` and `\\?\UNC\server\share`) into plain paths:
+/// a verbatim path does not read `/` as a separator.
+fn plain_cwd(raw: &str) -> PathBuf {
+    if let Some(rest) = raw.strip_prefix(r"\\?\UNC\") {
+        PathBuf::from(format!(r"\\{rest}"))
+    } else if let Some(rest) = raw.strip_prefix(r"\\?\")
+        && rest.as_bytes().get(1) == Some(&b':')
+    {
+        PathBuf::from(rest)
+    } else {
+        PathBuf::from(raw)
+    }
+}
+
+/// The `cwd` of `session/new` and `session/load`: an absolute path of an existing folder.
+fn cwd_param(params: &Value) -> Option<PathBuf> {
+    let path = plain_cwd(params.get("cwd").and_then(Value::as_str)?);
+    (path.is_absolute() && path.is_dir()).then_some(path)
+}
+
+fn present_mcp_url(params: &Value) -> Option<String> {
+    params
+        .get("mcpServers")
+        .and_then(Value::as_array)
+        .and_then(|servers| {
+            servers.iter().find_map(|s| {
+                (s.get("name").and_then(Value::as_str) == Some(taco_agents::present_mcp::SERVER_NAME))
+                    .then(|| s.get("url").and_then(Value::as_str).map(str::to_owned))
+                    .flatten()
+            })
+        })
+        .or_else(|| std::env::var(taco_agents::present_mcp::ENV_VAR).ok().filter(|u| !u.is_empty()))
+}
+
+fn make_slot(cwd: PathBuf, present_mcp_url: Option<String>, history: Vec<Msg>) -> Slot {
+    let system = session::system_prompt(&cwd, project_notes(&cwd).as_deref());
+    let has_present = present_mcp_url.is_some();
+    let mut session = Session::new_with_present(system, has_present);
+    session.history = history;
+    Slot {
+        root: cwd,
+        present_mcp_url,
+        session: Mutex::new(session),
+        cancel: AtomicBool::new(false),
+        busy: AtomicBool::new(false),
+    }
+}
+
 impl Shared {
     fn new_session(&self, id: &Value, params: &Value) {
-        // The verbatim prefix of Windows (`\\?\C:\...`) is dropped: a path with it does not read `/` as a separator.
-        let plain = |s: &str| match s.strip_prefix(r"\\?\") {
-            Some(rest) if rest.as_bytes().get(1) == Some(&b':') => rest.to_owned(),
-            _ => s.to_owned(),
-        };
-        let Some(cwd) = params
-            .get("cwd")
-            .and_then(Value::as_str)
-            .map(|s| PathBuf::from(plain(s)))
-            .filter(|p| p.is_absolute() && p.is_dir())
-        else {
+        let Some(cwd) = cwd_param(params) else {
             self.out.error(id, rpc::INVALID_PARAMS, "session/new needs cwd, the absolute path of an existing folder");
             return;
         };
-        let present_mcp_url = params
-            .get("mcpServers")
-            .and_then(Value::as_array)
-            .and_then(|servers| {
-                servers.iter().find_map(|s| {
-                    (s.get("name").and_then(Value::as_str) == Some(taco_agents::present_mcp::SERVER_NAME))
-                        .then(|| s.get("url").and_then(Value::as_str).map(str::to_owned))
-                        .flatten()
-                })
-            })
-            .or_else(|| std::env::var(taco_agents::present_mcp::ENV_VAR).ok().filter(|u| !u.is_empty()));
-        let name = format!("taco-{}", self.next_session.fetch_add(1, Ordering::Relaxed) + 1);
-        let system = session::system_prompt(&cwd, project_notes(&cwd).as_deref());
-        let has_present = present_mcp_url.is_some();
-        let slot = Slot {
-            root: cwd,
-            present_mcp_url,
-            session: Mutex::new(Session::new_with_present(system, has_present)),
-            cancel: AtomicBool::new(false),
-            busy: AtomicBool::new(false),
+        let present_mcp_url = present_mcp_url(params);
+        let name = {
+            let Ok(mut sessions) = self.sessions.lock() else {
+                self.out.error(id, -32603, "the session table is broken");
+                return;
+            };
+            let name = loop {
+                let candidate = new_session_id();
+                if !sessions.contains_key(&candidate) {
+                    break candidate;
+                }
+            };
+            sessions.insert(name.clone(), Arc::new(make_slot(cwd.clone(), present_mcp_url, Vec::new())));
+            name
         };
-        if let Ok(mut sessions) = self.sessions.lock() {
-            sessions.insert(name.clone(), Arc::new(slot));
+        if self.can_load {
+            self.save_session(&name, &cwd, &[]);
         }
         self.out.result(id, json!({"sessionId": name}));
     }
 
     fn slot(&self, name: &str) -> Option<Arc<Slot>> {
         self.sessions.lock().ok()?.get(name).cloned()
+    }
+
+    fn save_session(&self, session_id: &str, root: &Path, history: &[Msg]) {
+        let Some(dir) = self.config.active_session_dir() else { return };
+        match write_session_file(dir, session_id, root, history) {
+            Ok(()) => self.save_warned.store(false, Ordering::Relaxed),
+            Err(e) => {
+                if !self.save_warned.swap(true, Ordering::Relaxed) {
+                    eprintln!("taco-agent: could not save session {session_id}: {e}");
+                }
+            }
+        }
+    }
+
+    fn load_session(&self, id: &Value, params: &Value) {
+        let Some(name) = params.get("sessionId").and_then(Value::as_str).filter(|s| valid_session_id(s)) else {
+            self.out.error(id, rpc::INVALID_PARAMS, "session/load needs a sessionId made by taco-agent");
+            return;
+        };
+        let Some(cwd) = cwd_param(params) else {
+            self.out.error(id, rpc::INVALID_PARAMS, "session/load needs cwd, the absolute path of an existing folder");
+            return;
+        };
+        let Some(dir) = self.config.active_session_dir().filter(|_| self.can_load) else {
+            self.out.error(id, rpc::INVALID_PARAMS, "session saving is off");
+            return;
+        };
+        let present_mcp_url = present_mcp_url(params);
+        if let Some(slot) = self.slot(name) {
+            if !same_root(&slot.root, &cwd) {
+                self.out.error(id, rpc::INVALID_PARAMS, "session belongs to another root folder");
+                return;
+            }
+            if slot.busy.load(Ordering::SeqCst) {
+                self.out.error(id, rpc::INVALID_PARAMS, "a turn of this session is still running");
+                return;
+            }
+            let Ok(session) = slot.session.lock() else {
+                self.out.error(id, -32603, "the session is broken");
+                return;
+            };
+            let history = session.history.clone();
+            drop(session);
+            replay_history(&self.out, name, &slot.root, &history);
+            self.out.result(id, json!({}));
+            return;
+        }
+        let history = match read_session_file(dir, name, &cwd) {
+            Ok(history) => history,
+            Err(why) => {
+                self.out.error(id, rpc::INVALID_PARAMS, &why);
+                return;
+            }
+        };
+        let slot = Arc::new(make_slot(cwd, present_mcp_url, history.clone()));
+        let Ok(mut sessions) = self.sessions.lock() else {
+            self.out.error(id, -32603, "the session table is broken");
+            return;
+        };
+        sessions.insert(name.to_owned(), slot.clone());
+        drop(sessions);
+        replay_history(&self.out, name, &slot.root, &history);
+        self.out.result(id, json!({}));
     }
 }
 
@@ -250,19 +703,24 @@ fn start_prompt(shared: &Arc<Shared>, id: Value, params: &Value) {
         shared.out.error(&id, rpc::INVALID_PARAMS, "unknown session");
         return;
     };
+    let text = prompt_text(params);
+    if text.trim().is_empty() {
+        shared.out.error(&id, rpc::INVALID_PARAMS, "session/prompt needs text");
+        return;
+    }
     if slot.busy.swap(true, Ordering::SeqCst) {
         shared.out.error(&id, rpc::INVALID_PARAMS, "a turn of this session is still running");
         return;
     }
     slot.cancel.store(false, Ordering::SeqCst);
     shared.running.fetch_add(1, Ordering::SeqCst);
-    let text = prompt_text(params);
     let shared = shared.clone();
     std::thread::spawn(move || {
         let events = AcpEvents { out: &shared.out, session: &name };
         let approver = AcpApprover { shared: &shared, session: &name, cancel: &slot.cancel };
         let outcome = match slot.session.lock() {
             Ok(mut session) => {
+                let checkpoint = |history: &[Msg]| shared.save_session(&name, &slot.root, history);
                 let turn = Turn {
                     provider: shared.provider.as_ref(),
                     config: &shared.config,
@@ -271,29 +729,39 @@ fn start_prompt(shared: &Arc<Shared>, id: Value, params: &Value) {
                     approver: &approver,
                     cancel: &slot.cancel,
                     present_mcp_url: slot.present_mcp_url.as_deref(),
+                    checkpoint: &checkpoint,
                 };
-                session::run_turn(&mut session, &text, &turn).map_err(|e| e.to_string())
+                let outcome = session::run_turn(&mut session, &text, &turn).map_err(|e| e.to_string());
+                shared.save_session(&name, &slot.root, &session.history);
+                outcome
             }
             Err(_) => Err("the session is broken".to_owned()),
         };
-        // Free the session before the client hears that the turn ended: its next prompt may follow at once.
-        slot.busy.store(false, Ordering::SeqCst);
-        match outcome {
+        // Clear `busy` under `Out`'s lock right before writing the answer, so the next prompt is
+        // never refused while no `session/load` replay can slip in ahead of this answer.
+        let reply = match outcome {
             Ok(end) => {
                 let reason = match end.stop {
                     Stop::EndTurn => "end_turn",
                     Stop::Cancelled => "cancelled",
                     Stop::MaxTurnRequests => "max_turn_requests",
                 };
-                shared.out.result(
-                    &id,
-                    json!({"stopReason": reason, "usage": {
-                        "inputTokens": end.input_tokens, "outputTokens": end.output_tokens,
-                        "totalTokens": end.input_tokens + end.output_tokens}}),
-                );
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": {
+                        "stopReason": reason,
+                        "usage": {
+                            "inputTokens": end.input_tokens,
+                            "outputTokens": end.output_tokens,
+                            "totalTokens": end.input_tokens + end.output_tokens,
+                        },
+                    },
+                })
             }
-            Err(why) => shared.out.error(&id, -32603, &why),
-        }
+            Err(why) => json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32603, "message": why}}),
+        };
+        shared.out.finish_turn(&slot.busy, &reply);
         shared.running.fetch_sub(1, Ordering::SeqCst);
     });
 }
@@ -301,15 +769,17 @@ fn start_prompt(shared: &Arc<Shared>, id: Value, params: &Value) {
 /// Serves one client until its output ends. A turn still running then is cancelled and given a few
 /// seconds to stop (a command it started is killed with it).
 pub fn serve(config: Config, provider: Arc<dyn Provider>, reader: impl Read, writer: impl Write + Send + 'static) {
+    let can_load = config.active_session_dir().is_some_and(prepare_session_dir);
     let shared = Arc::new(Shared {
         out: Out(Mutex::new(Box::new(writer))),
         provider,
         config,
+        can_load,
         sessions: Mutex::new(HashMap::new()),
         waiting: Mutex::new(HashMap::new()),
         next_request: AtomicU64::new(1),
-        next_session: AtomicU64::new(0),
         running: AtomicUsize::new(0),
+        save_warned: AtomicBool::new(false),
     });
     let mut lines = BufReader::new(reader);
     let mut line = String::new();
@@ -333,13 +803,14 @@ pub fn serve(config: Config, provider: Arc<dyn Provider>, reader: impl Read, wri
                     &id,
                     json!({
                         "protocolVersion": 1,
-                        "agentCapabilities": {"loadSession": false,
+                        "agentCapabilities": {"loadSession": shared.can_load,
                             "promptCapabilities": {"image": false, "audio": false, "embeddedContext": false}},
                         "agentInfo": {"name": "taco-agent", "title": "Taco agent", "version": env!("CARGO_PKG_VERSION")},
                         "authMethods": []
                     }),
                 ),
                 "session/new" => shared.new_session(&id, &params),
+                "session/load" => shared.load_session(&id, &params),
                 "session/prompt" => start_prompt(&shared, id, &params),
                 "session/set_mode" => shared.out.result(&id, json!({})),
                 other => shared.out.error(&id, rpc::METHOD_NOT_FOUND, &format!("method not found: {other}")),
@@ -368,5 +839,17 @@ pub fn serve(config: Config, provider: Arc<dyn Provider>, reader: impl Read, wri
     let deadline = Instant::now() + Duration::from_secs(5);
     while shared.running.load(Ordering::SeqCst) > 0 && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plain_cwd_strips_windows_verbatim_drive_and_unc_prefixes() {
+        assert_eq!(plain_cwd(r"\\?\UNC\server\share\repo"), PathBuf::from(r"\\server\share\repo"));
+        assert_eq!(plain_cwd(r"\\?\C:\Users\me\repo"), PathBuf::from(r"C:\Users\me\repo"));
+        assert_eq!(plain_cwd("/home/me/repo"), PathBuf::from("/home/me/repo"));
     }
 }
