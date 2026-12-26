@@ -230,8 +230,8 @@ impl Outcome {
 pub(crate) struct TasksState {
     pub file: Tasks,
     pub file_problems: Vec<String>,
-    /// The workspace the file and the sources were read for.
-    pub loaded_for: Option<Rc<dyn Workspace>>,
+    /// The workspace and folder the task file and `Cargo.toml` were read for.
+    pub loaded_for: Option<(Rc<dyn Workspace>, Rc<dyn Workspace>)>,
     pub has_cargo: bool,
     pub launcher: Option<Arc<dyn TaskLauncher>>,
     /// Whether this device can run tasks itself when the launcher above is absent.
@@ -645,20 +645,41 @@ impl App {
         Some(local)
     }
 
-    /// Reads `.taco/tasks.toml` and looks for the project's files when the active workspace
-    /// changed.
-    pub(crate) fn tasks_load(&mut self, force: bool) {
-        let Some(slot) = self.slots.get(self.active) else { return };
-        if !force && self.tasks.loaded_for.as_ref().is_some_and(|w| Rc::ptr_eq(w, &slot.ws)) {
+    /// The folder of the active workspace in which a run would start and whose task list is shown:
+    /// the folder of the active file, else the first one on this device (no run starts elsewhere).
+    pub(crate) fn active_task_folder(&self, cx: &Cx) -> Option<(&crate::app::Slot, &crate::fs::WorkspaceFolder)> {
+        let slot = self.slots.get(self.active)?;
+        let active_file = self.active_buffer_id(cx);
+        let folder = active_file
+            .as_deref()
+            .and_then(|id| crate::fs::resolve_in_folders(&slot.folders, id))
+            .and_then(|(idx, _)| slot.folders.get(idx))
+            .filter(|f| f.root.is_some())
+            .or_else(|| slot.folders.iter().find(|f| f.root.is_some()))
+            .or_else(|| slot.folders.first())?;
+        Some((slot, folder))
+    }
+
+    /// Reads `.taco/tasks.toml` and `Cargo.toml` for the folder in which a run would start when
+    /// the active workspace or folder changed.
+    pub(crate) fn tasks_load(&mut self, cx: &Cx, force: bool) {
+        let Some((slot, folder)) = self.active_task_folder(cx) else { return };
+        let same =
+            self.tasks.loaded_for.as_ref().is_some_and(|(w, f)| Rc::ptr_eq(w, &slot.ws) && Rc::ptr_eq(f, &folder.ws));
+        if !force && same {
             return;
         }
-        let ws = slot.primary_ws();
-        let text = ws.read(Path::new(".taco/tasks.toml")).ok().map(|b| String::from_utf8_lossy(&b).into_owned());
+        let (slot_ws, folder_ws) = (slot.ws.clone(), folder.ws.clone());
+        let text = folder_ws.read(Path::new(".taco/tasks.toml")).ok().map(|b| String::from_utf8_lossy(&b).into_owned());
         let (file, problems) = text.as_deref().map(config::parse).unwrap_or_default();
-        self.tasks.has_cargo = ws.read(Path::new("Cargo.toml")).is_ok();
+        self.tasks.has_cargo = folder_ws.read(Path::new("Cargo.toml")).is_ok();
         self.tasks.file = file;
         self.tasks.file_problems = problems;
-        self.tasks.loaded_for = Some(slot.ws.clone());
+        self.tasks.loaded_for = Some((slot_ws, folder_ws));
+        if !same {
+            self.tasks.tasks_scroll.set(0.0);
+            self.tasks.tasks_focus_seen.set(None);
+        }
     }
 
     /// Reloads `.taco/tasks.toml` and resets project-bound Test explorer state when switching to a
@@ -667,8 +688,8 @@ impl App {
         let same = self
             .slots
             .get(self.active)
-            .is_some_and(|slot| self.tasks.loaded_for.as_ref().is_some_and(|w| Rc::ptr_eq(w, &slot.ws)));
-        self.tasks_load(true);
+            .is_some_and(|slot| self.tasks.loaded_for.as_ref().is_some_and(|(w, _)| Rc::ptr_eq(w, &slot.ws)));
+        self.tasks_load(cx, true);
         if !same {
             self.tasks.tasks_scroll.set(0.0);
             self.tasks.tasks_focus_seen.set(None);
@@ -702,7 +723,7 @@ impl App {
 
     /// Runs `"cargo build"` when offered by the active workspace, else the first offered task.
     pub(crate) fn run_build_command(&mut self, cx: &mut Cx) {
-        self.tasks_load(false);
+        self.tasks_load(cx, false);
         let defs = self.task_defs();
         let name = defs.iter().find(|d| d.name == "cargo build").or_else(|| defs.first()).map(|d| d.name.clone());
         if let Some(name) = name {
@@ -711,7 +732,7 @@ impl App {
     }
 
     pub(crate) fn handle_tasks(&mut self, cx: &mut Cx, msg: TaskMsg) {
-        self.tasks_load(false);
+        self.tasks_load(cx, false);
         match msg {
             TaskMsg::Run(name) => {
                 let Some(def) = self.task_defs().into_iter().find(|d| d.name == name) else { return };
@@ -840,28 +861,15 @@ impl App {
 
     /// Captures the workspace folder the task is submitted from: a stable handle to its folder,
     /// its path on disk and the project's name.
-    fn capture_origin(&self, cx: &mut Cx) -> Result<RunOrigin, String> {
-        let active_file = self.active_buffer_id(cx);
-        let Some(slot) = self.slots.get(self.active) else {
+    fn capture_origin(&self, cx: &Cx) -> Result<RunOrigin, String> {
+        let Some((slot, folder)) = self.active_task_folder(cx) else {
             return Err("This workspace is not a folder on this device, so no task can start from it.".into());
         };
-        let folder = active_file
-            .as_deref()
-            .and_then(|id| crate::fs::resolve_in_folders(&slot.folders, id))
-            .and_then(|(idx, _)| slot.folders.get(idx))
-            .filter(|f| f.root.is_some())
-            .or_else(|| slot.folders.first().filter(|f| f.root.is_some()));
-        let (ws, root) = match folder {
-            Some(f) => (f.ws.clone(), f.root.clone().expect("checked above")),
-            None => match slot.root.clone() {
-                Some(root) => (slot.ws.clone(), root),
-                None => {
-                    return Err("This workspace is not a folder on this device, so no task can start from it.".into());
-                }
-            },
+        let Some(root) = folder.root.clone() else {
+            return Err("This workspace is not a folder on this device, so no task can start from it.".into());
         };
         Ok(RunOrigin {
-            ws,
+            ws: folder.ws.clone(),
             root,
             project: slot.name.clone(),
             remote: self.settings.session_remote.clone(),
@@ -881,7 +889,7 @@ impl App {
     }
 
     /// What a run needs to start: the project folder and the launcher. Does not touch the queue.
-    fn validate_start(&self, cx: &mut Cx) -> Result<(RunOrigin, Arc<dyn TaskLauncher>), String> {
+    fn validate_start(&self, cx: &Cx) -> Result<(RunOrigin, Arc<dyn TaskLauncher>), String> {
         let origin = self.capture_origin(cx)?;
         let Some(launcher) = self.pick_launcher() else {
             return Err(NO_LAUNCHER_NOTICE.into());
@@ -892,7 +900,7 @@ impl App {
     /// Queues a plan and starts as much of the queue as the slots allow. A plan of several parts
     /// runs them one after another. A rejected submission leaves the existing queue alone.
     fn submit_plan(&mut self, cx: &mut Cx, mut plan: Vec<Planned>) -> bool {
-        self.tasks_load(false);
+        self.tasks_load(cx, false);
         if plan.is_empty() {
             return false;
         }
@@ -1703,7 +1711,7 @@ impl App {
 
     /// Finds the tests and scenarios of the project in its files. Results already known stay.
     pub(crate) fn tests_discover(&mut self, cx: &mut Cx) {
-        self.tasks_load(false);
+        self.tasks_load(cx, false);
         let Some(slot) = self.slots.get(self.active) else { return };
         let Some(live) = slot.live.as_ref() else { return };
         let features = self.tasks.file.tests.features.clone();
@@ -2369,7 +2377,7 @@ mod tests {
                 "[[task]]\nname = \"build\"\ncommand = \"fake build\"\n",
             )
             .unwrap();
-            app.tasks_load(true);
+            app.tasks_load(&ui.cx, true);
             let mut now = 0.0;
             ui.set_viewport(1000.0, 640.0, 1.0);
             app.handle(&mut ui.cx, crate::app::Msg::TogglePanel(Panel::Tasks));
@@ -3159,7 +3167,7 @@ mod tests {
                     let mut now = 0.0;
                     ui.set_viewport(w, h, 1.0);
                     frames(&mut ui, &mut app, &mut now, 1);
-                    app.tasks_load(false);
+                    app.tasks_load(&ui.cx, false);
                     app.open_panel(&mut ui.cx, Panel::Tasks);
 
                     for i in 0..5 {
@@ -3378,7 +3386,7 @@ mod tests {
             let mut now = 0.0;
             ui.set_viewport(500.0, 300.0, 1.0);
             frames(&mut ui, &mut app, &mut now, 1);
-            app.tasks_load(false);
+            app.tasks_load(&ui.cx, false);
             app.open_panel(&mut ui.cx, Panel::Tasks);
             frames(&mut ui, &mut app, &mut now, 2);
 
@@ -4028,6 +4036,304 @@ mod tests {
             app.pump_tasks(&mut ui.cx);
             let rec = app.tasks.history.iter().find(|r| r.id == feat_id).unwrap();
             assert_eq!(rec.counts.passed, 1, "{:?}", rec.counts);
+        }
+
+        #[test]
+        fn task_list_and_header_follow_the_active_file_across_folders_and_start_runs_there() {
+            let proj_a = TempProject::new("active-folder-a");
+            let proj_b = TempProject::new("active-folder-b");
+            std::fs::write(proj_a.0.join("Cargo.toml"), "[package]\nname = \"alpha\"\nversion = \"0.1.0\"\n").unwrap();
+            std::fs::create_dir_all(proj_a.0.join(".taco")).unwrap();
+            std::fs::write(
+                proj_a.0.join(".taco/tasks.toml"),
+                "[[task]]\nname = \"build-a\"\ncommand = \"fake build-a\"\n",
+            )
+            .unwrap();
+            std::fs::create_dir_all(proj_a.0.join("src")).unwrap();
+            std::fs::write(proj_a.0.join("src/lib.rs"), "#[test]\nfn case_in_a() {}\n").unwrap();
+
+            std::fs::create_dir_all(proj_b.0.join(".taco")).unwrap();
+            std::fs::write(
+                proj_b.0.join(".taco/tasks.toml"),
+                "[[task]]\nname = \"lint-b\"\ncommand = \"fake lint-b\"\n",
+            )
+            .unwrap();
+            std::fs::create_dir_all(proj_b.0.join("src")).unwrap();
+            std::fs::write(proj_b.0.join("src/lib.rs"), "#[test]\nfn case_in_b() {}\n").unwrap();
+
+            let (mut ui, mut app) =
+                crate::new_app(false, vec![WorkspaceSpec::local(&proj_a.0).unwrap()], HostPaths::default());
+            let state = Arc::new(Mutex::new(FakeState::default()));
+            app.set_task_launcher(Arc::new(FakeLauncher { state: state.clone() }));
+            app.add_folder_to_workspace(&mut ui.cx, proj_b.0.clone());
+            let key_a = app.slots[0].folders[0].key.clone();
+            let key_b = app.slots[0].folders[1].key.clone();
+
+            let mut now = 0.0;
+            ui.set_viewport(1200.0, 720.0, 1.0);
+            app.handle(&mut ui.cx, crate::app::Msg::TogglePanel(Panel::Tasks));
+            app.handle(&mut ui.cx, crate::app::Msg::TogglePanel(Panel::Tests));
+            frames(&mut ui, &mut app, &mut now, 2);
+
+            // No active file falls back to the first folder (A).
+            assert_eq!(app.active_buffer_id(&ui.cx), None);
+            assert!(ui.rect_of(Id::new("task-run").with("build-a")).is_some());
+            assert!(ui.rect_of(Id::new("task-run").with("cargo build")).is_some());
+            assert!(ui.rect_of(Id::new("task-run").with("lint-b")).is_none());
+            assert!(ui.accessibility().find(taco_ui::Role::Label, &format!("Tasks of folder {key_a}")).is_some());
+            assert!(ui.accessibility().find(taco_ui::Role::Label, &format!("Tasks of folder {key_b}")).is_none());
+            assert!(app.tasks.model.find("case_in_a").is_some());
+            assert!(app.tasks.model.find("case_in_b").is_some());
+            let discovered_version = app.tasks.model.version;
+
+            // Active file in A keeps A's tasks, header and Test explorer tree.
+            let file_a = format!("{key_a}/src/lib.rs");
+            let file_b = format!("{key_b}/src/lib.rs");
+            app.open_file(&mut ui.cx, &file_a);
+            frames(&mut ui, &mut app, &mut now, 2);
+            assert!(ui.rect_of(Id::new("task-run").with("build-a")).is_some());
+            assert!(ui.rect_of(Id::new("task-run").with("lint-b")).is_none());
+            assert!(ui.accessibility().find(taco_ui::Role::Label, &format!("Tasks of folder {key_a}")).is_some());
+            assert_eq!(app.tasks.model.version, discovered_version);
+
+            // Moving the active file to B switches the list and header to B without clearing or rescanning tests.
+            app.open_file(&mut ui.cx, &file_b);
+            frames(&mut ui, &mut app, &mut now, 2);
+            assert!(ui.rect_of(Id::new("task-run").with("lint-b")).is_some());
+            assert!(ui.rect_of(Id::new("task-run").with("build-a")).is_none());
+            assert!(ui.rect_of(Id::new("task-run").with("cargo build")).is_none());
+            assert!(ui.accessibility().find(taco_ui::Role::Label, &format!("Tasks of folder {key_b}")).is_some());
+            assert!(ui.accessibility().find(taco_ui::Role::Label, &format!("Tasks of folder {key_a}")).is_none());
+            assert!(app.tasks.model.find("case_in_a").is_some());
+            assert!(app.tasks.model.find("case_in_b").is_some());
+            assert_eq!(app.tasks.model.version, discovered_version);
+
+            let btn = ui.rect_of(Id::new("task-run").with("lint-b")).expect("B's task button");
+            ui.pointer_down(btn.x + 12.0, btn.y + btn.h * 0.5, taco_ui::Button::Primary, Default::default(), false);
+            ui.pointer_up(btn.x + 12.0, btn.y + btn.h * 0.5, taco_ui::Button::Primary, Default::default(), false);
+            frames(&mut ui, &mut app, &mut now, 2);
+            {
+                let s = state.lock().unwrap();
+                assert_eq!(s.started, ["lint-b"]);
+                assert_eq!(s.specs[0].root, proj_b.0, "run starts in folder B whose list is shown");
+            }
+            app.handle_tasks(&mut ui.cx, TaskMsg::Run("build-a".into()));
+            assert_eq!(state.lock().unwrap().started, ["lint-b"], "A's task is not offered while B is active");
+
+            // Switching back to A brings A's list and header back and starts runs in A.
+            app.activate_tab(&mut ui.cx, &file_a);
+            frames(&mut ui, &mut app, &mut now, 2);
+            assert!(ui.rect_of(Id::new("task-run").with("build-a")).is_some());
+            assert!(ui.rect_of(Id::new("task-run").with("cargo build")).is_some());
+            assert!(ui.rect_of(Id::new("task-run").with("lint-b")).is_none());
+            assert!(ui.accessibility().find(taco_ui::Role::Label, &format!("Tasks of folder {key_a}")).is_some());
+            assert!(ui.accessibility().find(taco_ui::Role::Label, &format!("Tasks of folder {key_b}")).is_none());
+            assert_eq!(app.tasks.model.version, discovered_version);
+
+            let btn = ui.rect_of(Id::new("task-run").with("build-a")).expect("A's task button");
+            ui.pointer_down(btn.x + 12.0, btn.y + btn.h * 0.5, taco_ui::Button::Primary, Default::default(), false);
+            ui.pointer_up(btn.x + 12.0, btn.y + btn.h * 0.5, taco_ui::Button::Primary, Default::default(), false);
+            frames(&mut ui, &mut app, &mut now, 2);
+            {
+                let s = state.lock().unwrap();
+                assert_eq!(s.started, ["lint-b", "build-a"]);
+                assert_eq!(s.specs[1].root, proj_a.0, "run starts in folder A after switching back");
+            }
+
+            // Closing all open files returns to no active file -> first folder (A).
+            app.activate_tab(&mut ui.cx, &file_b);
+            frames(&mut ui, &mut app, &mut now, 1);
+            assert!(ui.rect_of(Id::new("task-run").with("lint-b")).is_some());
+            app.close_tab(&mut ui.cx, "editor", &file_b);
+            app.close_tab(&mut ui.cx, "editor", &file_a);
+            frames(&mut ui, &mut app, &mut now, 2);
+            assert_eq!(app.active_buffer_id(&ui.cx), None);
+            assert!(ui.rect_of(Id::new("task-run").with("build-a")).is_some());
+            assert!(ui.accessibility().find(taco_ui::Role::Label, &format!("Tasks of folder {key_a}")).is_some());
+
+            // With the panel closed, moving between folders reads nothing; opening it shows the right list.
+            app.handle(&mut ui.cx, crate::app::Msg::TogglePanel(Panel::Tasks));
+            app.open_file(&mut ui.cx, &file_b);
+            frames(&mut ui, &mut app, &mut now, 2);
+            assert!(app.task_defs().iter().any(|d| d.name == "build-a"), "still the list of A");
+            app.handle(&mut ui.cx, crate::app::Msg::TogglePanel(Panel::Tasks));
+            frames(&mut ui, &mut app, &mut now, 2);
+            assert!(ui.rect_of(Id::new("task-run").with("lint-b")).is_some());
+        }
+
+        #[test]
+        fn removing_the_folder_of_the_active_file_falls_back_to_the_first_folder() {
+            let proj_a = TempProject::new("remove-active-a");
+            let proj_b = TempProject::new("remove-active-b");
+            let proj_c = TempProject::new("remove-active-c");
+            for (proj, name) in [(&proj_a, "from-a"), (&proj_b, "from-b"), (&proj_c, "from-c")] {
+                std::fs::create_dir_all(proj.0.join(".taco")).unwrap();
+                std::fs::write(
+                    proj.0.join(".taco/tasks.toml"),
+                    format!("[[task]]\nname = \"{name}\"\ncommand = \"fake {name}\"\n"),
+                )
+                .unwrap();
+            }
+            std::fs::write(proj_b.0.join("note.rs"), "pub fn demo() {}\n").unwrap();
+
+            let (mut ui, mut app) =
+                crate::new_app(false, vec![WorkspaceSpec::local(&proj_a.0).unwrap()], HostPaths::default());
+            let state = Arc::new(Mutex::new(FakeState::default()));
+            app.set_task_launcher(Arc::new(FakeLauncher { state: state.clone() }));
+            app.add_folder_to_workspace(&mut ui.cx, proj_b.0.clone());
+            app.add_folder_to_workspace(&mut ui.cx, proj_c.0.clone());
+            let key_a = app.slots[0].folders[0].key.clone();
+            let key_b = app.slots[0].folders[1].key.clone();
+
+            let mut now = 0.0;
+            ui.set_viewport(1000.0, 640.0, 1.0);
+            app.handle(&mut ui.cx, crate::app::Msg::TogglePanel(Panel::Tasks));
+            app.open_file(&mut ui.cx, &format!("{key_b}/note.rs"));
+            frames(&mut ui, &mut app, &mut now, 2);
+            assert!(ui.rect_of(Id::new("task-run").with("from-b")).is_some());
+            assert!(ui.accessibility().find(taco_ui::Role::Label, &format!("Tasks of folder {key_b}")).is_some());
+
+            // Removing folder B closes its open file and falls back to the first folder (A).
+            app.remove_folder_from_workspace(&mut ui.cx, 1);
+            frames(&mut ui, &mut app, &mut now, 2);
+            assert_eq!(app.active_buffer_id(&ui.cx), None);
+            assert!(ui.rect_of(Id::new("task-run").with("from-a")).is_some());
+            assert!(ui.rect_of(Id::new("task-run").with("from-b")).is_none());
+            assert!(ui.accessibility().find(taco_ui::Role::Label, &format!("Tasks of folder {key_a}")).is_some());
+            assert!(ui.accessibility().find(taco_ui::Role::Label, &format!("Tasks of folder {key_b}")).is_none());
+
+            app.handle_tasks(&mut ui.cx, TaskMsg::Run("from-a".into()));
+            {
+                let s = state.lock().unwrap();
+                assert_eq!(s.started, ["from-a"]);
+                assert_eq!(s.specs[0].root, proj_a.0);
+            }
+
+            // Removing folder C leaves a single-folder workspace: the folder label disappears.
+            app.remove_folder_from_workspace(&mut ui.cx, 1);
+            frames(&mut ui, &mut app, &mut now, 2);
+            assert!(!app.slots[0].is_multi_root());
+            assert!(ui.rect_of(Id::new("task-run").with("from-a")).is_some());
+            assert!(ui.accessibility().find(taco_ui::Role::Label, &format!("Tasks of folder {key_a}")).is_none());
+        }
+
+        #[test]
+        fn a_folder_that_is_not_on_this_device_gives_way_to_one_that_is() {
+            let local = TempProject::new("on-device");
+            let remote = TempProject::new("elsewhere");
+            for (proj, name) in [(&local, "here"), (&remote, "there")] {
+                std::fs::create_dir_all(proj.0.join(".taco")).unwrap();
+                std::fs::write(
+                    proj.0.join(".taco/tasks.toml"),
+                    format!("[[task]]\nname = \"{name}\"\ncommand = \"fake {name}\"\n"),
+                )
+                .unwrap();
+            }
+            let ws: Rc<dyn Workspace> = Rc::new(crate::fs::LocalWorkspace::open(&remote.0).unwrap());
+            let entry = crate::fs::WorkspaceFolder::from_parts("elsewhere".into(), ws.clone(), None);
+            let spec = WorkspaceSpec { name: "elsewhere".into(), ws, root: None, folders: vec![entry] };
+            let (mut ui, mut app) = crate::new_app(false, vec![spec], HostPaths::default());
+            let state = Arc::new(Mutex::new(FakeState::default()));
+            app.set_task_launcher(Arc::new(FakeLauncher { state: state.clone() }));
+            app.add_folder_to_workspace(&mut ui.cx, local.0.clone());
+            assert!(app.slots[0].is_multi_root());
+
+            app.handle_tasks(&mut ui.cx, TaskMsg::Run("here".into()));
+            let s = state.lock().unwrap();
+            assert_eq!(s.started, ["here"]);
+            assert_eq!(s.specs[0].root, local.0);
+        }
+
+        struct CountingWorkspace {
+            inner: crate::fs::LocalWorkspace,
+            tasks_reads: Arc<std::sync::atomic::AtomicUsize>,
+            cargo_reads: Arc<std::sync::atomic::AtomicUsize>,
+        }
+
+        impl Workspace for CountingWorkspace {
+            fn list(&self, dir: &Path) -> std::io::Result<Vec<PathBuf>> {
+                self.inner.list(dir)
+            }
+
+            fn read(&self, path: &Path) -> std::io::Result<Vec<u8>> {
+                if path == Path::new(".taco/tasks.toml") {
+                    self.tasks_reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                } else if path == Path::new("Cargo.toml") {
+                    self.cargo_reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                }
+                self.inner.read(path)
+            }
+
+            fn write(&self, path: &Path, contents: &[u8]) -> std::io::Result<()> {
+                self.inner.write(path, contents)
+            }
+
+            fn is_dir(&self, path: &Path) -> bool {
+                self.inner.is_dir(path)
+            }
+        }
+
+        #[test]
+        fn single_folder_workspace_shows_no_folder_label_and_does_not_reload_when_switching_files() {
+            use std::sync::atomic::{AtomicUsize, Ordering};
+
+            let project = TempProject::new("single-no-reload");
+            std::fs::write(project.0.join("Cargo.toml"), "[package]\nname = \"solo\"\nversion = \"0.1.0\"\n").unwrap();
+            std::fs::create_dir_all(project.0.join(".taco")).unwrap();
+            std::fs::write(
+                project.0.join(".taco/tasks.toml"),
+                "[[task]]\nname = \"initial\"\ncommand = \"fake initial\"\n",
+            )
+            .unwrap();
+            std::fs::write(project.0.join("notes.md"), "# Notes\n").unwrap();
+            std::fs::write(project.0.join("todo.md"), "# Todo\n").unwrap();
+
+            let local = crate::fs::LocalWorkspace::open(&project.0).unwrap();
+            let folder_key = local.name();
+            let root = local.root().to_path_buf();
+            let tasks_reads = Arc::new(AtomicUsize::new(0));
+            let cargo_reads = Arc::new(AtomicUsize::new(0));
+            let ws: Rc<dyn Workspace> = Rc::new(CountingWorkspace {
+                inner: local,
+                tasks_reads: tasks_reads.clone(),
+                cargo_reads: cargo_reads.clone(),
+            });
+            let entry = crate::fs::WorkspaceFolder::from_parts(folder_key.clone(), ws.clone(), Some(root.clone()));
+            let spec = WorkspaceSpec { name: folder_key.clone(), ws, root: Some(root), folders: vec![entry] };
+
+            let (mut ui, mut app) = crate::new_app(false, vec![spec], HostPaths::default());
+            let mut now = 0.0;
+            ui.set_viewport(1000.0, 640.0, 1.0);
+            app.handle(&mut ui.cx, crate::app::Msg::TogglePanel(Panel::Tasks));
+            frames(&mut ui, &mut app, &mut now, 2);
+
+            assert!(ui.rect_of(Id::new("task-run").with("initial")).is_some());
+            assert!(ui.accessibility().find(taco_ui::Role::Label, &format!("Tasks of folder {folder_key}")).is_none());
+            assert_eq!(tasks_reads.load(Ordering::SeqCst), 1);
+            let cargo_before = cargo_reads.load(Ordering::SeqCst);
+            assert!(cargo_before >= 1);
+
+            // Change tasks.toml on disk without forcing a reload, then open, switch and close files.
+            std::fs::write(
+                project.0.join(".taco/tasks.toml"),
+                "[[task]]\nname = \"reloaded\"\ncommand = \"fake reloaded\"\n",
+            )
+            .unwrap();
+            app.open_file(&mut ui.cx, "notes.md");
+            frames(&mut ui, &mut app, &mut now, 2);
+            app.open_file(&mut ui.cx, "todo.md");
+            frames(&mut ui, &mut app, &mut now, 2);
+            app.activate_tab(&mut ui.cx, "notes.md");
+            frames(&mut ui, &mut app, &mut now, 2);
+            app.close_tab(&mut ui.cx, "editor", "notes.md");
+            app.close_tab(&mut ui.cx, "editor", "todo.md");
+            frames(&mut ui, &mut app, &mut now, 2);
+
+            assert_eq!(tasks_reads.load(Ordering::SeqCst), 1, "no tasks.toml reload on switching files");
+            assert_eq!(cargo_reads.load(Ordering::SeqCst), cargo_before, "no Cargo.toml reload on switching files");
+            assert!(app.task_defs().iter().any(|d| d.name == "initial"));
+            assert!(!app.task_defs().iter().any(|d| d.name == "reloaded"));
+            assert!(ui.accessibility().find(taco_ui::Role::Label, &format!("Tasks of folder {folder_key}")).is_none());
         }
     }
 }

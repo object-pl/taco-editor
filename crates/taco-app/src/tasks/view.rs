@@ -394,6 +394,14 @@ impl App {
                 header = header.counter(format!("{n} tasks"));
             }
         }
+        if let Some((slot, folder)) = self.active_task_folder(cx)
+            && slot.is_multi_root()
+        {
+            header = header.status(
+                text(&folder.key, t.small_mono(), t.text_muted)
+                    .access(Access::new(Role::Label).label(format!("Tasks of folder {}", folder.key))),
+            );
+        }
         (header, self.tasks_body(cx))
     }
 
