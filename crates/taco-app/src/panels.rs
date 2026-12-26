@@ -518,12 +518,16 @@ impl App {
         if !exists {
             return Err(format!("unknown panel `{panel_id}`"));
         }
+        let was_open = cx.read(&self.dock, |d| d.layout.is_open(panel_id));
         cx.update(&self.dock, |d, _| {
             if !d.layout.is_open(panel_id) {
                 d.show(panel_id);
             }
             d.toggle_maximize(panel_id);
         });
+        if !was_open && let Some(p @ (Panel::Tasks | Panel::Tests)) = Panel::from_id(panel_id) {
+            self.prepare_panel(cx, p);
+        }
         Ok(cx.read(&self.dock, |d| d.maximized() == Some(panel_id)))
     }
 

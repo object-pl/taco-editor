@@ -246,6 +246,7 @@ impl App {
                 return;
             }
         };
+        let before = self.folders_before_change();
         let was_single = !self.slots[self.active].is_multi_root();
         let old_keys: Vec<String> = self.slots[self.active].folders.iter().map(|f| f.key.clone()).collect();
         self.slots[self.active].folders.push(folder);
@@ -258,7 +259,7 @@ impl App {
         } else {
             self.remap_root_keys(cx, &old_keys, &new_keys);
         }
-        self.refresh_after_folder_change(cx, true);
+        self.refresh_after_folder_change(cx, true, &before);
         self.note_recent(path);
         self.persist_workspace_folders();
         self.say(format!("Added {added_label} to workspace"));
@@ -345,6 +346,7 @@ impl App {
                 self.close_tab(cx, &pane, &id);
             }
         }
+        let before = self.folders_before_change();
         let old_keys: Vec<String> = self.slots[self.active]
             .folders
             .iter()
@@ -362,7 +364,7 @@ impl App {
         } else {
             self.remap_root_keys(cx, &old_keys, &new_keys);
         }
-        self.refresh_after_folder_change(cx, false);
+        self.refresh_after_folder_change(cx, false, &before);
         self.persist_workspace_folders();
         self.say(format!("Removed {removed_label} from workspace"));
     }
@@ -435,7 +437,12 @@ impl App {
         self.autosave.reset();
     }
 
-    fn refresh_after_folder_change(&mut self, cx: &mut Cx, expand_roots: bool) {
+    fn refresh_after_folder_change(
+        &mut self,
+        cx: &mut Cx,
+        expand_roots: bool,
+        before: &[crate::tasks::FolderBeforeChange],
+    ) {
         let Some(slot) = self.slots.get(self.active) else { return };
         let fresh = scan_folders(&slot.folders, &self.settings.exclude, crate::app::SCAN_LIMIT);
         let multi = slot.is_multi_root();
@@ -454,7 +461,7 @@ impl App {
         self.read_project_settings();
         self.apply_settings(cx);
         self.services.watch = None;
-        self.tasks_load(cx, true);
+        self.tasks_on_folders_changed(cx, before);
         self.refresh_problems(cx);
         cx.notify();
     }
