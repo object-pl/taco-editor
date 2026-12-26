@@ -147,7 +147,7 @@ KILO_DISABLE_PRESENCE = "1"
 KILO_DISABLE_CODEBASE_INDEXING = "1"
 [agents.kinds.taco]
 program = "$tgt/debug/taco-agent"
-args = ["--endpoint", "$TACO_ENDPOINT", "--model", "$TACO_MODEL", "--context-tokens", "${TACO_CONTEXT:-65536}", "--command-timeout", "120"]
+args = ["--endpoint", "$TACO_ENDPOINT", "--model", "$TACO_MODEL", "--context-tokens", "${TACO_CONTEXT:-65536}", "--command-timeout", "120", "--session-dir", "$run/taco-sessions"]
 [agents.kinds.fake]
 program = "$tgt/debug/taco-fake-agent"
 EOF

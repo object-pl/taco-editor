@@ -62,7 +62,7 @@ pub fn fit(history: &mut Vec<Msg>, budget: usize, fixed: usize) -> Fitted {
     // Step 2: whole steps, from just after the first user message.
     while estimate(history, fixed) > budget && history.len() > KEEP_TAIL + 1 {
         history.remove(1);
-        while history.len() > KEEP_TAIL + 1 && matches!(history.get(1), Some(Msg::ToolResult { .. })) {
+        while matches!(history.get(1), Some(Msg::ToolResult { .. })) {
             history.remove(1);
         }
         fitted.dropped += 1;
@@ -155,5 +155,42 @@ mod tests {
         assert_eq!(h.len(), KEEP_TAIL + 1);
         let Some(Msg::ToolResult { text, .. }) = h.last() else { panic!() };
         assert_eq!(text.len(), 50_000);
+    }
+
+    #[test]
+    fn dropping_a_multi_call_step_at_the_tail_boundary_removes_all_its_results() {
+        let call = |id: &str| ToolCall { id: id.into(), name: "read_file".into(), arguments: "{}".into() };
+        let res = |id: &str, len: usize| Msg::ToolResult {
+            call_id: id.into(),
+            name: "read_file".into(),
+            text: "x".repeat(len),
+            error: false,
+        };
+        let mut h = vec![
+            Msg::User("task".into()),
+            Msg::Assistant { text: String::new(), calls: vec![call("c0"), call("c1")] },
+            res("c0", 10),
+            res("c1", 10),
+            Msg::Assistant { text: String::new(), calls: vec![call("c2")] },
+            res("c2", 10),
+            Msg::Assistant { text: String::new(), calls: vec![call("c3")] },
+            res("c3", 50_000),
+        ];
+        fit(&mut h, 10, 0);
+        let mut active_calls: Vec<&str> = Vec::new();
+        for msg in &h {
+            match msg {
+                Msg::User(_) => active_calls.clear(),
+                Msg::Assistant { calls, .. } => {
+                    active_calls = calls.iter().map(|c| c.id.as_str()).collect();
+                }
+                Msg::ToolResult { call_id, .. } => {
+                    assert!(
+                        active_calls.contains(&call_id.as_str()),
+                        "orphan tool result {call_id} without matching assistant call in {h:?}"
+                    );
+                }
+            }
+        }
     }
 }

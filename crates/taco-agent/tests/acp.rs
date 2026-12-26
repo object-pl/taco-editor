@@ -50,6 +50,7 @@ struct Agent {
     stderr: Receiver<String>,
     next_id: u64,
     session: String,
+    _sessions: Option<PathBuf>,
 }
 
 /// What a prompt did, as the client saw it.
@@ -84,6 +85,8 @@ fn agent_command(args: &[&str], env: &[(&str, &str)]) -> Command {
         "TACO_AGENT_ENDPOINT",
         "TACO_AGENT_MODEL",
         "TACO_AGENT_PROVIDER",
+        "TACO_AGENT_CONTEXT_TOKENS",
+        "TACO_AGENT_SESSION_DIR",
         "ANTHROPIC_API_KEY",
         taco_agents::present_mcp::ENV_VAR,
     ] {
@@ -95,13 +98,47 @@ fn agent_command(args: &[&str], env: &[(&str, &str)]) -> Command {
 
 impl Agent {
     fn start(server: &FakeServer, extra: &[&str], env: &[(&str, &str)], cwd: &Path) -> Agent {
+        let mut agent = Agent::handshake_with(server, extra, env);
+        agent.create_session(cwd);
+        agent
+    }
+
+    /// Starts the agent and finishes `initialize`, with no session created yet.
+    fn handshake_with(server: &FakeServer, extra: &[&str], env: &[(&str, &str)]) -> Agent {
+        Agent::handshake_expecting(server, extra, env, true)
+    }
+
+    fn handshake_expecting(server: &FakeServer, extra: &[&str], env: &[(&str, &str)], load_session: bool) -> Agent {
         let url = server.url();
         let mut args = vec!["--endpoint", url.as_str(), "--model", "fake-model"];
         args.extend_from_slice(extra);
-        Agent::spawn(agent_command(&args, env), cwd)
+        Agent::spawn_expecting(agent_command(&args, env), load_session)
     }
 
-    fn spawn(mut cmd: Command, cwd: &Path) -> Agent {
+    fn create_session(&mut self, cwd: &Path) {
+        let session = self.call("session/new", json!({"cwd": cwd.to_string_lossy(), "mcpServers": []}));
+        self.session =
+            session["result"]["sessionId"].as_str().unwrap_or_else(|| panic!("no session: {session}")).to_owned();
+    }
+
+    fn spawn(cmd: Command) -> Agent {
+        Agent::spawn_expecting(cmd, true)
+    }
+
+    fn spawn_expecting(mut cmd: Command, load_session: bool) -> Agent {
+        static S: AtomicUsize = AtomicUsize::new(0);
+        let has_session_arg = cmd.get_args().any(|a| a == "--session-dir" || a == "--no-save-sessions");
+        let has_session_env = cmd.get_envs().any(|(k, v)| k == "TACO_AGENT_SESSION_DIR" && v.is_some());
+        let sessions = (!has_session_arg && !has_session_env).then(|| {
+            let dir = std::env::temp_dir().join(format!(
+                "taco-agent-acp-sessions-{}-{}",
+                std::process::id(),
+                S.fetch_add(1, Ordering::Relaxed)
+            ));
+            let _ = std::fs::remove_dir_all(&dir);
+            cmd.arg("--session-dir").arg(&dir);
+            dir
+        });
         let mut child = cmd.spawn().expect("the agent starts");
         let stdout = child.stdout.take().unwrap();
         let stderr = child.stderr.take().unwrap();
@@ -122,13 +159,19 @@ impl Agent {
                 let _ = etx.send(line);
             }
         });
-        let mut agent = Agent { child, stdin, lines, stderr: stderr_lines, next_id: 0, session: String::new() };
+        let mut agent = Agent {
+            child,
+            stdin,
+            lines,
+            stderr: stderr_lines,
+            next_id: 0,
+            session: String::new(),
+            _sessions: sessions,
+        };
         let init = agent.call("initialize", json!({"protocolVersion": 1, "clientCapabilities": {}}));
         assert_eq!(init["result"]["protocolVersion"], 1, "{init}");
-        assert_eq!(init["result"]["agentCapabilities"]["loadSession"], false);
-        let session = agent.call("session/new", json!({"cwd": cwd.to_string_lossy(), "mcpServers": []}));
-        agent.session =
-            session["result"]["sessionId"].as_str().unwrap_or_else(|| panic!("no session: {session}")).to_owned();
+        assert_eq!(init["result"]["agentCapabilities"]["loadSession"], load_session, "{init}");
+        assert_eq!(init["result"]["agentCapabilities"]["promptCapabilities"]["image"], false);
         agent
     }
 
@@ -146,17 +189,25 @@ impl Agent {
         }
     }
 
-    /// A request that is answered at once.
-    fn call(&mut self, method: &str, params: Value) -> Value {
+    /// A request that is answered at once, also collecting any `session/update` notifications sent before the answer.
+    fn call_with_updates(&mut self, method: &str, params: Value) -> (Vec<Value>, Value) {
         self.next_id += 1;
         let id = self.next_id;
         self.write(&json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}));
+        let mut updates = Vec::new();
         loop {
             let m = self.recv(Duration::from_secs(10)).unwrap_or_else(|| panic!("no answer to {method}"));
-            if m["id"] == id && m.get("method").is_none() {
-                return m;
+            if m["method"] == "session/update" {
+                updates.push(m["params"].clone());
+            } else if m["id"] == id && m.get("method").is_none() {
+                return (updates, m);
             }
         }
+    }
+
+    /// A request that is answered at once.
+    fn call(&mut self, method: &str, params: Value) -> Value {
+        self.call_with_updates(method, params).1
     }
 
     fn send_prompt(&mut self, text: &str) -> u64 {
@@ -213,13 +264,21 @@ impl Drop for Agent {
     fn drop(&mut self) {
         drop(self.stdin.take());
         let deadline = Instant::now() + Duration::from_secs(5);
+        let mut exited = false;
         while Instant::now() < deadline {
             if matches!(self.child.try_wait(), Ok(Some(_))) {
-                return;
+                exited = true;
+                break;
             }
             std::thread::sleep(Duration::from_millis(20));
         }
-        let _ = self.child.kill();
+        if !exited {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+        if let Some(dir) = &self._sessions {
+            let _ = std::fs::remove_dir_all(dir);
+        }
     }
 }
 
@@ -629,6 +688,131 @@ fn project_notes_from_agents_md_reach_the_system_prompt() {
 }
 
 #[test]
+fn a_second_agent_process_loads_the_session_replays_it_and_continues_the_conversation() {
+    let key = "fake-session-secret-key-42";
+    let server = FakeServer::start(
+        Wire::OpenAi,
+        vec![
+            Reply::Calls(
+                "Checking.".into(),
+                vec![
+                    ("read_file".into(), json!({"path": "src/lib.rs"})),
+                    ("run_command".into(), json!({"command": "echo skipped"})),
+                ],
+            ),
+            Reply::Text("It adds a and b.".into()),
+            Reply::Text("And now the second turn.".into()),
+        ],
+    );
+    let project = Tmp::new();
+    std::fs::write(project.0.join("AGENTS.md"), "Resumed notes.\n").unwrap();
+    let sessions_holder = Tmp::new();
+    let session_dir = sessions_holder.0.join("sessions");
+    let session_dir_arg = session_dir.to_str().unwrap();
+
+    let session_id = {
+        let mut first = Agent::start(
+            &server,
+            &["--session-dir", session_dir_arg],
+            &[("TACO_AGENT_KEY", key), ("EXTRA_SECRET_ENV", "never-in-session-file")],
+            &project.0,
+        );
+        let id = first.session.clone();
+        assert!(
+            id.strip_prefix("taco-")
+                .is_some_and(|h| h.len() == 32 && h.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))),
+            "unexpected session id: {id}"
+        );
+        let run = first.prompt("explain add", |_| "reject");
+        assert_eq!(run.stop(), "end_turn");
+        assert_eq!(run.text(), "Checking.It adds a and b.");
+        id
+    };
+
+    let saved_file = session_dir.join(format!("{session_id}.json"));
+    let raw_saved = std::fs::read_to_string(&saved_file).unwrap();
+    assert!(!raw_saved.contains(key) && !raw_saved.contains("never-in-session-file"), "{raw_saved}");
+    let saved_json: Value = serde_json::from_str(&raw_saved).unwrap();
+    assert_eq!(saved_json["version"], 1);
+    assert_eq!(saved_json["session_id"], session_id);
+
+    // Second process loads from disk, receives the replay before `{}`, and continues with earlier messages.
+    let mut second = Agent::handshake_with(&server, &["--session-dir", session_dir_arg], &[]);
+    let (replayed, loaded) = second.call_with_updates(
+        "session/load",
+        json!({"sessionId": session_id, "cwd": project.0.to_string_lossy(), "mcpServers": []}),
+    );
+    assert_eq!(loaded["result"], json!({}), "{loaded}");
+    assert!(replayed.iter().all(|u| u["sessionId"] == session_id), "{replayed:?}");
+    let kinds: Vec<&str> = replayed.iter().map(|u| u["update"]["sessionUpdate"].as_str().unwrap()).collect();
+    assert_eq!(kinds, ["user_message_chunk", "agent_message_chunk", "tool_call", "tool_call", "agent_message_chunk"]);
+    assert_eq!(replayed[0]["update"]["content"]["text"], "explain add");
+    assert_eq!(replayed[1]["update"]["content"]["text"], "Checking.");
+    assert_eq!(replayed[2]["update"]["kind"], "read");
+    assert_eq!(replayed[2]["update"]["status"], "completed");
+    assert_eq!(
+        norm(replayed[2]["update"]["locations"][0]["path"].as_str().unwrap()),
+        norm(&project.0.join("src/lib.rs").to_string_lossy())
+    );
+    assert_eq!(replayed[3]["update"]["kind"], "execute");
+    assert_eq!(replayed[3]["update"]["status"], "failed");
+    assert_eq!(replayed[4]["update"]["content"]["text"], "It adds a and b.");
+
+    second.session = session_id.clone();
+    let run = second.prompt("what next", |_| "reject");
+    assert_eq!(run.stop(), "end_turn");
+    assert_eq!(run.text(), "And now the second turn.");
+    let requests = server.requests();
+    assert_eq!(requests.len(), 3);
+    let sent = messages(&requests[2]);
+    let roles: Vec<&str> = sent.iter().map(|m| m["role"].as_str().unwrap()).collect();
+    assert_eq!(roles, ["system", "user", "assistant", "tool", "tool", "assistant", "user"]);
+    assert!(sent[0]["content"].as_str().unwrap().contains("Resumed notes."));
+    assert_eq!(sent[1]["content"], "explain add");
+    assert_eq!(sent[5]["content"], "It adds a and b.");
+    assert_eq!(sent[6]["content"], "what next");
+
+    // Loading a live session in the same process keeps its in-memory history and replays both turns.
+    let (live_replay, live_loaded) = second.call_with_updates(
+        "session/load",
+        json!({"sessionId": session_id, "cwd": project.0.to_string_lossy(), "mcpServers": []}),
+    );
+    assert_eq!(live_loaded["result"], json!({}));
+    assert_eq!(live_replay.len(), 7);
+    assert_eq!(live_replay[5]["update"]["content"]["text"], "what next");
+    assert_eq!(live_replay[6]["update"]["content"]["text"], "And now the second turn.");
+}
+
+#[test]
+fn session_load_rejects_bad_params_with_invalid_params() {
+    let server = FakeServer::start(Wire::OpenAi, vec![]);
+    let tmp = Tmp::new();
+    let mut agent = Agent::handshake_with(&server, &[], &[]);
+    let cwd = tmp.0.to_string_lossy().into_owned();
+    let valid_id = "taco-0123456789abcdef0123456789abcdef";
+    let refused = |agent: &mut Agent, params: Value| {
+        let reply = agent.call("session/load", params);
+        assert_eq!(reply["error"]["code"], -32602, "{reply}");
+    };
+    refused(&mut agent, json!({"cwd": cwd, "mcpServers": []}));
+    refused(&mut agent, json!({"sessionId": "", "cwd": cwd, "mcpServers": []}));
+    refused(&mut agent, json!({"sessionId": 7, "cwd": cwd, "mcpServers": []}));
+    refused(&mut agent, json!({"sessionId": valid_id, "mcpServers": []}));
+    refused(&mut agent, json!({"sessionId": valid_id, "cwd": "relative/path", "mcpServers": []}));
+    refused(
+        &mut agent,
+        json!({"sessionId": valid_id, "cwd": tmp.0.join("missing").to_string_lossy(), "mcpServers": []}),
+    );
+    refused(
+        &mut agent,
+        json!({"sessionId": valid_id, "cwd": tmp.0.join("src/lib.rs").to_string_lossy(), "mcpServers": []}),
+    );
+    // A refused load leaves no slot behind.
+    let reply = agent.call("session/prompt", json!({"sessionId": valid_id, "prompt": []}));
+    assert_eq!(reply["error"]["code"], -32602, "{reply}");
+}
+
+#[test]
 fn a_second_prompt_continues_the_conversation() {
     let server = FakeServer::start(Wire::OpenAi, vec![Reply::Text("First.".into()), Reply::Text("Second.".into())]);
     let tmp = Tmp::new();
@@ -689,7 +873,9 @@ fn anthropic_with(server: &FakeServer, extra: &[&str], cwd: &Path) -> Agent {
     let url = server.url();
     let mut args = vec!["--provider", "anthropic", "--endpoint", url.as_str()];
     args.extend_from_slice(extra);
-    Agent::spawn(agent_command(&args, &[("ANTHROPIC_API_KEY", "fake-anthropic-key")]), cwd)
+    let mut agent = Agent::spawn(agent_command(&args, &[("ANTHROPIC_API_KEY", "fake-anthropic-key")]));
+    agent.create_session(cwd);
+    agent
 }
 
 #[test]
@@ -853,4 +1039,645 @@ fn a_prompt_that_follows_the_previous_answer_at_once_is_not_refused() {
         assert_eq!(run.stop(), "end_turn", "prompt {i}: {}", run.result);
         assert_eq!(run.text(), format!("answer {i}"));
     }
+}
+
+#[test]
+fn session_load_refuses_unknown_damaged_wrong_version_wrong_root_oversized_and_hostile_ids() {
+    let server = FakeServer::start(Wire::OpenAi, vec![Reply::Text("Saved.".into())]);
+    let project_a = Tmp::new();
+    let project_b = Tmp::new();
+    let holder = Tmp::new();
+    let session_dir = holder.0.join("sessions");
+    std::fs::create_dir_all(&session_dir).unwrap();
+    let dir_arg = session_dir.to_str().unwrap();
+
+    let real_id = {
+        let mut first = Agent::start(&server, &["--session-dir", dir_arg], &[], &project_a.0);
+        assert_eq!(first.prompt("remember this", |_| "reject").stop(), "end_turn");
+        first.session.clone()
+    };
+
+    // Bait file one level up, in case `../x` ever built a path before validating the id.
+    let cwd_a = project_a.0.to_string_lossy().into_owned();
+    let cwd_b = project_b.0.to_string_lossy().into_owned();
+    std::fs::write(
+        holder.0.join("x.json"),
+        json!({"version": 1, "session_id": "../x", "root": cwd_a, "messages": []}).to_string(),
+    )
+    .unwrap();
+
+    let damaged_id = "taco-10000000000000000000000000000001";
+    std::fs::write(session_dir.join(format!("{damaged_id}.json")), "{not valid json").unwrap();
+
+    let bad_msg_id = "taco-10000000000000000000000000000002";
+    std::fs::write(
+        session_dir.join(format!("{bad_msg_id}.json")),
+        json!({"version": 1, "session_id": bad_msg_id, "root": cwd_a, "messages": [{"role": "bogus"}]}).to_string(),
+    )
+    .unwrap();
+
+    let wrong_ver_id = "taco-10000000000000000000000000000003";
+    std::fs::write(
+        session_dir.join(format!("{wrong_ver_id}.json")),
+        json!({"version": 2, "session_id": wrong_ver_id, "root": cwd_a, "messages": []}).to_string(),
+    )
+    .unwrap();
+
+    let oversized_id = "taco-10000000000000000000000000000004";
+    std::fs::write(
+        session_dir.join(format!("{oversized_id}.json")),
+        json!({
+            "version": 1,
+            "session_id": oversized_id,
+            "root": cwd_a,
+            "messages": [{"role": "user", "text": "x".repeat(16 * 1024 * 1024)}],
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let unknown_id = "taco-10000000000000000000000000000005";
+
+    let empty_call_id = "taco-10000000000000000000000000000006";
+    std::fs::write(
+        session_dir.join(format!("{empty_call_id}.json")),
+        json!({
+            "version": 1,
+            "session_id": empty_call_id,
+            "root": cwd_a,
+            "messages": [
+                {"role": "user", "text": "hi"},
+                {"role": "assistant", "text": "", "calls": [{"id": "", "name": "list_dir", "arguments": "{}"}]},
+            ],
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let empty_call_name = "taco-10000000000000000000000000000007";
+    std::fs::write(
+        session_dir.join(format!("{empty_call_name}.json")),
+        json!({
+            "version": 1,
+            "session_id": empty_call_name,
+            "root": cwd_a,
+            "messages": [
+                {"role": "user", "text": "hi"},
+                {"role": "assistant", "text": "", "calls": [{"id": "c1", "name": "", "arguments": "{}"}]},
+            ],
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let mut agent = Agent::handshake_with(&server, &["--session-dir", dir_arg], &[]);
+    let long_id = format!("taco-{}", "a".repeat(5000));
+    let abs_id = session_dir.join(&real_id).to_string_lossy().into_owned();
+    for bad_id in [
+        "",
+        "../x",
+        "../../x",
+        "..\\x",
+        "/etc/passwd",
+        abs_id.as_str(),
+        long_id.as_str(),
+        "taco-1",
+        "taco-1000000000000000000000000000000A",
+        unknown_id,
+        damaged_id,
+        bad_msg_id,
+        wrong_ver_id,
+        empty_call_id,
+        empty_call_name,
+    ] {
+        let (replayed, reply) =
+            agent.call_with_updates("session/load", json!({"sessionId": bad_id, "cwd": cwd_a, "mcpServers": []}));
+        assert!(replayed.is_empty(), "unexpected replay for {bad_id}: {replayed:?}");
+        assert!(reply.get("error").is_some(), "expected error for {bad_id}, got {reply}");
+        let prompt = agent.call("session/prompt", json!({"sessionId": bad_id, "prompt": []}));
+        assert!(prompt.get("error").is_some(), "refused load created a slot for {bad_id}: {prompt}");
+    }
+
+    let (replayed, oversized_reply) =
+        agent.call_with_updates("session/load", json!({"sessionId": oversized_id, "cwd": cwd_a, "mcpServers": []}));
+    assert!(replayed.is_empty());
+    assert!(oversized_reply["error"]["message"].as_str().unwrap().contains("exceeds 16 MiB"), "{oversized_reply}");
+    assert!(agent.call("session/prompt", json!({"sessionId": oversized_id, "prompt": []})).get("error").is_some());
+
+    // Wrong root on a saved session is refused and leaves no slot.
+    let (replayed, wrong_root) =
+        agent.call_with_updates("session/load", json!({"sessionId": real_id, "cwd": cwd_b, "mcpServers": []}));
+    assert!(replayed.is_empty());
+    assert!(wrong_root.get("error").is_some(), "{wrong_root}");
+    assert!(agent.call("session/prompt", json!({"sessionId": real_id, "prompt": []})).get("error").is_some());
+
+    // Correct root succeeds; wrong root on that now-live session is refused too.
+    let (replayed, ok) =
+        agent.call_with_updates("session/load", json!({"sessionId": real_id, "cwd": cwd_a, "mcpServers": []}));
+    assert_eq!(ok["result"], json!({}));
+    assert_eq!(replayed.len(), 2);
+    let (_, live_wrong_root) =
+        agent.call_with_updates("session/load", json!({"sessionId": real_id, "cwd": cwd_b, "mcpServers": []}));
+    assert!(live_wrong_root.get("error").is_some(), "{live_wrong_root}");
+}
+
+#[test]
+fn saving_off_or_an_unusable_folder_announces_load_session_false_and_save_failure_warns_once() {
+    let server = FakeServer::start(
+        Wire::OpenAi,
+        vec![Reply::Text("One.".into()), Reply::Text("Two.".into()), Reply::Text("Three.".into())],
+    );
+    let project = Tmp::new();
+    let holder = Tmp::new();
+
+    let untouched = holder.0.join("untouched-sessions");
+    let mut off = Agent::handshake_expecting(
+        &server,
+        &["--session-dir", untouched.to_str().unwrap(), "--no-save-sessions"],
+        &[],
+        false,
+    );
+    off.create_session(&project.0);
+    assert_eq!(off.prompt("hello", |_| "reject").stop(), "end_turn");
+    let live_id = off.session.clone();
+    let (replayed, refused_live) = off.call_with_updates(
+        "session/load",
+        json!({"sessionId": live_id, "cwd": project.0.to_string_lossy(), "mcpServers": []}),
+    );
+    assert!(replayed.is_empty());
+    assert!(refused_live["error"]["message"].as_str().unwrap().contains("session saving is off"), "{refused_live}");
+    assert!(!untouched.exists(), "--no-save-sessions touched the disk");
+    assert!(!off.errors().contains("could not save session"));
+    drop(off);
+
+    let blocker = holder.0.join("not-a-folder");
+    std::fs::write(&blocker, "file").unwrap();
+    let mut broken = Agent::handshake_expecting(&server, &["--session-dir", blocker.to_str().unwrap()], &[], false);
+    broken.create_session(&project.0);
+    assert_eq!(broken.prompt("turn one", |_| "reject").stop(), "end_turn");
+    assert_eq!(broken.prompt("turn two", |_| "reject").stop(), "end_turn");
+    let errors = broken.errors();
+    assert_eq!(errors.matches("could not save session").count(), 1, "{errors}");
+}
+
+#[cfg(unix)]
+#[test]
+fn session_folder_and_files_have_private_permissions_on_unix() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let server = FakeServer::start(
+        Wire::OpenAi,
+        vec![Reply::Text("First.".into()), Reply::Text("Second.".into()), Reply::Text("Third.".into())],
+    );
+    let project = Tmp::new();
+    let holder = Tmp::new();
+
+    // A new session folder is created with 0700 and its files with 0600.
+    let created_dir = holder.0.join("created-state").join("sessions");
+    let mut agent = Agent::start(&server, &["--session-dir", created_dir.to_str().unwrap()], &[], &project.0);
+    assert_eq!(agent.prompt("one", |_| "reject").stop(), "end_turn");
+    let file = created_dir.join(format!("{}.json", agent.session));
+    assert_eq!(std::fs::metadata(&created_dir).unwrap().permissions().mode() & 0o777, 0o700);
+    assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+    assert_eq!(agent.prompt("two", |_| "reject").stop(), "end_turn");
+    assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+    drop(agent);
+
+    // An existing folder keeps its own permissions while files written inside it are still 0600.
+    let existing_dir = holder.0.join("existing-sessions");
+    std::fs::create_dir_all(&existing_dir).unwrap();
+    std::fs::set_permissions(&existing_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut agent = Agent::start(&server, &["--session-dir", existing_dir.to_str().unwrap()], &[], &project.0);
+    assert_eq!(agent.prompt("three", |_| "reject").stop(), "end_turn");
+    let file2 = existing_dir.join(format!("{}.json", agent.session));
+    assert_eq!(std::fs::metadata(&existing_dir).unwrap().permissions().mode() & 0o777, 0o755);
+    assert_eq!(std::fs::metadata(&file2).unwrap().permissions().mode() & 0o777, 0o600);
+}
+
+#[test]
+fn old_session_and_tmp_files_are_deleted_at_start_while_recent_foreign_and_symlinks_stay() {
+    let holder = Tmp::new();
+    let project = Tmp::new();
+    let session_dir = holder.0.join("sessions");
+    std::fs::create_dir_all(&session_dir).unwrap();
+
+    let make_aged_with = |path: &Path, body: &str, days: u64| {
+        std::fs::write(path, body).unwrap();
+        let when = std::time::SystemTime::now() - Duration::from_secs(days * 24 * 60 * 60);
+        std::fs::File::options().write(true).open(path).unwrap().set_modified(when).unwrap();
+    };
+    let make_aged = |path: &Path, days: u64| make_aged_with(path, "{}", days);
+
+    let old_session = session_dir.join("taco-11111111111111111111111111111111.json");
+    let old_tmp = session_dir.join(".taco-11111111111111111111111111111111.0123456789abcdef.tmp");
+    let old_check = session_dir.join(".check.0123456789abcdef.tmp");
+    let fresh_session = session_dir.join("taco-22222222222222222222222222222222.json");
+    let foreign_txt = session_dir.join("notes.txt");
+    let foreign_json = session_dir.join("taco-1.json");
+    let foreign_tmp = session_dir.join(".taco-11111111111111111111111111111111.short.tmp");
+    let foreign_check = session_dir.join(".check.nothex.tmp");
+
+    make_aged(&old_session, 31);
+    make_aged(&old_tmp, 31);
+    make_aged(&old_check, 31);
+    make_aged(&fresh_session, 1);
+    make_aged(&foreign_txt, 45);
+    make_aged(&foreign_json, 45);
+    make_aged(&foreign_tmp, 45);
+    make_aged(&foreign_check, 45);
+
+    #[cfg(unix)]
+    let (link_path, link_id) = {
+        let id = "taco-33333333333333333333333333333333";
+        let target = holder.0.join("outside-target.json");
+        let valid_doc = json!({
+            "version": 1,
+            "session_id": id,
+            "root": project.0.to_string_lossy(),
+            "messages": [{"role": "user", "text": "from outside"}],
+        })
+        .to_string();
+        make_aged_with(&target, &valid_doc, 45);
+        let link = session_dir.join(format!("{id}.json"));
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        (link, id)
+    };
+
+    let server = FakeServer::start(Wire::OpenAi, vec![]);
+    let mut agent = Agent::handshake_with(&server, &[], &[("TACO_AGENT_SESSION_DIR", session_dir.to_str().unwrap())]);
+
+    assert!(!old_session.exists(), "31-day-old session file was not deleted");
+    assert!(!old_tmp.exists(), "31-day-old crashed .tmp file was not deleted");
+    assert!(!old_check.exists(), "31-day-old .check probe file was not deleted");
+    assert!(fresh_session.exists(), "recent session file was deleted");
+    assert!(foreign_txt.exists(), "foreign text file was deleted");
+    assert!(foreign_json.exists(), "foreign json file was deleted");
+    assert!(foreign_tmp.exists(), "foreign tmp file was deleted");
+    assert!(foreign_check.exists(), "foreign check file was deleted");
+
+    #[cfg(unix)]
+    {
+        assert!(std::fs::symlink_metadata(&link_path).is_ok(), "symlink entry was followed and deleted");
+        let (replayed, reply) = agent.call_with_updates(
+            "session/load",
+            json!({"sessionId": link_id, "cwd": project.0.to_string_lossy(), "mcpServers": []}),
+        );
+        assert!(replayed.is_empty());
+        assert!(reply["error"]["message"].as_str().unwrap().contains("not a regular file"), "{reply}");
+    }
+    let _ = (&mut agent, &project);
+}
+
+#[test]
+fn a_cancelled_turn_and_a_history_cut_mid_tool_call_load_for_both_providers() {
+    let holder = Tmp::new();
+    let session_dir = holder.0.join("sessions");
+    let dir_arg = session_dir.to_str().unwrap();
+    let project = Tmp::new();
+    let cwd = project.0.to_string_lossy().into_owned();
+
+    // 1. A real turn cancelled while waiting for permission on the first of two tool calls.
+    let openai_server = FakeServer::start(
+        Wire::OpenAi,
+        vec![
+            Reply::Calls(
+                "Starting edits.".into(),
+                vec![
+                    ("create_file".into(), json!({"path": "src/never.rs", "content": "x"})),
+                    ("read_file".into(), json!({"path": "src/lib.rs"})),
+                ],
+            ),
+            Reply::Text("Recovered after cancel.".into()),
+        ],
+    );
+    let cancelled_id = {
+        let mut first = Agent::start(&openai_server, &["--session-dir", dir_arg], &[], &project.0);
+        let prompt_id = first.send_prompt("make changes");
+        loop {
+            let m = first.recv(Duration::from_secs(10)).expect("permission request");
+            if m["method"] == "session/request_permission" {
+                break;
+            }
+        }
+        first.cancel();
+        let done = loop {
+            let m = first.recv(Duration::from_secs(5)).expect("cancelled turn ends");
+            if m["id"] == prompt_id {
+                break m;
+            }
+        };
+        assert_eq!(done["result"]["stopReason"], "cancelled");
+        first.session.clone()
+    };
+
+    let mut resumed_openai = Agent::handshake_with(&openai_server, &["--session-dir", dir_arg], &[]);
+    let (replayed, loaded) = resumed_openai
+        .call_with_updates("session/load", json!({"sessionId": cancelled_id, "cwd": cwd, "mcpServers": []}));
+    assert_eq!(loaded["result"], json!({}), "{loaded}");
+    let statuses: Vec<(&str, Option<&str>)> = replayed
+        .iter()
+        .map(|u| (u["update"]["sessionUpdate"].as_str().unwrap(), u["update"]["status"].as_str()))
+        .collect();
+    assert_eq!(
+        statuses,
+        [
+            ("user_message_chunk", None),
+            ("agent_message_chunk", None),
+            ("tool_call", Some("failed")),
+            ("tool_call", Some("failed")),
+        ]
+    );
+    resumed_openai.session = cancelled_id;
+    let run = resumed_openai.prompt("continue now", |_| "reject");
+    assert_eq!(run.stop(), "end_turn");
+    assert_eq!(run.text(), "Recovered after cancel.");
+    let req = &openai_server.requests()[1];
+    let roles: Vec<&str> = messages(req).iter().map(|m| m["role"].as_str().unwrap()).collect();
+    assert_eq!(roles, ["system", "user", "assistant", "tool", "tool", "user"]);
+
+    // 2. A session file cut mid-tool-call (one of two tool results missing) loaded by the Anthropic provider.
+    let cut_id = "taco-44444444444444444444444444444444";
+    std::fs::write(
+        session_dir.join(format!("{cut_id}.json")),
+        json!({
+            "version": 1,
+            "session_id": cut_id,
+            "root": cwd,
+            "messages": [
+                {"role": "user", "text": "inspect repo"},
+                {
+                    "role": "assistant",
+                    "text": "Reading two things.",
+                    "calls": [
+                        {"id": "c1", "name": "read_file", "arguments": "{\"path\":\"src/lib.rs\"}"},
+                        {"id": "c2", "name": "list_dir", "arguments": "{}"}
+                    ]
+                },
+                {"role": "tool", "call_id": "c1", "name": "read_file", "text": "1\tpub fn add", "error": false}
+            ]
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let anthropic_server = FakeServer::start(Wire::Anthropic, vec![Reply::Text("Anthropic continued.".into())]);
+    let url = anthropic_server.url();
+    let mut resumed_anthropic = Agent::spawn(agent_command(
+        &["--provider", "anthropic", "--endpoint", url.as_str(), "--session-dir", dir_arg],
+        &[("ANTHROPIC_API_KEY", "fake-anthropic-key")],
+    ));
+    let (replayed, loaded) =
+        resumed_anthropic.call_with_updates("session/load", json!({"sessionId": cut_id, "cwd": cwd, "mcpServers": []}));
+    assert_eq!(loaded["result"], json!({}), "{loaded}");
+    assert_eq!(replayed[2]["update"]["status"], "completed");
+    assert_eq!(replayed[3]["update"]["status"], "failed");
+    resumed_anthropic.session = cut_id.to_owned();
+    let run = resumed_anthropic.prompt("finish up", |_| "reject");
+    assert_eq!(run.stop(), "end_turn");
+    assert_eq!(run.text(), "Anthropic continued.");
+    let anth_requests = anthropic_server.requests();
+    let anth_msgs = anth_requests[0].body["messages"].as_array().unwrap();
+    assert_eq!(anth_msgs.len(), 3);
+    assert_eq!(anth_msgs[1]["role"], "assistant");
+    assert_eq!(anth_msgs[1]["content"].as_array().unwrap().len(), 3);
+    let user_blocks = anth_msgs[2]["content"].as_array().unwrap();
+    assert_eq!(user_blocks[0]["type"], "tool_result");
+    assert_eq!(user_blocks[0]["tool_use_id"], "c1");
+    assert!(user_blocks[0].get("is_error").is_none());
+    assert_eq!(user_blocks[1]["type"], "tool_result");
+    assert_eq!(user_blocks[1]["tool_use_id"], "c2");
+    assert_eq!(user_blocks[1]["is_error"], true);
+    assert_eq!(user_blocks[2]["type"], "text");
+    assert_eq!(user_blocks[2]["text"], "finish up");
+}
+
+#[test]
+fn empty_or_blank_prompt_is_refused_without_blocking_or_polluting_the_session() {
+    let server = FakeServer::start(Wire::OpenAi, vec![Reply::Text("Good answer.".into())]);
+    let project = Tmp::new();
+    let mut agent = Agent::start(&server, &[], &[], &project.0);
+    let session = agent.session.clone();
+    for bad_prompt in [json!([]), json!([{"type": "text", "text": ""}]), json!([{"type": "text", "text": "  \n\t "}])] {
+        let reply = agent.call("session/prompt", json!({"sessionId": session, "prompt": bad_prompt}));
+        assert_eq!(reply["error"]["code"], -32602, "{reply}");
+    }
+    assert!(server.requests().is_empty());
+
+    let run = agent.prompt("real question", |_| "reject");
+    assert_eq!(run.stop(), "end_turn");
+    assert_eq!(run.text(), "Good answer.");
+    let requests = server.requests();
+    assert_eq!(requests.len(), 1);
+    let sent = messages(&requests[0]);
+    let roles: Vec<&str> = sent.iter().map(|m| m["role"].as_str().unwrap()).collect();
+    assert_eq!(roles, ["system", "user"]);
+    assert_eq!(sent[1]["content"], "real question");
+}
+
+#[test]
+fn a_failed_first_step_does_not_save_the_unanswered_question_and_the_next_prompt_works() {
+    let server = FakeServer::start(
+        Wire::OpenAi,
+        vec![Reply::Status(500, "temporary outage".into()), Reply::Text("Worked now.".into())],
+    );
+    let project = Tmp::new();
+    let holder = Tmp::new();
+    let session_dir = holder.0.join("sessions");
+    let dir_arg = session_dir.to_str().unwrap();
+    let mut agent = Agent::start(&server, &["--session-dir", dir_arg], &[], &project.0);
+
+    let failed = agent.prompt("unanswered question", |_| "reject");
+    assert_eq!(failed.result["error"]["code"], -32603, "{}", failed.result);
+
+    let saved_path = session_dir.join(format!("{}.json", agent.session));
+    let raw = std::fs::read_to_string(&saved_path).unwrap();
+    assert!(!raw.contains("unanswered question"), "{raw}");
+    let doc: Value = serde_json::from_str(&raw).unwrap();
+    assert!(doc["messages"].as_array().unwrap().is_empty(), "{doc}");
+
+    let ok = agent.prompt("answered question", |_| "reject");
+    assert_eq!(ok.stop(), "end_turn");
+    assert_eq!(ok.text(), "Worked now.");
+    let requests = server.requests();
+    assert_eq!(requests.len(), 2);
+    let second_msgs = messages(&requests[1]);
+    let roles: Vec<&str> = second_msgs.iter().map(|m| m["role"].as_str().unwrap()).collect();
+    assert_eq!(roles, ["system", "user"]);
+    assert_eq!(second_msgs[1]["content"], "answered question");
+}
+
+#[test]
+fn two_steps_with_text_tool_calls_get_distinct_call_ids_in_the_history() {
+    let server = FakeServer::start(
+        Wire::OpenAi,
+        vec![
+            Reply::TextCall("list_dir".into(), json!({"path": "src"})),
+            Reply::TextCall("read_file".into(), json!({"path": "src/lib.rs"})),
+            Reply::Text("Inspected.".into()),
+        ],
+    );
+    let project = Tmp::new();
+    let mut agent = Agent::start(&server, &[], &[], &project.0);
+    let run = agent.prompt("inspect twice", |_| "reject");
+    assert_eq!(run.stop(), "end_turn");
+    let requests = server.requests();
+    assert_eq!(requests.len(), 3);
+    let ids: Vec<String> = messages(&requests[2])
+        .iter()
+        .filter(|m| m["role"] == "assistant")
+        .filter_map(|m| m["tool_calls"].as_array())
+        .flatten()
+        .map(|c| c["id"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(ids.len(), 2, "{ids:?}");
+    assert_ne!(ids[0], ids[1], "text tool call ids collided across steps: {ids:?}");
+}
+
+#[test]
+fn a_new_session_without_a_turn_loads_in_a_second_process_and_replays_nothing() {
+    let server = FakeServer::start(Wire::OpenAi, vec![Reply::Text("First answer.".into())]);
+    let project = Tmp::new();
+    let holder = Tmp::new();
+    let session_dir = holder.0.join("sessions");
+    let dir_arg = session_dir.to_str().unwrap();
+
+    let session_id = {
+        let first = Agent::start(&server, &["--session-dir", dir_arg], &[], &project.0);
+        first.session.clone()
+    };
+
+    let mut second = Agent::handshake_with(&server, &["--session-dir", dir_arg], &[]);
+    let (replayed, loaded) = second.call_with_updates(
+        "session/load",
+        json!({"sessionId": session_id, "cwd": project.0.to_string_lossy(), "mcpServers": []}),
+    );
+    assert_eq!(loaded["result"], json!({}), "{loaded}");
+    assert!(replayed.is_empty(), "{replayed:?}");
+    second.session = session_id;
+    let run = second.prompt("start now", |_| "reject");
+    assert_eq!(run.stop(), "end_turn");
+    assert_eq!(run.text(), "First answer.");
+}
+
+#[test]
+fn the_first_finished_step_is_saved_to_disk_while_the_second_step_waits_for_permission() {
+    let server = FakeServer::start(
+        Wire::OpenAi,
+        vec![
+            Reply::call("read_file", json!({"path": "src/lib.rs"})),
+            Reply::call("create_file", json!({"path": "src/two.rs", "content": "pub fn two() {}\n"})),
+            Reply::Text("Finished.".into()),
+        ],
+    );
+    let project = Tmp::new();
+    let holder = Tmp::new();
+    let session_dir = holder.0.join("sessions");
+    let dir_arg = session_dir.to_str().unwrap();
+    let mut agent = Agent::start(&server, &["--session-dir", dir_arg], &[], &project.0);
+    let saved_file = session_dir.join(format!("{}.json", agent.session));
+
+    let prompt_id = agent.send_prompt("read first then edit");
+    let request = {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            assert!(Instant::now() < deadline, "timed out waiting for permission request");
+            if let Some(m) = agent.recv(Duration::from_millis(200))
+                && m["method"] == "session/request_permission"
+            {
+                break m;
+            }
+        }
+    };
+
+    // Step 2 is still waiting for permission, and step 1 is already saved on disk.
+    let doc: Value = serde_json::from_str(&std::fs::read_to_string(&saved_file).unwrap()).unwrap();
+    let msgs = doc["messages"].as_array().unwrap();
+    assert_eq!(msgs.len(), 3, "{doc}");
+    assert_eq!(msgs[0]["role"], "user");
+    assert_eq!(msgs[1]["role"], "assistant");
+    assert_eq!(msgs[2]["role"], "tool");
+    assert!(msgs[2]["text"].as_str().unwrap().contains("pub fn add"), "{msgs:?}");
+
+    agent.answer(&request, "reject");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        assert!(Instant::now() < deadline, "timed out waiting for turn end");
+        if let Some(m) = agent.recv(Duration::from_millis(200))
+            && m["id"] == prompt_id
+        {
+            assert_eq!(m["result"]["stopReason"], "end_turn", "{m}");
+            break;
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_symlinked_session_folder_supports_cleaning_saving_and_loading() {
+    let holder = Tmp::new();
+    let project = Tmp::new();
+    let real_dir = holder.0.join("real-sessions");
+    std::fs::create_dir_all(&real_dir).unwrap();
+    let link_dir = holder.0.join("linked-sessions");
+    std::os::unix::fs::symlink(&real_dir, &link_dir).unwrap();
+
+    let old = real_dir.join("taco-55555555555555555555555555555555.json");
+    std::fs::write(&old, "{}").unwrap();
+    let thirty_one_days_ago = std::time::SystemTime::now() - Duration::from_secs(31 * 24 * 60 * 60);
+    std::fs::File::options().write(true).open(&old).unwrap().set_modified(thirty_one_days_ago).unwrap();
+
+    let server = FakeServer::start(
+        Wire::OpenAi,
+        vec![Reply::Text("Saved via link.".into()), Reply::Text("Continued via link.".into())],
+    );
+    let link_arg = link_dir.to_str().unwrap();
+    let session_id = {
+        let mut first = Agent::start(&server, &["--session-dir", link_arg], &[], &project.0);
+        assert!(!old.exists(), "30-day cleaning did not follow symlinked session folder");
+        assert_eq!(first.prompt("through symlink", |_| "reject").stop(), "end_turn");
+        first.session.clone()
+    };
+    assert!(real_dir.join(format!("{session_id}.json")).exists());
+
+    let mut second = Agent::handshake_with(&server, &["--session-dir", link_arg], &[]);
+    let (replayed, loaded) = second.call_with_updates(
+        "session/load",
+        json!({"sessionId": session_id, "cwd": project.0.to_string_lossy(), "mcpServers": []}),
+    );
+    assert_eq!(loaded["result"], json!({}), "{loaded}");
+    assert_eq!(replayed.len(), 2);
+    assert_eq!(replayed[0]["update"]["content"]["text"], "through symlink");
+    assert_eq!(replayed[1]["update"]["content"]["text"], "Saved via link.");
+    second.session = session_id;
+    assert_eq!(second.prompt("next turn", |_| "reject").text(), "Continued via link.");
+    let requests = server.requests();
+    let roles: Vec<&str> = messages(&requests[1]).iter().map(|m| m["role"].as_str().unwrap()).collect();
+    assert_eq!(roles, ["system", "user", "assistant", "user"]);
+}
+
+#[test]
+fn a_command_run_by_the_agent_does_not_inherit_provider_keys_or_present_mcp_url() {
+    let anth = "fake-anth-secret-111";
+    let oai = "fake-oai-secret-222";
+    let mcp = "http://127.0.0.1:9/mcp/fake-secret-333";
+    let command = if cfg!(windows) {
+        "echo [%ANTHROPIC_API_KEY%][%OPENAI_API_KEY%][%TACO_PRESENT_MCP_URL%]"
+    } else {
+        "echo [$ANTHROPIC_API_KEY][$OPENAI_API_KEY][$TACO_PRESENT_MCP_URL]"
+    };
+    let server = FakeServer::start(
+        Wire::OpenAi,
+        vec![Reply::call("run_command", json!({"command": command})), Reply::Text("ok".into())],
+    );
+    let project = Tmp::new();
+    let mut agent = Agent::start(
+        &server,
+        &[],
+        &[("ANTHROPIC_API_KEY", anth), ("OPENAI_API_KEY", oai), (taco_agents::present_mcp::ENV_VAR, mcp)],
+        &project.0,
+    );
+    let run = agent.prompt("check hidden env", |_| "once");
+    assert_eq!(run.stop(), "end_turn");
+    let told = tool_text(&server.requests()[1]);
+    assert!(!told.contains(anth) && !told.contains(oai) && !told.contains(mcp), "secret leaked to command: {told}");
 }

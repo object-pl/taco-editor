@@ -242,9 +242,10 @@ impl Rig {
         let kinds = match &model {
             None => format!("[agents.kinds.fake]\nprogram = {:?}\n", fake_agent().to_string_lossy()),
             Some(server) => format!(
-                "[agents.kinds.taco]\nprogram = {:?}\nargs = [\"--endpoint\", {:?}, \"--model\", \"scripted\", \"--command-timeout\", \"60\"]\n",
+                "[agents.kinds.taco]\nprogram = {:?}\nargs = [\"--endpoint\", {:?}, \"--model\", \"scripted\", \"--command-timeout\", \"60\", \"--session-dir\", {:?}]\n",
                 taco_agent().to_string_lossy(),
-                server.url()
+                server.url(),
+                root.0.join("taco-sessions").to_string_lossy()
             ),
         };
         let machine = format!("[agents.repos]\ndemo = {repo:?}\n{kinds}", repo = repo.to_string_lossy());

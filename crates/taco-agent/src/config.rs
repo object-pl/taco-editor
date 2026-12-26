@@ -18,6 +18,7 @@
 //! ```
 
 use std::fmt;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 pub const USAGE: &str = "taco-agent: Taco's own coding agent. It speaks ACP (version 1) on stdin and stdout.
@@ -35,6 +36,9 @@ pub const USAGE: &str = "taco-agent: Taco's own coding agent. It speaks ACP (ver
   --command-timeout SECS  longest a command the user approved may run (default 120)
   --no-thinking           openai: ask the server not to let the model think first (chat_template_kwargs.enable_thinking=false)
   --no-prompt-cache       anthropic: do not mark the system prompt and tools for prompt caching (on by default)
+  --session-dir PATH      folder for saved sessions (default: sessions in $XDG_STATE_HOME/taco-agent,
+                          ~/.local/state/taco-agent or %LOCALAPPDATA%\\taco-agent)                     [TACO_AGENT_SESSION_DIR]
+  --no-save-sessions      do not save session history on disk
   --version";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -90,6 +94,8 @@ pub struct Config {
     pub thinking: bool,
     /// Anthropic: mark the stable prefix (system prompt and tools) with `cache_control`.
     pub prompt_cache: bool,
+    pub session_dir: Option<PathBuf>,
+    pub save_sessions: bool,
 }
 
 impl fmt::Debug for Config {
@@ -103,6 +109,8 @@ impl fmt::Debug for Config {
             .field("context_tokens", &self.context_tokens)
             .field("max_steps", &self.max_steps)
             .field("command_timeout", &self.command_timeout)
+            .field("session_dir", &self.session_dir)
+            .field("save_sessions", &self.save_sessions)
             .finish()
     }
 }
@@ -127,6 +135,8 @@ impl Config {
             command_timeout: Duration::from_secs(120),
             thinking: true,
             prompt_cache: true,
+            session_dir: None,
+            save_sessions: true,
         }
     }
 
@@ -138,6 +148,20 @@ impl Config {
     pub fn with_provider(mut self, provider: ProviderKind) -> Self {
         self.provider = provider;
         self
+    }
+
+    pub fn with_session_dir(mut self, dir: Option<PathBuf>) -> Self {
+        self.session_dir = dir;
+        self
+    }
+
+    pub fn with_save_sessions(mut self, save: bool) -> Self {
+        self.save_sessions = save;
+        self
+    }
+
+    pub fn active_session_dir(&self) -> Option<&Path> {
+        self.session_dir.as_deref().filter(|_| self.save_sessions)
     }
 
     pub fn key(&self) -> Option<&str> {
@@ -156,6 +180,8 @@ impl Config {
         let mut timeout = None;
         let mut thinking = true;
         let mut prompt_cache = true;
+        let mut session_dir = env("TACO_AGENT_SESSION_DIR").filter(|v| !v.is_empty());
+        let mut save_sessions = true;
         let mut it = args.iter();
         while let Some(arg) = it.next() {
             let mut value = |name: &str| it.next().cloned().ok_or_else(|| format!("{name} needs a value"));
@@ -172,6 +198,14 @@ impl Config {
                 "--command-timeout" => timeout = Some(number(&value("--command-timeout")?, "--command-timeout")?),
                 "--no-thinking" => thinking = false,
                 "--no-prompt-cache" => prompt_cache = false,
+                "--session-dir" => {
+                    let dir = value("--session-dir")?;
+                    if dir.is_empty() {
+                        return Err("--session-dir needs a non-empty path".into());
+                    }
+                    session_dir = Some(dir);
+                }
+                "--no-save-sessions" => save_sessions = false,
                 other => return Err(format!("unknown argument {other}; see --help")),
             }
         }
@@ -192,6 +226,8 @@ impl Config {
         config.key_env = key_env;
         config.thinking = thinking;
         config.prompt_cache = prompt_cache;
+        config.session_dir = session_dir.map(PathBuf::from).or_else(|| default_session_dir(env));
+        config.save_sessions = save_sessions;
         if let Some(n) = context {
             if n < 2048 {
                 return Err("--context-tokens must be at least 2048".into());
@@ -215,6 +251,16 @@ impl Config {
         }
         Ok(Parsed::Run(config))
     }
+}
+
+fn default_session_dir(env: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf> {
+    let var = |name: &str| env(name).filter(|v| !v.is_empty()).map(PathBuf::from);
+    let state = if cfg!(windows) {
+        var("LOCALAPPDATA")?
+    } else {
+        var("XDG_STATE_HOME").or_else(|| var("HOME").map(|h| h.join(".local").join("state")))?
+    };
+    Some(state.join("taco-agent").join("sessions"))
 }
 
 fn number(text: &str, name: &str) -> Result<usize, String> {
@@ -283,5 +329,29 @@ mod tests {
         let c =
             run(&["--provider", "anthropic", "--model", "claude-haiku-5-5"], &[("ANTHROPIC_API_KEY", "k")]).unwrap();
         assert_eq!(c.model, "claude-haiku-5-5");
+    }
+
+    #[test]
+    fn session_folder_comes_from_flag_env_or_state_home_and_can_be_turned_off() {
+        fn flat<'a>(extra: &[&'a str]) -> Vec<&'a str> {
+            [&["--endpoint", "http://192.0.2.1/v1", "--model", "m"], extra].concat()
+        }
+        if cfg!(windows) {
+            let c = run(&flat(&[]), &[("LOCALAPPDATA", r"C:\Users\me\AppData\Local")]).unwrap();
+            assert_eq!(c.active_session_dir(), Some(Path::new(r"C:\Users\me\AppData\Local\taco-agent\sessions")));
+        } else {
+            let c = run(&flat(&[]), &[("XDG_STATE_HOME", "/state"), ("HOME", "/home/me")]).unwrap();
+            assert_eq!(c.active_session_dir(), Some(Path::new("/state/taco-agent/sessions")));
+            let c = run(&flat(&[]), &[("HOME", "/home/me")]).unwrap();
+            assert_eq!(c.active_session_dir(), Some(Path::new("/home/me/.local/state/taco-agent/sessions")));
+        }
+        let c = run(&flat(&[]), &[("TACO_AGENT_SESSION_DIR", "/custom/env")]).unwrap();
+        assert_eq!(c.active_session_dir(), Some(Path::new("/custom/env")));
+        let c = run(&flat(&["--session-dir", "/custom/flag"]), &[("TACO_AGENT_SESSION_DIR", "/custom/env")]).unwrap();
+        assert_eq!(c.active_session_dir(), Some(Path::new("/custom/flag")));
+        let c = run(&flat(&["--session-dir", "/custom/flag", "--no-save-sessions"]), &[]).unwrap();
+        assert!(!c.save_sessions);
+        assert_eq!(c.active_session_dir(), None);
+        assert!(run(&flat(&["--session-dir", ""]), &[]).is_err());
     }
 }

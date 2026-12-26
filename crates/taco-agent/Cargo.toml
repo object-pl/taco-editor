@@ -17,6 +17,7 @@ path = "src/main.rs"
 [dependencies]
 # The JSON-RPC line decoder of the ACP client side; the agent speaks the same lines from the other end.
 taco-agents = { version = "0.0.0", path = "../taco-agents" }
+rand.workspace = true
 serde_json = "1.0.154"
 # Blocking HTTP, the same crate and features as taco-session. Plain http for a model on the LAN, https
 # through rustls for one behind a proxy.
