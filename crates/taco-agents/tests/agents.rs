@@ -581,3 +581,263 @@ fn the_replay_of_a_loaded_session_is_not_a_turn_of_the_agent() {
     assert!(!events.contains(&AgentEvent::AgentTurnStarted), "{events:?}");
     assert_eq!(*agent.status(), AgentStatus::Idle);
 }
+
+#[test]
+fn replayed_edits_are_ignored_in_changed_files_while_live_edits_are_kept() {
+    use serde_json::json;
+
+    if !have_git() {
+        return;
+    }
+    let fx = Fixture::new();
+    let d = devices();
+    let worktree = fx.manager.create("replay-edits", "main").unwrap();
+    let old_file = worktree.path.join("README.md").to_string_lossy().into_owned();
+    let replay_path = fx.root.join("replay.jsonl");
+    let lines = [
+        json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "result": {
+                "protocolVersion": 1,
+                "agentCapabilities": {"loadSession": true},
+                "agentInfo": {"name": "fake", "version": "0"}
+            }
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": "earlier-session",
+                "update": {"sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": "update readme"}}
+            }
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": "earlier-session",
+                "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "updated readme"}}
+            }
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": "earlier-session",
+                "update": {
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "old-edit-1",
+                    "title": "edit README.md",
+                    "kind": "edit",
+                    "status": "completed",
+                    "locations": [{"path": old_file}]
+                }
+            }
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": "earlier-session",
+                "update": {"sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": "anything else?"}}
+            }
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": "earlier-session",
+                "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "all committed"}}
+            }
+        }),
+        json!({"jsonrpc": "2.0", "id": 2, "result": {"sessionId": "earlier-session"}}),
+        json!({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": "earlier-session",
+                "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "ready"}}
+            }
+        }),
+        json!({"jsonrpc": "2.0", "id": 3, "result": {"stopReason": "end_turn"}}),
+    ];
+    let script = lines.iter().map(ToString::to_string).collect::<Vec<_>>().join("\n");
+    std::fs::write(&replay_path, script).unwrap();
+
+    let mut command = taco_exec::Command::new(FAKE, &[]);
+    command.env = vec![("TACO_FAKE_REPLAY_FILE".into(), replay_path.to_string_lossy().into_owned())];
+    let spec =
+        AgentSpec { name: "replay-edits".into(), command, node: "desk".into(), repo: "demo".into(), title: None };
+    let (mut agent, mode) = Agent::resume_with_mcp(
+        spec,
+        worktree,
+        AgentPolicy::default(),
+        Duration::from_secs(20),
+        None,
+        Some("earlier-session"),
+        false,
+        taco_agents::model::SessionMode::Default,
+    )
+    .unwrap();
+    assert_eq!(mode, taco_agents::ResumeMode::Loaded);
+
+    let mut inbox = Inbox::new();
+    let mut events = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !events.contains(&AgentEvent::Message("all committed".into())) {
+        assert!(Instant::now() < deadline, "timed out pumping replay; events: {events:?}");
+        events.extend(agent.pump(&mut inbox, NOW, Duration::from_millis(50)).unwrap());
+    }
+    assert!(events.contains(&AgentEvent::Message("updated readme".into())), "{events:?}");
+    assert!(events.iter().any(|e| matches!(e, AgentEvent::ToolCall(c) if c.id == "old-edit-1")), "{events:?}");
+    assert!(agent.snapshot().changed_files.is_empty(), "{:?}", agent.snapshot().changed_files);
+
+    // Consume the scripted prompt response, then run a real live edit turn through the fake agent.
+    agent.prompt("say ready").unwrap();
+    pump_until(&mut agent, &mut inbox, idle);
+    assert!(agent.snapshot().changed_files.is_empty());
+
+    agent.prompt("edit live.txt").unwrap();
+    pump_until(&mut agent, &mut inbox, waiting);
+    assert_eq!(agent.snapshot().changed_files, ["live.txt"]);
+    let signed = inbox.pending()[0].sign(&d.desktop, Outcome::Selected("allow".into())).unwrap();
+    inbox.approve(&d.group, &signed, NOW).unwrap();
+    pump_until(&mut agent, &mut inbox, idle);
+    assert_eq!(agent.snapshot().changed_files, ["live.txt"]);
+}
+
+#[test]
+fn failed_session_load_discards_stashed_updates_before_falling_back() {
+    use serde_json::json;
+
+    if !have_git() {
+        return;
+    }
+    let fx = Fixture::new();
+    let worktree = fx.manager.create("failed-load", "main").unwrap();
+    let replay_path = fx.root.join("failed_load.jsonl");
+    let lines = [
+        json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "result": {
+                "protocolVersion": 1,
+                "agentCapabilities": {"loadSession": true},
+                "agentInfo": {"name": "fake", "version": "0"}
+            }
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": "dead-session",
+                "update": {
+                    "sessionUpdate": "agent_message_chunk",
+                    "content": {"type": "text", "text": "ghost from failed load"}
+                }
+            }
+        }),
+        json!({"jsonrpc": "2.0", "id": 2, "error": {"code": -32002, "message": "session not found"}}),
+    ];
+    let script = lines.iter().map(ToString::to_string).collect::<Vec<_>>().join("\n");
+    std::fs::write(&replay_path, script).unwrap();
+
+    let mut command = taco_exec::Command::new(FAKE, &[]);
+    command.env = vec![("TACO_FAKE_REPLAY_FILE".into(), replay_path.to_string_lossy().into_owned())];
+    let spec = AgentSpec { name: "failed-load".into(), command, node: "desk".into(), repo: "demo".into(), title: None };
+    let (mut agent, mode) = Agent::resume_with_mcp(
+        spec,
+        worktree,
+        AgentPolicy::default(),
+        Duration::from_secs(20),
+        None,
+        Some("dead-session"),
+        false,
+        taco_agents::model::SessionMode::Default,
+    )
+    .unwrap();
+    assert_eq!(mode, taco_agents::ResumeMode::FreshConversation);
+
+    let mut inbox = Inbox::new();
+    agent.prompt("say alive").unwrap();
+    let events = pump_until(&mut agent, &mut inbox, idle);
+    assert!(events.contains(&AgentEvent::Message("alive".into())), "{events:?}");
+    assert!(!events.contains(&AgentEvent::Message("ghost from failed load".into())), "{events:?}");
+}
+
+#[test]
+fn an_open_edit_survives_refresh_changed_files() {
+    if !have_git() {
+        return;
+    }
+    let fx = Fixture::new();
+    let d = devices();
+    let mut inbox = Inbox::new();
+    let mut agent = fx.start("open-edit", AgentPolicy::default());
+
+    agent.prompt("edit pending.txt").unwrap();
+    pump_until(&mut agent, &mut inbox, waiting);
+    assert!(!agent.worktree().path.join("pending.txt").exists());
+    assert_eq!(agent.snapshot().changed_files, ["pending.txt"]);
+
+    // While the edit call is still pending, a git refresh must keep it in changed_files.
+    agent.refresh_changed_files().unwrap();
+    assert_eq!(agent.snapshot().changed_files, ["pending.txt"]);
+
+    let signed = inbox.pending()[0].sign(&d.desktop, Outcome::Selected("allow".into())).unwrap();
+    inbox.approve(&d.group, &signed, NOW).unwrap();
+    pump_until(&mut agent, &mut inbox, idle);
+    git(&agent.worktree().path, &["add", "pending.txt"]);
+    git(&agent.worktree().path, &["commit", "-q", "-m", "commit pending"]);
+
+    // Once completed and committed, refresh_changed_files forgets the finished call.
+    agent.refresh_changed_files().unwrap();
+    assert!(agent.snapshot().changed_files.is_empty());
+}
+
+#[test]
+fn an_edit_whose_end_never_came_is_forgotten_after_the_turn() {
+    use serde_json::json;
+
+    if !have_git() {
+        return;
+    }
+    let fx = Fixture::new();
+    let worktree = fx.manager.create("open-end", "main").unwrap();
+    let file = worktree.path.join("ghost.txt").to_string_lossy().into_owned();
+    let update = |update: serde_json::Value| json!({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "s", "update": update}});
+    let lines = [
+        json!({"jsonrpc": "2.0", "id": 1, "result": {"protocolVersion": 1, "agentCapabilities": {"loadSession": true}}}),
+        json!({"jsonrpc": "2.0", "id": 2, "result": {}}),
+        update(json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "editing"}})),
+        update(json!({"sessionUpdate": "tool_call", "toolCallId": "e1", "title": "edit ghost.txt", "kind": "edit",
+                      "status": "in_progress", "locations": [{"path": file}]})),
+        json!({"jsonrpc": "2.0", "id": 3, "result": {"stopReason": "cancelled"}}),
+    ];
+    let replay_path = fx.root.join("open_end.jsonl");
+    std::fs::write(&replay_path, lines.iter().map(ToString::to_string).collect::<Vec<_>>().join("\n")).unwrap();
+    let mut command = taco_exec::Command::new(FAKE, &[]);
+    command.env = vec![("TACO_FAKE_REPLAY_FILE".into(), replay_path.to_string_lossy().into_owned())];
+    let spec = AgentSpec { name: "open-end".into(), command, node: "desk".into(), repo: "demo".into(), title: None };
+    let (mut agent, _) = Agent::resume_with_mcp(
+        spec,
+        worktree,
+        AgentPolicy::default(),
+        Duration::from_secs(20),
+        None,
+        Some("s"),
+        false,
+        taco_agents::model::SessionMode::Default,
+    )
+    .unwrap();
+    agent.prompt("edit").unwrap();
+    let mut inbox = Inbox::new();
+    pump_until(&mut agent, &mut inbox, idle);
+    assert_eq!(agent.snapshot().changed_files, ["ghost.txt"]);
+    // The next turn starts before anyone looked at git: only its own open edit stays.
+    agent.prompt("edit next.txt").unwrap();
+    pump_until(&mut agent, &mut inbox, waiting);
+    agent.refresh_changed_files().unwrap();
+    assert_eq!(agent.snapshot().changed_files, ["next.txt"]);
+}
