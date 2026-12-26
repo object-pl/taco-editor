@@ -1665,7 +1665,7 @@ impl App {
             Panel::Group => self.group.next_poll = 0.0,
             Panel::Tests => {
                 self.tasks_load(cx, false);
-                if self.tasks.model.is_empty() {
+                if self.tasks.model.is_empty() || self.tasks.needs_discover {
                     self.tests_discover(cx);
                 }
             }

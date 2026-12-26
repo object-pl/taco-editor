@@ -87,13 +87,18 @@ impl App {
         self.tasks.take_run_selection(cx);
         self.drain(cx);
         self.tasks.place_run_selection(cx);
+        let was_phone = self.phone.on;
+        let on_phone = self.update_phone_mode(cx);
         self.sync_panes(cx);
+        if was_phone && !on_phone && self.panel_open(cx, crate::panels::Panel::Tests) {
+            self.prepare_panel(cx, crate::panels::Panel::Tests);
+        }
         self.upkeep(cx);
         let t = cx.theme.clone();
         let q = self.queue;
 
         // A narrow window is the phone layout: one panel, a burger and a panel button (`phone`).
-        let (top, body) = if self.update_phone_mode(cx) {
+        let (top, body) = if on_phone {
             (self.phone_top_bar(cx), self.phone_body(cx).grow(1.0))
         } else {
             let top = self.top_bar(cx);

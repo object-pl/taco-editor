@@ -770,6 +770,11 @@ impl App {
             // A snapshot of an older version: the side bar was the explorer.
             cx.update(&self.dock, |d, _| if open { d.show("explorer") } else { d.hide("explorer") });
         }
+        for p in [Panel::Tasks, Panel::Tests] {
+            if self.panel_open(cx, p) {
+                self.prepare_panel(cx, p);
+            }
+        }
         restored
     }
 

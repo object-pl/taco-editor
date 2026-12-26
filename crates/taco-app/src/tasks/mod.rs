@@ -86,6 +86,50 @@ fn closed_workspace_report(project: &str) -> RunReport {
     }
 }
 
+fn removed_folder_report(folder: &str) -> RunReport {
+    RunReport {
+        exit_code: -1,
+        cancelled: false,
+        elapsed_ms: 0,
+        node: None,
+        why_here: String::new(),
+        error: Some(format!("folder {folder} was removed from the workspace before the task started")),
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct FolderBeforeChange {
+    pub ws: Rc<dyn Workspace>,
+    pub root: Option<PathBuf>,
+    pub label: String,
+    pub old_key: Option<String>,
+}
+
+fn remap_tree_node(node: &str, index_map: &[Option<usize>]) -> Option<String> {
+    if let Some(rest) = node.strip_prefix("t:") {
+        let old: usize = rest.parse().ok()?;
+        let new = (*index_map.get(old)?)?;
+        return Some(format!("t:{new}"));
+    }
+    if let Some(rest) = node.strip_prefix("s:") {
+        let (old_s, step_s) = rest.split_once(':')?;
+        let old: usize = old_s.parse().ok()?;
+        let new = (*index_map.get(old)?)?;
+        return Some(format!("s:{new}:{step_s}"));
+    }
+    Some(node.to_owned())
+}
+
+fn remap_planned_scenarios(planned: &mut Planned, old_key: Option<&str>, new_key: Option<&str>) {
+    if let What::Scenarios(Some(ids)) = &mut planned.what {
+        for id in ids {
+            if let Some((path, scen)) = id.split_once("::") {
+                *id = format!("{}::{scen}", model::remap_rel_path(path, old_key, new_key));
+            }
+        }
+    }
+}
+
 /// What a widget or a command asks of the tasks.
 #[derive(Clone, Debug, PartialEq)]
 pub enum TaskMsg {
@@ -272,6 +316,8 @@ pub(crate) struct TasksState {
     pub junit: Entity<InputState>,
     /// The filter the tree was last built with.
     pub filter_seen: String,
+    /// Set when workspace folders changed while the Tests panel was closed, so opening it later scans again.
+    pub(crate) needs_discover: bool,
     /// Row index and `p.clicks` from `PointerPhase::Down` (`on_click` receives `clicks = 1` on
     /// release), so a double click starts a task once and a press on one row never counts on
     /// another.
@@ -315,6 +361,7 @@ impl TasksState {
             filter: cx.new_entity(InputState::new("")),
             junit: cx.new_entity(InputState::new("")),
             filter_seen: String::new(),
+            needs_discover: false,
             press_clicks: Rc::new(Cell::new(None)),
             tasks_scroll: Rc::new(Cell::new(0.0)),
             tasks_focus_seen: Cell::new(None),
@@ -645,19 +692,49 @@ impl App {
         Some(local)
     }
 
+    /// Index of the folder of the active workspace in which a run starts by default and whose task
+    /// list is shown: the folder of the active file, else the first one on this device.
+    fn active_task_folder_index(&self, cx: &Cx) -> Option<usize> {
+        let slot = self.slots.get(self.active)?;
+        if slot.folders.is_empty() {
+            return None;
+        }
+        let active_file = self.active_buffer_id(cx);
+        active_file
+            .as_deref()
+            .and_then(|id| crate::fs::resolve_in_folders(&slot.folders, id))
+            .map(|(idx, _)| idx)
+            .filter(|&idx| slot.folders.get(idx).is_some_and(|f| f.root.is_some()))
+            .or_else(|| slot.folders.iter().position(|f| f.root.is_some()))
+            .or(Some(0))
+    }
+
     /// The folder of the active workspace in which a run would start and whose task list is shown:
     /// the folder of the active file, else the first one on this device (no run starts elsewhere).
     pub(crate) fn active_task_folder(&self, cx: &Cx) -> Option<(&crate::app::Slot, &crate::fs::WorkspaceFolder)> {
+        let idx = self.active_task_folder_index(cx)?;
         let slot = self.slots.get(self.active)?;
-        let active_file = self.active_buffer_id(cx);
-        let folder = active_file
-            .as_deref()
-            .and_then(|id| crate::fs::resolve_in_folders(&slot.folders, id))
-            .and_then(|(idx, _)| slot.folders.get(idx))
-            .filter(|f| f.root.is_some())
-            .or_else(|| slot.folders.iter().find(|f| f.root.is_some()))
-            .or_else(|| slot.folders.first())?;
-        Some((slot, folder))
+        Some((slot, slot.folders.get(idx)?))
+    }
+
+    fn read_folder_tasks(ws: &dyn Workspace) -> (Tasks, Vec<String>, bool) {
+        let text = ws.read(Path::new(".taco/tasks.toml")).ok().map(|b| String::from_utf8_lossy(&b).into_owned());
+        let (file, problems) = text.as_deref().map(config::parse).unwrap_or_default();
+        let has_cargo = ws.read(Path::new("Cargo.toml")).is_ok();
+        (file, problems, has_cargo)
+    }
+
+    /// Returns `(Tasks, has_cargo)` for `slot.folders[idx]`, reusing the already-loaded active
+    /// folder configuration without extra disk reads when it matches.
+    fn folder_tasks(&self, slot: &crate::app::Slot, idx: usize) -> (Tasks, bool) {
+        let Some(folder) = slot.folders.get(idx) else {
+            return (Tasks::default(), false);
+        };
+        if self.tasks.loaded_for.as_ref().is_some_and(|(w, f)| Rc::ptr_eq(w, &slot.ws) && Rc::ptr_eq(f, &folder.ws)) {
+            return (self.tasks.file.clone(), self.tasks.has_cargo);
+        }
+        let (file, _, has_cargo) = Self::read_folder_tasks(&*folder.ws);
+        (file, has_cargo)
     }
 
     /// Reads `.taco/tasks.toml` and `Cargo.toml` for the folder in which a run would start when
@@ -670,9 +747,8 @@ impl App {
             return;
         }
         let (slot_ws, folder_ws) = (slot.ws.clone(), folder.ws.clone());
-        let text = folder_ws.read(Path::new(".taco/tasks.toml")).ok().map(|b| String::from_utf8_lossy(&b).into_owned());
-        let (file, problems) = text.as_deref().map(config::parse).unwrap_or_default();
-        self.tasks.has_cargo = folder_ws.read(Path::new("Cargo.toml")).is_ok();
+        let (file, problems, has_cargo) = Self::read_folder_tasks(&*folder_ws);
+        self.tasks.has_cargo = has_cargo;
         self.tasks.file = file;
         self.tasks.file_problems = problems;
         self.tasks.loaded_for = Some((slot_ws, folder_ws));
@@ -699,7 +775,119 @@ impl App {
             cx.update(&self.tasks.junit, |i, _| *i = InputState::new(""));
             if self.panel_open(cx, Panel::Tests) {
                 self.tests_discover(cx);
+            } else {
+                self.tasks.needs_discover = true;
             }
+        }
+    }
+
+    /// Snapshots the active workspace's folders and their model keys before a folder is added or removed.
+    pub(crate) fn folders_before_change(&self) -> Vec<FolderBeforeChange> {
+        let Some(slot) = self.slots.get(self.active) else { return Vec::new() };
+        let multi = slot.is_multi_root();
+        slot.folders
+            .iter()
+            .map(|f| FolderBeforeChange {
+                ws: f.ws.clone(),
+                root: f.root.clone(),
+                label: f.label.clone(),
+                old_key: multi.then(|| f.key.clone()),
+            })
+            .collect()
+    }
+
+    /// Remaps existing test results and queued/active scenario ids when folders are added to or
+    /// removed from the active workspace, ends waiting runs of removed folders, and rediscovers
+    /// right away when the Tests panel is open.
+    pub(crate) fn tasks_on_folders_changed(&mut self, cx: &mut Cx, before: &[FolderBeforeChange]) {
+        self.tasks_load(cx, true);
+        let same_entry = |f_ws: &Rc<dyn Workspace>, f_root: Option<&Path>, b: &FolderBeforeChange| {
+            Rc::ptr_eq(f_ws, &b.ws)
+                && match (f_root, b.root.as_deref()) {
+                    (Some(r1), Some(r2)) => crate::recent::same_folder(r1, r2),
+                    (None, None) => true,
+                    _ => false,
+                }
+        };
+        let changes: Vec<model::FolderKeyChange> = match self.slots.get(self.active) {
+            Some(slot) => {
+                let new_multi = slot.is_multi_root();
+                before
+                    .iter()
+                    .map(|b| {
+                        let new_key = slot
+                            .folders
+                            .iter()
+                            .find(|f| same_entry(&f.ws, f.root.as_deref(), b))
+                            .map(|nf| new_multi.then(|| nf.key.clone()));
+                        model::FolderKeyChange { old_key: b.old_key.clone(), new_key }
+                    })
+                    .collect()
+            }
+            None => Vec::new(),
+        };
+
+        for (b, ch) in before.iter().zip(&changes) {
+            let Some(ref new_key) = ch.new_key else { continue };
+            for r in &mut self.tasks.runs {
+                if same_entry(&r.origin.ws, Some(&r.origin.root), b) {
+                    remap_planned_scenarios(&mut r.planned, b.old_key.as_deref(), new_key.as_deref());
+                }
+            }
+            for q in &mut self.tasks.queue {
+                if same_entry(&q.origin.ws, Some(&q.origin.root), b) {
+                    remap_planned_scenarios(&mut q.planned, b.old_key.as_deref(), new_key.as_deref());
+                }
+            }
+        }
+
+        let mut ended_waiting: Vec<(QueuedRun, String)> = Vec::new();
+        let mut dropped_chains: Vec<u64> = Vec::new();
+        let mut kept_queue = VecDeque::with_capacity(self.tasks.queue.len());
+        while let Some(q) = self.tasks.queue.pop_front() {
+            let removed_label = before.iter().zip(&changes).find_map(|(b, ch)| {
+                (ch.new_key.is_none() && same_entry(&q.origin.ws, Some(&q.origin.root), b)).then(|| b.label.clone())
+            });
+            if let Some(label) = removed_label {
+                if q.chain.is_some_and(|c| dropped_chains.contains(&c)) {
+                    continue;
+                }
+                if let Some(c) = q.chain {
+                    dropped_chains.push(c);
+                }
+                ended_waiting.push((q, label));
+            } else if !q.chain.is_some_and(|c| dropped_chains.contains(&c)) {
+                kept_queue.push_back(q);
+            }
+        }
+        self.tasks.queue = kept_queue;
+
+        let index_map = self.tasks.model.remap_folders(&changes);
+        self.tasks.filter_seen.clear();
+        cx.update(&self.tasks.tree, |t, _| {
+            t.expanded = t.expanded.iter().filter_map(|n| remap_tree_node(n, &index_map)).collect();
+            t.selected = t.selected.as_deref().and_then(|n| remap_tree_node(n, &index_map));
+        });
+
+        if !ended_waiting.is_empty() {
+            let launcher = self.pick_launcher().unwrap_or_else(|| Arc::new(LocalLauncher::new("local")));
+            for (q, label) in ended_waiting {
+                let next_id = q.id;
+                let follow = !self.tasks.clicked_this_frame
+                    && q.waits_for
+                        .is_some_and(|prev| !self.tasks.is_active(prev) && self.tasks.shown_run() == Some(prev));
+                self.end_queued_with_report(cx, q, removed_folder_report(&label), launcher.clone());
+                if follow {
+                    self.tasks.selected = Some(next_id);
+                }
+            }
+            self.tasks.place_run_selection(cx);
+        }
+
+        if self.panel_open(cx, Panel::Tests) {
+            self.tests_discover(cx);
+        } else {
+            self.tasks.needs_discover = true;
         }
     }
 
@@ -708,6 +896,7 @@ impl App {
         self.tasks.file_problems.clear();
         self.tasks.has_cargo = false;
         self.tasks.loaded_for = None;
+        self.tasks.needs_discover = false;
         self.tasks.tasks_scroll.set(0.0);
         self.tasks.tasks_focus_seen.set(None);
         self.tasks.model.clear_project();
@@ -753,29 +942,38 @@ impl App {
             TaskMsg::ToggleWhy => self.tasks.why_open = !self.tasks.why_open,
             TaskMsg::TestsRunAll => {
                 self.tests_discover(cx);
-                let rust = self.rust_run(None);
-                let mut plan = vec![rust];
-                if let Some(g) = self.gherkin_run(None) {
-                    plan.push(g);
-                }
-                self.begin_plan(cx, plan);
-            }
-            TaskMsg::TestsRunFailed => {
+                let active_key =
+                    self.active_task_folder(cx).and_then(|(s, f)| s.is_multi_root().then(|| f.key.clone()));
                 let mut plan = Vec::new();
-                let rust = self.tasks.model.failed_ids(Kind::Rust);
-                if !rust.is_empty() {
-                    plan.push(self.rust_run(Some(rust)));
+                if let Some(rust) = Self::rust_run_for(&self.tasks.file.tests, self.tasks.has_cargo, None) {
+                    plan.push(rust);
                 }
-                let scenarios = self.tasks.model.failed_ids(Kind::Scenario);
-                if !scenarios.is_empty()
-                    && let Some(g) = self.gherkin_run(Some(scenarios))
-                {
+                if let Some(g) = self.gherkin_run_for(&self.tasks.file.tests, active_key.as_deref(), None) {
                     plan.push(g);
                 }
                 if plan.is_empty() {
-                    self.tasks.notice = Some("No test has failed, so there is nothing to rerun.".into());
+                    self.tasks.notice = Some(
+                        "This project has no Rust or Gherkin test runner: add Cargo.toml or configure [tests] in .taco/tasks.toml."
+                            .into(),
+                    );
                 } else {
                     self.begin_plan(cx, plan);
+                }
+            }
+            TaskMsg::TestsRunFailed => {
+                let failed: Vec<usize> = self
+                    .tasks
+                    .model
+                    .cases()
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, c)| c.status == Status::Failed)
+                    .map(|(i, _)| i)
+                    .collect();
+                if failed.is_empty() {
+                    self.tasks.notice = Some("No test has failed, so there is nothing to rerun.".into());
+                } else {
+                    self.run_cases(cx, &failed);
                 }
             }
             TaskMsg::TestsRunAtCaret => match self.test_at_caret(cx) {
@@ -784,8 +982,8 @@ impl App {
                     self.tasks.notice = Some("The caret is not in a test or a scenario.".into());
                 }
             },
-            TaskMsg::TestsRunSelected => match self.selected_ids(cx) {
-                Some((kind, ids)) => self.run_ids(cx, kind, ids),
+            TaskMsg::TestsRunSelected => match self.selected_cases(cx) {
+                Some(cases) => self.run_cases(cx, &cases),
                 None => self.tasks.notice = Some("Select a test, a group or a scenario first.".into()),
             },
             TaskMsg::TestsRefresh => {
@@ -804,24 +1002,40 @@ impl App {
 
     // ---- planning ----
 
-    fn rust_run(&self, ids: Option<Vec<String>>) -> Planned {
+    fn rust_run_for(cfg: &config::TestConfig, has_cargo: bool, ids: Option<Vec<String>>) -> Option<Planned> {
+        if !has_cargo && cfg.rust.is_empty() {
+            return None;
+        }
         let filters = ids.clone().unwrap_or_default();
-        Planned {
+        Some(Planned {
             name: if ids.is_some() { "tests".into() } else { "cargo test".into() },
             kind: WorkKind::Test,
-            command: self.tasks.file.tests.rust_command(&filters, true),
+            command: cfg.rust_command(&filters, true),
             pin: None,
             what: What::Rust(ids),
             diagnostics: true,
-        }
+        })
     }
 
-    /// The Gherkin run of the given scenarios (all when `None`), if the project says how.
-    fn gherkin_run(&self, ids: Option<Vec<String>>) -> Option<Planned> {
-        let cfg = &self.tasks.file.tests;
+    /// The Gherkin run of the given scenarios (all when `None`), if the folder says how.
+    fn gherkin_run_for(
+        &self,
+        cfg: &config::TestConfig,
+        folder: Option<&str>,
+        ids: Option<Vec<String>>,
+    ) -> Option<Planned> {
         let name = ids.as_ref().map(|ids| {
-            let names: Vec<String> =
-                ids.iter().filter_map(|id| self.tasks.model.find(id)).map(|c| regex_escape(&c.leaf)).collect();
+            let names: Vec<String> = ids
+                .iter()
+                .filter_map(|id| {
+                    self.tasks
+                        .model
+                        .find_in_folder(folder, id)
+                        .map(|c| c.leaf.as_str())
+                        .or_else(|| id.rsplit_once("::").map(|(_, s)| s))
+                })
+                .map(regex_escape)
+                .collect();
             format!("^({})$", names.join("|"))
         });
         let command = cfg.gherkin_command(name.as_deref(), None)?;
@@ -836,20 +1050,158 @@ impl App {
     }
 
     fn run_ids(&mut self, cx: &mut Cx, kind: Kind, ids: Vec<String>) {
+        let active_key = self.active_task_folder(cx).and_then(|(s, f)| s.is_multi_root().then(|| f.key.clone()));
         let planned = match kind {
-            Kind::Rust => Some(self.rust_run(Some(ids))),
-            Kind::Scenario => self.gherkin_run(Some(ids)),
+            Kind::Rust => Self::rust_run_for(&self.tasks.file.tests, self.tasks.has_cargo, Some(ids)),
+            Kind::Scenario => self.gherkin_run_for(&self.tasks.file.tests, active_key.as_deref(), Some(ids)),
         };
         match planned {
             Some(p) => self.begin_plan(cx, vec![p]),
             None => {
-                self.tasks.notice =
-                    Some("This project has no Gherkin runner: set `gherkin` under [tests] in .taco/tasks.toml.".into());
+                self.tasks.notice = Some(match kind {
+                    Kind::Rust => {
+                        "This project has no Rust test runner: add Cargo.toml or set `rust` under [tests] in .taco/tasks.toml."
+                            .into()
+                    }
+                    Kind::Scenario => {
+                        "This project has no Gherkin runner: set `gherkin` under [tests] in .taco/tasks.toml.".into()
+                    }
+                });
             }
         }
     }
 
+    fn chosen_folder_index(slot: &crate::app::Slot, defined: Option<&Location>, folder: Option<&str>) -> Option<usize> {
+        if let Some(at) = defined {
+            return crate::fs::resolve_in_folders(&slot.folders, &at.path).map(|(idx, _)| idx);
+        }
+        if let Some(key) = folder {
+            return slot.folders.iter().position(|f| f.key == key);
+        }
+        (slot.folders.len() == 1).then_some(0)
+    }
+
+    /// Groups cases by their workspace folder (falling back to the active file's folder when a
+    /// case has no location), builds one plan per folder with that folder's own `[tests]` settings
+    /// and `has_cargo`, and submits each runnable folder's plan there.
+    fn run_cases(&mut self, cx: &mut Cx, case_indices: &[usize]) {
+        let chosen: Vec<(Kind, String, Option<Location>, Option<String>)> = case_indices
+            .iter()
+            .filter_map(|&i| self.tasks.model.case(i))
+            .map(|c| (c.kind, c.id.clone(), c.defined.clone(), c.folder.clone()))
+            .collect();
+        if !self.tasks.notice.as_deref().is_some_and(|n| n.ends_with("waiting in the queue.")) {
+            self.tasks.notice = None;
+        }
+        self.sync_queue_notice();
+        if self.tasks.model.is_empty() || self.tasks.needs_discover {
+            self.tests_discover(cx);
+        }
+        self.show_panel(cx, Panel::Tests);
+        if self.pick_launcher().is_none() {
+            self.tasks.notice = Some(NO_LAUNCHER_NOTICE.into());
+            return;
+        }
+        let default_folder = self.active_task_folder_index(cx);
+        let Some(slot) = self.slots.get(self.active) else {
+            if let Err(notice) = self.capture_origin(cx, None) {
+                self.tasks.notice = Some(notice);
+            }
+            return;
+        };
+        let multi = slot.is_multi_root();
+        let mut by_folder: BTreeMap<Option<usize>, (Vec<String>, Vec<String>)> = BTreeMap::new();
+        for (kind, id, defined, folder) in chosen {
+            let target = Self::chosen_folder_index(slot, defined.as_ref(), folder.as_deref()).or(default_folder);
+            let (rust_ids, scenario_ids) = by_folder.entry(target).or_default();
+            let list = match kind {
+                Kind::Rust => rust_ids,
+                Kind::Scenario => scenario_ids,
+            };
+            if !list.contains(&id) {
+                list.push(id);
+            }
+        }
+
+        let mut notices: Vec<String> = Vec::new();
+        let mut plans: Vec<(Option<usize>, Vec<Planned>)> = Vec::new();
+        for (folder_idx, (rust_ids, scenario_ids)) in by_folder {
+            if let Err(msg) = self.capture_origin(cx, folder_idx) {
+                notices.push(msg);
+                continue;
+            }
+            let Some(slot) = self.slots.get(self.active) else { break };
+            let (file, has_cargo, folder_key, folder_label) = match folder_idx {
+                Some(idx) => {
+                    let (file, has_cargo) = self.folder_tasks(slot, idx);
+                    let key = multi.then(|| slot.folders.get(idx).map(|f| f.key.clone())).flatten();
+                    let label = slot.folders.get(idx).map_or_else(String::new, |f| f.label.clone());
+                    (file, has_cargo, key, label)
+                }
+                None => (self.tasks.file.clone(), self.tasks.has_cargo, None, String::new()),
+            };
+            let mut plan = Vec::new();
+            if !rust_ids.is_empty() {
+                match Self::rust_run_for(&file.tests, has_cargo, Some(rust_ids)) {
+                    Some(p) => plan.push(p),
+                    None => notices.push(if multi {
+                        format!(
+                            "Folder {folder_label} has no Rust test runner: add Cargo.toml or set `rust` under [tests] in .taco/tasks.toml."
+                        )
+                    } else {
+                        "This project has no Rust test runner: add Cargo.toml or set `rust` under [tests] in .taco/tasks.toml."
+                            .into()
+                    }),
+                }
+            }
+            if !scenario_ids.is_empty() {
+                match self.gherkin_run_for(&file.tests, folder_key.as_deref(), Some(scenario_ids)) {
+                    Some(p) => plan.push(p),
+                    None => notices.push(if multi {
+                        format!(
+                            "Folder {folder_label} has no Gherkin runner: set `gherkin` under [tests] in .taco/tasks.toml."
+                        )
+                    } else {
+                        "This project has no Gherkin runner: set `gherkin` under [tests] in .taco/tasks.toml.".into()
+                    }),
+                }
+            }
+            if !plan.is_empty() {
+                plans.push((folder_idx, plan));
+            }
+        }
+
+        if !plans.is_empty() {
+            let total: usize = plans.iter().map(|(_, p)| p.len()).sum();
+            if self.tasks.queue.len() + total > MAX_QUEUED {
+                self.tasks.notice =
+                    Some(format!("The task queue is full ({MAX_QUEUED} waiting). Wait for a run to end or stop one."));
+                return;
+            }
+            let mut keep_run: Option<u64> = None;
+            for (folder_idx, plan) in plans {
+                self.submit_plan_in(cx, plan, folder_idx);
+                if let Some(sel) = self.tasks.selected {
+                    if self.tasks.is_active(sel) || keep_run.is_none() {
+                        keep_run = Some(sel);
+                    } else if let Some(keep) = keep_run
+                        && self.tasks.is_waiting(sel)
+                    {
+                        self.tasks.selected = Some(keep);
+                        self.tasks.place_run_selection(cx);
+                    }
+                }
+            }
+        }
+        if !notices.is_empty() {
+            self.tasks.notice = Some(notices.join(" "));
+        }
+    }
+
     fn begin_plan(&mut self, cx: &mut Cx, plan: Vec<Planned>) {
+        if self.tasks.model.is_empty() || self.tasks.needs_discover {
+            self.tests_discover(cx);
+        }
         self.show_panel(cx, Panel::Tests);
         if plan.is_empty() {
             return;
@@ -859,17 +1211,24 @@ impl App {
 
     // ---- the runs ----
 
-    /// Captures the workspace folder the task is submitted from: a stable handle to its folder,
-    /// its path on disk and the project's name.
-    fn capture_origin(&self, cx: &Cx) -> Result<RunOrigin, String> {
-        let Some((slot, folder)) = self.active_task_folder(cx) else {
+    /// Captures the workspace folder the task is submitted from (`folder`, or the active file's
+    /// folder by default): a stable handle to its folder, its path on disk and the project's name.
+    fn capture_origin(&self, cx: &Cx, folder: Option<usize>) -> Result<RunOrigin, String> {
+        let Some((slot, chosen)) = (match folder {
+            Some(idx) => self.slots.get(self.active).and_then(|s| Some((s, s.folders.get(idx)?))),
+            None => self.active_task_folder(cx),
+        }) else {
             return Err("This workspace is not a folder on this device, so no task can start from it.".into());
         };
-        let Some(root) = folder.root.clone() else {
-            return Err("This workspace is not a folder on this device, so no task can start from it.".into());
+        let Some(root) = chosen.root.clone() else {
+            return Err(if slot.is_multi_root() && folder.is_some() {
+                format!("Folder {} is not on this device, so its tests cannot run.", chosen.label)
+            } else {
+                "This workspace is not a folder on this device, so no task can start from it.".into()
+            });
         };
         Ok(RunOrigin {
-            ws: folder.ws.clone(),
+            ws: chosen.ws.clone(),
             root,
             project: slot.name.clone(),
             remote: self.settings.session_remote.clone(),
@@ -888,23 +1247,49 @@ impl App {
         })
     }
 
+    /// When `origin` belongs to a still-present folder of the active workspace, returns
+    /// `Some(folder_key)` (`Some(None)` in a single-folder workspace, `Some(Some(key))` when
+    /// multi-folder); returns `None` if the workspace is inactive/closed or that folder was removed.
+    fn active_origin_folder(&self, origin: &RunOrigin) -> Option<Option<String>> {
+        let slot = self.slots.get(self.active)?;
+        if let Some(folder) = slot.folders.iter().find(|f| {
+            Rc::ptr_eq(&f.ws, &origin.ws)
+                && f.root.as_deref().is_some_and(|r| crate::recent::same_folder(r, &origin.root))
+        }) {
+            return Some(slot.is_multi_root().then(|| folder.key.clone()));
+        }
+        if slot.folders.is_empty()
+            && Rc::ptr_eq(&slot.ws, &origin.ws)
+            && slot.root.as_deref().is_some_and(|r| crate::recent::same_folder(r, &origin.root))
+        {
+            return Some(None);
+        }
+        None
+    }
+
     /// What a run needs to start: the project folder and the launcher. Does not touch the queue.
-    fn validate_start(&self, cx: &Cx) -> Result<(RunOrigin, Arc<dyn TaskLauncher>), String> {
-        let origin = self.capture_origin(cx)?;
+    fn validate_start(&self, cx: &Cx, folder: Option<usize>) -> Result<(RunOrigin, Arc<dyn TaskLauncher>), String> {
+        let origin = self.capture_origin(cx, folder)?;
         let Some(launcher) = self.pick_launcher() else {
             return Err(NO_LAUNCHER_NOTICE.into());
         };
         Ok((origin, launcher))
     }
 
-    /// Queues a plan and starts as much of the queue as the slots allow. A plan of several parts
-    /// runs them one after another. A rejected submission leaves the existing queue alone.
-    fn submit_plan(&mut self, cx: &mut Cx, mut plan: Vec<Planned>) -> bool {
+    /// Queues a plan in the default (active) folder and starts as much of the queue as slots allow.
+    fn submit_plan(&mut self, cx: &mut Cx, plan: Vec<Planned>) -> bool {
+        self.submit_plan_in(cx, plan, None)
+    }
+
+    /// Queues a plan in `folder` (`None` uses the active folder) and starts as much of the queue as
+    /// the slots allow. A plan of several parts runs them one after another. A rejected submission
+    /// leaves the existing queue alone.
+    fn submit_plan_in(&mut self, cx: &mut Cx, mut plan: Vec<Planned>, folder: Option<usize>) -> bool {
         self.tasks_load(cx, false);
         if plan.is_empty() {
             return false;
         }
-        let (origin, launcher) = match self.validate_start(cx) {
+        let (origin, launcher) = match self.validate_start(cx, folder) {
             Ok(ok) => ok,
             Err(notice) => {
                 self.tasks.notice = Some(notice);
@@ -983,9 +1368,19 @@ impl App {
         self.sync_queue_notice();
     }
 
-    fn end_closed_workspace(&mut self, cx: &mut Cx, mut queued: QueuedRun, launcher: Arc<dyn TaskLauncher>) {
-        queued.planned.diagnostics = false;
+    fn end_closed_workspace(&mut self, cx: &mut Cx, queued: QueuedRun, launcher: Arc<dyn TaskLauncher>) {
         let report = closed_workspace_report(&queued.origin.project);
+        self.end_queued_with_report(cx, queued, report, launcher);
+    }
+
+    fn end_queued_with_report(
+        &mut self,
+        cx: &mut Cx,
+        mut queued: QueuedRun,
+        report: RunReport,
+        launcher: Arc<dyn TaskLauncher>,
+    ) {
+        queued.planned.diagnostics = false;
         self.tasks.runs.push(ActiveRun {
             id: queued.id,
             chain: queued.chain,
@@ -1028,12 +1423,24 @@ impl App {
             .map_or(0, |l| l.buffers.iter().filter(|b| b.is_dirty(cx)).count());
         let grid = Rc::new(RefCell::new(Terminal::new(GRID_COLS, GRID_ROWS)));
         let back = Rc::new(Cell::new(0));
-        if slot_idx == self.active {
+        if let Some(folder_key) = self.active_origin_folder(&origin) {
             match &planned.what {
                 What::Task => {}
-                What::Rust(ids) => self.tasks.model.begin_for_run(id, ids.as_deref(), Some(Kind::Rust), None),
+                What::Rust(ids) => self.tasks.model.begin_for_run_in_folder(
+                    id,
+                    folder_key.as_deref(),
+                    ids.as_deref(),
+                    Some(Kind::Rust),
+                    None,
+                ),
                 What::Scenarios(ids) => {
-                    self.tasks.model.begin_for_run(id, ids.as_deref(), Some(Kind::Scenario), None);
+                    self.tasks.model.begin_for_run_in_folder(
+                        id,
+                        folder_key.as_deref(),
+                        ids.as_deref(),
+                        Some(Kind::Scenario),
+                        None,
+                    );
                 }
             }
         }
@@ -1439,7 +1846,7 @@ impl App {
                             .runs
                             .iter()
                             .find(|r| r.id == id)
-                            .is_some_and(|r| r.planned.is_test() && self.slot_for(&r.origin) == Some(self.active));
+                            .is_some_and(|r| r.planned.is_test() && self.active_origin_folder(&r.origin).is_some());
                         if let Some(run) = self.tasks.runs.iter_mut().find(|r| r.id == id) {
                             run.place.clone_from(&node);
                             run.why_here = why_here;
@@ -1486,12 +1893,9 @@ impl App {
     }
 
     fn on_items(&mut self, run_id: u64, items: Vec<Item>) {
-        let in_active = self
-            .tasks
-            .runs
-            .iter()
-            .find(|r| r.id == run_id)
-            .is_some_and(|r| self.slot_for(&r.origin) == Some(self.active));
+        let active_folder =
+            self.tasks.runs.iter().find(|r| r.id == run_id).and_then(|r| self.active_origin_folder(&r.origin));
+        let active_key = active_folder.as_ref().map(|k| k.as_deref());
         let Some(run) = self.tasks.runs.iter_mut().find(|r| r.id == run_id) else { return };
         let place = run.place.clone();
         let is_rust = matches!(run.planned.what, What::Rust(_));
@@ -1510,7 +1914,7 @@ impl App {
                                     &mut self.tasks.model,
                                     run,
                                     run_id,
-                                    in_active,
+                                    active_key,
                                     place.as_deref(),
                                     is_rust,
                                     is_scenarios,
@@ -1529,8 +1933,14 @@ impl App {
                 }
                 Item::Test(event) => {
                     if is_rust {
-                        if in_active {
-                            self.tasks.model.apply_for_run(run_id, &event, place.as_deref(), &run.suite);
+                        if let Some(folder_key) = active_key {
+                            self.tasks.model.apply_for_run_in_folder(
+                                run_id,
+                                folder_key,
+                                &event,
+                                place.as_deref(),
+                                &run.suite,
+                            );
                         } else {
                             self.tasks.model.apply_for_background_run(run_id, &event);
                         }
@@ -1550,7 +1960,9 @@ impl App {
 
     fn finish_run(&mut self, cx: &mut Cx, run_id: u64, report: RunReport) {
         let Some(pos) = self.tasks.runs.iter().position(|r| r.id == run_id) else { return };
-        let in_active = self.slot_for(&self.tasks.runs[pos].origin) == Some(self.active);
+        let active_folder = self.active_origin_folder(&self.tasks.runs[pos].origin);
+        let active_key = active_folder.as_ref().map(|k| k.as_deref());
+        let in_active = active_folder.is_some();
         let was_shown = self.tasks.shown_run() == Some(run_id);
         let follow_plan = !self.tasks.clicked_this_frame && was_shown;
         // Whatever the stream still held, any unfinished line without '\n', and the last scenario.
@@ -1572,7 +1984,7 @@ impl App {
                         &mut self.tasks.model,
                         run,
                         run_id,
-                        in_active,
+                        active_key,
                         place.as_deref(),
                         is_rust,
                         is_scenarios,
@@ -1583,7 +1995,7 @@ impl App {
             run.cucumber.finish().map(|s| (s, place))
         };
         if let Some((s, place)) = trailing {
-            apply_scenario(&mut self.tasks.model, run_id, &s, place.as_deref(), in_active);
+            apply_scenario(&mut self.tasks.model, run_id, &s, place.as_deref(), active_key);
         }
         let mut run = self.tasks.runs.remove(pos);
         let is_test = run.planned.is_test();
@@ -1712,14 +2124,27 @@ impl App {
     /// Finds the tests and scenarios of the project in its files. Results already known stay.
     pub(crate) fn tests_discover(&mut self, cx: &mut Cx) {
         self.tasks_load(cx, false);
+        self.tasks.needs_discover = false;
         let Some(slot) = self.slots.get(self.active) else { return };
         let Some(live) = slot.live.as_ref() else { return };
-        let features = self.tasks.file.tests.features.clone();
+        let multi = slot.is_multi_root();
+        let features_by_folder: Vec<String> = if multi {
+            (0..slot.folders.len()).map(|i| self.folder_tasks(slot, i).0.tests.features).collect()
+        } else {
+            vec![self.tasks.file.tests.features.clone()]
+        };
         let mut found = 0usize;
         let mut scanned = 0usize;
         for path in live.scan.files.iter().take(20_000) {
-            let is_rust = path.ends_with(".rs") && !path.starts_with("target/");
-            let is_feature = path.ends_with(".feature") && (features.is_empty() || path.starts_with(&features));
+            let (folder_idx, rel) = match crate::fs::resolve_in_folders(&slot.folders, path) {
+                Some(pair) => pair,
+                None if slot.folders.is_empty() => (0, path.clone()),
+                None => continue,
+            };
+            let folder_key = multi.then(|| slot.folders.get(folder_idx).map(|f| f.key.as_str())).flatten();
+            let features = features_by_folder.get(folder_idx).map_or("", String::as_str);
+            let is_rust = rel.ends_with(".rs") && !rel.starts_with("target/");
+            let is_feature = rel.ends_with(".feature") && (features.is_empty() || rel.starts_with(features));
             if !is_rust && !is_feature {
                 continue;
             }
@@ -1730,8 +2155,9 @@ impl App {
             let text = String::from_utf8_lossy(&bytes);
             scanned += 1;
             if is_rust {
-                for t in sources::scan_rust(path, &text) {
-                    self.tasks.model.add_defined(
+                for t in sources::scan_rust(&rel, &text) {
+                    self.tasks.model.add_defined_in_folder(
+                        folder_key,
                         &t.id,
                         &t.suite,
                         Location { path: path.clone(), line: t.line, column: 1 },
@@ -1739,7 +2165,7 @@ impl App {
                     found += 1;
                 }
             } else if let Some(f) = sources::parse_feature(&text) {
-                let suite = format!("{} ({})", f.name, path.rsplit('/').next().unwrap_or(path));
+                let suite = format!("{} ({})", f.name, rel.rsplit('/').next().unwrap_or(&rel));
                 for s in &f.scenarios {
                     if s.tags.iter().chain(&f.tags).any(|t| t == "pending") {
                         continue;
@@ -1753,7 +2179,8 @@ impl App {
                             status: Status::NotRun,
                         })
                         .collect();
-                    self.tasks.model.add_scenario(
+                    self.tasks.model.add_scenario_in_folder(
+                        folder_key,
                         &suite,
                         &s.name,
                         Location { path: path.clone(), line: s.line, column: 1 },
@@ -1799,24 +2226,25 @@ impl App {
         None
     }
 
-    /// The ids behind the selected tree node: one test, or everything in a folder.
-    fn selected_ids(&mut self, cx: &mut Cx) -> Option<(Kind, Vec<String>)> {
+    /// The case indices behind the selected tree node: one test, or everything in a folder.
+    fn selected_cases(&self, cx: &Cx) -> Option<Vec<usize>> {
         let node = cx.read(&self.tasks.tree, |t| t.selected.clone())?;
         let model = &self.tasks.model;
         if let Some(rest) = node.strip_prefix("t:").or_else(|| node.strip_prefix("s:")) {
             let i: usize = rest.split(':').next()?.parse().ok()?;
-            let c = model.case(i)?;
-            return Some((c.kind, vec![c.id.clone()]));
+            model.case(i)?;
+            return Some(vec![i]);
         }
         let folder = node.strip_prefix("d:")?;
         let path: Vec<&str> = folder.split('\u{1}').collect();
-        let inside: Vec<&model::Case> = model
+        let inside: Vec<usize> = model
             .cases()
             .iter()
-            .filter(|c| c.path.len() >= path.len() && c.path.iter().zip(&path).all(|(a, b)| a == b))
+            .enumerate()
+            .filter(|(_, c)| c.path.len() >= path.len() && c.path.iter().zip(&path).all(|(a, b)| a == b))
+            .map(|(i, _)| i)
             .collect();
-        let kind = inside.first()?.kind;
-        Some((kind, inside.iter().filter(|c| c.kind == kind).map(|c| c.id.clone()).collect()))
+        (!inside.is_empty()).then_some(inside)
     }
 
     /// The place a test node leads to: the failure, the definition, or a step's definition.
@@ -1830,7 +2258,7 @@ impl App {
             let feature = case.defined.as_ref()?;
             // The text of the step without its keyword.
             let text = step.text.split_once(' ').map_or(step.text.as_str(), |(_, t)| t);
-            if let Some(def) = self.find_step_definition(text) {
+            if let Some(def) = self.find_step_definition(text, case.folder.as_deref()) {
                 return Some(def);
             }
             return Some(Location { path: feature.path.clone(), line: step.line, column: 1 });
@@ -1839,13 +2267,21 @@ impl App {
         model.case(i)?.target().cloned()
     }
 
-    /// Looks for the step in the Rust files under `tests/` of the workspace.
-    fn find_step_definition(&self, text: &str) -> Option<Location> {
+    /// Looks for the step in the Rust files under `tests/` of the scenario's folder (or workspace).
+    fn find_step_definition(&self, text: &str, folder: Option<&str>) -> Option<Location> {
         let slot = self.slots.get(self.active)?;
         let live = slot.live.as_ref()?;
-        for path in
-            live.scan.files.iter().filter(|p| p.ends_with(".rs") && (p.contains("tests/") || p.contains("step")))
-        {
+        let prefix = folder.map(|k| format!("{k}/"));
+        for path in live.scan.files.iter().filter(|p| {
+            let rel = match &prefix {
+                Some(pre) => match p.strip_prefix(pre.as_str()) {
+                    Some(r) => r,
+                    None => return false,
+                },
+                None => p.as_str(),
+            };
+            rel.ends_with(".rs") && (rel.contains("tests/") || rel.contains("step"))
+        }) {
             let Ok(bytes) = slot.ws.read(Path::new(path)) else { continue };
             if let Some(line) = sources::find_step_definition(text, &String::from_utf8_lossy(&bytes)) {
                 return Some(Location { path: path.clone(), line, column: 1 });
@@ -1892,7 +2328,7 @@ fn feed_test_line(
     model: &mut Model,
     run: &mut ActiveRun,
     run_id: u64,
-    in_active: bool,
+    active_folder: Option<Option<&str>>,
     place: Option<&str>,
     is_rust: bool,
     is_scenarios: bool,
@@ -1902,28 +2338,32 @@ fn feed_test_line(
         if let Some(suite) = Model::suite_of_line(line) {
             run.suite = suite;
         }
-        if in_active {
+        if active_folder.is_some() {
             model.note_text(line);
         }
     } else if is_scenarios && let Some(s) = run.cucumber.push_line(line) {
-        apply_scenario(model, run_id, &s, place, in_active);
+        apply_scenario(model, run_id, &s, place, active_folder);
     }
 }
 
-fn apply_scenario(model: &mut Model, run_id: u64, s: &cucumber::ScenarioResult, place: Option<&str>, in_active: bool) {
-    if in_active {
-        // The case whose scenario name matches; the feature file is not in the output.
-        let id = model
-            .cases()
-            .iter()
-            .find(|c| {
-                c.kind == Kind::Scenario
-                    && c.leaf == s.name
-                    && c.path.first().is_some_and(|p| p.starts_with(&s.feature))
-            })
-            .map(|c| c.id.clone());
-        if let Some(id) = id {
-            model.apply_scenario_for_run(run_id, &id, s.status, &s.output, place, &s.steps);
+fn apply_scenario(
+    model: &mut Model,
+    run_id: u64,
+    s: &cucumber::ScenarioResult,
+    place: Option<&str>,
+    active_folder: Option<Option<&str>>,
+) {
+    if let Some(folder) = active_folder {
+        // The case whose scenario name and workspace folder match; the feature file is not in the output.
+        let idx = model.cases().iter().enumerate().find_map(|(i, c)| {
+            (c.kind == Kind::Scenario
+                && model::case_in_folder(c, folder)
+                && c.leaf == s.name
+                && c.path.first().is_some_and(|p| p.starts_with(&s.feature)))
+            .then_some(i)
+        });
+        if let Some(idx) = idx {
+            model.apply_scenario_for_run(run_id, idx, s.status, &s.output, place, &s.steps);
             return;
         }
     }
@@ -4334,6 +4774,1640 @@ mod tests {
             assert!(app.task_defs().iter().any(|d| d.name == "initial"));
             assert!(!app.task_defs().iter().any(|d| d.name == "reloaded"));
             assert!(ui.accessibility().find(taco_ui::Role::Label, &format!("Tasks of folder {folder_key}")).is_none());
+        }
+
+        fn libtest_json(name: &str, event: &str, stdout: Option<&str>) -> Vec<u8> {
+            match stdout {
+                Some(out) => {
+                    let escaped = out.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n");
+                    format!(
+                        "{{\"type\":\"test\",\"event\":\"{event}\",\"name\":\"{name}\",\"stdout\":\"{escaped}\"}}\n"
+                    )
+                    .into_bytes()
+                }
+                None => format!("{{\"type\":\"test\",\"event\":\"{event}\",\"name\":\"{name}\"}}\n").into_bytes(),
+            }
+        }
+
+        #[test]
+        fn rerun_failed_and_run_selected_of_folder_b_start_in_b_with_b_settings_while_a_is_active() {
+            let proj_a = TempProject::new("own-folder-a");
+            let proj_b = TempProject::new("own-folder-b");
+            std::fs::write(proj_a.0.join("Cargo.toml"), "[package]\nname = \"alpha\"\nversion = \"0.1.0\"\n").unwrap();
+            std::fs::create_dir_all(proj_a.0.join(".taco")).unwrap();
+            std::fs::write(proj_a.0.join(".taco/tasks.toml"), "[tests]\nrust = \"fake rust-a\"\n").unwrap();
+            std::fs::create_dir_all(proj_a.0.join("src")).unwrap();
+            std::fs::write(proj_a.0.join("src/lib.rs"), "#[test]\nfn case_in_a() {}\n").unwrap();
+
+            std::fs::create_dir_all(proj_b.0.join(".taco")).unwrap();
+            std::fs::write(
+                proj_b.0.join(".taco/tasks.toml"),
+                "[tests]\nrunner = \"nextest\"\nrust = \"fake nextest-b\"\ngherkin = \"fake gherkin-b\"\nfeatures = \"spec\"\n",
+            )
+            .unwrap();
+            std::fs::create_dir_all(proj_b.0.join("src")).unwrap();
+            std::fs::write(proj_b.0.join("src/lib.rs"), "#[test]\nfn case_in_b() {}\n").unwrap();
+            std::fs::create_dir_all(proj_b.0.join("spec")).unwrap();
+            std::fs::write(
+                proj_b.0.join("spec/flow.feature"),
+                "Feature: Flow\n  Scenario: Scenario in B\n    Given a step in B\n",
+            )
+            .unwrap();
+
+            let (mut ui, mut app) =
+                crate::new_app(false, vec![WorkspaceSpec::local(&proj_a.0).unwrap()], HostPaths::default());
+            let state = Arc::new(Mutex::new(FakeState::default()));
+            app.set_task_launcher(Arc::new(FakeLauncher { state: state.clone() }));
+            app.add_folder_to_workspace(&mut ui.cx, proj_b.0.clone());
+            let key_a = app.slots[0].folders[0].key.clone();
+            let key_b = app.slots[0].folders[1].key.clone();
+
+            let mut now = 0.0;
+            ui.set_viewport(1200.0, 720.0, 1.0);
+            app.handle(&mut ui.cx, crate::app::Msg::TogglePanel(Panel::Tests));
+            app.open_file(&mut ui.cx, &format!("{key_a}/src/lib.rs"));
+            frames(&mut ui, &mut app, &mut now, 2);
+            assert_eq!(app.active_buffer_id(&ui.cx).as_deref(), Some(format!("{key_a}/src/lib.rs").as_str()));
+
+            // Run selected on B's Rust test while A's file is active uses B's root and B's nextest settings.
+            let idx_b = app.tasks.model.cases().iter().position(|c| c.id == "case_in_b").expect("case_in_b discovered");
+            ui.cx.update(&app.tasks.tree, |t, _| t.selected = Some(format!("t:{idx_b}")));
+            app.handle_tasks(&mut ui.cx, TaskMsg::TestsRunSelected);
+            {
+                let s = state.lock().unwrap();
+                assert_eq!(s.started, ["nextest-b"]);
+                assert_eq!(s.specs[0].root, proj_b.0);
+                assert!(
+                    s.specs[0].command.args.windows(2).any(|w| w == ["-E", "test(=case_in_b)"]),
+                    "used B's nextest runner settings: {:?}",
+                    s.specs[0].command.args
+                );
+            }
+            state.lock().unwrap().send(
+                "nextest-b",
+                LaunchEvent::Output(libtest_json("case_in_b", "failed", Some("panicked at src/lib.rs:2:5:\nboom"))),
+            );
+            // Also report an undiscovered test from B's run (no Case::defined) so Rerun must keep B's folder.
+            state
+                .lock()
+                .unwrap()
+                .send("nextest-b", LaunchEvent::Output(libtest_json("generated_in_b", "failed", Some("nope"))));
+            state.lock().unwrap().finish("nextest-b", 101, false);
+            app.pump_tasks(&mut ui.cx);
+            assert_eq!(
+                app.tasks.model.cases()[idx_b].failed_at.as_ref().map(|l| l.path.as_str()),
+                Some(format!("{key_b}/src/lib.rs").as_str())
+            );
+
+            // Run selected on B's Gherkin scenario while A's file is active uses B's gherkin runner in B.
+            let idx_scen_b =
+                app.tasks.model.cases().iter().position(|c| c.leaf == "Scenario in B").expect("B scenario discovered");
+            ui.cx.update(&app.tasks.tree, |t, _| t.selected = Some(format!("t:{idx_scen_b}")));
+            app.handle_tasks(&mut ui.cx, TaskMsg::TestsRunSelected);
+            {
+                let s = state.lock().unwrap();
+                assert_eq!(s.started, ["nextest-b", "gherkin-b"]);
+                assert_eq!(s.specs[1].root, proj_b.0);
+                assert!(
+                    s.specs[1].command.args.windows(2).any(|w| w == ["--name", "^(Scenario in B)$"]),
+                    "{:?}",
+                    s.specs[1].command.args
+                );
+            }
+            state.lock().unwrap().send(
+                "gherkin-b",
+                LaunchEvent::Output(
+                    "Feature: Flow\n  Scenario: Scenario in B\n    \u{2718} Given a step in B\n".into(),
+                ),
+            );
+            state.lock().unwrap().finish("gherkin-b", 1, false);
+            app.pump_tasks(&mut ui.cx);
+            assert_eq!(app.tasks.model.cases()[idx_scen_b].status, Status::Failed);
+
+            // Rerun failed while A's file is still active reruns B's Rust cases (including generated_in_b)
+            // and B's scenario in B, never touching A.
+            state.lock().unwrap().started.clear();
+            state.lock().unwrap().specs.clear();
+            app.handle_tasks(&mut ui.cx, TaskMsg::TestsRunFailed);
+            {
+                let s = state.lock().unwrap();
+                assert_eq!(s.started, ["nextest-b"], "first part of B's plan started in B");
+                assert_eq!(s.specs[0].root, proj_b.0);
+                assert!(
+                    s.specs[0].command.args.iter().any(|a| a.contains("case_in_b") && a.contains("generated_in_b")),
+                    "{:?}",
+                    s.specs[0].command.args
+                );
+            }
+            state.lock().unwrap().finish("nextest-b", 0, false);
+            app.pump_tasks(&mut ui.cx);
+            {
+                let s = state.lock().unwrap();
+                assert_eq!(s.started, ["nextest-b", "gherkin-b"], "second part of B's plan chained in B");
+                assert_eq!(s.specs[1].root, proj_b.0);
+            }
+        }
+
+        #[test]
+        fn failed_cases_and_selected_group_across_folders_run_one_plan_per_folder_and_honor_has_cargo() {
+            let proj_a = TempProject::new("per-folder-a");
+            let proj_b = TempProject::new("per-folder-b");
+            let proj_c = TempProject::new("per-folder-c");
+
+            std::fs::write(proj_a.0.join("Cargo.toml"), "[package]\nname = \"a\"\nversion = \"0.1.0\"\n").unwrap();
+            std::fs::create_dir_all(proj_a.0.join(".taco")).unwrap();
+            std::fs::write(proj_a.0.join(".taco/tasks.toml"), "[tests]\nrust = \"fake rust-a\"\n").unwrap();
+            std::fs::create_dir_all(proj_a.0.join("src")).unwrap();
+            std::fs::write(proj_a.0.join("src/lib.rs"), "#[test]\nfn a_fail() {}\n\n#[test]\nfn a_ok() {}\n").unwrap();
+
+            // Folder B has Cargo.toml and no custom [tests].rust, so it runs default `cargo test` via has_cargo.
+            std::fs::write(proj_b.0.join("Cargo.toml"), "[package]\nname = \"b\"\nversion = \"0.1.0\"\n").unwrap();
+            std::fs::create_dir_all(proj_b.0.join("src")).unwrap();
+            std::fs::write(proj_b.0.join("src/lib.rs"), "#[test]\nfn b_fail_1() {}\n\n#[test]\nfn b_fail_2() {}\n")
+                .unwrap();
+
+            // Folder C has neither Cargo.toml nor [tests].rust, so its discovered test has no Rust runner.
+            std::fs::create_dir_all(proj_c.0.join("src")).unwrap();
+            std::fs::write(proj_c.0.join("src/lib.rs"), "#[test]\nfn c_orphan() {}\n").unwrap();
+
+            let (mut ui, mut app) =
+                crate::new_app(false, vec![WorkspaceSpec::local(&proj_a.0).unwrap()], HostPaths::default());
+            let state = Arc::new(Mutex::new(FakeState::default()));
+            app.set_task_launcher(Arc::new(FakeLauncher { state: state.clone() }));
+            app.add_folder_to_workspace(&mut ui.cx, proj_b.0.clone());
+            app.add_folder_to_workspace(&mut ui.cx, proj_c.0.clone());
+            let label_c = app.slots[0].folders[2].label.clone();
+
+            let mut now = 0.0;
+            ui.set_viewport(1200.0, 720.0, 1.0);
+            app.handle(&mut ui.cx, crate::app::Msg::TogglePanel(Panel::Tests));
+            frames(&mut ui, &mut app, &mut now, 2);
+
+            // Selecting the shared `unit tests` group starts A and B in their own folders and notes C lacks a runner.
+            ui.cx.update(&app.tasks.tree, |t, _| t.selected = Some("d:unit tests".into()));
+            app.handle_tasks(&mut ui.cx, TaskMsg::TestsRunSelected);
+            {
+                let s = state.lock().unwrap();
+                assert_eq!(s.started, ["rust-a", "test"]);
+                assert_eq!(s.specs[0].root, proj_a.0);
+                assert_eq!(s.specs[1].root, proj_b.0);
+                assert_eq!(s.specs[1].command.program, "cargo");
+            }
+            assert!(
+                app.tasks.notice.as_deref().is_some_and(|n| n.contains(&label_c)),
+                "expected notice naming folder C, got {:?}",
+                app.tasks.notice
+            );
+
+            state.lock().unwrap().send("rust-a", LaunchEvent::Output(libtest_json("a_fail", "failed", Some("bad a"))));
+            state.lock().unwrap().send("rust-a", LaunchEvent::Output(libtest_json("a_ok", "ok", None)));
+            state.lock().unwrap().finish("rust-a", 101, false);
+            state.lock().unwrap().send("test", LaunchEvent::Output(libtest_json("b_fail_1", "failed", Some("bad b1"))));
+            state.lock().unwrap().send("test", LaunchEvent::Output(libtest_json("b_fail_2", "failed", Some("bad b2"))));
+            state.lock().unwrap().finish("test", 101, false);
+            app.pump_tasks(&mut ui.cx);
+
+            // Rerun failed starts exactly one run for A (only a_fail) and one run for B (both b_fail_1 and b_fail_2).
+            state.lock().unwrap().started.clear();
+            state.lock().unwrap().specs.clear();
+            app.handle_tasks(&mut ui.cx, TaskMsg::TestsRunFailed);
+            let s = state.lock().unwrap();
+            assert_eq!(s.started, ["rust-a", "test"]);
+            assert_eq!(s.specs.len(), 2);
+            assert_eq!(s.specs[0].root, proj_a.0);
+            assert!(s.specs[0].command.args.iter().any(|a| a == "a_fail"));
+            assert!(!s.specs[0].command.args.iter().any(|a| a == "a_ok"));
+            assert_eq!(s.specs[1].root, proj_b.0);
+            assert!(s.specs[1].command.args.iter().any(|a| a == "b_fail_1"));
+            assert!(s.specs[1].command.args.iter().any(|a| a == "b_fail_2"));
+        }
+
+        #[test]
+        fn case_without_a_location_uses_the_folder_of_the_active_file() {
+            let proj_a = TempProject::new("noloc-a");
+            let proj_b = TempProject::new("noloc-b");
+            for (proj, cmd) in [(&proj_a, "rust-a"), (&proj_b, "rust-b")] {
+                std::fs::write(proj.0.join("Cargo.toml"), "[package]\nname = \"p\"\nversion = \"0.1.0\"\n").unwrap();
+                std::fs::create_dir_all(proj.0.join(".taco")).unwrap();
+                std::fs::write(proj.0.join(".taco/tasks.toml"), format!("[tests]\nrust = \"fake {cmd}\"\n")).unwrap();
+                std::fs::write(proj.0.join("note.md"), "# Note\n").unwrap();
+            }
+            std::fs::write(
+                proj_a.0.join("report.xml"),
+                "<testsuite name=\"ext\"><testcase classname=\"ext.Suite\" name=\"breaks\" time=\"0.1\"><failure message=\"nope\"/></testcase></testsuite>",
+            )
+            .unwrap();
+
+            let (mut ui, mut app) =
+                crate::new_app(false, vec![WorkspaceSpec::local(&proj_a.0).unwrap()], HostPaths::default());
+            let state = Arc::new(Mutex::new(FakeState::default()));
+            app.set_task_launcher(Arc::new(FakeLauncher { state: state.clone() }));
+            app.add_folder_to_workspace(&mut ui.cx, proj_b.0.clone());
+            let key_a = app.slots[0].folders[0].key.clone();
+            let key_b = app.slots[0].folders[1].key.clone();
+
+            ui.cx.update(&app.tasks.junit, |i, _| i.text = format!("{key_a}/report.xml"));
+            app.handle_tasks(&mut ui.cx, TaskMsg::TestsImport);
+            let idx =
+                app.tasks.model.cases().iter().position(|c| c.id == "ext.Suite::breaks").expect("imported JUnit case");
+            assert!(app.tasks.model.cases()[idx].defined.is_none());
+
+            // With a file of B active, the locationless failed case runs in B with B's [tests] settings.
+            app.open_file(&mut ui.cx, &format!("{key_b}/note.md"));
+            app.handle_tasks(&mut ui.cx, TaskMsg::TestsRunFailed);
+            {
+                let s = state.lock().unwrap();
+                assert_eq!(s.started, ["rust-b"]);
+                assert_eq!(s.specs[0].root, proj_b.0);
+                assert!(s.specs[0].command.args.iter().any(|a| a == "ext.Suite::breaks"));
+            }
+            state.lock().unwrap().finish("rust-b", 0, false);
+            app.pump_tasks(&mut ui.cx);
+
+            // Moving the active file to A makes Run selected on the same locationless case run in A.
+            app.open_file(&mut ui.cx, &format!("{key_a}/note.md"));
+            ui.cx.update(&app.tasks.tree, |t, _| t.selected = Some(format!("t:{idx}")));
+            app.handle_tasks(&mut ui.cx, TaskMsg::TestsRunSelected);
+            {
+                let s = state.lock().unwrap();
+                assert_eq!(s.started, ["rust-b", "rust-a"]);
+                assert_eq!(s.specs[1].root, proj_a.0);
+                assert!(s.specs[1].command.args.iter().any(|a| a == "ext.Suite::breaks"));
+            }
+        }
+
+        #[test]
+        fn folder_without_a_local_root_gives_a_notice_and_still_runs_the_others() {
+            let remote = TempProject::new("no-root-remote");
+            let local = TempProject::new("no-root-local");
+            for (proj, cmd, case) in [(&remote, "rust-remote", "remote_case"), (&local, "rust-local", "local_case")] {
+                std::fs::write(proj.0.join("Cargo.toml"), "[package]\nname = \"p\"\nversion = \"0.1.0\"\n").unwrap();
+                std::fs::create_dir_all(proj.0.join(".taco")).unwrap();
+                std::fs::write(proj.0.join(".taco/tasks.toml"), format!("[tests]\nrust = \"fake {cmd}\"\n")).unwrap();
+                std::fs::create_dir_all(proj.0.join("src")).unwrap();
+                std::fs::write(proj.0.join("src/lib.rs"), format!("#[test]\nfn {case}() {{}}\n")).unwrap();
+            }
+
+            let ws: Rc<dyn Workspace> = Rc::new(crate::fs::LocalWorkspace::open(&remote.0).unwrap());
+            let entry = crate::fs::WorkspaceFolder::from_parts("elsewhere".into(), ws.clone(), None);
+            let spec = WorkspaceSpec { name: "elsewhere".into(), ws, root: None, folders: vec![entry] };
+            let (mut ui, mut app) = crate::new_app(false, vec![spec], HostPaths::default());
+            let state = Arc::new(Mutex::new(FakeState::default()));
+            app.set_task_launcher(Arc::new(FakeLauncher { state: state.clone() }));
+            app.add_folder_to_workspace(&mut ui.cx, local.0.clone());
+
+            let mut now = 0.0;
+            ui.set_viewport(1200.0, 720.0, 1.0);
+            app.handle(&mut ui.cx, crate::app::Msg::TogglePanel(Panel::Tests));
+            frames(&mut ui, &mut app, &mut now, 2);
+
+            // Selecting only the non-local folder's case starts nothing and explains why.
+            let idx_remote =
+                app.tasks.model.cases().iter().position(|c| c.id == "remote_case").expect("remote_case discovered");
+            ui.cx.update(&app.tasks.tree, |t, _| t.selected = Some(format!("t:{idx_remote}")));
+            app.handle_tasks(&mut ui.cx, TaskMsg::TestsRunSelected);
+            assert!(state.lock().unwrap().started.is_empty());
+            assert!(app.tasks.notice.as_deref().is_some_and(|n| n.contains("elsewhere")), "{:?}", app.tasks.notice);
+
+            // Selecting the group spanning both folders runs the local folder and still reports `elsewhere`.
+            ui.cx.update(&app.tasks.tree, |t, _| t.selected = Some("d:unit tests".into()));
+            app.handle_tasks(&mut ui.cx, TaskMsg::TestsRunSelected);
+            {
+                let s = state.lock().unwrap();
+                assert_eq!(s.started, ["rust-local"]);
+                assert_eq!(s.specs[0].root, local.0);
+                assert!(s.specs[0].command.args.iter().any(|a| a == "local_case"));
+            }
+            assert!(app.tasks.notice.as_deref().is_some_and(|n| n.contains("elsewhere")), "{:?}", app.tasks.notice);
+
+            state
+                .lock()
+                .unwrap()
+                .send("rust-local", LaunchEvent::Output(libtest_json("local_case", "failed", Some("local fail"))));
+            state.lock().unwrap().finish("rust-local", 101, false);
+            app.pump_tasks(&mut ui.cx);
+            app.tasks.model.apply_for_run_in_folder(
+                999,
+                Some("elsewhere"),
+                &TestEvent::Finished {
+                    name: "remote_case".into(),
+                    status: taco_exec::testevents::TestStatus::Failed,
+                    seconds: Some(0.1),
+                    detail: Some("remote fail".into()),
+                },
+                None,
+                "unit tests",
+            );
+
+            state.lock().unwrap().started.clear();
+            state.lock().unwrap().specs.clear();
+            app.handle_tasks(&mut ui.cx, TaskMsg::TestsRunFailed);
+            {
+                let s = state.lock().unwrap();
+                assert_eq!(s.started, ["rust-local"]);
+                assert_eq!(s.specs[0].root, local.0);
+            }
+            assert!(app.tasks.notice.as_deref().is_some_and(|n| n.contains("elsewhere")), "{:?}", app.tasks.notice);
+        }
+
+        #[test]
+        fn adding_and_removing_folders_updates_paths_with_panel_open_or_closed_and_isolates_active_runs() {
+            let proj_a = TempProject::new("chg-a");
+            let proj_b = TempProject::new("chg-b");
+            for (proj, cmd, unique) in [(&proj_a, "rust-a", "only_a"), (&proj_b, "rust-b", "only_b")] {
+                std::fs::write(proj.0.join("Cargo.toml"), "[package]\nname = \"p\"\nversion = \"0.1.0\"\n").unwrap();
+                std::fs::create_dir_all(proj.0.join(".taco")).unwrap();
+                std::fs::write(proj.0.join(".taco/tasks.toml"), format!("[tests]\nrust = \"fake {cmd}\"\n")).unwrap();
+                std::fs::create_dir_all(proj.0.join("src")).unwrap();
+                std::fs::write(
+                    proj.0.join("src/lib.rs"),
+                    format!("#[test]\nfn {unique}() {{}}\n\n#[test]\nfn shared() {{}}\n"),
+                )
+                .unwrap();
+            }
+
+            let (mut ui, mut app) =
+                crate::new_app(false, vec![WorkspaceSpec::local(&proj_a.0).unwrap()], HostPaths::default());
+            let state = Arc::new(Mutex::new(FakeState::default()));
+            app.set_task_launcher(Arc::new(FakeLauncher { state: state.clone() }));
+            let mut now = 0.0;
+            ui.set_viewport(1200.0, 720.0, 1.0);
+
+            // Panel open, 1 folder: unprefixed defined path.
+            app.handle(&mut ui.cx, crate::app::Msg::TogglePanel(Panel::Tests));
+            frames(&mut ui, &mut app, &mut now, 2);
+            assert_eq!(
+                app.tasks.model.find("only_a").and_then(|c| c.defined.as_ref()).map(|l| l.path.as_str()),
+                Some("src/lib.rs")
+            );
+
+            // Start an active run in A, then add B (1 -> 2) with the Tests panel open.
+            app.handle_tasks(&mut ui.cx, TaskMsg::TestsRunAll);
+            assert_eq!(state.lock().unwrap().started, ["rust-a"]);
+            app.add_folder_to_workspace(&mut ui.cx, proj_b.0.clone());
+            let key_a = app.slots[0].folders[0].key.clone();
+            let key_b = app.slots[0].folders[1].key.clone();
+            assert_eq!(
+                app.tasks.model.find("only_a").and_then(|c| c.defined.as_ref()).map(|l| l.path.as_str()),
+                Some(format!("{key_a}/src/lib.rs").as_str())
+            );
+            assert_eq!(
+                app.tasks.model.find("only_b").and_then(|c| c.defined.as_ref()).map(|l| l.path.as_str()),
+                Some(format!("{key_b}/src/lib.rs").as_str())
+            );
+
+            // Still-active run of A lands on A's `shared`, never on B's `shared`.
+            state.lock().unwrap().send(
+                "rust-a",
+                LaunchEvent::Output(libtest_json("shared", "failed", Some("panicked at src/lib.rs:4:5:\nbad a"))),
+            );
+            state.lock().unwrap().finish("rust-a", 101, false);
+            app.pump_tasks(&mut ui.cx);
+            let shared_cases: Vec<&model::Case> = app.tasks.model.cases().iter().filter(|c| c.id == "shared").collect();
+            assert_eq!(shared_cases.len(), 2);
+            let shared_a = shared_cases
+                .iter()
+                .find(|c| c.defined.as_ref().is_some_and(|l| l.path == format!("{key_a}/src/lib.rs")))
+                .unwrap();
+            let shared_b = shared_cases
+                .iter()
+                .find(|c| c.defined.as_ref().is_some_and(|l| l.path == format!("{key_b}/src/lib.rs")))
+                .unwrap();
+            assert_eq!(shared_a.status, Status::Failed);
+            assert_eq!(
+                shared_a.failed_at.as_ref().map(|l| l.path.as_str()),
+                Some(format!("{key_a}/src/lib.rs").as_str())
+            );
+            assert_eq!(shared_b.status, Status::NotRun);
+
+            // Start an active run in B, then remove B (2 -> 1) with the Tests panel open.
+            let idx_only_b = app.tasks.model.cases().iter().position(|c| c.id == "only_b").unwrap();
+            ui.cx.update(&app.tasks.tree, |t, _| t.selected = Some(format!("t:{idx_only_b}")));
+            app.handle_tasks(&mut ui.cx, TaskMsg::TestsRunSelected);
+            assert_eq!(state.lock().unwrap().started.last().map(String::as_str), Some("rust-b"));
+
+            app.remove_folder_from_workspace(&mut ui.cx, 1);
+            assert!(!app.slots[0].is_multi_root());
+            assert!(app.tasks.model.find("only_b").is_none(), "removed folder's tests are gone");
+            assert_eq!(
+                app.tasks.model.find("only_a").and_then(|c| c.defined.as_ref()).map(|l| l.path.as_str()),
+                Some("src/lib.rs"),
+                "2 -> 1 removes the folder key prefix"
+            );
+
+            // Results of B's still-active run must not bring back `only_b` or land on A's `shared` / `only_a`.
+            state.lock().unwrap().send("rust-b", LaunchEvent::Output(libtest_json("only_b", "failed", Some("gone"))));
+            state.lock().unwrap().send("rust-b", LaunchEvent::Output(libtest_json("shared", "ok", None)));
+            state.lock().unwrap().finish("rust-b", 101, false);
+            app.pump_tasks(&mut ui.cx);
+            assert!(app.tasks.model.find("only_b").is_none());
+            assert_eq!(app.tasks.model.find("shared").map(|c| c.status), Some(Status::Failed));
+            assert_eq!(
+                app.tasks.model.find("shared").and_then(|c| c.failed_at.as_ref()).map(|l| l.path.as_str()),
+                Some("src/lib.rs")
+            );
+            let b_rec = app.tasks.history.last().expect("rust-b record");
+            assert_eq!((b_rec.counts.failed, b_rec.counts.passed), (1, 1));
+
+            // Panel closed: 1 -> 2 remaps A immediately, does not discover B eagerly, and discovers B on open.
+            app.handle(&mut ui.cx, crate::app::Msg::TogglePanel(Panel::Tests));
+            assert!(!app.panel_open(&ui.cx, Panel::Tests));
+            assert!(app.submit_plan(&mut ui.cx, vec![planned("bg-a", What::Rust(None))]));
+            app.add_folder_to_workspace(&mut ui.cx, proj_b.0.clone());
+            assert!(app.tasks.model.find("only_b").is_none(), "closed panel does not discover B eagerly");
+            state
+                .lock()
+                .unwrap()
+                .send("bg-a", LaunchEvent::Output(libtest_json("only_a", "failed", Some("closed fail"))));
+            state.lock().unwrap().finish("bg-a", 101, false);
+            app.pump_tasks(&mut ui.cx);
+
+            app.handle(&mut ui.cx, crate::app::Msg::TogglePanel(Panel::Tests));
+            frames(&mut ui, &mut app, &mut now, 2);
+            let key_a = app.slots[0].folders[0].key.clone();
+            let key_b = app.slots[0].folders[1].key.clone();
+            let only_a = app.tasks.model.find("only_a").expect("only_a discovered on open");
+            assert_eq!(only_a.status, Status::Failed, "result reported while closed is preserved");
+            assert_eq!(only_a.defined.as_ref().map(|l| l.path.as_str()), Some(format!("{key_a}/src/lib.rs").as_str()));
+            assert_eq!(
+                app.tasks.model.find("only_b").and_then(|c| c.defined.as_ref()).map(|l| l.path.as_str()),
+                Some(format!("{key_b}/src/lib.rs").as_str())
+            );
+
+            // Panel closed, 2 -> 1: drops B immediately, remaps A back to unprefixed path, and keeps A's results.
+            app.handle(&mut ui.cx, crate::app::Msg::TogglePanel(Panel::Tests));
+            assert!(!app.panel_open(&ui.cx, Panel::Tests));
+            app.remove_folder_from_workspace(&mut ui.cx, 1);
+            assert!(app.tasks.model.find("only_b").is_none());
+            assert_eq!(app.tasks.model.find("only_a").map(|c| c.status), Some(Status::Failed));
+            app.handle(&mut ui.cx, crate::app::Msg::TogglePanel(Panel::Tests));
+            frames(&mut ui, &mut app, &mut now, 2);
+            assert!(app.tasks.model.find("only_b").is_none());
+            assert_eq!(
+                app.tasks.model.find("only_a").and_then(|c| c.defined.as_ref()).map(|l| l.path.as_str()),
+                Some("src/lib.rs")
+            );
+        }
+
+        #[test]
+        fn one_folder_test_explorer_runs_discovers_and_reruns_as_before() {
+            let project = TempProject::new("one-folder-before");
+            std::fs::write(project.0.join("Cargo.toml"), "[package]\nname = \"solo\"\nversion = \"0.1.0\"\n").unwrap();
+            std::fs::create_dir_all(project.0.join(".taco")).unwrap();
+            std::fs::write(
+                project.0.join(".taco/tasks.toml"),
+                "[tests]\nrust = \"fake rust-solo\"\ngherkin = \"fake gherkin-solo\"\n",
+            )
+            .unwrap();
+            std::fs::create_dir_all(project.0.join("src")).unwrap();
+            std::fs::write(project.0.join("src/lib.rs"), "#[test]\nfn passes() {}\n\n#[test]\nfn fails() {}\n")
+                .unwrap();
+            std::fs::create_dir_all(project.0.join("tests/features")).unwrap();
+            std::fs::write(
+                project.0.join("tests/features/demo.feature"),
+                "Feature: Solo\n  Scenario: Solo scenario\n    Given a solo step\n",
+            )
+            .unwrap();
+
+            let (mut ui, mut app) =
+                crate::new_app(false, vec![WorkspaceSpec::local(&project.0).unwrap()], HostPaths::default());
+            let state = Arc::new(Mutex::new(FakeState::default()));
+            app.set_task_launcher(Arc::new(FakeLauncher { state: state.clone() }));
+            assert!(!app.slots[0].is_multi_root());
+
+            let mut now = 0.0;
+            ui.set_viewport(1200.0, 720.0, 1.0);
+            app.handle(&mut ui.cx, crate::app::Msg::TogglePanel(Panel::Tests));
+            frames(&mut ui, &mut app, &mut now, 2);
+            assert_eq!(
+                app.tasks.model.find("passes").and_then(|c| c.defined.as_ref()).map(|l| l.path.as_str()),
+                Some("src/lib.rs")
+            );
+            assert_eq!(
+                app.tasks
+                    .model
+                    .find("tests/features/demo.feature::Solo scenario")
+                    .and_then(|c| c.defined.as_ref())
+                    .map(|l| l.path.as_str()),
+                Some("tests/features/demo.feature")
+            );
+
+            app.handle_tasks(&mut ui.cx, TaskMsg::TestsRunAll);
+            assert_eq!(state.lock().unwrap().started, ["rust-solo"]);
+            state.lock().unwrap().send("rust-solo", LaunchEvent::Output(libtest_json("passes", "ok", None)));
+            state.lock().unwrap().send(
+                "rust-solo",
+                LaunchEvent::Output(libtest_json("fails", "failed", Some("panicked at src/lib.rs:4:5:\noops"))),
+            );
+            state.lock().unwrap().finish("rust-solo", 101, false);
+            app.pump_tasks(&mut ui.cx);
+            assert_eq!(
+                app.tasks.model.find("fails").and_then(|c| c.failed_at.as_ref()).map(|l| l.path.as_str()),
+                Some("src/lib.rs"),
+                "single-folder panic path stays unprefixed"
+            );
+            assert_eq!(state.lock().unwrap().started, ["rust-solo", "gherkin-solo"]);
+            state.lock().unwrap().send(
+                "gherkin-solo",
+                LaunchEvent::Output(
+                    "Feature: Solo\n  Scenario: Solo scenario\n    \u{2714} Given a solo step\n".into(),
+                ),
+            );
+            state.lock().unwrap().finish("gherkin-solo", 0, false);
+            app.pump_tasks(&mut ui.cx);
+
+            let idx_passes = app.tasks.model.cases().iter().position(|c| c.id == "passes").unwrap();
+            ui.cx.update(&app.tasks.tree, |t, _| t.selected = Some(format!("t:{idx_passes}")));
+            state.lock().unwrap().started.clear();
+            state.lock().unwrap().specs.clear();
+            app.handle_tasks(&mut ui.cx, TaskMsg::TestsRunSelected);
+            {
+                let s = state.lock().unwrap();
+                assert_eq!(s.started, ["rust-solo"]);
+                assert_eq!(s.specs[0].root, project.0);
+                assert!(s.specs[0].command.args.iter().any(|a| a == "passes"));
+            }
+            state.lock().unwrap().finish("rust-solo", 0, false);
+            app.pump_tasks(&mut ui.cx);
+
+            state.lock().unwrap().started.clear();
+            state.lock().unwrap().specs.clear();
+            app.handle_tasks(&mut ui.cx, TaskMsg::TestsRunFailed);
+            {
+                let s = state.lock().unwrap();
+                assert_eq!(s.started, ["rust-solo"]);
+                assert_eq!(s.specs[0].root, project.0);
+                assert!(s.specs[0].command.args.iter().any(|a| a == "fails"));
+                assert!(!s.specs[0].command.args.iter().any(|a| a == "passes"));
+            }
+        }
+
+        #[test]
+        fn results_of_an_active_run_stay_across_adding_or_removing_a_folder_and_rerun_failed_finds_them() {
+            let proj_a = TempProject::new("keep-res-a");
+            let proj_b = TempProject::new("keep-res-b");
+            std::fs::write(proj_a.0.join("Cargo.toml"), "[package]\nname = \"a\"\nversion = \"0.1.0\"\n").unwrap();
+            std::fs::create_dir_all(proj_a.0.join(".taco")).unwrap();
+            std::fs::write(
+                proj_a.0.join(".taco/tasks.toml"),
+                "[tests]\nrust = \"fake rust-a\"\ngherkin = \"fake gherkin-a\"\n",
+            )
+            .unwrap();
+            std::fs::create_dir_all(proj_a.0.join("src")).unwrap();
+            std::fs::write(proj_a.0.join("src/lib.rs"), "#[test]\nfn a_case() {}\n\n#[test]\nfn a_late() {}\n")
+                .unwrap();
+            std::fs::create_dir_all(proj_a.0.join("tests/features")).unwrap();
+            std::fs::write(
+                proj_a.0.join("tests/features/a.feature"),
+                "Feature: Alpha\n  Scenario: Alpha scenario\n    Given alpha step\n",
+            )
+            .unwrap();
+
+            std::fs::write(proj_b.0.join("Cargo.toml"), "[package]\nname = \"b\"\nversion = \"0.1.0\"\n").unwrap();
+            std::fs::create_dir_all(proj_b.0.join(".taco")).unwrap();
+            std::fs::write(proj_b.0.join(".taco/tasks.toml"), "[tests]\nrust = \"fake rust-b\"\n").unwrap();
+            std::fs::write(proj_b.0.join("note.md"), "# B\n").unwrap();
+
+            let (mut ui, mut app) =
+                crate::new_app(false, vec![WorkspaceSpec::local(&proj_a.0).unwrap()], HostPaths::default());
+            let state = Arc::new(Mutex::new(FakeState::default()));
+            app.set_task_launcher(Arc::new(FakeLauncher { state: state.clone() }));
+            let mut now = 0.0;
+            ui.set_viewport(1200.0, 720.0, 1.0);
+            app.handle(&mut ui.cx, crate::app::Msg::TogglePanel(Panel::Tests));
+            frames(&mut ui, &mut app, &mut now, 2);
+
+            // Report failures while `rust-a` is still active, then add folder B (1 -> 2) mid-run.
+            app.handle_tasks(&mut ui.cx, TaskMsg::TestsRunAll);
+            state.lock().unwrap().send(
+                "rust-a",
+                LaunchEvent::Output(libtest_json("a_case", "failed", Some("panicked at src/lib.rs:2:5:\na1"))),
+            );
+            state.lock().unwrap().send("rust-a", LaunchEvent::Output(libtest_json("gen_a", "failed", Some("gen"))));
+            state.lock().unwrap().send("rust-a", LaunchEvent::Output(libtest_json("a_late", "started", None)));
+            app.pump_tasks(&mut ui.cx);
+
+            app.add_folder_to_workspace(&mut ui.cx, proj_b.0.clone());
+            let key_a = app.slots[0].folders[0].key.clone();
+            let key_b = app.slots[0].folders[1].key.clone();
+            let a_case = app.tasks.model.find("a_case").unwrap();
+            assert_eq!(a_case.status, Status::Failed, "failure reported before adding folder stays");
+            assert_eq!(a_case.defined.as_ref().map(|l| l.path.as_str()), Some(format!("{key_a}/src/lib.rs").as_str()));
+            assert_eq!(
+                a_case.failed_at.as_ref().map(|l| l.path.as_str()),
+                Some(format!("{key_a}/src/lib.rs").as_str())
+            );
+            assert_eq!(app.tasks.model.find("gen_a").map(|c| c.status), Some(Status::Failed));
+            assert_eq!(app.tasks.model.find("a_late").map(|c| c.status), Some(Status::Running));
+
+            // Finish `rust-a` and fail `Alpha scenario` in the chained `gherkin-a` run.
+            state.lock().unwrap().send("rust-a", LaunchEvent::Output(libtest_json("a_late", "ok", None)));
+            state.lock().unwrap().finish("rust-a", 101, false);
+            app.pump_tasks(&mut ui.cx);
+            state.lock().unwrap().send(
+                "gherkin-a",
+                LaunchEvent::Output(
+                    "Feature: Alpha\n  Scenario: Alpha scenario\n    \u{2718} Given alpha step\n".into(),
+                ),
+            );
+            state.lock().unwrap().finish("gherkin-a", 1, false);
+            app.pump_tasks(&mut ui.cx);
+
+            // With B's file active, Rerun failed still finds A's remapped failures (including gen_a and scenario).
+            app.open_file(&mut ui.cx, &format!("{key_b}/note.md"));
+            state.lock().unwrap().started.clear();
+            state.lock().unwrap().specs.clear();
+            app.handle_tasks(&mut ui.cx, TaskMsg::TestsRunFailed);
+            {
+                let s = state.lock().unwrap();
+                assert_eq!(s.started, ["rust-a"]);
+                assert_eq!(s.specs[0].root, proj_a.0);
+                assert!(s.specs[0].command.args.iter().any(|a| a == "a_case"));
+                assert!(s.specs[0].command.args.iter().any(|a| a == "gen_a"));
+            }
+
+            // Re-fail while `rust-a` is active, then remove folder B (2 -> 1) mid-run: results stay and rerun again.
+            state.lock().unwrap().send(
+                "rust-a",
+                LaunchEvent::Output(libtest_json("a_case", "failed", Some("panicked at src/lib.rs:2:5:\na2"))),
+            );
+            state.lock().unwrap().send("rust-a", LaunchEvent::Output(libtest_json("gen_a", "failed", Some("gen2"))));
+            app.pump_tasks(&mut ui.cx);
+            app.remove_folder_from_workspace(&mut ui.cx, 1);
+            assert_eq!(app.tasks.model.find("a_case").map(|c| c.status), Some(Status::Failed));
+            assert_eq!(
+                app.tasks.model.find("a_case").and_then(|c| c.failed_at.as_ref()).map(|l| l.path.as_str()),
+                Some("src/lib.rs")
+            );
+            state.lock().unwrap().finish("rust-a", 101, false);
+            app.pump_tasks(&mut ui.cx);
+            state.lock().unwrap().send(
+                "gherkin-a",
+                LaunchEvent::Output(
+                    "Feature: Alpha\n  Scenario: Alpha scenario\n    \u{2718} Given alpha step\n".into(),
+                ),
+            );
+            state.lock().unwrap().finish("gherkin-a", 1, false);
+            app.pump_tasks(&mut ui.cx);
+            let scen = app.tasks.model.find("tests/features/a.feature::Alpha scenario").expect("remapped scenario id");
+            assert_eq!(scen.status, Status::Failed);
+            assert_eq!(scen.steps[0].status, Status::Failed);
+
+            state.lock().unwrap().started.clear();
+            state.lock().unwrap().specs.clear();
+            app.handle_tasks(&mut ui.cx, TaskMsg::TestsRunFailed);
+            {
+                let s = state.lock().unwrap();
+                assert_eq!(s.started, ["rust-a"]);
+                assert_eq!(s.specs[0].root, proj_a.0);
+                assert!(s.specs[0].command.args.iter().any(|a| a == "a_case"));
+                assert!(s.specs[0].command.args.iter().any(|a| a == "gen_a"));
+            }
+        }
+
+        #[test]
+        fn three_folders_with_the_same_name_keep_results_and_paths_when_the_first_is_removed() {
+            let (p1, p2, p3) = (TempProject::new("dup-1"), TempProject::new("dup-2"), TempProject::new("dup-3"));
+            let (r1, r2, r3) = (p1.0.join("app"), p2.0.join("app"), p3.0.join("app"));
+            for (root, cmd) in [(&r1, "rust-1"), (&r2, "rust-2"), (&r3, "rust-3")] {
+                std::fs::create_dir_all(root.join(".taco")).unwrap();
+                std::fs::create_dir_all(root.join("src")).unwrap();
+                std::fs::write(root.join("Cargo.toml"), "[package]\nname = \"app\"\nversion = \"0.1.0\"\n").unwrap();
+                std::fs::write(root.join(".taco/tasks.toml"), format!("[tests]\nrust = \"fake {cmd}\"\n")).unwrap();
+                std::fs::write(root.join("src/lib.rs"), "#[test]\nfn which() {}\n").unwrap();
+                std::fs::write(root.join("note.md"), "# Note\n").unwrap();
+            }
+
+            let (mut ui, mut app) =
+                crate::new_app(false, vec![WorkspaceSpec::local(&r1).unwrap()], HostPaths::default());
+            let state = Arc::new(Mutex::new(FakeState::default()));
+            app.set_task_launcher(Arc::new(FakeLauncher { state: state.clone() }));
+            app.add_folder_to_workspace(&mut ui.cx, r2.clone());
+            app.add_folder_to_workspace(&mut ui.cx, r3.clone());
+            assert_eq!(
+                app.slots[0].folders.iter().map(|f| f.key.as_str()).collect::<Vec<_>>(),
+                ["app", "app (2)", "app (3)"]
+            );
+
+            let mut now = 0.0;
+            ui.set_viewport(1200.0, 720.0, 1.0);
+            app.handle(&mut ui.cx, crate::app::Msg::TogglePanel(Panel::Tests));
+            frames(&mut ui, &mut app, &mut now, 2);
+
+            ui.cx.update(&app.tasks.tree, |t, _| t.selected = Some("d:unit tests".into()));
+            app.handle_tasks(&mut ui.cx, TaskMsg::TestsRunSelected);
+            state.lock().unwrap().send("rust-1", LaunchEvent::Output(libtest_json("which", "failed", Some("f1"))));
+            state.lock().unwrap().finish("rust-1", 101, false);
+            state.lock().unwrap().send(
+                "rust-2",
+                LaunchEvent::Output(libtest_json("which", "failed", Some("panicked at src/lib.rs:2:5:\nf2"))),
+            );
+            state.lock().unwrap().finish("rust-2", 101, false);
+            state.lock().unwrap().send("rust-3", LaunchEvent::Output(libtest_json("which", "ok", None)));
+            state.lock().unwrap().finish("rust-3", 0, false);
+            app.pump_tasks(&mut ui.cx);
+
+            // Remove folder 0 (`r1`, old key `"app"`): `r2` moves `"app (2)"` -> `"app"`, `r3` moves `"app (3)"` -> `"app (2)"`.
+            app.remove_folder_from_workspace(&mut ui.cx, 0);
+            assert_eq!(app.slots[0].folders.iter().map(|f| f.key.as_str()).collect::<Vec<_>>(), ["app", "app (2)"]);
+            assert_eq!(app.tasks.model.cases().len(), 2);
+
+            let case_r2 = app
+                .tasks
+                .model
+                .cases()
+                .iter()
+                .find(|c| c.defined.as_ref().is_some_and(|l| l.path == "app/src/lib.rs"))
+                .expect("r2 remapped to app/");
+            assert_eq!(case_r2.status, Status::Failed);
+            assert_eq!(case_r2.output, "panicked at src/lib.rs:2:5:\nf2");
+            assert_eq!(case_r2.failed_at.as_ref().map(|l| l.path.as_str()), Some("app/src/lib.rs"));
+
+            let case_r3 = app
+                .tasks
+                .model
+                .cases()
+                .iter()
+                .find(|c| c.defined.as_ref().is_some_and(|l| l.path == "app (2)/src/lib.rs"))
+                .expect("r3 remapped to app (2)/");
+            assert_eq!(case_r3.status, Status::Passed);
+
+            app.open_file(&mut ui.cx, "app (2)/note.md");
+            state.lock().unwrap().started.clear();
+            state.lock().unwrap().specs.clear();
+            app.handle_tasks(&mut ui.cx, TaskMsg::TestsRunFailed);
+            let s = state.lock().unwrap();
+            assert_eq!(s.started, ["rust-2"]);
+            assert_eq!(s.specs[0].root, r2);
+        }
+
+        #[test]
+        fn waiting_run_of_a_removed_folder_ends_with_removed_folder_line_drops_its_plan_and_starts_the_next() {
+            let proj_a = TempProject::new("wait-rm-a");
+            let proj_b = TempProject::new("wait-rm-b");
+            std::fs::write(proj_a.0.join("note.md"), "# A\n").unwrap();
+            std::fs::write(proj_b.0.join("note.md"), "# B\n").unwrap();
+
+            let (mut ui, mut app) =
+                crate::new_app(false, vec![WorkspaceSpec::local(&proj_a.0).unwrap()], HostPaths::default());
+            let state = Arc::new(Mutex::new(FakeState::default()));
+            app.set_task_launcher(Arc::new(SerialNodeLauncher { state: state.clone() }));
+            app.add_folder_to_workspace(&mut ui.cx, proj_b.0.clone());
+            let key_a = app.slots[0].folders[0].key.clone();
+            let key_b = app.slots[0].folders[1].key.clone();
+            let label_b = app.slots[0].folders[1].label.clone();
+
+            app.open_file(&mut ui.cx, &format!("{key_a}/note.md"));
+            assert!(app.submit_plan(&mut ui.cx, tasks_plan(&["hold-a"])));
+            app.open_file(&mut ui.cx, &format!("{key_b}/note.md"));
+            assert!(app.submit_plan(&mut ui.cx, tasks_plan(&["wait-b1", "wait-b2"])));
+            app.open_file(&mut ui.cx, &format!("{key_a}/note.md"));
+            assert!(app.submit_plan(&mut ui.cx, tasks_plan(&["next-a"])));
+            assert_eq!(app.tasks.queued_count(), 3);
+
+            app.remove_folder_from_workspace(&mut ui.cx, 1);
+            assert_eq!(app.tasks.queued_count(), 1, "B's waiting plan parts left the queue, next-a stayed");
+            assert!(!app.tasks.history.iter().any(|r| r.name == "wait-b2"), "later part of B's plan was dropped");
+            let ended_b = app.tasks.history.iter().find(|r| r.name == "wait-b1").expect("wait-b1 ended");
+            assert_eq!(ended_b.phase, RunPhase::NotRun);
+            let line = ended_b.outcome.describe();
+            assert!(
+                line.contains(&format!("folder {label_b} was removed")),
+                "expected removed-folder message, got: {line}"
+            );
+            assert!(!line.contains("was closed"), "must not say the workspace was closed: {line}");
+
+            state.lock().unwrap().finish("hold-a", 0, false);
+            app.pump_tasks(&mut ui.cx);
+            let s = state.lock().unwrap();
+            assert_eq!(s.started, ["hold-a", "next-a"]);
+            assert_eq!(s.specs[1].root, proj_a.0);
+        }
+
+        #[test]
+        fn waiting_scenario_run_of_a_kept_folder_still_resets_its_scenarios_after_folder_keys_change() {
+            let proj_a = TempProject::new("wait-scen-a");
+            let proj_b = TempProject::new("wait-scen-b");
+            std::fs::create_dir_all(proj_a.0.join(".taco")).unwrap();
+            std::fs::write(proj_a.0.join(".taco/tasks.toml"), "[tests]\ngherkin = \"fake gherkin-a\"\n").unwrap();
+            std::fs::create_dir_all(proj_a.0.join("tests/features")).unwrap();
+            std::fs::write(
+                proj_a.0.join("tests/features/a.feature"),
+                "Feature: Alpha\n  Scenario: Kept scenario\n    Given alpha step\n  Scenario: Other\n    Given other\n",
+            )
+            .unwrap();
+
+            let (mut ui, mut app) =
+                crate::new_app(false, vec![WorkspaceSpec::local(&proj_a.0).unwrap()], HostPaths::default());
+            let state = Arc::new(Mutex::new(FakeState::default()));
+            app.set_task_launcher(Arc::new(SerialNodeLauncher { state: state.clone() }));
+            let mut now = 0.0;
+            ui.set_viewport(1200.0, 720.0, 1.0);
+            app.handle(&mut ui.cx, crate::app::Msg::TogglePanel(Panel::Tests));
+            frames(&mut ui, &mut app, &mut now, 2);
+
+            app.handle_tasks(&mut ui.cx, TaskMsg::TestsRunAll);
+            state.lock().unwrap().send(
+                "gherkin-a",
+                LaunchEvent::Output(
+                    "Feature: Alpha\n  Scenario: Kept scenario\n    \u{2718} Given alpha step\n  Scenario: Other\n    \u{2718} Given other\n"
+                        .into(),
+                ),
+            );
+            state.lock().unwrap().finish("gherkin-a", 1, false);
+            app.pump_tasks(&mut ui.cx);
+
+            assert!(app.submit_plan(&mut ui.cx, tasks_plan(&["hold"])));
+            let idx_kept = app.tasks.model.cases().iter().position(|c| c.leaf == "Kept scenario").unwrap();
+            ui.cx.update(&app.tasks.tree, |t, _| t.selected = Some(format!("t:{idx_kept}")));
+            app.handle_tasks(&mut ui.cx, TaskMsg::TestsRunSelected);
+            assert_eq!(app.tasks.queued_count(), 1);
+
+            // Adding folder B (1 -> 2) remaps scenario ids in the model AND in the waiting run's What::Scenarios.
+            app.add_folder_to_workspace(&mut ui.cx, proj_b.0.clone());
+            let key_a = app.slots[0].folders[0].key.clone();
+
+            state.lock().unwrap().finish("hold", 0, false);
+            app.pump_tasks(&mut ui.cx);
+            let kept =
+                app.tasks.model.find(&format!("{key_a}/tests/features/a.feature::Kept scenario")).expect("remapped");
+            assert_eq!(kept.status, Status::NotRun, "waiting scenario run reset its remapped scenario on start");
+            assert_eq!(kept.steps[0].status, Status::NotRun);
+            let other = app.tasks.model.find(&format!("{key_a}/tests/features/a.feature::Other")).unwrap();
+            assert_eq!(other.status, Status::Failed);
+        }
+
+        #[test]
+        fn repeated_unrunnable_test_command_keeps_the_same_notice_and_opens_the_tests_panel() {
+            let remote = TempProject::new("rep-notice-remote");
+            let local = TempProject::new("rep-notice-local");
+            std::fs::create_dir_all(remote.0.join("src")).unwrap();
+            std::fs::write(remote.0.join("src/lib.rs"), "#[test]\nfn remote_fail() {}\n").unwrap();
+            std::fs::create_dir_all(local.0.join("src")).unwrap();
+            std::fs::write(local.0.join("src/lib.rs"), "#[test]\nfn local_discovered() {}\n").unwrap();
+
+            let ws: Rc<dyn Workspace> = Rc::new(crate::fs::LocalWorkspace::open(&remote.0).unwrap());
+            let entry = crate::fs::WorkspaceFolder::from_parts("elsewhere".into(), ws.clone(), None);
+            let spec = WorkspaceSpec { name: "elsewhere".into(), ws, root: None, folders: vec![entry] };
+            let (mut ui, mut app) = crate::new_app(false, vec![spec], HostPaths::default());
+            let state = Arc::new(Mutex::new(FakeState::default()));
+            app.set_task_launcher(Arc::new(FakeLauncher { state: state.clone() }));
+            app.add_folder_to_workspace(&mut ui.cx, local.0.clone());
+            assert!(!app.panel_open(&ui.cx, Panel::Tests));
+
+            app.tasks.model.apply_for_run_in_folder(
+                1,
+                Some("elsewhere"),
+                &TestEvent::Finished {
+                    name: "remote_fail".into(),
+                    status: taco_exec::testevents::TestStatus::Failed,
+                    seconds: Some(0.1),
+                    detail: Some("fail".into()),
+                },
+                None,
+                "unit tests",
+            );
+
+            app.handle_tasks(&mut ui.cx, TaskMsg::TestsRunFailed);
+            assert!(app.panel_open(&ui.cx, Panel::Tests), "Tests panel opens even when there is only a notice");
+            assert!(app.tasks.model.find("local_discovered").is_some(), "run_cases discovered pending files");
+            let first = app.tasks.notice.clone().expect("missing-root notice");
+            assert!(first.contains("elsewhere"), "{first}");
+
+            app.handle_tasks(&mut ui.cx, TaskMsg::TestsRunFailed);
+            assert_eq!(app.tasks.notice.as_deref(), Some(first.as_str()), "repeated command does not grow the notice");
+            app.handle_tasks(&mut ui.cx, TaskMsg::TestsRunFailed);
+            assert_eq!(app.tasks.notice.as_deref(), Some(first.as_str()));
+        }
+
+        #[test]
+        fn rerun_over_two_folders_with_one_slot_keeps_the_active_run_in_view() {
+            let proj_a = TempProject::new("one-slot-a");
+            let proj_b = TempProject::new("one-slot-b");
+            for (proj, cmd, case) in [(&proj_a, "rust-a", "fail_a"), (&proj_b, "rust-b", "fail_b")] {
+                std::fs::write(proj.0.join("Cargo.toml"), "[package]\nname = \"p\"\nversion = \"0.1.0\"\n").unwrap();
+                std::fs::create_dir_all(proj.0.join(".taco")).unwrap();
+                std::fs::write(proj.0.join(".taco/tasks.toml"), format!("[tests]\nrust = \"fake {cmd}\"\n")).unwrap();
+                std::fs::create_dir_all(proj.0.join("src")).unwrap();
+                std::fs::write(proj.0.join("src/lib.rs"), format!("#[test]\nfn {case}() {{}}\n")).unwrap();
+            }
+
+            let (mut ui, mut app) =
+                crate::new_app(false, vec![WorkspaceSpec::local(&proj_a.0).unwrap()], HostPaths::default());
+            let state = Arc::new(Mutex::new(FakeState::default()));
+            app.set_task_launcher(Arc::new(SerialNodeLauncher { state: state.clone() }));
+            app.add_folder_to_workspace(&mut ui.cx, proj_b.0.clone());
+            let key_a = app.slots[0].folders[0].key.clone();
+            let key_b = app.slots[0].folders[1].key.clone();
+
+            let mut now = 0.0;
+            ui.set_viewport(1200.0, 720.0, 1.0);
+            app.handle(&mut ui.cx, crate::app::Msg::TogglePanel(Panel::Tasks));
+            app.handle(&mut ui.cx, crate::app::Msg::TogglePanel(Panel::Tests));
+            frames(&mut ui, &mut app, &mut now, 2);
+
+            for (r, key, case) in [(1, key_a.as_str(), "fail_a"), (2, key_b.as_str(), "fail_b")] {
+                app.tasks.model.apply_for_run_in_folder(
+                    r,
+                    Some(key),
+                    &TestEvent::Finished {
+                        name: case.into(),
+                        status: taco_exec::testevents::TestStatus::Failed,
+                        seconds: Some(0.1),
+                        detail: Some("boom".into()),
+                    },
+                    None,
+                    "unit tests",
+                );
+            }
+
+            app.handle_tasks(&mut ui.cx, TaskMsg::TestsRunFailed);
+            assert_eq!(state.lock().unwrap().started, ["rust-a"]);
+            assert_eq!(app.tasks.active_count(), 1);
+            assert_eq!(app.tasks.queued_count(), 1);
+            let active_id = app.tasks.runs[0].id;
+            assert_eq!(app.tasks.shown_run(), Some(active_id), "waiting second folder must not steal selection");
+            assert_eq!(ui.cx.read(&app.tasks.run_list, |l| l.selected), Some(0));
+        }
+
+        #[test]
+        fn panic_path_inside_folder_named_like_its_key_is_prefixed_while_absolute_paths_stay_as_they_are() {
+            let holder = TempProject::new("key-collision");
+            let src_root = holder.0.join("src");
+            let other = TempProject::new("key-other");
+            std::fs::create_dir_all(src_root.join(".taco")).unwrap();
+            std::fs::create_dir_all(src_root.join("src")).unwrap();
+            std::fs::write(src_root.join("Cargo.toml"), "[package]\nname = \"s\"\nversion = \"0.1.0\"\n").unwrap();
+            std::fs::write(src_root.join(".taco/tasks.toml"), "[tests]\nrust = \"fake rust-src\"\n").unwrap();
+            std::fs::write(
+                src_root.join("src/lib.rs"),
+                "#[test]\nfn rel_same() {}\n#[test]\nfn unix_abs() {}\n#[test]\nfn win_drive() {}\n#[test]\nfn win_unc() {}\n",
+            )
+            .unwrap();
+
+            let (mut ui, mut app) =
+                crate::new_app(false, vec![WorkspaceSpec::local(&src_root).unwrap()], HostPaths::default());
+            let state = Arc::new(Mutex::new(FakeState::default()));
+            app.set_task_launcher(Arc::new(FakeLauncher { state: state.clone() }));
+            app.add_folder_to_workspace(&mut ui.cx, other.0.clone());
+            assert_eq!(app.slots[0].folders[0].key, "src");
+
+            let mut now = 0.0;
+            ui.set_viewport(1200.0, 720.0, 1.0);
+            app.handle(&mut ui.cx, crate::app::Msg::TogglePanel(Panel::Tests));
+            frames(&mut ui, &mut app, &mut now, 2);
+
+            app.handle_tasks(&mut ui.cx, TaskMsg::TestsRunAll);
+            for (case, at) in [
+                ("rel_same", "panicked at src/lib.rs:2:5:\nrel"),
+                ("unix_abs", "panicked at /opt/demo/src/lib.rs:4:1:\nunix"),
+                ("win_drive", "panicked at C:\\work\\demo\\src\\lib.rs:6:9:\ndrive"),
+                ("win_unc", "panicked at \\\\build\\share\\src\\lib.rs:8:3:\nunc"),
+            ] {
+                state.lock().unwrap().send("rust-src", LaunchEvent::Output(libtest_json(case, "failed", Some(at))));
+            }
+            state.lock().unwrap().finish("rust-src", 101, false);
+            app.pump_tasks(&mut ui.cx);
+
+            let failed_path = |app: &App, id: &str| {
+                app.tasks.model.find(id).and_then(|c| c.failed_at.as_ref()).map(|l| l.path.clone())
+            };
+            assert_eq!(failed_path(&app, "rel_same").as_deref(), Some("src/src/lib.rs"));
+            assert_eq!(failed_path(&app, "unix_abs").as_deref(), Some("/opt/demo/src/lib.rs"));
+            assert_eq!(failed_path(&app, "win_drive").as_deref(), Some("C:/work/demo/src/lib.rs"));
+            assert_eq!(failed_path(&app, "win_unc").as_deref(), Some("//build/share/src/lib.rs"));
+
+            app.remove_folder_from_workspace(&mut ui.cx, 1);
+            assert_eq!(failed_path(&app, "rel_same").as_deref(), Some("src/lib.rs"));
+            assert_eq!(failed_path(&app, "unix_abs").as_deref(), Some("/opt/demo/src/lib.rs"));
+            assert_eq!(failed_path(&app, "win_drive").as_deref(), Some("C:/work/demo/src/lib.rs"));
+            assert_eq!(failed_path(&app, "win_unc").as_deref(), Some("//build/share/src/lib.rs"));
+        }
+
+        #[test]
+        fn growing_from_phone_to_desktop_shows_the_task_list_of_the_active_folder() {
+            let proj_a = TempProject::new("phone-desk-a");
+            let proj_b = TempProject::new("phone-desk-b");
+            for (proj, task, file) in [(&proj_a, "task-a", "a.rs"), (&proj_b, "task-b", "b.rs")] {
+                std::fs::create_dir_all(proj.0.join(".taco")).unwrap();
+                std::fs::write(
+                    proj.0.join(".taco/tasks.toml"),
+                    format!("[[task]]\nname = \"{task}\"\ncommand = \"fake {task}\"\n"),
+                )
+                .unwrap();
+                std::fs::write(proj.0.join(file), "pub fn demo() {}\n").unwrap();
+            }
+
+            let (mut ui, mut app) =
+                crate::new_app(false, vec![WorkspaceSpec::local(&proj_a.0).unwrap()], HostPaths::default());
+            app.add_folder_to_workspace(&mut ui.cx, proj_b.0.clone());
+            let key_a = app.slots[0].folders[0].key.clone();
+            let key_b = app.slots[0].folders[1].key.clone();
+
+            let mut now = 0.0;
+            ui.set_viewport(1200.0, 720.0, 1.0);
+            app.handle(&mut ui.cx, crate::app::Msg::TogglePanel(Panel::Tasks));
+            app.open_file(&mut ui.cx, &format!("{key_a}/a.rs"));
+            frames(&mut ui, &mut app, &mut now, 2);
+            assert!(!app.phone.on);
+            assert!(ui.rect_of(Id::new("task-run").with("task-a")).is_some());
+
+            // Shrink to phone layout and switch the active file to folder B while Tasks is off screen.
+            ui.set_viewport(420.0, 720.0, 1.0);
+            frames(&mut ui, &mut app, &mut now, 2);
+            assert!(app.phone.on);
+            app.open_file(&mut ui.cx, &format!("{key_b}/b.rs"));
+            frames(&mut ui, &mut app, &mut now, 1);
+            assert!(app.task_defs().iter().any(|d| d.name == "task-a"));
+
+            // Grow back to desktop: one resize frame exits phone mode and must already show B's
+            // task list (never A's list under B's folder header) without needing another frame.
+            ui.set_viewport(1200.0, 720.0, 1.0);
+            frames(&mut ui, &mut app, &mut now, 1);
+            assert!(!app.phone.on);
+            assert!(ui.accessibility().find(taco_ui::Role::Label, &format!("Tasks of folder {key_b}")).is_some());
+            assert!(ui.rect_of(Id::new("task-run").with("task-b")).is_some());
+            assert!(ui.rect_of(Id::new("task-run").with("task-a")).is_none());
+            let saved_b = app.ui_state(&ui.cx);
+
+            // Closing Tasks, switching back to A, and opening via toggle_maximize_panel loads A immediately.
+            app.handle(&mut ui.cx, crate::app::Msg::TogglePanel(Panel::Tasks));
+            assert!(!app.panel_open(&ui.cx, Panel::Tasks));
+            app.activate_tab(&mut ui.cx, &format!("{key_a}/a.rs"));
+            assert!(app.toggle_maximize_panel(&mut ui.cx, "tasks").unwrap());
+            assert!(app.task_defs().iter().any(|d| d.name == "task-a"));
+            assert!(!app.task_defs().iter().any(|d| d.name == "task-b"));
+
+            // Restoring B's UI state while Tasks was closed opens Tasks and loads B's task list at once.
+            assert!(!app.toggle_maximize_panel(&mut ui.cx, "tasks").unwrap());
+            app.handle(&mut ui.cx, crate::app::Msg::TogglePanel(Panel::Tasks));
+            assert!(!app.panel_open(&ui.cx, Panel::Tasks));
+            app.apply_ui_state(&mut ui.cx, &saved_b);
+            assert!(app.panel_open(&ui.cx, Panel::Tasks));
+            assert!(app.task_defs().iter().any(|d| d.name == "task-b"));
+            assert!(!app.task_defs().iter().any(|d| d.name == "task-a"));
+        }
+
+        #[test]
+        fn removed_folder_active_run_never_hijacks_same_named_test_after_returning_to_one_folder() {
+            let proj_a = TempProject::new("hijack-a");
+            let proj_b = TempProject::new("hijack-b");
+            for (proj, cmd) in [(&proj_a, "rust-a"), (&proj_b, "rust-b")] {
+                std::fs::write(proj.0.join("Cargo.toml"), "[package]\nname = \"p\"\nversion = \"0.1.0\"\n").unwrap();
+                std::fs::create_dir_all(proj.0.join(".taco")).unwrap();
+                std::fs::write(proj.0.join(".taco/tasks.toml"), format!("[tests]\nrust = \"fake {cmd}\"\n")).unwrap();
+                std::fs::create_dir_all(proj.0.join("src")).unwrap();
+                std::fs::write(proj.0.join("src/lib.rs"), "#[test]\nfn shared() {}\n").unwrap();
+            }
+
+            let (mut ui, mut app) =
+                crate::new_app(false, vec![WorkspaceSpec::local(&proj_a.0).unwrap()], HostPaths::default());
+            let state = Arc::new(Mutex::new(FakeState::default()));
+            app.set_task_launcher(Arc::new(FakeLauncher { state: state.clone() }));
+            app.add_folder_to_workspace(&mut ui.cx, proj_b.0.clone());
+
+            let mut now = 0.0;
+            ui.set_viewport(1200.0, 720.0, 1.0);
+            app.handle(&mut ui.cx, crate::app::Msg::TogglePanel(Panel::Tests));
+            frames(&mut ui, &mut app, &mut now, 2);
+
+            ui.cx.update(&app.tasks.tree, |t, _| t.selected = Some("d:unit tests".into()));
+            app.handle_tasks(&mut ui.cx, TaskMsg::TestsRunSelected);
+            state.lock().unwrap().send("rust-b", LaunchEvent::Output(libtest_json("shared", "started", None)));
+            app.pump_tasks(&mut ui.cx);
+
+            // Remove B (2 -> 1) while B's `shared` is still running, then fail A's `shared` and settle B.
+            app.remove_folder_from_workspace(&mut ui.cx, 1);
+            state.lock().unwrap().send("rust-a", LaunchEvent::Output(libtest_json("shared", "failed", Some("bad a"))));
+            app.pump_tasks(&mut ui.cx);
+            assert_eq!(app.tasks.model.find("shared").map(|c| c.status), Some(Status::Failed));
+
+            state.lock().unwrap().finish("rust-b", 101, false);
+            state.lock().unwrap().finish("rust-a", 101, false);
+            app.pump_tasks(&mut ui.cx);
+            assert_eq!(app.tasks.model.find("shared").map(|c| c.status), Some(Status::Failed));
+        }
+
+        #[test]
+        fn single_folder_junit_import_updates_discovered_tests_in_place_without_duplicates() {
+            let project = TempProject::new("junit-one-folder");
+            std::fs::write(project.0.join("Cargo.toml"), "[package]\nname = \"p\"\nversion = \"0.1.0\"\n").unwrap();
+            std::fs::create_dir_all(project.0.join(".taco")).unwrap();
+            std::fs::write(project.0.join(".taco/tasks.toml"), "[tests]\nrust = \"fake rust-solo\"\n").unwrap();
+            std::fs::create_dir_all(project.0.join("src")).unwrap();
+            std::fs::write(project.0.join("src/lib.rs"), "mod tests {\n    #[test]\n    fn bad() {}\n}\n").unwrap();
+            std::fs::write(
+                project.0.join("report.xml"),
+                "<testsuite name=\"s\"><testcase classname=\"tests\" name=\"bad\" time=\"0.2\"><failure message=\"boom\"/></testcase><testcase classname=\"ext\" name=\"only_xml\" time=\"0.1\"><failure message=\"ext\"/></testcase></testsuite>",
+            )
+            .unwrap();
+
+            let (mut ui, mut app) =
+                crate::new_app(false, vec![WorkspaceSpec::local(&project.0).unwrap()], HostPaths::default());
+            let state = Arc::new(Mutex::new(FakeState::default()));
+            app.set_task_launcher(Arc::new(FakeLauncher { state: state.clone() }));
+            let mut now = 0.0;
+            ui.set_viewport(1200.0, 720.0, 1.0);
+            app.handle(&mut ui.cx, crate::app::Msg::TogglePanel(Panel::Tests));
+            frames(&mut ui, &mut app, &mut now, 2);
+            assert_eq!(app.tasks.model.cases().len(), 1);
+            assert_eq!(app.tasks.model.find("tests::bad").map(|c| c.status), Some(Status::NotRun));
+
+            ui.cx.update(&app.tasks.junit, |i, _| i.text = "report.xml".into());
+            app.handle_tasks(&mut ui.cx, TaskMsg::TestsImport);
+            assert_eq!(app.tasks.model.cases().len(), 2, "imported result landed on discovered tests::bad");
+            assert_eq!(app.tasks.model.find("tests::bad").map(|c| c.status), Some(Status::Failed));
+            assert_eq!(app.tasks.model.counts().failed, 2);
+            assert_eq!(app.tasks.model.counts().not_run, 0);
+
+            // Run all in a single-folder project resets and updates both the discovered and imported cases in place.
+            app.handle_tasks(&mut ui.cx, TaskMsg::TestsRunAll);
+            assert_eq!(app.tasks.model.counts().failed, 0);
+            assert_eq!(app.tasks.model.counts().not_run, 2);
+            state.lock().unwrap().send("rust-solo", LaunchEvent::Output(libtest_json("tests::bad", "ok", None)));
+            state.lock().unwrap().send("rust-solo", LaunchEvent::Output(libtest_json("ext::only_xml", "ok", None)));
+            state.lock().unwrap().finish("rust-solo", 0, false);
+            app.pump_tasks(&mut ui.cx);
+            assert_eq!(app.tasks.model.cases().len(), 2);
+            assert_eq!(app.tasks.model.counts().passed, 2);
+        }
+
+        #[test]
+        fn a_junit_import_and_the_test_of_the_only_folder_left_become_one_case() {
+            for import_first in [false, true] {
+                let proj_a = TempProject::new("junit-two-a");
+                let proj_b = TempProject::new("junit-two-b");
+                std::fs::write(proj_a.0.join("Cargo.toml"), "[package]\nname = \"a\"\nversion = \"0.1.0\"\n").unwrap();
+                std::fs::create_dir_all(proj_a.0.join(".taco")).unwrap();
+                std::fs::write(proj_a.0.join(".taco/tasks.toml"), "[tests]\nrust = \"fake rust-a\"\n").unwrap();
+                std::fs::create_dir_all(proj_a.0.join("src")).unwrap();
+                std::fs::write(proj_a.0.join("src/lib.rs"), "mod tests {\n    #[test]\n    fn bad() {}\n}\n").unwrap();
+                let xml = "<testsuite name=\"s\"><testcase classname=\"tests\" name=\"bad\"><failure message=\"boom\"/></testcase></testsuite>";
+                std::fs::write(proj_a.0.join("report.xml"), xml).unwrap();
+                let (mut ui, mut app) =
+                    crate::new_app(false, vec![WorkspaceSpec::local(&proj_a.0).unwrap()], HostPaths::default());
+                let state = Arc::new(Mutex::new(FakeState::default()));
+                app.set_task_launcher(Arc::new(FakeLauncher { state: state.clone() }));
+                app.add_folder_to_workspace(&mut ui.cx, proj_b.0.clone());
+                let key_a = app.slots[0].folders[0].key.clone();
+                let mut now = 0.0;
+                ui.set_viewport(1200.0, 720.0, 1.0);
+                frames(&mut ui, &mut app, &mut now, 2);
+                ui.cx.update(&app.tasks.junit, |i, _| i.text = format!("{key_a}/report.xml"));
+                if import_first {
+                    app.handle_tasks(&mut ui.cx, TaskMsg::TestsImport);
+                }
+                app.handle(&mut ui.cx, crate::app::Msg::TogglePanel(Panel::Tests));
+                if !import_first {
+                    app.handle_tasks(&mut ui.cx, TaskMsg::TestsImport);
+                }
+                assert_eq!(app.tasks.model.cases().len(), 2, "import_first {import_first}");
+                ui.cx.update(&app.tasks.tree, |t, _| t.selected = Some("t:1".into()));
+
+                app.remove_folder_from_workspace(&mut ui.cx, 1);
+                frames(&mut ui, &mut app, &mut now, 2);
+                let cases = app.tasks.model.cases();
+                assert_eq!(cases.len(), 1, "import_first {import_first}: {cases:?}");
+                assert_eq!(cases[0].status, Status::Failed);
+                assert_eq!(cases[0].output, "boom");
+                assert_eq!(cases[0].defined.as_ref().map(|d| d.path.as_str()), Some("src/lib.rs"));
+                assert!(!cases[0].path.iter().any(|p| p.starts_with("junit: ")), "{:?}", cases[0].path);
+                assert_eq!(ui.cx.read(&app.tasks.tree, |t| t.selected.clone()).as_deref(), Some("t:0"));
+
+                // A later run updates the merged case in place instead of adding a second one.
+                app.handle_tasks(&mut ui.cx, TaskMsg::TestsRunFailed);
+                state.lock().unwrap().send("rust-a", LaunchEvent::Output(libtest_json("tests::bad", "ok", None)));
+                state.lock().unwrap().finish("rust-a", 0, false);
+                app.pump_tasks(&mut ui.cx);
+                assert_eq!(app.tasks.model.cases().len(), 1);
+                assert_eq!(app.tasks.model.cases()[0].status, Status::Passed);
+
+                // A pre-existing run result on the discovered case is kept over a JUnit import on 2 -> 1.
+                app.add_folder_to_workspace(&mut ui.cx, proj_b.0.clone());
+                app.handle_tasks(&mut ui.cx, TaskMsg::TestsImport);
+                assert_eq!(app.tasks.model.cases().len(), 2);
+                app.remove_folder_from_workspace(&mut ui.cx, 1);
+                assert_eq!(app.tasks.model.cases().len(), 1);
+                assert_eq!(app.tasks.model.cases()[0].status, Status::Passed);
+                assert_eq!(app.tasks.model.cases()[0].output, "");
+            }
+        }
+
+        #[test]
+        fn removed_folder_running_rerun_of_junit_case_does_not_leak_onto_kept_folder_test() {
+            let proj_a = TempProject::new("f1a-run-a");
+            let proj_b = TempProject::new("f1a-run-b");
+            std::fs::write(proj_a.0.join("Cargo.toml"), "[package]\nname = \"a\"\nversion = \"0.1.0\"\n").unwrap();
+            std::fs::create_dir_all(proj_a.0.join(".taco")).unwrap();
+            std::fs::write(proj_a.0.join(".taco/tasks.toml"), "[tests]\nrust = \"fake rust-a\"\n").unwrap();
+            std::fs::create_dir_all(proj_a.0.join("src")).unwrap();
+            std::fs::write(proj_a.0.join("src/lib.rs"), "mod tests {\n    #[test]\n    fn bad() {}\n}\n").unwrap();
+            let xml = "<testsuite name=\"s\"><testcase classname=\"tests\" name=\"bad\"><failure message=\"boom\"/></testcase></testsuite>";
+            std::fs::write(proj_a.0.join("report.xml"), xml).unwrap();
+
+            std::fs::write(proj_b.0.join("Cargo.toml"), "[package]\nname = \"b\"\nversion = \"0.1.0\"\n").unwrap();
+            std::fs::create_dir_all(proj_b.0.join(".taco")).unwrap();
+            std::fs::write(proj_b.0.join(".taco/tasks.toml"), "[tests]\nrust = \"fake rust-b\"\n").unwrap();
+            std::fs::write(proj_b.0.join("b.md"), "# B\n").unwrap();
+
+            let (mut ui, mut app) =
+                crate::new_app(false, vec![WorkspaceSpec::local(&proj_a.0).unwrap()], HostPaths::default());
+            let state = Arc::new(Mutex::new(FakeState::default()));
+            app.set_task_launcher(Arc::new(FakeLauncher { state: state.clone() }));
+            app.add_folder_to_workspace(&mut ui.cx, proj_b.0.clone());
+            let key_a = app.slots[0].folders[0].key.clone();
+            let key_b = app.slots[0].folders[1].key.clone();
+
+            app.handle(&mut ui.cx, crate::app::Msg::TogglePanel(Panel::Tests));
+            ui.cx.update(&app.tasks.junit, |i, _| i.text = format!("{key_a}/report.xml"));
+            app.handle_tasks(&mut ui.cx, TaskMsg::TestsImport);
+            assert_eq!(app.tasks.model.cases().len(), 2);
+
+            // Rerun the locationless JUnit failure while B is active, start it in B, then remove B.
+            app.open_file(&mut ui.cx, &format!("{key_b}/b.md"));
+            app.handle_tasks(&mut ui.cx, TaskMsg::TestsRunFailed);
+            assert_eq!(state.lock().unwrap().started, ["rust-b"]);
+            state.lock().unwrap().send("rust-b", LaunchEvent::Output(libtest_json("tests::bad", "started", None)));
+            app.pump_tasks(&mut ui.cx);
+
+            app.remove_folder_from_workspace(&mut ui.cx, 1);
+            state.lock().unwrap().send("rust-b", LaunchEvent::Output(libtest_json("tests::bad", "ok", None)));
+            app.pump_tasks(&mut ui.cx);
+
+            assert_eq!(app.tasks.model.cases().len(), 1);
+            assert_eq!(app.tasks.model.cases()[0].status, Status::NotRun);
+            assert_eq!(app.tasks.model.cases()[0].defined.as_ref().map(|d| d.path.as_str()), Some("src/lib.rs"));
+        }
+
+        #[test]
+        fn removed_folder_failed_rerun_of_junit_case_does_not_leak_onto_kept_folder_test() {
+            let proj_a = TempProject::new("f1a-fail-a");
+            let proj_b = TempProject::new("f1a-fail-b");
+            std::fs::create_dir_all(proj_a.0.join("src")).unwrap();
+            std::fs::write(proj_a.0.join("src/lib.rs"), "mod tests {\n    #[test]\n    fn bad() {}\n}\n").unwrap();
+            let xml = "<testsuite name=\"s\"><testcase classname=\"tests\" name=\"bad\"><failure message=\"boom\"/></testcase></testsuite>";
+            std::fs::write(proj_a.0.join("report.xml"), xml).unwrap();
+
+            std::fs::write(proj_b.0.join("Cargo.toml"), "[package]\nname = \"b\"\nversion = \"0.1.0\"\n").unwrap();
+            std::fs::create_dir_all(proj_b.0.join(".taco")).unwrap();
+            std::fs::write(proj_b.0.join(".taco/tasks.toml"), "[tests]\nrust = \"fake rust-b\"\n").unwrap();
+            std::fs::write(proj_b.0.join("b.md"), "# B\n").unwrap();
+
+            let (mut ui, mut app) =
+                crate::new_app(false, vec![WorkspaceSpec::local(&proj_a.0).unwrap()], HostPaths::default());
+            let state = Arc::new(Mutex::new(FakeState::default()));
+            app.set_task_launcher(Arc::new(FakeLauncher { state: state.clone() }));
+            app.add_folder_to_workspace(&mut ui.cx, proj_b.0.clone());
+            let key_a = app.slots[0].folders[0].key.clone();
+            let key_b = app.slots[0].folders[1].key.clone();
+
+            app.handle(&mut ui.cx, crate::app::Msg::TogglePanel(Panel::Tests));
+            ui.cx.update(&app.tasks.junit, |i, _| i.text = format!("{key_a}/report.xml"));
+            app.handle_tasks(&mut ui.cx, TaskMsg::TestsImport);
+
+            // Fail `tests::bad` in B before removing B: B's failure and panic path must drop with B.
+            app.open_file(&mut ui.cx, &format!("{key_b}/b.md"));
+            app.handle_tasks(&mut ui.cx, TaskMsg::TestsRunFailed);
+            state.lock().unwrap().send(
+                "rust-b",
+                LaunchEvent::Output(libtest_json("tests::bad", "failed", Some("panicked at src/lib.rs:5:1:\nbad b"))),
+            );
+            state.lock().unwrap().finish("rust-b", 101, false);
+            app.pump_tasks(&mut ui.cx);
+
+            app.remove_folder_from_workspace(&mut ui.cx, 1);
+            let cases = app.tasks.model.cases();
+            assert_eq!(cases.len(), 1);
+            assert_eq!(cases[0].status, Status::NotRun);
+            assert_eq!(cases[0].failed_at, None);
+            assert_eq!(cases[0].defined.as_ref().map(|d| d.path.as_str()), Some("src/lib.rs"));
+        }
+
+        #[test]
+        fn kept_folder_failed_rerun_of_junit_case_remaps_panic_path_when_returning_to_one_folder() {
+            let proj_a = TempProject::new("f1b-a");
+            let proj_b = TempProject::new("f1b-b");
+            std::fs::write(proj_a.0.join("Cargo.toml"), "[package]\nname = \"a\"\nversion = \"0.1.0\"\n").unwrap();
+            std::fs::create_dir_all(proj_a.0.join(".taco")).unwrap();
+            std::fs::write(proj_a.0.join(".taco/tasks.toml"), "[tests]\nrust = \"fake rust-a\"\n").unwrap();
+            std::fs::create_dir_all(proj_a.0.join("src")).unwrap();
+            std::fs::write(proj_a.0.join("src/lib.rs"), "pub fn a() {}\npub fn b() {}\npub fn c() {}\n").unwrap();
+            std::fs::write(proj_a.0.join("a.md"), "# A\n").unwrap();
+            let xml = "<testsuite name=\"s\"><testcase classname=\"tests\" name=\"bad\"><failure message=\"boom\"/></testcase></testsuite>";
+            std::fs::write(proj_a.0.join("report.xml"), xml).unwrap();
+            std::fs::write(proj_b.0.join("b.md"), "# B\n").unwrap();
+
+            let (mut ui, mut app) =
+                crate::new_app(false, vec![WorkspaceSpec::local(&proj_a.0).unwrap()], HostPaths::default());
+            let state = Arc::new(Mutex::new(FakeState::default()));
+            app.set_task_launcher(Arc::new(FakeLauncher { state: state.clone() }));
+            app.add_folder_to_workspace(&mut ui.cx, proj_b.0.clone());
+            let key_a = app.slots[0].folders[0].key.clone();
+
+            ui.cx.update(&app.tasks.junit, |i, _| i.text = format!("{key_a}/report.xml"));
+            app.handle_tasks(&mut ui.cx, TaskMsg::TestsImport);
+            app.open_file(&mut ui.cx, &format!("{key_a}/a.md"));
+            app.handle_tasks(&mut ui.cx, TaskMsg::TestsRunFailed);
+            state.lock().unwrap().send(
+                "rust-a",
+                LaunchEvent::Output(libtest_json("tests::bad", "failed", Some("panicked at src/lib.rs:3:5:\nboom a"))),
+            );
+            state.lock().unwrap().finish("rust-a", 101, false);
+            app.pump_tasks(&mut ui.cx);
+
+            app.remove_folder_from_workspace(&mut ui.cx, 1);
+            let cases = app.tasks.model.cases();
+            assert_eq!(cases.len(), 1);
+            assert_eq!(cases[0].status, Status::Failed);
+            assert_eq!(cases[0].failed_at.as_ref().map(|l| l.path.as_str()), Some("src/lib.rs"));
+            assert!(!cases[0].path.iter().any(|p| p.starts_with("junit: ")), "{:?}", cases[0].path);
+
+            app.handle_tasks(&mut ui.cx, TaskMsg::TestsOpen("t:0".into()));
+            assert_eq!(app.active_buffer_id(&ui.cx).as_deref(), Some("src/lib.rs"));
+        }
+
+        #[test]
+        fn undiscovered_running_case_beats_junit_import_in_both_orders_when_returning_to_one_folder() {
+            for import_first in [true, false] {
+                let proj_a = TempProject::new("f2-run-a");
+                let proj_b = TempProject::new("f2-run-b");
+                std::fs::write(proj_a.0.join("Cargo.toml"), "[package]\nname = \"a\"\nversion = \"0.1.0\"\n").unwrap();
+                std::fs::create_dir_all(proj_a.0.join(".taco")).unwrap();
+                std::fs::write(proj_a.0.join(".taco/tasks.toml"), "[tests]\nrust = \"fake rust-a\"\n").unwrap();
+                std::fs::write(proj_a.0.join("a.md"), "# A\n").unwrap();
+                let xml = "<testsuite name=\"s\"><testcase classname=\"tests\" name=\"gen\"><failure message=\"xml\"/></testcase></testsuite>";
+                std::fs::write(proj_a.0.join("report.xml"), xml).unwrap();
+                std::fs::write(proj_b.0.join("b.md"), "# B\n").unwrap();
+
+                let (mut ui, mut app) =
+                    crate::new_app(false, vec![WorkspaceSpec::local(&proj_a.0).unwrap()], HostPaths::default());
+                let state = Arc::new(Mutex::new(FakeState::default()));
+                app.set_task_launcher(Arc::new(FakeLauncher { state: state.clone() }));
+                app.add_folder_to_workspace(&mut ui.cx, proj_b.0.clone());
+                let key_a = app.slots[0].folders[0].key.clone();
+                app.open_file(&mut ui.cx, &format!("{key_a}/a.md"));
+                ui.cx.update(&app.tasks.junit, |i, _| i.text = format!("{key_a}/report.xml"));
+
+                if import_first {
+                    app.handle_tasks(&mut ui.cx, TaskMsg::TestsImport);
+                }
+                app.handle_tasks(&mut ui.cx, TaskMsg::TestsRunAll);
+                let placed = LaunchEvent::Placed { node: Some("node-a".into()), why_here: String::new() };
+                state.lock().unwrap().send("rust-a", placed);
+                state.lock().unwrap().send(
+                    "rust-a",
+                    LaunchEvent::Output(b"     Running unittests src/lib.rs (target/debug/deps/a-1)\n".to_vec()),
+                );
+                state.lock().unwrap().send("rust-a", LaunchEvent::Output(libtest_json("tests::gen", "started", None)));
+                app.pump_tasks(&mut ui.cx);
+                if !import_first {
+                    app.handle_tasks(&mut ui.cx, TaskMsg::TestsImport);
+                }
+                assert_eq!(app.tasks.model.cases().len(), 2, "import_first {import_first}");
+
+                app.remove_folder_from_workspace(&mut ui.cx, 1);
+                assert_eq!(app.tasks.model.cases().len(), 1, "import_first {import_first}");
+                let c = &app.tasks.model.cases()[0];
+                assert_eq!(c.status, Status::Running, "import_first {import_first}");
+                assert_eq!(c.output, "");
+                assert_eq!(c.place.as_deref(), Some("node-a"));
+                assert_eq!(c.path, ["unit tests", "tests"]);
+
+                // Stopping the active run settles the merged case because `running_in` stayed attached.
+                state.lock().unwrap().finish("rust-a", 130, true);
+                app.pump_tasks(&mut ui.cx);
+                assert_eq!(app.tasks.model.cases()[0].status, Status::NotRun);
+            }
+        }
+
+        #[test]
+        fn undiscovered_passed_case_beats_junit_import_in_both_orders_when_returning_to_one_folder() {
+            for import_first in [true, false] {
+                let proj_a = TempProject::new("f2-pass-a");
+                let proj_b = TempProject::new("f2-pass-b");
+                std::fs::write(proj_a.0.join("Cargo.toml"), "[package]\nname = \"a\"\nversion = \"0.1.0\"\n").unwrap();
+                std::fs::create_dir_all(proj_a.0.join(".taco")).unwrap();
+                std::fs::write(proj_a.0.join(".taco/tasks.toml"), "[tests]\nrust = \"fake rust-a\"\n").unwrap();
+                std::fs::write(proj_a.0.join("a.md"), "# A\n").unwrap();
+                let xml = "<testsuite name=\"s\"><testcase classname=\"tests\" name=\"gen\"><failure message=\"xml\"/></testcase></testsuite>";
+                std::fs::write(proj_a.0.join("report.xml"), xml).unwrap();
+                std::fs::write(proj_b.0.join("b.md"), "# B\n").unwrap();
+
+                let (mut ui, mut app) =
+                    crate::new_app(false, vec![WorkspaceSpec::local(&proj_a.0).unwrap()], HostPaths::default());
+                let state = Arc::new(Mutex::new(FakeState::default()));
+                app.set_task_launcher(Arc::new(FakeLauncher { state: state.clone() }));
+                app.add_folder_to_workspace(&mut ui.cx, proj_b.0.clone());
+                let key_a = app.slots[0].folders[0].key.clone();
+                app.open_file(&mut ui.cx, &format!("{key_a}/a.md"));
+                ui.cx.update(&app.tasks.junit, |i, _| i.text = format!("{key_a}/report.xml"));
+
+                if import_first {
+                    app.handle_tasks(&mut ui.cx, TaskMsg::TestsImport);
+                }
+                app.handle_tasks(&mut ui.cx, TaskMsg::TestsRunAll);
+                let placed = LaunchEvent::Placed { node: Some("node-a".into()), why_here: String::new() };
+                state.lock().unwrap().send("rust-a", placed);
+                state.lock().unwrap().send(
+                    "rust-a",
+                    LaunchEvent::Output(b"     Running unittests src/lib.rs (target/debug/deps/a-1)\n".to_vec()),
+                );
+                state.lock().unwrap().send("rust-a", LaunchEvent::Output(libtest_json("tests::gen", "ok", None)));
+                state.lock().unwrap().finish("rust-a", 0, false);
+                app.pump_tasks(&mut ui.cx);
+                if !import_first {
+                    app.handle_tasks(&mut ui.cx, TaskMsg::TestsImport);
+                }
+                assert_eq!(app.tasks.model.cases().len(), 2, "import_first {import_first}");
+
+                app.remove_folder_from_workspace(&mut ui.cx, 1);
+                assert_eq!(app.tasks.model.cases().len(), 1, "import_first {import_first}");
+                let c = &app.tasks.model.cases()[0];
+                assert_eq!(c.status, Status::Passed, "import_first {import_first}");
+                assert_eq!(c.output, "");
+                assert_eq!(c.place.as_deref(), Some("node-a"));
+                assert_eq!(c.path, ["unit tests", "tests"]);
+            }
+        }
+
+        #[test]
+        fn discovery_after_returning_to_one_folder_replaces_junit_tree_path_with_source_suite() {
+            let proj_a = TempProject::new("f3-a");
+            let proj_b = TempProject::new("f3-b");
+            std::fs::create_dir_all(proj_a.0.join("src")).unwrap();
+            std::fs::write(proj_a.0.join("src/lib.rs"), "mod tests {\n    #[test]\n    fn bad() {}\n}\n").unwrap();
+            let xml = "<testsuite name=\"s\"><testcase classname=\"tests\" name=\"bad\"><failure message=\"boom\"/></testcase><testcase classname=\"ext\" name=\"only_xml\"><failure message=\"ext\"/></testcase></testsuite>";
+            std::fs::write(proj_a.0.join("report.xml"), xml).unwrap();
+
+            let (mut ui, mut app) =
+                crate::new_app(false, vec![WorkspaceSpec::local(&proj_a.0).unwrap()], HostPaths::default());
+            app.add_folder_to_workspace(&mut ui.cx, proj_b.0.clone());
+            let key_a = app.slots[0].folders[0].key.clone();
+            assert!(!app.panel_open(&ui.cx, Panel::Tests));
+
+            // Import JUnit and shrink 2 -> 1 while the Tests panel is closed, then open it to discover.
+            ui.cx.update(&app.tasks.junit, |i, _| i.text = format!("{key_a}/report.xml"));
+            app.handle_tasks(&mut ui.cx, TaskMsg::TestsImport);
+            app.remove_folder_from_workspace(&mut ui.cx, 1);
+            assert!(!app.panel_open(&ui.cx, Panel::Tests));
+
+            app.handle(&mut ui.cx, crate::app::Msg::TogglePanel(Panel::Tests));
+            assert_eq!(app.tasks.model.cases().len(), 2);
+            let bad = app.tasks.model.find("tests::bad").expect("discovered tests::bad");
+            assert_eq!(bad.status, Status::Failed);
+            assert_eq!(bad.output, "boom");
+            assert_eq!(bad.defined.as_ref().map(|d| d.path.as_str()), Some("src/lib.rs"));
+            assert_eq!(bad.path, ["unit tests", "tests"]);
+            let ext = app.tasks.model.find("ext::only_xml").expect("imported ext::only_xml");
+            assert!(ext.path[0].starts_with("junit: "), "{:?}", ext.path);
+        }
+
+        #[test]
+        fn single_folder_rerun_of_undiscovered_junit_case_remaps_with_its_folder_and_drops_on_removal() {
+            let proj_a = TempProject::new("f4-1to2to1-a");
+            let proj_b = TempProject::new("f4-1to2to1-b");
+            std::fs::write(proj_a.0.join("Cargo.toml"), "[package]\nname = \"a\"\nversion = \"0.1.0\"\n").unwrap();
+            std::fs::create_dir_all(proj_a.0.join(".taco")).unwrap();
+            std::fs::write(proj_a.0.join(".taco/tasks.toml"), "[tests]\nrust = \"fake rust-a\"\n").unwrap();
+            std::fs::create_dir_all(proj_a.0.join("src")).unwrap();
+            std::fs::write(proj_a.0.join("src/lib.rs"), "pub fn a() {}\npub fn b() {}\npub fn c() {}\n").unwrap();
+            let xml = "<testsuite name=\"s\"><testcase classname=\"tests\" name=\"gen\"><failure message=\"xml\"/></testcase></testsuite>";
+            std::fs::write(proj_a.0.join("report.xml"), xml).unwrap();
+            std::fs::create_dir_all(proj_b.0.join("src")).unwrap();
+            std::fs::write(proj_b.0.join("src/lib.rs"), "mod tests {\n    #[test]\n    fn gen() {}\n}\n").unwrap();
+
+            let (mut ui, mut app) =
+                crate::new_app(false, vec![WorkspaceSpec::local(&proj_a.0).unwrap()], HostPaths::default());
+            let state = Arc::new(Mutex::new(FakeState::default()));
+            app.set_task_launcher(Arc::new(FakeLauncher { state: state.clone() }));
+
+            // Import JUnit in 1-folder mode and rerun it in A so `tests::gen` gets a real run failure.
+            ui.cx.update(&app.tasks.junit, |i, _| i.text = "report.xml".into());
+            app.handle_tasks(&mut ui.cx, TaskMsg::TestsImport);
+            app.handle_tasks(&mut ui.cx, TaskMsg::TestsRunFailed);
+            state.lock().unwrap().send(
+                "rust-a",
+                LaunchEvent::Output(b"     Running unittests src/lib.rs (target/debug/deps/a-1)\n".to_vec()),
+            );
+            let ev = libtest_json("tests::gen", "failed", Some("panicked at src/lib.rs:3:5:\nboom a"));
+            state.lock().unwrap().send("rust-a", LaunchEvent::Output(ev));
+            state.lock().unwrap().finish("rust-a", 101, false);
+            app.pump_tasks(&mut ui.cx);
+            assert_eq!(app.tasks.model.cases().len(), 1);
+            assert_eq!(app.tasks.model.cases()[0].path, ["unit tests", "tests"]);
+            assert_eq!(app.tasks.model.cases()[0].failed_at.as_ref().map(|l| l.path.as_str()), Some("src/lib.rs"));
+
+            // Add folder B (1 -> 2): A's panic path gains A's prefix and B's test stays separate.
+            app.add_folder_to_workspace(&mut ui.cx, proj_b.0.clone());
+            let key_a = app.slots[0].folders[0].key.clone();
+            let key_b = app.slots[0].folders[1].key.clone();
+            let expected_a = format!("{key_a}/src/lib.rs");
+            let expected_b = format!("{key_b}/src/lib.rs");
+            let cases = app.tasks.model.cases();
+            assert_eq!(cases.len(), 2);
+            assert_eq!(cases[0].status, Status::Failed);
+            assert_eq!(cases[0].failed_at.as_ref().map(|l| l.path.as_str()), Some(expected_a.as_str()));
+            assert_eq!(cases[1].status, Status::NotRun);
+            assert_eq!(cases[1].defined.as_ref().map(|d| d.path.as_str()), Some(expected_b.as_str()));
+            app.handle_tasks(&mut ui.cx, TaskMsg::TestsOpen("t:0".into()));
+            assert_eq!(app.active_buffer_id(&ui.cx).as_deref(), Some(expected_a.as_str()));
+
+            // Remove folder A (2 -> 1): A's failure drops with A instead of leaking onto B's test.
+            app.remove_folder_from_workspace(&mut ui.cx, 0);
+            let cases = app.tasks.model.cases();
+            assert_eq!(cases.len(), 1);
+            assert_eq!(cases[0].status, Status::NotRun);
+            assert_eq!(cases[0].output, "");
+            assert_eq!(cases[0].failed_at, None);
+            assert_eq!(cases[0].defined.as_ref().map(|d| d.path.as_str()), Some("src/lib.rs"));
+        }
+
+        #[test]
+        fn removing_folder_with_running_first_step_and_waiting_second_step_keeps_active_run_selected_and_stoppable() {
+            let proj_a = TempProject::new("rm-plan-a");
+            let proj_b = TempProject::new("rm-plan-b");
+            std::fs::write(proj_b.0.join("Cargo.toml"), "[package]\nname = \"b\"\nversion = \"0.1.0\"\n").unwrap();
+            std::fs::create_dir_all(proj_b.0.join(".taco")).unwrap();
+            std::fs::write(
+                proj_b.0.join(".taco/tasks.toml"),
+                "[tests]\nrust = \"fake rust-b\"\ngherkin = \"fake gherkin-b\"\n",
+            )
+            .unwrap();
+            std::fs::write(proj_b.0.join("b.rs"), "pub fn b() {}\n").unwrap();
+
+            let (mut ui, mut app) =
+                crate::new_app(false, vec![WorkspaceSpec::local(&proj_a.0).unwrap()], HostPaths::default());
+            let state = Arc::new(Mutex::new(FakeState::default()));
+            app.set_task_launcher(Arc::new(FakeLauncher { state: state.clone() }));
+            app.add_folder_to_workspace(&mut ui.cx, proj_b.0.clone());
+            let key_b = app.slots[0].folders[1].key.clone();
+
+            app.open_file(&mut ui.cx, &format!("{key_b}/b.rs"));
+            app.handle_tasks(&mut ui.cx, TaskMsg::TestsRunAll);
+            assert_eq!(state.lock().unwrap().started, ["rust-b"]);
+            assert_eq!(app.tasks.queued_count(), 1);
+            let part1_id = app.tasks.runs[0].id;
+            assert_eq!(app.tasks.shown_run(), Some(part1_id));
+
+            app.remove_folder_from_workspace(&mut ui.cx, 1);
+            assert_eq!(app.tasks.queued_count(), 0);
+            assert_eq!(app.tasks.shown_run(), Some(part1_id), "ended waiting step must not steal view from active run");
+            assert!(app.tasks.can_stop(), "Stop stays enabled for the still-running first step");
+            app.handle_tasks(&mut ui.cx, TaskMsg::Stop);
+            assert_eq!(state.lock().unwrap().cancels, ["rust-b"]);
+        }
+
+        #[test]
+        fn rerun_over_two_folders_with_no_free_slot_keeps_the_first_folder_selected_when_its_slot_opens() {
+            let proj_a = TempProject::new("busy-slot-a");
+            let proj_b = TempProject::new("busy-slot-b");
+            for (proj, cmd, case) in [(&proj_a, "rust-a", "fail_a"), (&proj_b, "rust-b", "fail_b")] {
+                std::fs::write(proj.0.join("Cargo.toml"), "[package]\nname = \"p\"\nversion = \"0.1.0\"\n").unwrap();
+                std::fs::create_dir_all(proj.0.join(".taco")).unwrap();
+                std::fs::write(proj.0.join(".taco/tasks.toml"), format!("[tests]\nrust = \"fake {cmd}\"\n")).unwrap();
+                std::fs::create_dir_all(proj.0.join("src")).unwrap();
+                std::fs::write(proj.0.join("src/lib.rs"), format!("#[test]\nfn {case}() {{}}\n")).unwrap();
+            }
+
+            let (mut ui, mut app) =
+                crate::new_app(false, vec![WorkspaceSpec::local(&proj_a.0).unwrap()], HostPaths::default());
+            let state = Arc::new(Mutex::new(FakeState::default()));
+            app.set_task_launcher(Arc::new(SerialNodeLauncher { state: state.clone() }));
+            app.add_folder_to_workspace(&mut ui.cx, proj_b.0.clone());
+            let key_a = app.slots[0].folders[0].key.clone();
+            let key_b = app.slots[0].folders[1].key.clone();
+
+            let mut now = 0.0;
+            ui.set_viewport(1200.0, 720.0, 1.0);
+            app.handle(&mut ui.cx, crate::app::Msg::TogglePanel(Panel::Tests));
+            frames(&mut ui, &mut app, &mut now, 2);
+
+            for (r, key, case) in [(1, key_a.as_str(), "fail_a"), (2, key_b.as_str(), "fail_b")] {
+                app.tasks.model.apply_for_run_in_folder(
+                    r,
+                    Some(key),
+                    &TestEvent::Finished {
+                        name: case.into(),
+                        status: taco_exec::testevents::TestStatus::Failed,
+                        seconds: Some(0.1),
+                        detail: Some("boom".into()),
+                    },
+                    None,
+                    "unit tests",
+                );
+            }
+
+            assert!(app.submit_plan(&mut ui.cx, tasks_plan(&["hold"])));
+            app.handle_tasks(&mut ui.cx, TaskMsg::TestsRunFailed);
+            assert_eq!(app.tasks.queued_count(), 2);
+            let queued_a_id = app.tasks.queue[0].id;
+            assert_eq!(app.tasks.shown_run(), Some(queued_a_id), "first queued folder is selected, not the last");
+
+            state.lock().unwrap().finish("hold", 0, false);
+            app.pump_tasks(&mut ui.cx);
+            assert_eq!(state.lock().unwrap().started, ["hold", "rust-a"]);
+            assert!(app.tasks.is_active(queued_a_id));
+            assert_eq!(app.tasks.shown_run(), Some(queued_a_id), "newly started first folder stays in view");
         }
     }
 }
