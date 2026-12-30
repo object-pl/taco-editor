@@ -78,9 +78,11 @@ jobs:
           fetch-depth: 0
       - run: docker run --rm -v "$PWD:/repo" -w /repo ghcr.io/gitleaks/gitleaks:latest git /repo --log-opts="origin/${{ github.base_ref }}..HEAD" --redact
 
+  # On pull requests to develop, one change at a time. A pull request from develop to main holds
+  # everything since the last one: thousands of mutants, more than the job can run.
   mutants:
     name: mutation tests (changed Rust source)
-    if: github.event_name == 'pull_request' && github.base_ref == 'main'
+    if: github.event_name == 'pull_request' && github.base_ref == 'develop'
     runs-on: ubuntu-latest
     timeout-minutes: 180
     steps:
