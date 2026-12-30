@@ -230,6 +230,26 @@ fn closing_a_tab_with_unsaved_changes_asks_twice() {
 }
 
 #[test]
+fn a_refused_close_is_forgotten_when_the_file_is_saved_or_edited() {
+    let dir = project("close-stale");
+    let mut h = Harness::new(&dir);
+    h.open_from_tree("README.md");
+    h.type_text("one ");
+    h.key("ctrl-w");
+    h.key("ctrl-s");
+    h.type_text("two ");
+    h.key("ctrl-w");
+    assert_eq!(h.tree().by_role(Role::Tab).len(), 1, "text typed after the save was dropped without a word");
+    h.type_text("three ");
+    h.key("ctrl-w");
+    assert_eq!(h.tree().by_role(Role::Tab).len(), 1, "text typed after the warning was dropped without a word");
+    // Nothing happened in between: the second close discards.
+    h.key("ctrl-w");
+    assert!(h.tree().by_role(Role::Tab).is_empty());
+    assert!(dir.read("README.md").starts_with("one # Demo"));
+}
+
+#[test]
 fn the_command_palette_filters_and_runs_a_command() {
     let dir = project("palette");
     let mut h = Harness::new(&dir);
@@ -514,6 +534,33 @@ fn an_external_change_to_a_modified_buffer_is_a_conflict_not_an_overwrite() {
     h.key("ctrl-s");
     assert_eq!(dir.read("README.md"), "mine # Demo\n\nA small project.\n");
     assert!(h.tree().find(Role::Tab, "README.md").is_some());
+}
+
+#[test]
+fn a_refused_overwrite_does_not_count_for_a_later_change_on_disk() {
+    let dir = project("watch-stale");
+    let mut h = on_disk(&dir);
+    let marked = |h: &Harness| h.tree().find(Role::Tab, "README.md (changed on disk)").is_some();
+    h.open_from_tree("README.md");
+    h.type_text("mine ");
+    dir.write("README.md", "# Theirs\n");
+    wait_for(&mut h, "the conflict", marked);
+    h.key("ctrl-s");
+    assert!(status(&h).contains("save again"), "{}", status(&h));
+    // Another change outside, before the second save.
+    dir.write("README.md", "# Theirs, later\n");
+    h.key("ctrl-s");
+    assert_eq!(dir.read("README.md"), "# Theirs, later\n", "a change nobody was told of was overwritten");
+    // The person takes the text on disk instead, types on, and the file changes outside again.
+    h.app.run_command(&mut h.ui.cx, "file.reload");
+    h.frames(4);
+    h.type_text("more ");
+    dir.write("README.md", "# Theirs again\n");
+    wait_for(&mut h, "the second conflict", marked);
+    h.key("ctrl-s");
+    assert_eq!(dir.read("README.md"), "# Theirs again\n", "the second change was overwritten without a word");
+    h.key("ctrl-s");
+    assert_eq!(dir.read("README.md"), "more # Theirs, later\n");
 }
 
 #[test]
