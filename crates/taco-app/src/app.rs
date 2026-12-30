@@ -1231,14 +1231,14 @@ impl App {
             return;
         }
         self.overwrite_armed = None;
-        self.write_buffer(cx, id, false);
+        let _ = self.write_buffer(cx, id, false);
     }
 
     /// Writes a buffer to its file. `quiet` is auto save: no line in the status stream when it
-    /// worked, and the session is not asked for a snapshot every time.
-    pub(crate) fn write_buffer(&mut self, cx: &mut Cx, id: &str, quiet: bool) {
-        let Some(live) = self.live() else { return };
-        let Some(buffer) = live.buffer(id) else { return };
+    /// worked, and the session is not asked for a snapshot every time. The error is on the status
+    /// line already; it is returned for a caller that has someone else to tell.
+    pub(crate) fn write_buffer(&mut self, cx: &mut Cx, id: &str, quiet: bool) -> Result<(), String> {
+        let Some(buffer) = self.live().and_then(|l| l.buffer(id)) else { return Err(format!("{id} is not open")) };
         let (kind, editor) = (buffer.kind.clone(), buffer.editor);
         let (text, version) = cx.read(&editor, |e| (e.doc.text(), e.doc.model().version()));
         let result = match &kind {
@@ -1286,8 +1286,12 @@ impl App {
                     BufferKind::Compare | BufferKind::AgentSession => {}
                 }
             }
-            Err(e) => self.say(format!("Could not {}save {id}: {e}", if quiet { "auto " } else { "" })),
+            Err(e) => {
+                self.say(format!("Could not {}save {id}: {e}", if quiet { "auto " } else { "" }));
+                return Err(e);
+            }
         }
+        Ok(())
     }
 
     pub(crate) fn save_all(&mut self, cx: &mut Cx) {

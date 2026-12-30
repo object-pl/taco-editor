@@ -1000,6 +1000,108 @@ fn read_buffer_caps_default_to_200_lines_and_honors_explicit_ranges() {
     assert_eq!(res3["text"].as_str().unwrap().lines().count(), 4);
 }
 
+/// A window whose agent has changed README.md without saving it.
+fn edited_by_agent(tag: &str) -> Harness {
+    let mut h = Harness::new(tag, "[agents]\nui_control = \"auto\"\n");
+    let edit = json!({"path": "README.md", "edits": [{"old_text": "Hello world.", "new_text": "Hello Taco."}]});
+    let call = h.spawn_tool("taco_edit_file", edit);
+    assert_eq!(h.finish_tool(call).unwrap()["dirty"], true);
+    h
+}
+
+#[test]
+fn an_agent_cannot_save_over_a_change_made_outside_the_editor() {
+    let mut h = edited_by_agent("save-conflict");
+    h.dir.write("README.md", "# Demo\n\nWritten outside.\n");
+    // Every tool that saves, and twice: a second Ctrl+S overwrites, a second call must not.
+    let run = |id: &str| ("taco_run_command", json!({ "id": id }));
+    let save = ("taco_save_file", json!({"path": "README.md"}));
+    for (tool, args) in [save.clone(), save, run("file.save"), run("file.save"), run("file.save_all")] {
+        let call = h.spawn_tool(tool, args.clone());
+        let answer = h.finish_tool(call);
+        let on_disk = std::fs::read_to_string(h.dir.0.join("README.md")).unwrap();
+        assert_eq!(on_disk, "# Demo\n\nWritten outside.\n", "{tool} {args} replaced the text written outside");
+        assert!(answer.as_ref().is_err_and(|e| e.contains("changed on disk")), "{tool} {args}: {answer:?}");
+        assert_eq!(h.app.dirty_count(&h.ui.cx), 1, "the agent's edit stays in the editor");
+    }
+}
+
+#[test]
+fn a_save_that_fails_is_not_reported_to_the_agent_as_saved() {
+    let mut h = edited_by_agent("save-fails");
+    // A folder in the place of the file cannot be written to on any system.
+    std::fs::remove_file(h.dir.0.join("README.md")).unwrap();
+    std::fs::create_dir(h.dir.0.join("README.md")).unwrap();
+    for (tool, args) in
+        [("taco_save_file", json!({"path": "README.md"})), ("taco_run_command", json!({"id": "file.save"}))]
+    {
+        let call = h.spawn_tool(tool, args);
+        let answer = h.finish_tool(call);
+        assert!(answer.as_ref().is_err_and(|e| e.contains("could not be saved")), "{tool}: {answer:?}");
+        assert_eq!(h.app.dirty_count(&h.ui.cx), 1, "the text is still in the editor");
+    }
+}
+
+#[test]
+fn an_agent_is_told_that_the_write_failed() {
+    let mut h = edited_by_agent("save-read-only");
+    let path = h.dir.0.join("README.md");
+    let writable = std::fs::metadata(&path).unwrap().permissions();
+    let mut read_only = writable.clone();
+    read_only.set_readonly(true);
+    std::fs::set_permissions(&path, read_only).unwrap();
+    // Root writes to a read-only file all the same: nothing to see then.
+    if std::fs::OpenOptions::new().write(true).open(&path).is_ok() {
+        return;
+    }
+    let call = h.spawn_tool("taco_save_file", json!({"path": "README.md"}));
+    let answer = h.finish_tool(call);
+    std::fs::set_permissions(&path, writable).unwrap();
+    assert!(answer.as_ref().is_err_and(|e| e.contains("could not be saved")), "{answer:?}");
+    assert_eq!(h.app.dirty_count(&h.ui.cx), 1, "the text is still in the editor");
+}
+
+#[test]
+fn an_agent_does_not_save_over_a_file_that_is_no_longer_utf8() {
+    let mut h = edited_by_agent("save-utf16");
+    let utf16: Vec<u8> = "Written outside.".encode_utf16().flat_map(u16::to_le_bytes).chain([0xff, 0xfe]).collect();
+    std::fs::write(h.dir.0.join("README.md"), &utf16).unwrap();
+    let call = h.spawn_tool("taco_save_file", json!({"path": "README.md"}));
+    let answer = h.finish_tool(call);
+    assert_eq!(std::fs::read(h.dir.0.join("README.md")).unwrap(), utf16);
+    assert!(answer.as_ref().is_err_and(|e| e.contains("changed on disk")), "{answer:?}");
+}
+
+#[test]
+fn an_agent_saves_project_settings_that_had_no_file_yet() {
+    let mut h = Harness::new("save-settings", "[agents]\nui_control = \"auto\"\n");
+    let path = ".taco/settings.toml";
+    h.app.run_command(&mut h.ui.cx, "settings.open_project");
+    h.frames(2);
+    let edits = json!([{"range": {"start_line": 1, "end_line": 1}, "new_text": "tab_size = 2\n"}]);
+    let call = h.spawn_tool("taco_edit_file", json!({"path": path, "edits": edits}));
+    h.finish_tool(call).unwrap();
+    let call = h.spawn_tool("taco_save_file", json!({"path": path}));
+    h.finish_tool(call).unwrap();
+    assert_eq!(std::fs::read_to_string(h.dir.0.join(path)).unwrap().trim_end(), "tab_size = 2");
+}
+
+#[test]
+fn an_agent_cannot_discard_unsaved_text_by_closing_the_tab_twice() {
+    let mut h = edited_by_agent("close-dirty");
+    for args in [json!({"id": "file.close", "args": {"path": "README.md"}}), json!({"id": "file.close"})] {
+        for _ in 0..2 {
+            let call = h.spawn_tool("taco_run_command", args.clone());
+            let answer = h.finish_tool(call);
+            assert_eq!(h.app.dirty_count(&h.ui.cx), 1, "{args} dropped unsaved text");
+            assert!(answer.as_ref().is_err_and(|e| e.contains("unsaved changes")), "{args}: {answer:?}");
+        }
+    }
+    // The agent's attempts are no first answer to the question the person is asked.
+    h.app.run_command(&mut h.ui.cx, "file.close");
+    assert_eq!(h.app.dirty_count(&h.ui.cx), 1);
+}
+
 #[test]
 fn ui_action_reply_retried_after_transient_present_sync_failure_and_slow_poll() {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};

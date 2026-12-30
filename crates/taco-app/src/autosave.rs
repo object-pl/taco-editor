@@ -216,7 +216,7 @@ impl App {
         }
         let version = cx.read(&b.editor, |e| e.doc.model().version());
         self.autosave.attempted(id, version);
-        self.write_buffer(cx, id, true);
+        let _ = self.write_buffer(cx, id, true);
     }
 
     /// The window lost the focus or is closing.

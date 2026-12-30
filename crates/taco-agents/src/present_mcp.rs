@@ -275,7 +275,7 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": "taco_save_file",
-            "description": "Save an open editor buffer to disk inside the editor's open workspace (NOT the agent's git worktree) through Taco's normal save path (Ctrl+S). Saves the active buffer when path is omitted. Governed by agents.ui_control.",
+            "description": "Save an open editor buffer to disk inside the editor's open workspace (NOT the agent's git worktree) through Taco's normal save path (Ctrl+S). Fails, and leaves the text in the editor, when the file was changed or deleted outside the editor or cannot be written. Saves the active buffer when path is omitted. Governed by agents.ui_control.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
