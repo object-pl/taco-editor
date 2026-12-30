@@ -154,12 +154,11 @@ fn open_new_private_file(path: &Path) -> io::Result<std::fs::File> {
     std::fs::OpenOptions::new().write(true).create_new(true).open(path)
 }
 
-fn prune_old_sessions(dir: &Path) {
+fn prune_old_sessions(dir: &Path, now: SystemTime) {
     if !std::fs::metadata(dir).is_ok_and(|m| m.is_dir()) {
         return;
     }
     let Ok(entries) = std::fs::read_dir(dir) else { return };
-    let now = SystemTime::now();
     for entry in entries.flatten() {
         let file_name = entry.file_name();
         let Some(name) = file_name.to_str() else { continue };
@@ -192,7 +191,7 @@ fn prepare_session_dir(dir: &Path) -> bool {
     };
     drop(file);
     let _ = std::fs::remove_file(&probe);
-    prune_old_sessions(dir);
+    prune_old_sessions(dir, SystemTime::now());
     true
 }
 
@@ -851,5 +850,146 @@ mod tests {
         assert_eq!(plain_cwd(r"\\?\UNC\server\share\repo"), PathBuf::from(r"\\server\share\repo"));
         assert_eq!(plain_cwd(r"\\?\C:\Users\me\repo"), PathBuf::from(r"C:\Users\me\repo"));
         assert_eq!(plain_cwd("/home/me/repo"), PathBuf::from("/home/me/repo"));
+    }
+
+    const ID: &str = "taco-0123456789abcdef0123456789abcdef";
+
+    /// A folder of its own for each test, removed at the end.
+    struct Tmp(PathBuf);
+
+    impl Tmp {
+        fn new() -> Tmp {
+            static N: AtomicUsize = AtomicUsize::new(0);
+            let n = N.fetch_add(1, Ordering::Relaxed);
+            let dir = std::env::temp_dir().join(format!("taco-agent-files-{}-{n}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            Tmp(dir)
+        }
+
+        fn names(&self) -> Vec<String> {
+            let mut names: Vec<_> = std::fs::read_dir(&self.0)
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+                .collect();
+            names.sort();
+            names
+        }
+    }
+
+    impl Drop for Tmp {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn a_private_file_is_new_and_never_replaces_what_is_there() {
+        let tmp = Tmp::new();
+        let path = tmp.0.join("private");
+        open_new_private_file(&path).unwrap().write_all(b"first").unwrap();
+        assert_eq!(open_new_private_file(&path).unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read(&path).unwrap(), b"first");
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+
+            // A link planted under the name is refused, and nothing appears where it points.
+            let target = tmp.0.join("target");
+            let link = tmp.0.join("link");
+            std::os::unix::fs::symlink(&target, &link).unwrap();
+            assert_eq!(open_new_private_file(&link).unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+            assert!(!target.exists());
+        }
+    }
+
+    #[test]
+    fn a_session_file_is_removed_only_after_more_than_thirty_days() {
+        let tmp = Tmp::new();
+        let path = tmp.0.join(format!("{ID}.json"));
+        assert_eq!(MAX_SESSION_AGE.as_secs(), 2_592_000);
+        let modified = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        open_new_private_file(&path).unwrap().set_modified(modified).unwrap();
+
+        prune_old_sessions(&tmp.0, modified - Duration::from_secs(1));
+        prune_old_sessions(&tmp.0, modified + MAX_SESSION_AGE);
+        assert!(path.exists(), "a file untouched for exactly thirty days was removed");
+        prune_old_sessions(&tmp.0, modified + MAX_SESSION_AGE + Duration::from_secs(1));
+        assert!(!path.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_socket_under_the_name_of_a_session_is_neither_removed_nor_opened() {
+        let tmp = Tmp::new();
+        let path = tmp.0.join(format!("{ID}.json"));
+        let _socket = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        prune_old_sessions(&tmp.0, SystemTime::now() + 2 * MAX_SESSION_AGE);
+        assert!(std::fs::symlink_metadata(&path).is_ok(), "the socket was removed");
+        assert_eq!(read_session_file(&tmp.0, ID, &tmp.0).unwrap_err(), "session entry is not a regular file");
+    }
+
+    #[test]
+    fn a_root_is_the_same_folder_under_another_spelling_and_no_other_folder() {
+        let tmp = Tmp::new();
+        let (a, b) = (tmp.0.join("a"), tmp.0.join("b"));
+        std::fs::create_dir(&a).unwrap();
+        std::fs::create_dir(&b).unwrap();
+        assert!(same_root(&a, &a));
+        assert!(same_root(&a, &b.join("..").join("a")));
+        assert!(!same_root(&a, &b));
+        assert!(!same_root(&a, &tmp.0.join("missing")));
+        assert!(!same_root(&tmp.0.join("missing"), &tmp.0.join("missing too")));
+
+        #[cfg(unix)]
+        {
+            let link = tmp.0.join("link");
+            std::os::unix::fs::symlink(&a, &link).unwrap();
+            assert!(same_root(&link, &a));
+            assert!(!same_root(&link, &b));
+        }
+    }
+
+    #[test]
+    fn a_rename_that_cannot_succeed_ends_with_its_error() {
+        let tmp = Tmp::new();
+        let (from, to) = (tmp.0.join("from"), tmp.0.join("to"));
+        assert_eq!(rename_session_file(&from, &to).unwrap_err().kind(), io::ErrorKind::NotFound);
+        std::fs::write(&from, "new").unwrap();
+        std::fs::write(&to, "old").unwrap();
+        rename_session_file(&from, &to).unwrap();
+        assert_eq!(std::fs::read(&to).unwrap(), b"new");
+        assert!(!from.exists());
+    }
+
+    #[test]
+    fn a_save_that_cannot_replace_the_session_file_leaves_no_temporary_file() {
+        let tmp = Tmp::new();
+        let name = format!("{ID}.json");
+        // A folder with something in it cannot be replaced by a file on any system.
+        std::fs::create_dir_all(tmp.0.join(&name).join("kept")).unwrap();
+        assert!(write_session_file(&tmp.0, ID, &tmp.0, &[]).is_err());
+        assert_eq!(tmp.names(), [name]);
+    }
+
+    #[test]
+    fn a_session_file_of_exactly_the_size_limit_loads_and_one_byte_more_does_not() {
+        let tmp = Tmp::new();
+        assert_eq!(MAX_SESSION_BYTES, 16_777_216);
+        let history = [Msg::User("hello".into())];
+        write_session_file(&tmp.0, ID, &tmp.0, &history).unwrap();
+        let path = tmp.0.join(format!("{ID}.json"));
+        let document = std::fs::read(&path).unwrap();
+        // Spaces before the document are valid JSON, so only the size decides; its end is the last byte.
+        let mut bytes = vec![b' '; MAX_SESSION_BYTES as usize - document.len()];
+        bytes.extend(document);
+        std::fs::write(&path, &bytes).unwrap();
+        assert_eq!(read_session_file(&tmp.0, ID, &tmp.0).unwrap(), history);
+
+        bytes.insert(0, b' ');
+        std::fs::write(&path, &bytes).unwrap();
+        assert_eq!(read_session_file(&tmp.0, ID, &tmp.0).unwrap_err(), "session file exceeds 16 MiB");
     }
 }
