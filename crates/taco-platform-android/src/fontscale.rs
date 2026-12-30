@@ -8,13 +8,19 @@ use taco_platform_winit::winit::platform::android::activity::AndroidApp;
 
 type Result<T> = std::result::Result<T, jni::errors::Error>;
 
+/// Called on every frame. `android_main` is already attached to the VM, so the attach guard never
+/// detaches and the local references would pile up until the table overflows and ART aborts the
+/// app (seen after about nine hours at 120 Hz); the local frame frees them on return.
 pub fn read(app: &AndroidApp) -> Result<f32> {
     let vm = unsafe { JavaVM::from_raw(app.vm_as_ptr() as *mut _)? };
     let mut env = vm.attach_current_thread()?;
     let activity = unsafe { JObject::from_raw(app.activity_as_ptr() as *mut _) };
-    let resources = env.call_method(&activity, "getResources", "()Landroid/content/res/Resources;", &[])?.l()?;
-    let config = env.call_method(&resources, "getConfiguration", "()Landroid/content/res/Configuration;", &[])?.l()?;
-    Ok(env.get_field(&config, "fontScale", "F")?.f()?)
+    env.with_local_frame(8, |env| {
+        let resources = env.call_method(&activity, "getResources", "()Landroid/content/res/Resources;", &[])?.l()?;
+        let config =
+            env.call_method(&resources, "getConfiguration", "()Landroid/content/res/Configuration;", &[])?.l()?;
+        env.get_field(&config, "fontScale", "F")?.f()
+    })
 }
 
 /// The scale to use: what the system says, kept to a range the layout survives.

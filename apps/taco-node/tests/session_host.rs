@@ -9,7 +9,7 @@ use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
-use taco_identity::{DeviceKey, GroupKey, GroupState};
+use taco_identity::{DeviceKey, GroupState, RecoveryKey};
 use taco_node_runner::session_host::{SessionConfig, SessionHost, project_git_dir};
 use taco_session::{GroupCrypto, IdentityCrypto};
 
@@ -79,10 +79,9 @@ fn a_host_pushes_a_snapshot_and_releases_and_another_host_restores_it() {
         git(&seed, &["clone", "-q", bare.to_str().unwrap(), d.to_str().unwrap()]);
     }
 
-    let group_key = GroupKey::generate();
     let (key_a, key_b) = (DeviceKey::generate(), DeviceKey::generate());
-    let mut state = GroupState::create(&group_key, &key_a, "a", 1).unwrap();
-    state.add_device(&group_key, key_b.id(), "b", 2).unwrap();
+    let mut state = GroupState::create(&RecoveryKey::generate(), &key_a, "a", 1).unwrap();
+    state.add_device(&key_a, key_b.id(), "b", 2).unwrap();
     let state = Arc::new(RwLock::new(state));
     let crypto_a = Arc::new(IdentityCrypto::new(key_a, state.clone()));
     let crypto_b = Arc::new(IdentityCrypto::new(key_b, state));

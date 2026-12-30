@@ -19,6 +19,7 @@ use taco_node::score::BiddingProfile;
 use taco_node::transport::{Transport as NodeTransport, TransportError};
 use taco_policy::{NodeId, ProjectPolicy};
 
+use crate::activity::Guarded;
 use crate::runner::NodeHandles;
 
 /// Announces like the real transport and awards nothing: opening the server on the node is the
@@ -151,9 +152,10 @@ impl LspConnector for NodeLspConnector {
                         if opened.resumed { ", reused" } else { "" },
                         opened.node_root
                     ));
+                    let active = Arc::new(h.activity.begin("language server session"));
                     return Ok(LspStream {
-                        reader: Box::new(opened.reader),
-                        writer: Box::new(opened.writer),
+                        reader: Box::new(Guarded::new(opened.reader, active.clone())),
+                        writer: Box::new(Guarded::new(opened.writer, active)),
                         node: node.0,
                     });
                 }

@@ -48,7 +48,7 @@ pub trait GroupCrypto: Send + Sync {
     fn sign(&self, bytes: &[u8]) -> Vec<u8>;
 
     /// True when `signature` is a valid signature of `bytes` by `signer` and `signer` is in the
-    /// group's current device list and not revoked. A document that fails this is ignored
+    /// group's current device list and not removed. A document that fails this is ignored
     /// (spec 11.2).
     fn verify(&self, signer: &DeviceId, bytes: &[u8], signature: &[u8]) -> bool;
 

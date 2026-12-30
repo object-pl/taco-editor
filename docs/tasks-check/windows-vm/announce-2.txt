@@ -1,5 +1,5 @@
 node host listening as device 403c97a9
-peer line: 403c97a9a2f5eab5ebec58a589c7a7a4f25892550e8b933aa1eeeee54fd2619b addr=192.168.68.126:2231
+peer line: 403c97a9a2f5eab5ebec58a589c7a7a4f25892550e8b933aa1eeeee54fd2619b addr=192.0.2.10:2231
 capabilities: linux x86_64, 16 cores, 15702 MB, form factor desktop
 2 node(s) in the gossip list
 snapshot 0ce69428971c

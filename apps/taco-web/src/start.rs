@@ -16,7 +16,7 @@ use taco_net::{
 use taco_node::Workspace;
 use taco_platform::UiShell;
 use taco_platform_web::{WebHandle, WebOptions, WebPlatform};
-use taco_ui::{Cx, Theme, Ui};
+use taco_ui::{Cx, Theme, ThemeExt, Ui};
 use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::*;
 use web_sys::HtmlCanvasElement;
@@ -107,11 +107,11 @@ async fn pair(device: &DeviceKey, code: &str) -> Result<PeerAddr, String> {
     let node = PeerAddr::from_hints(offer.introducer, &offer.hints);
     let net = bind(device, &node).await?;
     let transport = net.transport(PAIR_ALPN, RelayOnly);
-    let (group_key, state): (_, GroupState) =
-        join(&transport, &offer, device, "browser").await.map_err(|e| e.to_string())?;
+    let state: GroupState = join(&transport, &offer, device, "browser").await.map_err(|e| e.to_string())?;
     let storage = storage()?;
     let set = |key: &str, value: &str| storage.set_item(key, value).map_err(|e| format!("cannot keep {key}: {e:?}"));
-    set(store::KEY_GROUP_KEY, &store::hex(&group_key.secret_bytes()))?;
+    // A group key of a version before round ten has no use any more.
+    let _ = storage.remove_item(store::KEY_GROUP_KEY_OLD);
     set(store::KEY_GROUP_STATE, &store::hex(&state.to_bytes().map_err(|e| e.to_string())?))?;
     set(store::KEY_NODE, &store::encode_node(&node))?;
     net.close().await;
@@ -187,7 +187,7 @@ pub async fn start(canvas_id: String) -> Result<(), JsValue> {
     for font in fonts {
         cx.text.register_font(font);
     }
-    let spec = WorkspaceSpec { name: project.clone(), ws: Rc::new(mirror.clone()), root: None };
+    let spec = WorkspaceSpec::remote(project.clone(), Rc::new(mirror.clone()));
     let app = Rc::new(RefCell::new(App::new(&mut cx, vec![spec], HostPaths::default())));
     let ui = Ui::new(cx, taco_app::commands::keymap(), "Taco");
 
@@ -198,7 +198,8 @@ pub async fn start(canvas_id: String) -> Result<(), JsValue> {
         Rc::new(RefCell::new(has_cargo.then(|| WebLsp::new(lsp_shared.clone()))));
     let flushing = Rc::new(Cell::new(false));
 
-    let (for_view, for_editor, for_lifecycle, for_services) = (app.clone(), app.clone(), app.clone(), app.clone());
+    let (for_view, for_editor, for_lifecycle, for_services, for_post, for_save) =
+        (app.clone(), app.clone(), app.clone(), app.clone(), app.clone(), app.clone());
     let services = {
         let (mirror, client, handle, web_lsp, flushing) =
             (mirror.clone(), client.clone(), handle.clone(), web_lsp.clone(), flushing.clone());
@@ -238,7 +239,11 @@ pub async fn start(canvas_id: String) -> Result<(), JsValue> {
     let shell = UiShell::new(ui, move |cx| for_view.borrow_mut().view(cx))
         .with_editor_finder(move |cx| for_editor.borrow().focused_editor(cx))
         .with_lifecycle_hook(move |l| for_lifecycle.borrow_mut().lifecycle(l))
-        .with_services(services);
+        .with_save_hook(move |cx, moment| for_save.borrow_mut().save_moment(cx, moment))
+        .with_services(services)
+        .with_post_frame(move |cx, platform, scale, overlay| {
+            for_post.borrow_mut().sync_webview(cx, platform, scale, overlay)
+        });
 
     let started = taco_platform_web::start(canvas, WebPlatform::new(), Box::new(shell), WebOptions::default())
         .await

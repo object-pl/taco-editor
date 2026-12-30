@@ -2,7 +2,7 @@
 //! asserts for phase 2. No window and no GPU is involved.
 
 use taco_gallery::{Gallery, ids, new_gallery};
-use taco_ui::{A11yTree, Button, Id, Keystroke, Modifiers, Role, TextInput, Theme, Ui};
+use taco_ui::{A11yTree, Button, Id, Keystroke, Modifiers, Role, TextInput, Theme, ThemeExt, Ui};
 
 struct Harness {
     ui: Ui,
@@ -140,7 +140,7 @@ fn the_list_builds_only_the_visible_rows() {
     assert_eq!(first.position_in_set(), Some(1));
     // Scroll far down: other rows exist, still few.
     let r = h.ui.rect_of(ids::problems()).unwrap();
-    h.ui.scroll(r.x + 50.0, r.y + 50.0, 0.0, 22.0 * 3000.0);
+    h.ui.scroll(r.x + 50.0, r.y + 50.0, 0.0, 24.0 * 3000.0);
     h.frames(3);
     let t = h.tree();
     let rows = t.by_role(Role::ListBoxOption);
@@ -185,7 +185,7 @@ fn a_splitter_moves_with_the_keyboard_and_reports_its_value() {
     h.frames(1);
     h.key("arrowright");
     let after = h.tree().by_role(Role::Splitter)[0].numeric_value().unwrap();
-    assert_eq!(after, before + 16.0);
+    assert_eq!(after, before + 8.0);
 }
 
 #[test]

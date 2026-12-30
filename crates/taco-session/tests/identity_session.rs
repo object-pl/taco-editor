@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
 
 use common::{Fixture, clone_device, fixture, read, wgit, write};
-use taco_identity::{DeviceKey, GroupKey, GroupState};
+use taco_identity::{DeviceKey, GroupState, RecoveryKey};
 use taco_session::git::{Auth, GitCliStore, GitSessionStore, HttpStore};
 use taco_session::{
     Coordinator, GroupCrypto, IdentityCrypto, LeaseState, ManualClock, OpenOutcome, RestoredSession, Settings,
@@ -18,20 +18,20 @@ const T0: u64 = 1_796_040_000_000;
 
 /// A group of real devices that share one device list.
 struct Group {
-    group_key: GroupKey,
+    recovery: RecoveryKey,
     state: Arc<RwLock<GroupState>>,
     keys: Vec<DeviceKey>,
 }
 
 impl Group {
     fn new(devices: usize) -> Self {
-        let group_key = GroupKey::generate();
+        let recovery = RecoveryKey::generate();
         let keys: Vec<DeviceKey> = (0..devices).map(|_| DeviceKey::generate()).collect();
-        let mut state = GroupState::create(&group_key, &keys[0], "device 0", 1).unwrap();
+        let mut state = GroupState::create(&recovery, &keys[0], "device 0", 1).unwrap();
         for (i, k) in keys.iter().enumerate().skip(1) {
-            state.add_device(&group_key, k.id(), &format!("device {i}"), 2).unwrap();
+            state.add_device(&keys[0], k.id(), &format!("device {i}"), 2).unwrap();
         }
-        Self { group_key, state: Arc::new(RwLock::new(state)), keys }
+        Self { recovery, state: Arc::new(RwLock::new(state)), keys }
     }
 
     fn crypto(&self, i: usize) -> Arc<IdentityCrypto> {
@@ -39,8 +39,9 @@ impl Group {
         Arc::new(IdentityCrypto::new(key, self.state.clone()))
     }
 
-    fn revoke(&self, by: usize, target: usize) {
-        self.state.write().unwrap().revoke(&self.keys[by], self.keys[target].id(), 100).unwrap();
+    /// Removes a device with the recovery key, the only way a device leaves the group.
+    fn remove(&self, target: usize) {
+        self.state.write().unwrap().remove_with_code(&self.recovery, &[self.keys[target].id()], 100).unwrap();
     }
 }
 
@@ -125,8 +126,8 @@ fn a_taken_over_real_device_ends_on_a_fork_branch() {
 }
 
 #[test]
-fn a_revoked_real_device_is_not_trusted_on_restore() {
-    let Some(fx) = fixture("real-revoked") else { return };
+fn a_removed_real_device_is_not_trusted_on_restore() {
+    let Some(fx) = fixture("real-removed") else { return };
     let group = Group::new(3);
     let mut a = device(&fx, &group, 0, false);
     opened(a.coord.open().unwrap());
@@ -134,14 +135,12 @@ fn a_revoked_real_device_is_not_trusted_on_restore() {
     a.coord.snapshot_now().unwrap().unwrap();
     a.coord.release().unwrap();
 
-    // Device 1 revokes device 0. Device 2 does not restore 0's snapshot.
-    group.revoke(1, 0);
+    // The recovery key removes device 0. Device 2 does not restore 0's snapshot.
+    group.remove(0);
     let mut c = device(&fx, &group, 2, false);
     let restored = opened(c.coord.open().unwrap());
     assert_eq!(restored.snapshot, None);
     assert_eq!(read(&c.dir, "x.txt"), None);
     let events: Vec<StatusEvent> = c.coord.changes_since(0).events.into_iter().map(|(_, e)| e).collect();
     assert!(events.iter().any(|e| matches!(e, StatusEvent::Warning(m) if m.contains("no valid signature"))));
-    // The group key stays with the introducer: it is not part of what a device keeps.
-    let _ = &group.group_key;
 }

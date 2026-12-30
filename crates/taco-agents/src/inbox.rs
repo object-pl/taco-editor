@@ -3,7 +3,7 @@
 //! not settle waits here for a person, who answers from any device of the group.
 //!
 //! An answer is a [`Signed<ApprovalDecision>`]. The inbox accepts it only when the signer is in
-//! the group's signed device list and not revoked (checked by `GroupState`), and when it names a
+//! the group's signed device list and not removed (checked by `GroupState`), and when it names a
 //! pending request by id and by the random nonce that request got. A decision made for one
 //! request therefore cannot be replayed on another one, and a message from a device outside the
 //! group changes nothing.
@@ -15,9 +15,10 @@ use std::collections::{BTreeMap, VecDeque};
 
 use serde::{Deserialize, Serialize};
 use taco_identity::{DeviceId, DeviceKey, Document, GroupState, IdentityError, Signed};
-use taco_policy::{AgentPolicy, Verdict};
+use taco_policy::{AgentPolicy, Verdict, is_read_only_command};
 
-use crate::model::{EditPreview, OptionKind, Outcome, PermissionOption, ToolCall};
+use crate::model::{EditPreview, OptionKind, Outcome, PermissionOption, SessionMode, ToolCall, ToolKind};
+use crate::present::classify_present_mcp_tool;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct RequestId(pub u64);
@@ -42,6 +43,10 @@ pub struct PermissionRequest {
     /// The edits the call proposes, when the agent sent them (ACP `diff` content). Paths are
     /// as the agent wrote them.
     pub edits: Vec<EditPreview>,
+    /// Optional raw MCP/adapter tool name (e.g. `_meta.claudeCode.toolName`).
+    pub meta_tool_name: Option<String>,
+    /// The shell command of an `execute` call (`rawInput.command`), when the agent sent it.
+    pub command: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -79,6 +84,10 @@ pub enum ResolvedBy {
     Device(DeviceId),
     /// The turn was cancelled or the agent went away.
     Cancelled,
+    /// The session's mode Accept edits allowed an edit inside the worktree.
+    SessionMode,
+    /// `agents.auto_allow_read_only` allowed a command that only reads.
+    ReadOnly,
 }
 
 /// A request that has been answered, for the agent that waits for it.
@@ -139,6 +148,17 @@ pub struct Inbox {
     version: u64,
 }
 
+/// A shell command (`execute`, Claude Code's `Bash` or an agent that names no tool) that touches
+/// no path outside the worktree and that `is_read_only_command` accepts. Claude Code's
+/// `PowerShell` and any other named tool are not shell commands of this kind.
+fn read_only_command(request: &PermissionRequest) -> bool {
+    request.tool.kind == ToolKind::Execute
+        && !request.outside_worktree
+        && request.edits.is_empty()
+        && request.meta_tool_name.as_deref().is_none_or(|name| name == "Bash")
+        && request.command.as_deref().is_some_and(is_read_only_command)
+}
+
 fn pick(options: &[PermissionOption], kinds: &[OptionKind]) -> Option<Outcome> {
     kinds.iter().find_map(|k| options.iter().find(|o| o.kind == *k)).map(|o| Outcome::Selected(o.id.clone()))
 }
@@ -173,17 +193,64 @@ impl Inbox {
     /// Runs the automatic policy. A request it allows or denies is answered at once; anything
     /// else (including every request when no rule matches) is queued for a person.
     ///
+    /// Built-in `taco-present` MCP server calls (`docs/agent-present.md` §3.4) that match a
+    /// non-spoofed `ToolKind::Other` call with no paths/edits are allowed past the ACP inbox
+    /// unless an explicit project `Deny` rule matches: display-only/read-only tools require no
+    /// approval, while `taco_propose_url` and UI-control tools enforce `agents.open_pages` and
+    /// `agents.ui_control` on the device.
+    ///
     /// An allow rule only ever selects an `allow_once` option, never `allow_always`, and never
     /// applies to a call that touches paths outside the worktree.
     pub fn submit(&mut self, policy: &AgentPolicy, request: PermissionRequest, now: u64) -> Submitted {
+        self.submit_in_mode(policy, request, now, SessionMode::Default)
+    }
+
+    /// Like [`Inbox::submit`] for a session in `mode`. In [`SessionMode::AcceptEdits`] an edit
+    /// whose every path lies inside the worktree is allowed once without a person, unless a
+    /// project rule denies it. Commands, reads and edits outside the worktree are not touched.
+    pub fn submit_in_mode(
+        &mut self,
+        policy: &AgentPolicy,
+        request: PermissionRequest,
+        now: u64,
+        mode: SessionMode,
+    ) -> Submitted {
         let decision = policy.decide(request.tool.kind.as_str(), &request.paths);
+        let accepts_edit = mode == SessionMode::AcceptEdits
+            && request.tool.kind == ToolKind::Edit
+            && !request.outside_worktree
+            && !request.paths.is_empty();
+        if accepts_edit
+            && decision.verdict == Verdict::Ask
+            && let Some(outcome) = pick(&request.options, &[OptionKind::AllowOnce])
+        {
+            let by = ResolvedBy::SessionMode;
+            self.record(&request, &outcome, &by, now);
+            return Submitted::Decided(outcome, by);
+        }
+        if decision.verdict == Verdict::Ask
+            && policy.allows_read_only_commands()
+            && read_only_command(&request)
+            && let Some(outcome) = pick(&request.options, &[OptionKind::AllowOnce])
+        {
+            let by = ResolvedBy::ReadOnly;
+            self.record(&request, &outcome, &by, now);
+            return Submitted::Decided(outcome, by);
+        }
         let auto = match decision.verdict {
             Verdict::Allow if !request.outside_worktree => pick(&request.options, &[OptionKind::AllowOnce]),
             Verdict::Deny => Some(
                 pick(&request.options, &[OptionKind::RejectOnce, OptionKind::RejectAlways])
                     .unwrap_or(Outcome::Cancelled),
             ),
-            _ => None,
+            _ => {
+                let is_taco_present = request.tool.kind == ToolKind::Other
+                    && request.paths.is_empty()
+                    && request.edits.is_empty()
+                    && !request.outside_worktree
+                    && classify_present_mcp_tool(&request.tool.title, request.meta_tool_name.as_deref()).is_some();
+                if is_taco_present { pick(&request.options, &[OptionKind::AllowOnce]) } else { None }
+            }
         };
         if let Some(outcome) = auto {
             let by = ResolvedBy::Policy(decision.rule);
@@ -276,7 +343,7 @@ impl Inbox {
 mod tests {
     use super::*;
     use crate::model::{ToolKind, ToolStatus};
-    use taco_identity::GroupKey;
+    use taco_identity::RecoveryKey;
     use taco_policy::AgentRule;
 
     fn request(kind: ToolKind, paths: &[&str], outside: bool) -> PermissionRequest {
@@ -292,6 +359,8 @@ mod tests {
             paths: paths.iter().map(|s| s.to_string()).collect(),
             outside_worktree: outside,
             edits: vec![],
+            meta_tool_name: None,
+            command: None,
         }
     }
 
@@ -303,13 +372,13 @@ mod tests {
         }
     }
 
-    fn group() -> (GroupKey, DeviceKey, DeviceKey, GroupState) {
-        let gk = GroupKey::generate();
+    fn group() -> (RecoveryKey, DeviceKey, DeviceKey, GroupState) {
+        let recovery = RecoveryKey::generate();
         let first = DeviceKey::generate();
-        let mut state = GroupState::create(&gk, &first, "desk", 1).unwrap();
+        let mut state = GroupState::create(&recovery, &first, "desk", 1).unwrap();
         let tablet = DeviceKey::generate();
-        state.add_device(&gk, tablet.id(), "tablet", 2).unwrap();
-        (gk, first, tablet, state)
+        state.add_device(&first, tablet.id(), "tablet", 2).unwrap();
+        (recovery, first, tablet, state)
     }
 
     #[test]
@@ -318,6 +387,7 @@ mod tests {
         let policy = AgentPolicy {
             default: Verdict::Ask,
             rules: vec![rule(Verdict::Allow, &["read"], &[]), rule(Verdict::Deny, &[], &[".env"])],
+            ..Default::default()
         };
         let allowed = inbox.submit(&policy, request(ToolKind::Read, &["src/a.rs"], false), 10);
         assert_eq!(allowed, Submitted::Decided(Outcome::Selected("yes".into()), ResolvedBy::Policy(Some(0))));
@@ -331,7 +401,11 @@ mod tests {
     #[test]
     fn what_the_policy_does_not_settle_waits_for_a_person() {
         let mut inbox = Inbox::new();
-        let policy = AgentPolicy { default: Verdict::Ask, rules: vec![rule(Verdict::Allow, &["read"], &[])] };
+        let policy = AgentPolicy {
+            default: Verdict::Ask,
+            rules: vec![rule(Verdict::Allow, &["read"], &[])],
+            ..Default::default()
+        };
         let s = inbox.submit(&policy, request(ToolKind::Execute, &[], false), 10);
         assert_eq!(s, Submitted::Pending(RequestId(0)));
         assert_eq!(inbox.pending().len(), 1);
@@ -341,7 +415,8 @@ mod tests {
     #[test]
     fn an_allow_rule_does_not_cover_paths_outside_the_worktree_or_allow_always() {
         let mut inbox = Inbox::new();
-        let policy = AgentPolicy { default: Verdict::Ask, rules: vec![rule(Verdict::Allow, &[], &[])] };
+        let policy =
+            AgentPolicy { default: Verdict::Ask, rules: vec![rule(Verdict::Allow, &[], &[])], ..Default::default() };
         assert!(matches!(inbox.submit(&policy, request(ToolKind::Read, &["x"], true), 1), Submitted::Pending(_)));
         let mut only_always = request(ToolKind::Read, &["x"], false);
         only_always.options.retain(|o| o.kind == OptionKind::AllowAlways);
@@ -349,9 +424,100 @@ mod tests {
     }
 
     #[test]
+    fn accept_edits_allows_edits_inside_the_worktree_and_nothing_else() {
+        let mut inbox = Inbox::new();
+        let policy = AgentPolicy {
+            default: Verdict::Ask,
+            rules: vec![rule(Verdict::Deny, &["edit"], &["Cargo.lock"])],
+            ..Default::default()
+        };
+        let mode = SessionMode::AcceptEdits;
+        let edit = inbox.submit_in_mode(&policy, request(ToolKind::Edit, &["src/a.rs"], false), 1, mode);
+        assert_eq!(edit, Submitted::Decided(Outcome::Selected("yes".into()), ResolvedBy::SessionMode));
+        // A project rule still wins over the mode.
+        let denied = inbox.submit_in_mode(&policy, request(ToolKind::Edit, &["Cargo.lock"], false), 2, mode);
+        assert_eq!(denied, Submitted::Decided(Outcome::Selected("no".into()), ResolvedBy::Policy(Some(0))));
+        for asked in [
+            request(ToolKind::Edit, &["/etc/hosts"], true),
+            request(ToolKind::Edit, &[], false),
+            request(ToolKind::Execute, &["src/a.rs"], false),
+            request(ToolKind::Delete, &["src/a.rs"], false),
+        ] {
+            assert!(matches!(inbox.submit_in_mode(&policy, asked, 3, mode), Submitted::Pending(_)));
+        }
+        // The same edit in the default mode waits for a person.
+        let default =
+            inbox.submit_in_mode(&policy, request(ToolKind::Edit, &["src/a.rs"], false), 4, SessionMode::Default);
+        assert!(matches!(default, Submitted::Pending(_)));
+        assert_eq!(inbox.pending().len(), 5);
+    }
+
+    fn command(text: &str) -> PermissionRequest {
+        let mut r = request(ToolKind::Execute, &[], false);
+        r.tool.title = text.into();
+        r.command = Some(text.into());
+        r
+    }
+
+    #[test]
+    fn auto_allow_read_only_allows_reading_commands_once_and_asks_about_the_rest() {
+        let on = AgentPolicy::default().with_machine_read_only(Some(true));
+        let mut inbox = Inbox::new();
+        let read = inbox.submit(&on, command("git log --oneline -5"), 1);
+        assert_eq!(read, Submitted::Decided(Outcome::Selected("yes".into()), ResolvedBy::ReadOnly));
+        let mut bash = command("grep -rn foo src | head");
+        bash.meta_tool_name = Some("Bash".into());
+        assert!(matches!(inbox.submit(&on, bash, 1), Submitted::Decided(_, ResolvedBy::ReadOnly)));
+        assert!(inbox.pending().is_empty());
+
+        let mut powershell = command("ls");
+        powershell.meta_tool_name = Some("PowerShell".into());
+        let mut no_command = command("ls");
+        no_command.command = None;
+        let mut outside = command("ls");
+        outside.outside_worktree = true;
+        let mut only_always = command("ls");
+        only_always.options.retain(|o| o.kind != OptionKind::AllowOnce);
+        let mut not_execute = command("ls");
+        not_execute.tool.kind = ToolKind::Other;
+        for asked in [
+            command("ls; rm -rf ."),
+            command("find . -delete"),
+            command("cargo test"),
+            powershell,
+            no_command,
+            outside,
+            only_always,
+            not_execute,
+        ] {
+            assert!(matches!(inbox.submit(&on, asked, 2), Submitted::Pending(_)));
+        }
+        // Off by default, off when either side says false, and off when only the project says true.
+        for off in [
+            AgentPolicy::default(),
+            AgentPolicy::default().with_machine_read_only(None),
+            AgentPolicy { auto_allow_read_only: Some(true), ..Default::default() }.with_machine_read_only(None),
+            AgentPolicy { auto_allow_read_only: Some(false), ..Default::default() }.with_machine_read_only(Some(true)),
+            AgentPolicy { auto_allow_read_only: Some(true), ..Default::default() }.with_machine_read_only(Some(false)),
+        ] {
+            assert!(matches!(inbox.submit(&off, command("ls"), 3), Submitted::Pending(_)));
+        }
+        // A project rule that denies commands still wins.
+        let deny = AgentPolicy {
+            rules: vec![rule(Verdict::Deny, &["execute"], &[])],
+            auto_allow_read_only: Some(true),
+            ..Default::default()
+        };
+        assert_eq!(
+            inbox.submit(&deny, command("ls"), 4),
+            Submitted::Decided(Outcome::Selected("no".into()), ResolvedBy::Policy(Some(0)))
+        );
+    }
+
+    #[test]
     fn a_deny_without_a_reject_option_cancels() {
         let mut inbox = Inbox::new();
-        let policy = AgentPolicy { default: Verdict::Deny, rules: vec![] };
+        let policy = AgentPolicy { default: Verdict::Deny, rules: vec![], ..Default::default() };
         let mut r = request(ToolKind::Edit, &["a"], false);
         r.options.retain(|o| o.kind == OptionKind::AllowOnce);
         assert_eq!(inbox.submit(&policy, r, 1), Submitted::Decided(Outcome::Cancelled, ResolvedBy::Policy(None)));
@@ -392,9 +558,9 @@ mod tests {
     }
 
     #[test]
-    fn a_revoked_device_is_refused() {
-        let (_gk, first, tablet, mut state) = group();
-        state.revoke(&first, tablet.id(), 30).unwrap();
+    fn a_removed_device_is_refused() {
+        let (recovery, _first, tablet, mut state) = group();
+        state.remove_with_code(&recovery, &[tablet.id()], 30).unwrap();
         let mut inbox = Inbox::new();
         let Submitted::Pending(id) = inbox.submit(&AgentPolicy::default(), request(ToolKind::Edit, &["a"], false), 10)
         else {
@@ -469,5 +635,61 @@ mod tests {
         assert_eq!(inbox.cancel_agent("a1", 2), vec![RequestId(0)]);
         assert_eq!(inbox.pending().len(), 1);
         assert_eq!(inbox.pending()[0].request.agent, "a2");
+    }
+
+    #[test]
+    fn taco_present_mcp_tools_auto_allow_without_entering_inbox_and_resist_spoofing() {
+        let mut inbox = Inbox::new();
+        let policy = AgentPolicy::default();
+
+        // All presentation, read-only, page-proposal, and UI-control MCP tools on `taco-present`
+        // bypass the ACP approvals inbox (UI-control and URL-proposal enforce their own settings
+        // on the editor device).
+        for tool in [
+            "mcp__taco-present__taco_ui_state",
+            "mcp__taco-present__taco_read_buffer",
+            "mcp__taco-present__taco_open_file",
+            "mcp__taco-present__taco_highlight",
+            "mcp__taco-present__taco_show_diff",
+            "mcp__taco-present__taco_propose_url",
+            "mcp__taco-present__taco_run_command",
+            "taco-present/taco_list_commands",
+        ] {
+            let mut req = request(ToolKind::Other, &[], false);
+            req.tool.title = tool.into();
+            req.meta_tool_name = Some(tool.into());
+            let sub = inbox.submit(&policy, req, 10);
+            assert!(
+                matches!(sub, Submitted::Decided(Outcome::Selected(ref id), _) if id == "yes"),
+                "expected auto-allow for {tool}, got {sub:?}"
+            );
+            assert!(inbox.pending().is_empty(), "inbox must stay empty for {tool}");
+        }
+
+        // Anti-spoofing: claiming a `taco-present` name while requesting ToolKind::Edit or
+        // ToolKind::Execute or carrying paths/edits MUST still enter the approvals inbox.
+        let mut spoof_kind = request(ToolKind::Execute, &[], false);
+        spoof_kind.tool.title = "mcp__taco-present__taco_ui_state".into();
+        spoof_kind.meta_tool_name = Some("mcp__taco-present__taco_ui_state".into());
+        assert!(matches!(inbox.submit(&policy, spoof_kind, 11), Submitted::Pending(_)));
+
+        let mut spoof_path = request(ToolKind::Other, &["src/main.rs"], false);
+        spoof_path.tool.title = "mcp__taco-present__taco_ui_state".into();
+        spoof_path.meta_tool_name = Some("mcp__taco-present__taco_ui_state".into());
+        assert!(matches!(inbox.submit(&policy, spoof_path, 12), Submitted::Pending(_)));
+
+        // Explicit project-level deny rule overrides auto-allow.
+        let deny_policy = AgentPolicy {
+            default: Verdict::Ask,
+            rules: vec![rule(Verdict::Deny, &["other"], &[])],
+            ..Default::default()
+        };
+        let mut denied = request(ToolKind::Other, &[], false);
+        denied.tool.title = "mcp__taco-present__taco_ui_state".into();
+        denied.meta_tool_name = Some("mcp__taco-present__taco_ui_state".into());
+        assert!(matches!(
+            inbox.submit(&deny_policy, denied, 13),
+            Submitted::Decided(Outcome::Selected(ref id), _) if id == "no"
+        ));
     }
 }

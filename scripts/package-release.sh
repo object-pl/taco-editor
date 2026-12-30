@@ -3,10 +3,11 @@
 #
 #   scripts/package-release.sh <package> <target> <version> <release-dir> <out-dir> [<notices-file>]
 #
-# <package> is taco-editor or taco-node, <target> x86_64-pc-windows-msvc or x86_64-unknown-linux-gnu,
+# <package> is taco-editor, taco-node or taco-agent, <target> x86_64-pc-windows-msvc or x86_64-unknown-linux-gnu,
 # <release-dir> the cargo `release` folder of that target. The archive is
 # <out-dir>/<package>-<version>-<target>.zip (Windows) or .tar.zst (Linux), with the files at its
-# top level: the binaries, LICENSE, THIRD-PARTY-NOTICES.txt and licenses/ (fonts and icons).
+# top level: the binaries, LICENSE, THIRD-PARTY-NOTICES.txt and, except for taco-agent, licenses/ (fonts and icons).
+# taco-node holds taco-tray and taco-node on both systems; taco-editor for Linux also holds share/icons/hicolor.
 set -euo pipefail
 
 package="$1" target="$2" version="$3" release="$4" out="$5" notices="${6:-}"
@@ -19,8 +20,8 @@ esac
 bin() { echo "$1${ext:+.$ext}"; }
 case "$package" in
     taco-editor) files=("$(bin taco)") ;;
-    taco-node)
-        if [ -n "$ext" ]; then files=("$(bin taco-tray)" "$(bin taco-node)"); else files=(taco-node); fi ;;
+    taco-node) files=("$(bin taco-tray)" "$(bin taco-node)") ;;
+    taco-agent) files=("$(bin taco-agent)") ;;
     *) echo "unknown package $package" >&2; exit 2 ;;
 esac
 
@@ -29,8 +30,18 @@ trap 'rm -rf "$stage"' EXIT
 for f in "${files[@]}"; do cp "$release/$f" "$stage/$f"; done
 cp "$repo/LICENSE" "$stage/LICENSE"
 [ -n "$notices" ] && cp "$notices" "$stage/THIRD-PARTY-NOTICES.txt"
-mkdir "$stage/licenses"
-cp "$repo"/assets/fonts/LICENSE-*.txt "$stage/licenses/"
+# The agent has no fonts or icons; its dependencies are in THIRD-PARTY-NOTICES.txt.
+if [ "$package" != taco-agent ]; then
+    mkdir "$stage/licenses"
+    cp "$repo"/assets/fonts/LICENSE-*.txt "$stage/licenses/"
+fi
+# The editor for Linux also carries its icons for the icon theme (assets/icons/hicolor, made from the Rustaco mark
+# with `make-icon` of taco-installer); the installer copies them to ~/.local/share/icons and names the first one in
+# the launcher. Windows has the icon inside the .exe.
+if [ "$package" = taco-editor ] && [ -z "$ext" ]; then
+    mkdir -p "$stage/share/icons"
+    cp -r "$repo/assets/icons/hicolor" "$stage/share/icons/hicolor"
+fi
 
 mkdir -p "$out"
 out="$(cd "$out" && pwd)"

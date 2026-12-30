@@ -1,98 +1,168 @@
-//! Icons of the activity rail: glyphs of Phosphor Icons, thin weight (`ph-thin`, the icon set of
-//! the design system; MIT, see `assets/fonts`). They are drawn as text, so the renderer
-//! antialiases them as vector shapes at any scale, which 1 px quads could not do at the
-//! fractional scales of a Windows desktop.
+//! Icons and fonts: re-exports the kit's icon set and adds Phosphor Thin glyphs from the
+//! bundled `Phosphor-Thin` font that are not yet variants of `taco_ui::icons::Icon`.
 
 use taco_render::{Color, Family, TextStyle};
 use taco_ui::{Cx, Element, canvas};
 
-/// The font file, registered with the text system when the application starts.
-pub const PHOSPHOR_THIN: &[u8] = include_bytes!("../../../assets/fonts/Phosphor-Thin.ttf");
+pub use taco_ui::icons::{Icon, SIZE, SIZE_SMALL, icon, icon_sized};
 
 const FAMILY: &str = "Phosphor-Thin";
 
-/// Logical size of an icon; Phosphor glyphs fill an em square.
-const SIZE: f32 = 20.0;
-
+/// Additional Phosphor Thin glyphs present in the bundled font (`Phosphor-Thin.ttf`) used by the
+/// editor's toolbars and dialogs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Icon {
-    Files,
-    Search,
-    Terminal,
-    Problems,
-    Minimize,
-    Maximize,
-    Restore,
-    Close,
+pub enum ExtraIcon {
+    Play,
+    Stop,
+    Plus,
+    Refresh,
+    Undo,
+    Send,
+    Columns,
+    Folders,
+    GitBranch,
+    QrCode,
+    Pencil,
+    SignOut,
+    Trash,
+    Crosshair,
+    External,
+    Warning,
+    CheckCircle,
+    XCircle,
+    ArrowLeft,
+    Globe,
+    ListBullets,
+    Copy,
+    Info,
+    PushPin,
 }
 
-impl Icon {
-    /// The private-use code point of the `ph-thin` glyph.
-    fn glyph(self) -> char {
+impl ExtraIcon {
+    pub const fn glyph(self) -> char {
         match self {
-            // ph-files
-            Icon::Files => '\u{e710}',
-            // ph-magnifying-glass
-            Icon::Search => '\u{e30c}',
-            // ph-terminal-window
-            Icon::Terminal => '\u{eae8}',
-            // ph-warning-circle
-            Icon::Problems => '\u{e4e2}',
-            // ph-minus
-            Icon::Minimize => '\u{e32a}',
-            // ph-square
-            Icon::Maximize => '\u{e45e}',
-            // ph-copy: two sheets, the usual sign of a window that can be restored
-            Icon::Restore => '\u{e1ca}',
-            // ph-x
-            Icon::Close => '\u{e4f6}',
+            // ph-play-thin
+            Self::Play => '\u{e3d0}',
+            // ph-stop-thin
+            Self::Stop => '\u{e46c}',
+            // ph-plus-thin
+            Self::Plus => '\u{e3d4}',
+            // ph-arrows-clockwise-thin
+            Self::Refresh => '\u{e094}',
+            // ph-arrow-counter-clockwise-thin
+            Self::Undo => '\u{e038}',
+            // ph-paper-plane-right-thin
+            Self::Send => '\u{e396}',
+            // ph-columns-thin
+            Self::Columns => '\u{e546}',
+            // ph-folders-thin
+            Self::Folders => '\u{e260}',
+            // ph-git-branch-thin
+            Self::GitBranch => '\u{e278}',
+            // ph-qr-code-thin
+            Self::QrCode => '\u{e3e6}',
+            // ph-pencil-simple-thin
+            Self::Pencil => '\u{e3b4}',
+            // ph-sign-out-thin
+            Self::SignOut => '\u{e42a}',
+            // ph-trash-thin
+            Self::Trash => '\u{e4a6}',
+            // ph-crosshair-thin
+            Self::Crosshair => '\u{e1d6}',
+            // ph-arrow-square-out-thin
+            Self::External => '\u{e5de}',
+            // ph-warning-thin
+            Self::Warning => '\u{e4e0}',
+            // ph-check-circle-thin
+            Self::CheckCircle => '\u{e184}',
+            // ph-x-circle-thin
+            Self::XCircle => '\u{e4f8}',
+            // ph-arrow-left-thin
+            Self::ArrowLeft => '\u{e058}',
+            // ph-globe-thin
+            Self::Globe => '\u{e288}',
+            // ph-list-bullets-thin
+            Self::ListBullets => '\u{e2f0}',
+            // ph-copy-simple-thin
+            Self::Copy => '\u{e1cc}',
+            // ph-info-thin
+            Self::Info => '\u{e2ce}',
+            // ph-push-pin-thin
+            Self::PushPin => '\u{e3e2}',
         }
     }
+
+    #[cfg(test)]
+    const ALL: [Self; 24] = [
+        Self::Play,
+        Self::Stop,
+        Self::Plus,
+        Self::Refresh,
+        Self::Undo,
+        Self::Send,
+        Self::Columns,
+        Self::Folders,
+        Self::GitBranch,
+        Self::QrCode,
+        Self::Pencil,
+        Self::SignOut,
+        Self::Trash,
+        Self::Crosshair,
+        Self::External,
+        Self::Warning,
+        Self::CheckCircle,
+        Self::XCircle,
+        Self::ArrowLeft,
+        Self::Globe,
+        Self::ListBullets,
+        Self::Copy,
+        Self::Info,
+        Self::PushPin,
+    ];
 }
 
-/// Makes the icon font known to the text system. Call once, before the first frame.
-pub fn register(cx: &mut Cx) {
-    cx.text.register_font(PHOSPHOR_THIN.to_vec());
+pub fn glyph_style(size: f32) -> TextStyle {
+    TextStyle { family: Family::Named(FAMILY.into()), ..TextStyle::sans(size) }.line_height(size)
 }
 
-fn style() -> TextStyle {
-    TextStyle { family: Family::Named(FAMILY.into()), ..TextStyle::sans(SIZE) }.line_height(SIZE)
+/// A square element of the default size (16 px) that draws `kind` in `color`.
+pub fn extra_icon(kind: ExtraIcon, color: Color) -> Element {
+    extra_icon_sized(kind, color, SIZE)
 }
 
-/// A square element that draws `kind` in `color`.
-pub fn icon(kind: Icon, color: Color) -> Element {
+/// A square element of `size` px that draws `kind` in `color`.
+pub fn extra_icon_sized(kind: ExtraIcon, color: Color, size: f32) -> Element {
     canvas(move |rect, scene, cx| {
         let mut buf = [0u8; 4];
-        let shaped = cx.text.shape(kind.glyph().encode_utf8(&mut buf), &style(), None);
-        // Centre the glyph's advance in the element; the font puts the em square on the line.
-        scene.text(&shaped, (rect.x + (rect.w - shaped.width) / 2.0, rect.y + (rect.h - SIZE) / 2.0), color);
+        let shaped = cx.text.shape(kind.glyph().encode_utf8(&mut buf), &glyph_style(size), None);
+        scene.text(&shaped, (rect.x + (rect.w - shaped.width) / 2.0, rect.y + (rect.h - size) / 2.0), color);
     })
-    .size(SIZE, SIZE)
+    .size(size, size)
+    .no_shrink()
+}
+
+/// Makes the bundled fonts (icons, wordmark and, off the web, IBM Plex) known to the text
+/// system. Call once, before the first frame.
+pub fn register(cx: &mut Cx) {
+    taco_ui::fonts::register(cx);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use taco_render::TextSystem;
 
     #[test]
-    fn the_icon_font_registers_and_every_icon_has_a_glyph_of_one_em() {
-        let mut text = TextSystem::new();
-        assert!(text.register_font(PHOSPHOR_THIN.to_vec()) >= 1);
-        for kind in [
-            Icon::Files,
-            Icon::Search,
-            Icon::Terminal,
-            Icon::Problems,
-            Icon::Minimize,
-            Icon::Maximize,
-            Icon::Restore,
-            Icon::Close,
-        ] {
-            let mut buf = [0u8; 4];
-            let shaped = text.shape(kind.glyph().encode_utf8(&mut buf), &style(), None);
-            // A missing glyph would fall back to another font with another advance.
-            assert!((shaped.width - SIZE).abs() < 0.5, "{kind:?} is {} wide", shaped.width);
+    fn every_extra_icon_resolves_to_a_one_em_glyph_in_phosphor_thin() {
+        let mut cx = Cx::new(<taco_ui::Theme as taco_ui::ThemeExt>::dark());
+        register(&mut cx);
+        let mut seen = std::collections::HashSet::new();
+        for kind in ExtraIcon::ALL {
+            assert!(seen.insert(kind.glyph()), "{kind:?} shares a glyph");
+            for size in [SIZE, SIZE_SMALL] {
+                let mut buf = [0u8; 4];
+                let shaped = cx.text.shape(kind.glyph().encode_utf8(&mut buf), &glyph_style(size), None);
+                assert!((shaped.width - size).abs() < 0.5, "{kind:?} at {size} shaped to {}", shaped.width);
+            }
         }
     }
 }

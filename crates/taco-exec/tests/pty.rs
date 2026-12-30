@@ -169,3 +169,43 @@ fn a_long_line_arrives_whole() {
     assert!(done.exit.success(), "{:?}", done.exit);
     assert!(done.text().contains(&line), "the line was broken: {}", done.text().replace('\n', "<LF>"));
 }
+
+/// The pid a script printed as `pid=<n>`.
+#[cfg(unix)]
+fn printed_pid(text: &str) -> Option<i32> {
+    text.split("pid=").nth(1)?.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok()
+}
+
+/// Dropping a running terminal (closing the panel, the end of an acceptance scenario) sends the
+/// child SIGHUP. A child that ignores it (a shell with `trap '' HUP`, a program under `nohup`)
+/// never ended, and the drop waited for it for good: the acceptance run hung for hours in
+/// `PtyRun::drop`. The drop now ends the whole process group and never waits without a limit.
+#[cfg(unix)]
+#[test]
+fn dropping_a_run_whose_process_ignores_the_hangup_does_not_hang() {
+    let dir = scratch("ignores-hangup");
+    let run = PtyRun::spawn(&shell("trap '' HUP; echo pid=$$; sleep 60; sleep 60", ""), &dir).unwrap();
+    let mut text = String::new();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while printed_pid(&text).is_none() && Instant::now() < deadline {
+        if let Ok(Some(taco_exec::pty::RunEvent::Output(chunk))) = run.recv_timeout(Duration::from_millis(100)) {
+            text.push_str(&String::from_utf8_lossy(&chunk));
+        }
+    }
+    let pid = printed_pid(&text).expect("the script printed its pid");
+    let started = Instant::now();
+    drop(run);
+    let took = started.elapsed();
+    // The shell and its `sleep` (same group) are gone, not left running.
+    let group_alive = std::process::Command::new("kill")
+        .args(["-0", "--", &format!("-{pid}")])
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success());
+    if group_alive {
+        let _ = std::process::Command::new("kill").args(["-KILL", "--", &format!("-{pid}")]).status();
+    }
+    let _ = fs::remove_dir_all(&dir);
+    assert!(took < Duration::from_secs(7), "dropping the run took {took:?}");
+    assert!(!group_alive, "the process group of the run is still running");
+}

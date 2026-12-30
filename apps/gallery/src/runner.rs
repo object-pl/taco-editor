@@ -1,5 +1,5 @@
 //! The winit host: window, GPU surface, event conversion and the frame loop. This is what
-//! `taco-platform-windows` and `taco-platform-android` become in phase 3; it lives here until
+//! `taco-platform-desktop` and `taco-platform-android` become in phase 3; it lives here until
 //! the `Platform` trait is filled in.
 //!
 //! Environment variables for checking it without a person at the keyboard (desktop):

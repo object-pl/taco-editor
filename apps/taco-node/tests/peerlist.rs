@@ -5,7 +5,7 @@
 use std::path::PathBuf;
 use std::process::Command;
 
-use taco_identity::{DeviceKey, GroupKey, GroupState};
+use taco_identity::{DeviceKey, GroupState, RecoveryKey};
 use taco_net::PeerAddr;
 use taco_node_runner::peerlist::PeerRemote;
 
@@ -21,12 +21,106 @@ fn addr(key: &DeviceKey, port: u16) -> PeerAddr {
 }
 
 fn group(keys: &[&DeviceKey]) -> GroupState {
-    let gk = GroupKey::generate();
-    let mut state = GroupState::create(&gk, keys[0], "first", 1).unwrap();
+    group_with_code(keys).0
+}
+
+fn group_with_code(keys: &[&DeviceKey]) -> (GroupState, RecoveryKey) {
+    let code = RecoveryKey::generate();
+    let mut state = GroupState::create(&code, keys[0], "first", 1).unwrap();
     for k in &keys[1..] {
-        state.add_device(&gk, k.id(), "next", 2).unwrap();
+        state.add_device(keys[0], k.id(), "next", 2).unwrap();
     }
-    state
+    (state, code)
+}
+
+/// A removal signed with the code reaches a member through `refs/taco/<group>/members` alone; the
+/// ref is in clear and holds no name. A list put there by someone without the code changes nothing,
+/// and the next sync writes the union back over it.
+#[test]
+fn member_lists_travel_through_the_remote_and_a_forged_ref_changes_nothing() {
+    let bare = temp("members");
+    assert!(Command::new("git").args(["init", "-q", "--bare"]).arg(&bare).status().unwrap().success());
+    let url = bare.to_string_lossy().into_owned();
+    let (a, b, c) = (DeviceKey::generate(), DeviceKey::generate(), DeviceKey::generate());
+    let (state, code) = group_with_code(&[&a, &b, &c]);
+    let gid = state.group();
+    let remote_a = PeerRemote::new(&url, None, &temp("ma-git"), &gid).unwrap();
+    let remote_b = PeerRemote::new(&url, None, &temp("mb-git"), &gid).unwrap();
+    assert!(remote_a.member_lists().unwrap().is_none());
+
+    // a removes c with the code and syncs; b, which heard nothing else, syncs and has the removal.
+    let mut at_a = state.clone();
+    at_a.remove_with_code(&code, &[c.id()], 3).unwrap();
+    assert!(!remote_a.sync_members(&mut at_a).unwrap(), "the remote had nothing a lacked");
+    let mut at_b = state.clone();
+    assert!(remote_b.sync_members(&mut at_b).unwrap());
+    assert!(at_b.is_removed(&c.id()) && at_b.admits(&b.id()));
+    let blob = ref_blob_of(&bare, &taco_net::members_ref(&gid));
+    assert!(!taco_net::is_encrypted(&blob), "the lists are in clear");
+    assert!(!String::from_utf8_lossy(&blob).contains("next"), "no device name");
+
+    // Someone with write access but without the code puts lists of their own group under this ref,
+    // which would bring c back. Nobody takes them; the next sync replaces them.
+    let thief = RecoveryKey::generate();
+    let forged = GroupState::create(&thief, &c, "c", 4).unwrap();
+    let thief_remote = PeerRemote::new(&url, None, &temp("mt-git"), &gid).unwrap();
+    let mut forged_state = forged.clone();
+    thief_remote.sync_members(&mut forged_state).unwrap();
+    let mut fresh = state.clone();
+    fresh.remove_with_code(&code, &[c.id()], 3).unwrap();
+    let before = fresh.to_bytes().unwrap();
+    assert!(!remote_b.sync_members(&mut fresh).unwrap());
+    assert_eq!(fresh.to_bytes().unwrap(), before);
+    assert!(!fresh.admits(&c.id()));
+    let back = remote_a.member_lists().unwrap().unwrap();
+    assert_eq!(back.group, gid, "the union went back over the forged ref");
+    let _ = std::fs::remove_dir_all(bare);
+}
+
+/// A peer blob written before a removal, put back on the remote by the git host or a former member,
+/// gives a member past the removal no address at all.
+#[test]
+fn a_peer_blob_of_an_earlier_epoch_gives_no_address() {
+    let bare = temp("stale");
+    assert!(Command::new("git").args(["init", "-q", "--bare"]).arg(&bare).status().unwrap().success());
+    let url = bare.to_string_lossy().into_owned();
+    let (a, b, c) = (DeviceKey::generate(), DeviceKey::generate(), DeviceKey::generate());
+    let (state, code) = group_with_code(&[&a, &b, &c]);
+    let gid = state.group();
+    let remote = PeerRemote::new(&url, None, &temp("s-git"), &gid).unwrap();
+    remote.publish(&a, &state, addr(&a, 1111), 10).unwrap();
+    let old_tip = ref_tip(&bare, &taco_net::peers_ref(&gid));
+    let mut after = state.clone();
+    after.remove_with_code(&code, &[c.id()], 11).unwrap();
+    remote.publish(&a, &after, addr(&a, 2222), 12).unwrap();
+    assert_eq!(remote.peers(&b, &after).unwrap(), vec![addr(&a, 2222)]);
+
+    // The old blob comes back.
+    let refname = taco_net::peers_ref(&gid);
+    assert!(
+        Command::new("git")
+            .args(["-C"])
+            .arg(&bare)
+            .args(["update-ref", &refname, &old_tip])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let read = remote.load(&b, &after).unwrap();
+    assert!(read.stale);
+    assert!(remote.peers(&b, &after).unwrap().is_empty());
+    let _ = std::fs::remove_dir_all(bare);
+}
+
+fn ref_tip(bare: &std::path::Path, refname: &str) -> String {
+    let out = Command::new("git").args(["-C"]).arg(bare).args(["rev-parse", refname]).output().unwrap();
+    String::from_utf8(out.stdout).unwrap().trim().to_owned()
+}
+
+fn ref_blob_of(bare: &std::path::Path, refname: &str) -> Vec<u8> {
+    let out = Command::new("git").args(["-C"]).arg(bare).args(["cat-file", "blob", refname]).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    out.stdout
 }
 
 #[test]
@@ -87,6 +181,8 @@ fn a_plain_list_of_an_earlier_version_is_read_and_replaced_by_an_encrypted_one()
     let gid = state.group();
     let mut plain = taco_net::PeerList::new();
     plain.publish(&a, addr(&a, 1111), 10).unwrap();
+    // Of this group's epoch: a list of an earlier epoch gives no records at all.
+    plain.stamp(&state);
     let mut child = Command::new("git")
         .args(["-C"])
         .arg(&bare)

@@ -2,7 +2,7 @@
 //!
 //! `Gallery` is the view and its state, with no windowing in it, so tests drive it with
 //! synthetic events. `new_app` wraps it in the `taco-platform` shell, and the platform crates run
-//! that: `taco-platform-windows` from `src/main.rs`, `taco-platform-android` from `android_main`
+//! that: `taco-platform-desktop` from `src/main.rs`, `taco-platform-android` from `android_main`
 //! (GameActivity).
 
 mod files;
@@ -12,7 +12,7 @@ pub use gallery::{AppState, Gallery, ids};
 
 use taco_platform::UiShell;
 use taco_ui::widgets::default_keymap;
-use taco_ui::{Cx, Keymap, Theme, Ui};
+use taco_ui::{Cx, Keymap, Theme, ThemeExt, Ui};
 
 /// The widget bindings plus the app's own.
 pub fn keymap() -> Keymap {
@@ -42,7 +42,7 @@ pub fn new_app(touch: bool) -> UiShell {
 #[cfg(not(target_os = "android"))]
 pub fn run() {
     let options = taco_platform_winit::Options { title: "Taco gallery".to_owned(), ..Default::default() };
-    if let Err(e) = taco_platform_windows::run(new_app(false), options) {
+    if let Err(e) = taco_platform_desktop::run(new_app(false), options) {
         eprintln!("{e}");
     }
 }

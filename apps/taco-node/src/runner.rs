@@ -14,9 +14,11 @@ use taco_agents::{AGENTS_ALPN, AgentHost};
 use taco_exec::{Command, SnapshotSource, Task, TaskId, WorkKind};
 use taco_identity::DeviceId;
 use taco_net::contract::{
-    Awarded, ContractNet, ContractService, GossipCache, NODE_ALPN, PeerBook, TaskOutput, TaskReport,
+    Awarded, ContractNet, ContractService, GossipCache, GroupLink, NODE_ALPN, PeerBook, TaskOutput, TaskReport,
 };
 use taco_net::lsp::LSP_ALPN;
+use taco_net::presence::Pace;
+use taco_net::shell::SHELL_ALPN;
 use taco_net::{Compressed, Logged, Membership, NetConfig, Node, Paths, PeerAddr, Reconnecting, RelayChoice};
 use taco_node::bid::NodeAgent;
 use taco_node::caps::{Capabilities, FormFactor, NodeState, SystemPower};
@@ -36,6 +38,7 @@ use crate::log::Logger;
 use crate::lsp_host::{LspHost, LspHostConfig};
 use crate::peerlist::PeerRemote;
 use crate::session_host::{SessionConfig, SessionHandle, SessionHost, project_git_dir};
+use crate::shell_host::ShellHost;
 use crate::worktree::{WarmWorktrees, remote_ref};
 
 /// Receives the raw terminal bytes of the task this node announced, as they arrive.
@@ -114,7 +117,15 @@ pub struct RunConfig {
     pub paths: Paths,
     pub form_factor: FormFactor,
     pub machine: MachineSettings,
+    /// The gossip interval while something is going on (a task, a bid, a report); an idle node gossips
+    /// every `gossip_interval * 150` (5 min for the default 2 s) unless `gossip_idle` says otherwise, and a
+    /// node of an app in the background does not gossip.
     pub gossip_interval: Duration,
+    pub gossip_idle: Option<Duration>,
+    /// What the node does about gossip while its app is in the background: nothing (the default, an
+    /// app on a tablet) or one idle round at a time (the node of a desktop, which accepts tasks and
+    /// has to stay visible to the group).
+    pub background: taco_net::presence::Background,
     pub session_remote: Option<String>,
     pub session_token: Option<String>,
     /// The remote that holds `refs/taco/<group>/peers`; the session remote when `None`.
@@ -149,7 +160,9 @@ impl RunConfig {
             paths: Paths::Auto,
             form_factor: FormFactor::Laptop,
             machine: MachineSettings::default(),
-            gossip_interval: Duration::from_secs(1),
+            gossip_interval: Duration::from_secs(2),
+            gossip_idle: None,
+            background: taco_net::presence::Background::Silent,
             session_remote: None,
             session_token: None,
             peers_remote: None,
@@ -270,8 +283,15 @@ async fn forward_output(
 
 /// Merges the peers of the remote list with the local file; the file wins for a device in both.
 pub fn merge_peers(remote: Vec<PeerAddr>, file: Vec<PeerAddr>) -> Vec<PeerAddr> {
-    let mut out: Vec<PeerAddr> = remote.into_iter().filter(|r| !file.iter().any(|f| f.device == r.device)).collect();
-    out.extend(file);
+    let mut out: Vec<PeerAddr> =
+        remote.iter().filter(|r| !file.iter().any(|f| f.device == r.device)).cloned().collect();
+    // The file wins, but a line with an IP only keeps the relay that the list has for the device.
+    out.extend(file.into_iter().map(|mut f| {
+        if let Some(r) = remote.iter().find(|r| r.device == f.device) {
+            f.keep_relay_of(r);
+        }
+        f
+    }));
     out
 }
 
@@ -337,6 +357,13 @@ fn report_of(finished: Option<Finished>, elapsed: Duration) -> RunReport {
     }
 }
 
+/// Renames this device in the group; true when the name changed.
+pub type RenameFn = Arc<dyn Fn(&str) -> Result<bool, String> + Send + Sync>;
+
+/// Takes member lists signed with the recovery code (`MemberLists` bytes) into the group; the names
+/// of the devices they removed.
+pub type RemoveFn = Arc<dyn Fn(&[u8]) -> Result<Vec<String>, String> + Send + Sync>;
+
 /// What a running node offers to the code that hosts it (the tray, a test): its state, the
 /// tasks it runs, the language servers, and the transports to reach other nodes.
 pub struct NodeHandles {
@@ -345,11 +372,22 @@ pub struct NodeHandles {
     pub group: String,
     pub agent: Arc<Mutex<NodeAgent>>,
     pub cache: Arc<GossipCache>,
+    /// The devices of the group and their names.
+    pub membership: Membership,
+    /// Renames this device in the group (and in `machine.toml`); true when the name changed.
+    pub rename: RenameFn,
+    /// Takes member lists signed with the recovery code elsewhere (the editor's window), saves them
+    /// to `group.state` and carries them to the others by the hello.
+    pub remove: RemoveFn,
     pub peers: PeerBook,
     pub net: ContractNet<Wire>,
     /// The calling transport of the language server service.
     pub lsp_wire: Arc<Wire>,
     pub lsp_host: Arc<LspHost>,
+    /// The calling transport of the shell service.
+    pub shell_wire: Arc<Wire>,
+    /// The shells this node hosts for other devices.
+    pub shell_host: Arc<ShellHost>,
     /// The agents this node hosts, when `[agents]` of machine.toml lists any.
     pub agent_host: Option<Arc<AgentHost>>,
     /// The calling transport of the agents service.
@@ -360,6 +398,12 @@ pub struct NodeHandles {
     pub announce_tx: mpsc::UnboundedSender<AnnounceRequest>,
     /// Where snapshots of projects come from by default, for language servers on other nodes.
     pub session_remote: Option<String>,
+    /// The dials in progress of this node's transports: a device shows as "connecting" while one lasts.
+    pub dials: Arc<taco_net::presence::Dials>,
+    /// The endpoint of this node: closed for the background by `Node::close_for_background`.
+    pub network: taco_net::Node,
+    /// What is going on for a person (shells, announced tasks); the network is not closed in the background while it is.
+    pub activity: Arc<crate::activity::Activity>,
     pub runtime: tokio::runtime::Handle,
 }
 
@@ -375,12 +419,17 @@ pub async fn run_with(
         let path_log = log.clone();
         taco_net::set_path_hook(move |line| path_log.say(line));
     }
+    // The node is the one writer of group.state while it runs: the editor, the tray and
+    // `taco-node group remove` send their changes to its inbox (taco_pair::writer). A pairing or a
+    // command that holds the lock for a moment is waited for.
+    let _writer_lock = config.group_dir.take_writer_lock(Duration::from_secs(10))?;
     let loaded = config.group_dir.load()?;
     let me = loaded.device.id();
     let group_id = loaded.state.group();
     let shared_state = Arc::new(std::sync::RwLock::new(loaded.state.clone()));
     let membership = Membership::new(loaded.state.clone());
-    let group_state = loaded.state.clone();
+    // Every write of group.state goes through it, so none puts back an older state.
+    let state_writer = crate::groupdir::StateWriter::new(config.group_dir.path(), membership.clone());
     let device_secret = loaded.device.secret_bytes();
 
     let mut net_config = NetConfig::default().with_relay(config.relay.clone()).with_paths(config.paths);
@@ -394,10 +443,14 @@ pub async fn run_with(
     log.say(format!("peer line: {}", peer_line(&addr)));
 
     // A node that hosts agents says so in its labels, which gossip carries to the other devices.
-    let mut machine = config.machine.clone();
+    // The exclusions that hold for every project go out in the labels, so that the other devices (and the
+    // group panel) know what this one takes.
+    let mut machine = taco_node::caps::with_announced_exclusions(&config.machine);
     if hosts_agents(&machine) {
         machine.labels.insert(AGENTS_LABEL.to_owned());
     }
+    machine.labels.insert(taco_node::caps::protocol_label(taco_node::caps::GROUP_PROTOCOL_VERSION));
+    machine.labels.insert(taco_node::caps::build_version_label(crate::ipc::build_version()));
     let caps = Capabilities::gather_local(&machine, config.form_factor, &SystemPower);
     log.say(format!(
         "capabilities: {} {}, {} cores, {} MB, form factor {}",
@@ -409,7 +462,15 @@ pub async fn run_with(
     ));
     let cores = caps.cores;
     let agent = Arc::new(Mutex::new(NodeAgent::new(NodeState::new(&config.name, caps), machine)));
-    let cache = Arc::new(GossipCache::new(config.gossip_interval * 4));
+    let pace = Arc::new(
+        match config.gossip_idle {
+            Some(idle) => Pace::new(config.gossip_interval).with_idle(idle),
+            None => Pace::new(config.gossip_interval),
+        }
+        .with_background(config.background),
+    );
+    let cache = Arc::new(GossipCache::for_sleeping_connections().with_away(node.away()));
+    let activity = Arc::new(crate::activity::Activity::default());
     let (awards_tx, mut awards_rx) = mpsc::unbounded_channel::<Awarded>();
     let (reports_tx, mut reports_rx) = mpsc::unbounded_channel::<TaskReport>();
     let (outputs_tx, mut outputs_rx) = mpsc::unbounded_channel::<TaskOutput>();
@@ -425,18 +486,88 @@ pub async fn run_with(
     let mut lsp_config = config.lsp.clone();
     lsp_config.programs.extend(config.machine.lsp.programs.iter().cloned());
     let lsp_host = LspHost::new(worktrees.clone(), lsp_config, log.clone());
+    let shell_host = ShellHost::new(agent.clone(), worktrees.clone(), log.clone());
     let agent_host: Option<Arc<AgentHost>> = {
         let group = membership.clone();
+        let agents_log = log.clone();
         host_config(&config.name, &config.machine, &config.group_dir.work_dir(), Arc::new(move || group.snapshot()))
-            .map(AgentHost::start)
+            .map(|mut host| {
+                host.log = Arc::new(move |line| agents_log.say(line));
+                AgentHost::start(host)
+            })
+    };
+    // Where the other nodes are: peers.txt and the peer list on the remote fill `peers` (below);
+    // addresses learned from the pairing (peers.known) and from the hello of other nodes are kept
+    // next to them. A device list that came in by hello is merged into the live state and saved.
+    let peers = PeerBook::new(config.group_dir.read_peers()?);
+    for known in config.group_dir.read_known() {
+        if known.device != me && loaded.state.admits(&known.device) {
+            peers.learn(known, false);
+        }
+    }
+    let group_link = {
+        let live = shared_state.clone();
+        let files = state_writer.clone();
+        let log = log.clone();
+        GroupLink::new(membership.clone()).on_change(move |state| {
+            // This node holds the writer lock, so the file holds nothing the live state lacks: the
+            // other processes change it through the inbox, which the loop below applies.
+            let _ = live.write().unwrap_or_else(|e| e.into_inner()).merge(state);
+            match files.save() {
+                Ok(_) => log.say("group.state: a device list from another node was taken over"),
+                Err(e) => log.say(format!("group.state: not saved: {e}")),
+            }
+        })
+    };
+    // The name of this device in the group: its own signed record (taco_identity::NameRecord), applied
+    // here and carried to the others by the hello. A device can only rename itself.
+    let announce_name: RenameFn = {
+        let membership = membership.clone();
+        let live = shared_state.clone();
+        let files = state_writer.clone();
+        let key = taco_identity::DeviceKey::from_secret_bytes(device_secret);
+        let log = log.clone();
+        Arc::new(move |name: &str| {
+            let changed = membership
+                .update(|s| s.rename_self(&key, name, taco_pair::identity::unix_now()))
+                .map_err(|e| e.to_string())?;
+            if changed {
+                // The node holds the writer lock from its start, so it writes the file itself.
+                let state = files.save().map_err(|e| e.to_string())?;
+                let _ = live.write().unwrap_or_else(|e| e.into_inner()).merge(&state);
+                log.say(format!("this device is called `{}` in the group now", taco_identity::clean_name(name)));
+            }
+            Ok(changed)
+        })
+    };
+    if let Err(e) = announce_name(&config.name) {
+        log.say(format!("device name: {e}"));
+    }
+    // "Rename this device": announced, and kept in machine.toml so the next start uses it too.
+    let rename: RenameFn = {
+        let announce = announce_name.clone();
+        let machine_path = config.group_dir.machine_settings_path();
+        Arc::new(move |name: &str| {
+            let name = taco_identity::clean_name(name);
+            if name.is_empty() {
+                return Err("the name is empty".to_owned());
+            }
+            let text = std::fs::read_to_string(&machine_path).unwrap_or_default();
+            std::fs::write(&machine_path, MachineSettings::with_device_name(&text, &name))
+                .map_err(|e| format!("{}: {e}", machine_path.display()))?;
+            announce(&name)
+        })
     };
     let service = ContractService::new(agent.clone(), cache.clone(), awards_tx.clone(), reports_tx.clone())
         .with_outputs(outputs_tx)
-        .with_cancels(cancels_tx);
+        .with_cancels(cancels_tx)
+        .with_introductions(peers.clone(), group_link.clone())
+        .with_pace(pace.clone());
     let mut server = node
         .serve(membership.clone())
         .service(NODE_ALPN, Compressed(Logged::new("node", service)))
-        .service(LSP_ALPN, Compressed(Logged::new("lsp", lsp_host.clone())));
+        .service(LSP_ALPN, Compressed(Logged::new("lsp", lsp_host.clone())))
+        .service(SHELL_ALPN, Compressed(Logged::new("shell", shell_host.clone())));
     if let Some(host) = &agent_host {
         log.say("hosting agents for the group (taco/agents/1)");
         server = server.service(AGENTS_ALPN, Compressed(Logged::new("agents", AgentService(host.clone()))));
@@ -444,9 +575,9 @@ pub async fn run_with(
     if let Some(web) = &config.web {
         let cx = crate::web::AttachContext {
             group_dir: &config.group_dir,
-            group_key: loaded.group_key.as_ref().map(|k| taco_identity::GroupKey::from_secret_bytes(k.secret_bytes())),
+            device: Arc::new(taco_identity::DeviceKey::from_secret_bytes(device_secret)),
             membership: membership.clone(),
-            me,
+            files: state_writer.clone(),
             addr: addr.clone(),
             log: &log,
         };
@@ -463,15 +594,64 @@ pub async fn run_with(
         2,
         Duration::from_millis(100),
     ));
+    let shell_wire: Arc<Wire> = Arc::new(Reconnecting::new(
+        Compressed(Logged::new("shell", node.transport(SHELL_ALPN, config.paths))),
+        2,
+        Duration::from_millis(100),
+    ));
     let agents_wire: Arc<Wire> = Arc::new(Reconnecting::new(
         Compressed(Logged::new("agents", node.transport(AGENTS_ALPN, config.paths))),
         2,
         Duration::from_millis(100),
     ));
-    let peers = PeerBook::new(config.group_dir.read_peers()?);
     let net =
-        ContractNet::new(me, agent.clone(), wire, peers.clone(), cache.clone(), awards_tx, Duration::from_secs(3));
-    let _gossip = net.spawn_gossip(config.gossip_interval);
+        ContractNet::new(me, agent.clone(), wire, peers.clone(), cache.clone(), awards_tx, Duration::from_secs(3))
+            .with_pace(pace.clone());
+    {
+        // The address is asked for at every hello: the relay may come up after the wait at the start.
+        let (node, first) = (node.clone(), addr.clone());
+        net.introduce_with(move || node.current_addr(&first), group_link);
+    }
+    let known_book = peers.clone();
+    pace.boost(taco_net::presence::BOOST);
+    let _gossip = net.spawn_paced_gossip();
+    // "Remove from group": member lists the editor signed with the recovery code (the node never
+    // sees the code). The server closes the removed devices' connections and the watch below
+    // spreads the list (see `membership_watch`).
+    let remove: RemoveFn = {
+        let membership = membership.clone();
+        let live = shared_state.clone();
+        let files = state_writer.clone();
+        let log = log.clone();
+        Arc::new(move |lists: &[u8]| {
+            let lists = taco_identity::MemberLists::from_bytes(lists).map_err(|e| e.to_string())?;
+            let (before, changed) = membership.update(|s| {
+                let before = s.clone();
+                (before, s.merge_member_lists(&lists))
+            });
+            let changed = changed.map_err(|e| format!("the signed list was refused: {e}"))?;
+            if !changed {
+                return Err("the signed list removes nothing this node did not know".to_owned());
+            }
+            let state = files.save().map_err(|e| format!("the removal was not saved: {e}"))?;
+            if !state.admits(&me) {
+                // The person removed this device: it is a member no more, and nothing is saved
+                // that would keep it (the group's list says so wherever it goes).
+                log.say("this device was removed from the group by the signed list");
+            }
+            let _ = live.write().unwrap_or_else(|e| e.into_inner()).merge(&state);
+            let names: Vec<String> = before
+                .members()
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|m| !state.admits(&m.id))
+                .map(|m| m.name)
+                .collect();
+            log.say(format!("removed from the group with the recovery code: {}", names.join(", ")));
+            Ok(names)
+        })
+    };
+    let _membership_watch = membership_watch(&membership, &cache, &pace, &log);
     let (announce_tx, mut announce_rx) = mpsc::unbounded_channel::<AnnounceRequest>();
     let output_now: Arc<Mutex<OutputSink>> = Arc::new(Mutex::new(config.output.clone()));
     let running: Arc<Mutex<BTreeMap<TaskId, RunningTask>>> = Arc::default();
@@ -482,10 +662,15 @@ pub async fn run_with(
             group: group_id.to_string(),
             agent: agent.clone(),
             cache: cache.clone(),
+            membership: membership.clone(),
+            rename,
+            remove,
             peers,
             net: net.clone(),
             lsp_wire,
             lsp_host: lsp_host.clone(),
+            shell_wire,
+            shell_host: shell_host.clone(),
             agent_host: agent_host.clone(),
             agents_wire,
             running: running.clone(),
@@ -493,6 +678,9 @@ pub async fn run_with(
             announce_tx,
             session_remote: config.session_remote.clone(),
             runtime: tokio::runtime::Handle::current(),
+            dials: node.dials(),
+            network: node.clone(),
+            activity: activity.clone(),
         }));
     }
 
@@ -515,18 +703,35 @@ pub async fn run_with(
         let log = log.clone();
         let net = net.clone();
         let group_dir = GroupDir::new(config.group_dir.path());
-        let state = group_state.clone();
+        let live_membership = membership.clone();
+        let live_state = shared_state.clone();
         let poll = config.peers_poll;
-        let own_addr = addr.clone();
+        let (own_node, first_addr) = (node.clone(), addr.clone());
+        let inbox_key = taco_identity::DeviceKey::from_secret_bytes(device_secret);
+        let heard_cache = cache.clone();
+        let files = state_writer.clone();
         tokio::spawn(async move {
+            let mut last_seen_mark = None::<std::time::Instant>;
+            let mut last_known: Vec<PeerAddr> = Vec::new();
+            let mut last_own = first_addr.clone();
             let mut from_remote: Vec<PeerAddr> = Vec::new();
             let mut last_poll = None::<std::time::Instant>;
             let mut last_publish = None::<std::time::Instant>;
+            // The device list the last publish was encrypted for.
+            let mut published_for: Option<Vec<u8>> = None;
+            let mut state_file = StateFile::default();
             loop {
                 if let Some(remote) = &remote_peers {
+                    // The device list as it is now, not as it was at the start: the blob is encrypted to the
+                    // devices it admits, so a device removed meanwhile cannot read what is written after.
+                    if live_membership.snapshot().to_bytes().ok() != published_for {
+                        last_publish = None;
+                    }
                     if last_publish.is_none_or(|t| t.elapsed() >= Duration::from_secs(120)) {
                         last_publish = Some(std::time::Instant::now());
-                        let (remote, state, own) = (remote.clone(), state.clone(), own_addr.clone());
+                        let state = live_membership.snapshot();
+                        published_for = state.to_bytes().ok();
+                        let (remote, own) = (remote.clone(), last_own.clone());
                         let result = tokio::task::spawn_blocking(move || {
                             let key = taco_identity::DeviceKey::from_secret_bytes(device_secret);
                             remote.publish(&key, &state, own, unix_secs())
@@ -543,9 +748,9 @@ pub async fn run_with(
                     }
                     if last_poll.is_none_or(|t| t.elapsed() >= poll) {
                         last_poll = Some(std::time::Instant::now());
-                        let (remote, state) = (remote.clone(), state.clone());
+                        let (reader, state) = (remote.clone(), live_membership.snapshot());
                         match tokio::task::spawn_blocking(move || {
-                            remote.peers(&taco_identity::DeviceKey::from_secret_bytes(device_secret), &state)
+                            reader.peers(&taco_identity::DeviceKey::from_secret_bytes(device_secret), &state)
                         })
                         .await
                         {
@@ -563,11 +768,89 @@ pub async fn run_with(
                             }
                             Err(e) => log.say(format!("peer list: {e}")),
                         }
+                        // The member lists signed with the recovery code: what the remote has is
+                        // taken in, what this node has goes back.
+                        let (remote, mut state) = (remote.clone(), live_membership.snapshot());
+                        match tokio::task::spawn_blocking(move || remote.sync_members(&mut state).map(|c| (c, state)))
+                            .await
+                        {
+                            Ok(Ok((true, state))) => {
+                                let _ = live_membership.merge(&state);
+                                let _ = live_state.write().unwrap_or_else(|e| e.into_inner()).merge(&state);
+                                match files.save() {
+                                    Ok(_) => log.say("member lists: a newer list from the remote was taken in"),
+                                    Err(e) => log.say(format!("group.state: not saved: {e}")),
+                                }
+                            }
+                            Ok(Ok((false, _))) => {}
+                            Ok(Err(e)) => log.say(format!("member lists: {e}")),
+                            Err(e) => log.say(format!("member lists: {e}")),
+                        }
+                    }
+                }
+                // The requests of the other processes: a pairing in the editor or the tray, an
+                // `enroll`, member lists signed with the recovery code by `taco-node group remove`.
+                // They are applied to the live state under its write lock, and group.state is
+                // written before each is answered, under the lock of every write of the file.
+                if let Some(next) = files.process_inbox(&inbox_key, unix_secs()) {
+                    let _ = live_state.write().unwrap_or_else(|e| e.into_inner()).merge(&next);
+                    log.say("group.state: a change from another process on this device was taken in");
+                }
+                // When this device last heard another member, for the warning of the recovery code
+                // window (a list signed on a device that is behind may miss newer devices).
+                let heard = heard_cache
+                    .entries()
+                    .iter()
+                    .any(|h| h.device != me && h.age < Duration::from_secs(30) && live_membership.admits(&h.device));
+                if heard && last_seen_mark.is_none_or(|t: std::time::Instant| t.elapsed() >= Duration::from_secs(600)) {
+                    match group_dir.mark_seen(unix_secs()) {
+                        Ok(()) => last_seen_mark = Some(std::time::Instant::now()),
+                        Err(e) => log.say(format!("group.seen: {e}")),
+                    }
+                }
+                // A file written while no node held the folder (an older build) is taken in as well.
+                if let Some((next, loud)) = state_file.changed(&group_dir) {
+                    let merged = live_membership.merge(&next).is_ok()
+                        && live_state.write().unwrap_or_else(|e| e.into_inner()).merge(&next).is_ok();
+                    if loud || !merged {
+                        log.say(if merged {
+                            "group.state changed on disk: taken over"
+                        } else {
+                            "group.state changed on disk but does not belong to this group: ignored"
+                        });
                     }
                 }
                 match group_dir.read_peers() {
                     Ok(file) => net.set_peers(merge_peers(from_remote.clone(), file)),
                     Err(e) => log.say(format!("peers.txt: {e}")),
+                }
+                // This node's own address: the file that introduces a device that pairs with this one
+                // (self.addr) and the record in the peer list follow the relay and the IP addresses
+                // as the endpoint learns them, instead of staying as they were at the start.
+                let own_now = own_node.current_addr(&last_own);
+                if own_now != last_own {
+                    match group_dir.write_self_addr(&own_now) {
+                        Ok(()) => {
+                            log.say(format!("own address changed: {}", peer_line(&own_now)));
+                            last_own = own_now;
+                            // The new address goes to the peer list at the next turn.
+                            last_publish = None;
+                        }
+                        Err(e) => log.say(format!("self.addr: {e}")),
+                    }
+                }
+                // Where the other nodes were reached, for the next start of this node and for the
+                // introduction of a device that pairs with this one (peers.known).
+                let current: Vec<PeerAddr> = known_book
+                    .all()
+                    .into_iter()
+                    .filter(|p| p.device != me && live_membership.admits(&p.device))
+                    .collect();
+                if current != last_known {
+                    match group_dir.write_known(&current) {
+                        Ok(()) => last_known = current,
+                        Err(e) => log.say(format!("peers.known: {e}")),
+                    }
                 }
                 tokio::time::sleep(Duration::from_secs(1)).await;
             }
@@ -737,7 +1020,9 @@ pub async fn run_with(
                 };
                 let hooks = Hooks { output: &sink, cancel: &cancel, placed: &placed };
                 let started = std::time::Instant::now();
+                let active = activity.begin("announced task");
                 let finished = ctx.announce(&spec, &mut reports_rx, &mut outputs_rx, &hooks).await;
+                drop(active);
                 *lock(&output_now) = config.output.clone();
                 let _ = events.send(LaunchEvent::Done(report_of(finished, started.elapsed())));
             }
@@ -774,6 +1059,7 @@ pub async fn run_with(
 
     reload.abort();
     lsp_host.stop_all();
+    shell_host.stop_all();
     if let Some(host) = &agent_host {
         host.shutdown();
     }
@@ -1065,6 +1351,64 @@ impl Announcer<'_> {
                 }
             }
         }
+    }
+}
+
+/// Stops a task when dropped.
+struct AbortOnDrop(tokio::task::JoinHandle<()>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+/// Follows the device list, however it changed (removed here, written to `group.state` by
+/// `taco-node group remove`, merged from another node): what gossip said about a device the group
+/// no longer admits is forgotten, so that no task or language server is placed on it and the
+/// panel does not list it, and the gossip is quick for a while, so that the hello carries the new
+/// list to the other devices within seconds and not at the next idle round.
+fn membership_watch(
+    membership: &Membership,
+    cache: &Arc<GossipCache>,
+    pace: &Arc<Pace>,
+    log: &crate::log::Logger,
+) -> AbortOnDrop {
+    let (membership, cache, pace, log) = (membership.clone(), cache.clone(), pace.clone(), log.clone());
+    let mut changes = membership.changes();
+    AbortOnDrop(tokio::spawn(async move {
+        while changes.changed().await.is_ok() {
+            for heard in cache.entries() {
+                if !membership.admits(&heard.device) {
+                    cache.forget(&heard.device);
+                    log.say(format!("group: {} is not in the group any more", heard.device.short()));
+                }
+            }
+            pace.boost(taco_net::presence::BOOST);
+        }
+    }))
+}
+
+/// Watches `group.state` for a copy written by another process (the editor's pairing, `taco-node
+/// group remove`). A file that is half written does not parse and is looked at again on the next pass.
+#[derive(Default)]
+struct StateFile {
+    seen: Option<(std::time::SystemTime, u64)>,
+}
+
+impl StateFile {
+    fn changed(&mut self, dir: &GroupDir) -> Option<(taco_identity::GroupState, bool)> {
+        let meta = std::fs::metadata(dir.path().join("group.state")).ok()?;
+        let stamp = (meta.modified().ok()?, meta.len());
+        if self.seen == Some(stamp) {
+            return None;
+        }
+        let bytes = std::fs::read(dir.path().join("group.state")).ok()?;
+        let state = taco_identity::GroupState::from_bytes(&bytes).ok()?;
+        let loud = self.seen.is_some();
+        self.seen = Some(stamp);
+        // The first look is the state this node started with, or a change made right after it.
+        Some((state, loud))
     }
 }
 

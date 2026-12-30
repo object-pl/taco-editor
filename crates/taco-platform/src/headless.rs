@@ -3,15 +3,16 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Duration;
 
 use taco_render::Rect;
 
 use crate::{
     Clipboard, CursorIcon, FileWatcher, FsEvent, Insets, Platform, PlatformError, Pty, PtyEvent, PtySpec, ResizeEdge,
-    Window,
+    WebViewCommand, WebViewEvent, WebViewSync, Window, validate_http_url,
 };
 
 /// A clipboard that keeps its text in memory.
@@ -97,9 +98,169 @@ pub struct HeadlessPlatform {
     pty_size: Rc<Cell<(u16, u16)>>,
     /// Programs started so far, as `(program, rows, cols)`.
     pub spawned: Vec<(String, u16, u16)>,
+    /// Whether this platform has a folder dialog; tests switch it on.
+    pub folder_dialog: bool,
+    /// Whether starting a program fails as it does on Android and in the browser, which have no PTY.
+    pub no_pty: bool,
+    /// The folders the editor browses itself where the platform has no dialog (what Android gives).
+    pub folder_roots: Vec<PathBuf>,
+    /// The dialogs the app opened; a test keeps a clone to answer them after the platform moved.
+    pub folder_dialogs: Rc<FolderDialogs>,
+    /// Whether this platform has a camera scanner; tests switch it on.
+    pub qr_scanner: bool,
+    /// The scans the app opened; a test keeps a clone to answer them.
+    pub qr_scans: Rc<QrScans>,
+    /// Whether this platform hands packages to a system installer (Android); tests switch it on.
+    pub package_installer: bool,
+    /// The packages the app handed over and the state of the network and of the permission; a test keeps a clone.
+    pub installs: Rc<PackageInstalls>,
+    /// Whether this platform hosts an embedded webview; tests switch it on with [`Self::with_webview`].
+    pub webview: bool,
+    /// Recorded webview syncs, commands, external URL opens, and injected events for tests.
+    pub webviews: Rc<FakeWebView>,
+    /// Whether this platform moves deleted paths to a fake trash; tests switch it on with [`Self::with_trash`].
+    pub trash_enabled: bool,
+    /// Paths moved to the fake trash, in order.
+    pub trashed: Rc<RefCell<Vec<PathBuf>>>,
+    /// Paths handed to `open_with_system_app`, in order.
+    pub opened_files: Rc<RefCell<Vec<PathBuf>>>,
+}
+
+/// Recorded embedded webview activity and external browser opens on a [`HeadlessPlatform`].
+#[derive(Default)]
+pub struct FakeWebView {
+    /// Every `webview_sync` call received, in order.
+    pub syncs: RefCell<Vec<WebViewSync>>,
+    /// Every `webview_command` call received, in order.
+    pub commands: RefCell<Vec<WebViewCommand>>,
+    /// Every URL passed to `open_external_url`, in order.
+    pub external_urls: RefCell<Vec<String>>,
+    /// Synthetic events queued by tests to be returned by `webview_poll`.
+    events: RefCell<Vec<WebViewEvent>>,
+}
+
+impl FakeWebView {
+    /// Queues a synthetic webview event (such as a redirect or blocked popup) for the next poll.
+    pub fn push_event(&self, event: WebViewEvent) {
+        self.events.borrow_mut().push(event);
+    }
+
+    /// The most recent sync state reported by the app.
+    pub fn last_sync(&self) -> Option<WebViewSync> {
+        self.syncs.borrow().last().copied()
+    }
+
+    /// Whether the most recent sync asked for the webview to be visible.
+    pub fn is_visible(&self) -> bool {
+        self.last_sync().is_some_and(|s| s.visible)
+    }
+
+    /// The most recent URL passed to `WebViewCommand::Navigate`.
+    pub fn last_navigated_url(&self) -> Option<String> {
+        self.commands.borrow().iter().rev().find_map(|c| match c {
+            WebViewCommand::Navigate(u) => Some(u.clone()),
+            _ => None,
+        })
+    }
+}
+
+/// The camera scans of a [`HeadlessPlatform`]: how many were opened and the answer to the open one.
+#[derive(Default)]
+pub struct QrScans {
+    pub opened: Cell<u32>,
+    open: RefCell<Option<Sender<crate::QrScan>>>,
+}
+
+impl QrScans {
+    /// Answers the scan that is open. Returns whether one was open.
+    pub fn answer(&self, answer: crate::QrScan) -> bool {
+        match self.open.borrow_mut().take() {
+            Some(tx) => tx.send(answer).is_ok(),
+            None => false,
+        }
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.open.borrow().is_some()
+    }
+}
+
+/// The package installer of a [`HeadlessPlatform`]: what the app handed over, and the conditions a test sets.
+#[derive(Default)]
+pub struct PackageInstalls {
+    /// The files the app handed to the installer, in order.
+    pub files: RefCell<Vec<PathBuf>>,
+    /// How often the permission screen was opened.
+    pub settings_opened: Cell<u32>,
+    /// The person has not allowed installs (the default is that they have).
+    pub denied: Cell<bool>,
+    /// The network is a metered one.
+    pub metered: Cell<bool>,
+    open: RefCell<Option<Sender<crate::InstallOutcome>>>,
+}
+
+impl PackageInstalls {
+    /// Sends what the system reports for the package that was handed over; it may report more than once (confirming,
+    /// then cancelled). Returns whether the app is still listening.
+    pub fn answer(&self, answer: crate::InstallOutcome) -> bool {
+        self.open.borrow().as_ref().is_some_and(|tx| tx.send(answer).is_ok())
+    }
+}
+
+/// The folder dialogs of a [`HeadlessPlatform`]: what the app asked for and the answer to the open one.
+#[derive(Default)]
+pub struct FolderDialogs {
+    /// The start folder the app gave each dialog it opened.
+    pub asked: RefCell<Vec<Option<PathBuf>>>,
+    open: RefCell<Option<Sender<Option<PathBuf>>>>,
+}
+
+impl FolderDialogs {
+    /// Answers the dialog that is open: the chosen folder, or `None` for a cancel. Returns whether
+    /// one was open.
+    pub fn answer(&self, answer: Option<PathBuf>) -> bool {
+        match self.open.borrow_mut().take() {
+            Some(tx) => tx.send(answer).is_ok(),
+            None => false,
+        }
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.open.borrow().is_some()
+    }
 }
 
 impl HeadlessPlatform {
+    /// A platform that has a folder dialog; the test answers it through [`HeadlessPlatform::folder_dialogs`].
+    pub fn with_folder_dialog(mut self) -> HeadlessPlatform {
+        self.folder_dialog = true;
+        self
+    }
+
+    /// A platform with a camera scanner; the test answers it through [`HeadlessPlatform::qr_scans`].
+    pub fn with_qr_scanner(mut self) -> HeadlessPlatform {
+        self.qr_scanner = true;
+        self
+    }
+
+    /// A platform with a system package installer; the test answers it through [`HeadlessPlatform::installs`].
+    pub fn with_package_installer(mut self) -> HeadlessPlatform {
+        self.package_installer = true;
+        self
+    }
+
+    /// A platform that hosts an embedded webview; inspect recorded calls through [`HeadlessPlatform::webviews`].
+    pub fn with_webview(mut self) -> HeadlessPlatform {
+        self.webview = true;
+        self
+    }
+
+    /// A platform with a fake system trash; inspect moved paths through [`HeadlessPlatform::trashed`].
+    pub fn with_trash(mut self) -> HeadlessPlatform {
+        self.trash_enabled = true;
+        self
+    }
+
     /// The last terminal size (rows, columns) given to a program of this platform.
     pub fn pty_size(&self) -> (u16, u16) {
         self.pty_size.get()
@@ -124,7 +285,18 @@ impl Platform for HeadlessPlatform {
         Ok(Box::new(QueueWatcher { queue: self.fs.clone(), watched: Vec::new() }))
     }
 
+    fn has_pty(&self) -> bool {
+        !self.no_pty
+    }
+
+    fn folder_roots(&self) -> Vec<PathBuf> {
+        self.folder_roots.clone()
+    }
+
     fn spawn_pty(&mut self, spec: &PtySpec) -> Result<Box<dyn Pty>, PlatformError> {
+        if self.no_pty {
+            return Err(PlatformError::unsupported("a PTY", "this platform"));
+        }
         self.pty_size.set((spec.rows, spec.cols));
         self.spawned.push((spec.program.clone(), spec.rows, spec.cols));
         Ok(Box::new(EchoPty { events: VecDeque::new(), ended: false, size: self.pty_size.clone() }))
@@ -132,6 +304,120 @@ impl Platform for HeadlessPlatform {
 
     fn insets(&mut self, _scale: f32) -> Insets {
         self.insets
+    }
+
+    fn can_scan_qr(&self) -> bool {
+        self.qr_scanner
+    }
+
+    fn scan_qr(&mut self) -> Result<Receiver<crate::QrScan>, PlatformError> {
+        if !self.qr_scanner {
+            return Err(PlatformError::unsupported("a QR scanner", "headless"));
+        }
+        let (tx, rx) = channel();
+        self.qr_scans.opened.set(self.qr_scans.opened.get() + 1);
+        *self.qr_scans.open.borrow_mut() = Some(tx);
+        Ok(rx)
+    }
+
+    fn network_is_metered(&mut self) -> bool {
+        self.installs.metered.get()
+    }
+
+    fn can_install_packages(&self) -> bool {
+        self.package_installer
+    }
+
+    fn install_permitted(&mut self) -> bool {
+        !self.installs.denied.get()
+    }
+
+    fn open_install_settings(&mut self) -> Result<(), PlatformError> {
+        if !self.package_installer {
+            return Err(PlatformError::unsupported("the install permission screen", "headless"));
+        }
+        self.installs.settings_opened.set(self.installs.settings_opened.get() + 1);
+        Ok(())
+    }
+
+    fn install_package(&mut self, file: &Path) -> Result<Receiver<crate::InstallOutcome>, PlatformError> {
+        if !self.package_installer {
+            return Err(PlatformError::unsupported("installing packages", "headless"));
+        }
+        let (tx, rx) = channel();
+        self.installs.files.borrow_mut().push(file.to_owned());
+        *self.installs.open.borrow_mut() = Some(tx);
+        Ok(rx)
+    }
+
+    fn can_pick_folder(&self) -> bool {
+        self.folder_dialog
+    }
+
+    fn pick_folder(&mut self, start: Option<&Path>) -> Result<Receiver<Option<PathBuf>>, PlatformError> {
+        if !self.folder_dialog {
+            return Err(PlatformError::unsupported("the folder dialog", "headless"));
+        }
+        let (tx, rx) = channel();
+        self.folder_dialogs.asked.borrow_mut().push(start.map(Path::to_owned));
+        *self.folder_dialogs.open.borrow_mut() = Some(tx);
+        Ok(rx)
+    }
+
+    fn has_webview(&self) -> bool {
+        self.webview
+    }
+
+    fn webview_sync(&mut self, state: WebViewSync) {
+        if self.webview {
+            self.webviews.syncs.borrow_mut().push(state);
+        }
+    }
+
+    fn webview_command(&mut self, cmd: WebViewCommand) -> Result<(), PlatformError> {
+        if !self.webview {
+            return Err(PlatformError::unsupported("an embedded web view", "headless"));
+        }
+        if let WebViewCommand::Navigate(ref url) = cmd {
+            validate_http_url(url).map_err(PlatformError)?;
+        }
+        self.webviews.commands.borrow_mut().push(cmd);
+        Ok(())
+    }
+
+    fn webview_poll(&mut self) -> Vec<WebViewEvent> {
+        std::mem::take(&mut *self.webviews.events.borrow_mut())
+    }
+
+    fn open_external_url(&mut self, url: &str) -> Result<(), PlatformError> {
+        let valid = validate_http_url(url).map_err(PlatformError)?;
+        self.webviews.external_urls.borrow_mut().push(valid);
+        Ok(())
+    }
+
+    fn has_trash(&self) -> bool {
+        self.trash_enabled
+    }
+
+    fn trash(&mut self, path: &Path) -> Result<(), PlatformError> {
+        if !self.trash_enabled {
+            return Err(PlatformError::unsupported("the system trash", "headless"));
+        }
+        if !path.exists() {
+            return Err(PlatformError(format!("{} does not exist", path.display())));
+        }
+        if path.is_dir() {
+            std::fs::remove_dir_all(path)?;
+        } else {
+            std::fs::remove_file(path)?;
+        }
+        self.trashed.borrow_mut().push(path.to_owned());
+        Ok(())
+    }
+
+    fn open_with_system_app(&mut self, path: &Path) -> Result<(), PlatformError> {
+        self.opened_files.borrow_mut().push(path.to_owned());
+        Ok(())
     }
 }
 
@@ -147,6 +433,8 @@ pub struct HeadlessWindow {
     /// Whether this window has no system frame; tests set it to drive the app's own title bar.
     pub client_decorations: bool,
     pub maximized: bool,
+    /// What the window reports as the radius of its rounded corners (logical px).
+    pub corner_radius: f32,
     pub minimized: bool,
     pub drags: u32,
     pub resizes: Vec<ResizeEdge>,
@@ -165,6 +453,7 @@ impl Default for HeadlessWindow {
             accessibility_updates: 0,
             client_decorations: false,
             maximized: false,
+            corner_radius: 0.0,
             minimized: false,
             drags: 0,
             resizes: Vec::new(),
@@ -206,6 +495,10 @@ impl Window for HeadlessWindow {
         self.maximized
     }
 
+    fn corner_radius(&self) -> f32 {
+        self.corner_radius
+    }
+
     fn drag_window(&mut self) {
         self.drags += 1;
     }
@@ -238,7 +531,7 @@ mod tests {
     use std::path::PathBuf;
 
     use taco_ui::widgets::{ButtonKind, button};
-    use taco_ui::{Button, Cx, Id, Modifiers, Role, Theme, Ui, WindowRequest, div};
+    use taco_ui::{Button, Cx, Id, Modifiers, Role, Theme, ThemeExt, Ui, WindowRequest, div};
 
     use super::*;
     use crate::{App, Context, Event, FsEventKind, ImeTarget, Lifecycle, UiShell};
@@ -378,6 +671,28 @@ mod tests {
     }
 
     #[test]
+    fn the_ui_learns_the_corner_radius_of_the_window_and_none_when_it_is_maximized() {
+        let mut app = shell(Rc::new(Cell::new(0)));
+        let (mut p, mut w) = (
+            HeadlessPlatform::default(),
+            HeadlessWindow { client_decorations: true, corner_radius: 8.0, ..Default::default() },
+        );
+        turn(&mut app, &mut p, &mut w, 0.0, None);
+        assert_eq!(app.ui.cx.chrome().corner_radius, 8.0);
+        assert_eq!(app.ui.cx.chrome().outer_radius(), 6.0, "the content is 2 px inside the window");
+        // The window reports 0 once it is maximized, and a window the system frames has no outer corners of ours.
+        w.maximized = true;
+        w.corner_radius = 0.0;
+        turn(&mut app, &mut p, &mut w, 0.1, Some(Event::Resized { width: 1920, height: 1080, scale: 1.0 }));
+        assert_eq!(app.ui.cx.chrome().outer_radius(), 0.0);
+        w.maximized = false;
+        w.corner_radius = 8.0;
+        w.client_decorations = false;
+        turn(&mut app, &mut p, &mut w, 0.2, Some(Event::Resized { width: 1280, height: 800, scale: 1.0 }));
+        assert_eq!(app.ui.cx.chrome().outer_radius(), 0.0);
+    }
+
+    #[test]
     fn insets_move_the_content() {
         let mut app = shell(Rc::new(Cell::new(0)));
         let (mut p, mut w) = (HeadlessPlatform::default(), HeadlessWindow::default());
@@ -467,5 +782,117 @@ mod tests {
         pty.kill().unwrap();
         assert_eq!(pty.poll(Duration::ZERO), Some(PtyEvent::Exit(0)));
         assert!(pty.write(b"x").is_err());
+    }
+
+    // ---- the edit menu of a long press ----
+
+    fn field_shell() -> (UiShell, taco_ui::Entity<taco_ui::widgets::InputState>) {
+        use taco_ui::widgets::{InputHooks, InputState, input};
+        let cx = Cx::new(Theme::dark());
+        let mut ui = Ui::new(cx, taco_ui::widgets::default_keymap(), "Test");
+        let state = ui.cx.new_entity(InputState::new(""));
+        let for_view = state;
+        let shell = UiShell::new(ui, move |cx| {
+            div()
+                .col()
+                .p(8.0)
+                .child(input(cx, Id::new("field"), "Field", "", &for_view, InputHooks::default()))
+                .child(button(cx, Id::new("go"), "Go", ButtonKind::Primary, |_| {}))
+        });
+        (shell, state)
+    }
+
+    fn touch(id: u64, phase: taco_ui::TouchPhase, x: f32, y: f32) -> Event {
+        Event::Touch(taco_ui::Touch { id, phase, x, y })
+    }
+
+    fn centre(app: &UiShell, id: &str) -> (f32, f32) {
+        let r = app.ui.rect_of(Id::new(id)).unwrap_or_else(|| panic!("no element {id}"));
+        (r.x + r.w / 2.0, r.y + r.h / 2.0)
+    }
+
+    #[test]
+    fn a_long_press_in_a_text_field_offers_paste_and_pastes_from_the_system_clipboard() {
+        use taco_ui::TouchPhase::{End, Start};
+        let (mut app, state) = field_shell();
+        let (mut p, mut w) = (HeadlessPlatform::default(), HeadlessWindow::default());
+        p.clipboard().set_text("taco-pair:1:from-another-app").unwrap();
+        turn(&mut app, &mut p, &mut w, 0.0, None);
+        let (x, y) = centre(&app, "field");
+        // The finger goes down on the field (which takes the focus) and stays.
+        turn(&mut app, &mut p, &mut w, 0.1, Some(touch(1, Start, x, y)));
+        assert!(app.next_frame_at().is_some_and(|t| t <= 0.6 + 1e-9), "a frame is due when the press is long");
+        turn(&mut app, &mut p, &mut w, 0.4, None);
+        assert!(app.ui.rect_of(Id::new("edit-menu")).is_none(), "not long enough yet");
+        turn(&mut app, &mut p, &mut w, 0.7, None);
+        let tree = app.ui.accessibility();
+        for label in ["Paste", "Select all", "Copy", "Cut"] {
+            tree.expect(Role::MenuItem, label);
+        }
+        // Lifting the finger that opened the menu does not choose anything.
+        turn(&mut app, &mut p, &mut w, 0.8, Some(touch(1, End, x, y)));
+        assert!(app.ui.rect_of(Id::new("edit-menu")).is_some(), "the menu stays after the finger lifts");
+        assert_eq!(app.ui.cx.read(&state, |s| s.text.clone()), "");
+        // A tap on Paste puts the clipboard into the field that had the focus.
+        let r = app.ui.rect_of(Id::new("edit-menu").with(0)).expect("the Paste item");
+        let (px, py) = (r.x + r.w / 2.0, r.y + r.h / 2.0);
+        turn(&mut app, &mut p, &mut w, 0.9, Some(touch(2, Start, px, py)));
+        turn(&mut app, &mut p, &mut w, 0.95, Some(touch(2, End, px, py)));
+        turn(&mut app, &mut p, &mut w, 1.0, None);
+        assert_eq!(app.ui.cx.read(&state, |s| s.text.clone()), "taco-pair:1:from-another-app");
+        assert!(app.ui.rect_of(Id::new("edit-menu")).is_none(), "the menu is gone");
+        assert_eq!(app.ui.focused(), Some(Id::new("field")), "the field has the focus again");
+    }
+
+    #[test]
+    fn select_all_and_copy_from_the_edit_menu_reach_the_system_clipboard() {
+        use taco_ui::TouchPhase::{End, Start};
+        let (mut app, state) = field_shell();
+        let (mut p, mut w) = (HeadlessPlatform::default(), HeadlessWindow::default());
+        turn(&mut app, &mut p, &mut w, 0.0, None);
+        app.ui.cx.update(&state, |s, _| s.insert("abc def", 0.0));
+        let (x, y) = centre(&app, "field");
+        let choose = |app: &mut UiShell, p: &mut HeadlessPlatform, w: &mut HeadlessWindow, at: f64, label: &str| {
+            let index = ["Paste", "Select all", "Copy", "Cut"].iter().position(|l| *l == label).unwrap();
+            turn(app, p, w, at, Some(touch(1, Start, x, y)));
+            turn(app, p, w, at + 0.6, None);
+            turn(app, p, w, at + 0.65, Some(touch(1, End, x, y)));
+            let r = app.ui.rect_of(Id::new("edit-menu").with(index)).expect("the item");
+            let (px, py) = (r.x + r.w / 2.0, r.y + r.h / 2.0);
+            turn(app, p, w, at + 0.7, Some(touch(2, Start, px, py)));
+            turn(app, p, w, at + 0.75, Some(touch(2, End, px, py)));
+            turn(app, p, w, at + 0.8, None);
+        };
+        choose(&mut app, &mut p, &mut w, 1.0, "Select all");
+        choose(&mut app, &mut p, &mut w, 3.0, "Copy");
+        assert_eq!(p.clipboard().get_text().unwrap(), "abc def");
+        choose(&mut app, &mut p, &mut w, 5.0, "Cut");
+        assert_eq!(app.ui.cx.read(&state, |s| s.text.clone()), "");
+    }
+
+    #[test]
+    fn a_finger_that_moves_or_a_press_that_is_not_on_text_opens_no_menu() {
+        use taco_ui::TouchPhase::{End, Move, Start};
+        let (mut app, _state) = field_shell();
+        let (mut p, mut w) = (HeadlessPlatform::default(), HeadlessWindow::default());
+        turn(&mut app, &mut p, &mut w, 0.0, None);
+        let (x, y) = centre(&app, "field");
+        // A drag is a scroll, not a long press.
+        turn(&mut app, &mut p, &mut w, 0.1, Some(touch(1, Start, x, y)));
+        turn(&mut app, &mut p, &mut w, 0.2, Some(touch(1, Move, x + 40.0, y)));
+        turn(&mut app, &mut p, &mut w, 0.9, None);
+        turn(&mut app, &mut p, &mut w, 1.0, Some(touch(1, End, x + 40.0, y)));
+        assert!(app.ui.rect_of(Id::new("edit-menu")).is_none());
+        // A quick tap is a tap.
+        turn(&mut app, &mut p, &mut w, 2.0, Some(touch(1, Start, x, y)));
+        turn(&mut app, &mut p, &mut w, 2.1, Some(touch(1, End, x, y)));
+        turn(&mut app, &mut p, &mut w, 3.0, None);
+        assert!(app.ui.rect_of(Id::new("edit-menu")).is_none());
+        // A long press on a button (nothing that takes text has the focus) opens nothing.
+        let (bx, by) = centre(&app, "go");
+        turn(&mut app, &mut p, &mut w, 4.0, Some(touch(1, Start, bx, by)));
+        turn(&mut app, &mut p, &mut w, 4.8, None);
+        assert!(app.ui.rect_of(Id::new("edit-menu")).is_none());
+        turn(&mut app, &mut p, &mut w, 4.9, Some(touch(1, End, bx, by)));
     }
 }

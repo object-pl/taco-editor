@@ -15,6 +15,10 @@ accesskit = "0.25"
 log = "0.4"
 notify = { version = "9", default-features = false }
 
+[target.'cfg(windows)'.dependencies]
+# DwmGetWindowAttribute, for the corner preference of the window (the radius of its rounded corners).
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Dwm"] }
+
 [target.'cfg(not(target_os = "android"))'.dependencies]
 winit = { version = "0.30", default-features = false, features = ["rwh_06", "x11", "wayland", "wayland-dlopen"] }
 accesskit_winit = { version = "0.34", default-features = false, features = ["rwh_06"] }

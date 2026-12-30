@@ -1,0 +1,13 @@
+node mz1-session listening as device 56805a6f
+peer line: 56805a6fdee6c7597bad24f46c4e5158981e6335fb93d1ea9aa95112a8231649 relay=https://taco-relay.object.pl/ addr=192.0.2.1:51912 addr=192.0.2.1:21277 addr=192.0.2.1:46984
+capabilities: linux x86_64, 16 cores, 15702 MB, form factor laptop
+path from 8c2787f7: relay relay:https://taco-relay.object.pl/
+path from 8c2787f7: direct ip:203.0.113.10:50295
+session: open, 0 file(s) restored
+peer list: published this node's address
+session: Lease(Held)
+session: Opened { generation: 1 }
+peer list: 1 other node(s) on the remote
+path to 8c2787f7: direct ip:203.0.113.10:50295
+shutting down
+session: lease released

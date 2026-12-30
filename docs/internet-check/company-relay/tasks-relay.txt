@@ -1,0 +1,38 @@
+1796265081.623671464 node mz1 listening as device 56805a6f
+1796265081.624691022 peer line: 56805a6fdee6c7597bad24f46c4e5158981e6335fb93d1ea9aa95112a8231649 relay=https://taco-relay.object.pl/
+1796265081.680447286 capabilities: linux x86_64, 16 cores, 15702 MB, form factor laptop
+1796265084.598586880 path from 8c2787f7: relay relay:https://taco-relay.object.pl/
+1796265086.131833245 peer list: published this node's address
+1796265087.717485313 peer list: 1 other node(s) on the remote
+1796265087.793265977 2 node(s) in the gossip list
+1796265087.794250882 snapshot 970dceb05140
+1796265087.795294244 estimate from 1 earlier run(s): 0 s warm on the reference machine, cold 2.5x
+1796265087.845708810 path to 8c2787f7: relay relay:https://taco-relay.object.pl/
+1796265087.954174453 --- why here ---
+1796265087.955095039 task-1796265087792: profile standard, scoring weighted
+1796265087.955992359 pinned to vps
+1796265087.956960853 chosen: vps score 0.29 (about 14 s; warm cache 0.00, free cores 0.01, power 0.10, transfer 0.08, availability 0.10)
+1796265087.957909313 dropped out: mz1: the task is pinned to vps (pin)
+1796265087.958793948 task-1796265087792 runs on vps
+1796265087.959859033 
+1796265087.978272931 taco-node: snapshot already here 970dceb05140 (demo, warm worktree)
+1796265088.084878930 [1m[92m    Finished[0m `test` profile [unoptimized + debuginfo] target(s) in 0.05s
+1796265088.153361193 [1m[92m     Running[0m unittests src/lib.rs (target/x86_64-unknown-linux-musl/debug/build/demo/909daa5ed76b9040/out/demo-909daa5ed76b9040)
+1796265088.154664353 
+1796265088.155817137 running 2 tests
+1796265088.156779809 tick 1 of 3
+1796265088.157812176 test tests::adds ... ok
+1796265089.081664382 tick 2 of 3
+1796265090.130690459 tick 3 of 3
+1796265091.154021398 test tests::prints_for_three_seconds ... ok
+1796265091.155291776 
+1796265091.197250547 test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.00s
+1796265091.198368315 
+1796265091.199453876 [1m[92m   Doc-tests[0m demo
+1796265091.263247402 
+1796265091.264336573 running 0 tests
+1796265091.265397661 
+1796265091.321220552 test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+1796265091.322408298 
+1796265091.371306837 task-1796265087792 ran on vps: exit code 0 in 3308 ms
+1796265091.372460534 announced task has ended

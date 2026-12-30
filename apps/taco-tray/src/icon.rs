@@ -5,6 +5,7 @@
 const MARK: &[u8] = include_bytes!("../../../assets/icons/rustaco.png");
 
 /// Edge of the square icon in pixels (the notification area shows 16 to 32 at 100 to 200 %).
+#[cfg_attr(not(windows), allow(dead_code))]
 pub const SIZE: u32 = 32;
 
 pub struct Rgba {
@@ -14,8 +15,15 @@ pub struct Rgba {
 }
 
 /// The mark as `SIZE` x `SIZE` RGBA, scaled with a box filter and centred.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn tray_icon() -> Result<Rgba, String> {
     fit(MARK, SIZE)
+}
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+/// The mark as `size` x `size` RGBA, for a tray that takes several sizes.
+pub fn tray_icon_at(size: u32) -> Result<Rgba, String> {
+    fit(MARK, size)
 }
 
 fn fit(png_bytes: &[u8], size: u32) -> Result<Rgba, String> {

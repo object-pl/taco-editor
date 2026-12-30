@@ -20,12 +20,18 @@ use std::rc::Rc;
 use rustaco_core::{Edit, Rope};
 #[cfg(feature = "grammars")]
 use taco_render::Color;
-use taco_ui::widgets::{DiffHandles, DiffModel, HunkAction, ListState, RowContent, Spans, Tab, diff_view, list, tabs};
+use taco_ui::tokens::layout;
+use taco_ui::widgets::{
+    HunkAction, ListState, PanelHeader, RowContent, Spans, Tab, TabsLook, TabsState, icon_button, list,
+};
 use taco_ui::{Cx, Element, Entity, Id, Theme, div, text};
 
 use super::{EditorExt, ExtMsg};
-use crate::app::{App, BottomView, Msg, ids, send};
+use crate::app::{App, Msg, ids, send};
+use crate::diff_widget::{DiffHandles, DiffModel, diff_view};
 use crate::gitcli::{self, Entry};
+use crate::icons::{ExtraIcon, Icon, SIZE_SMALL, extra_icon_sized, icon_sized};
+use crate::panels::Panel;
 #[cfg(feature = "grammars")]
 use crate::syntax::{language_id, style_table};
 
@@ -148,18 +154,26 @@ impl App {
                 Ok((old, new, Some(version)))
             }
             Source::WorkingTree => {
-                let root = self.workspace_root().ok_or("Git needs a folder on this device")?;
+                let (root, rel) = self
+                    .slots
+                    .get(self.active)
+                    .and_then(|s| s.resolve_local_root_and_rel(path))
+                    .ok_or("Git needs a folder on this device")?;
                 let old =
-                    gitcli::show(root, path, false).or_else(|| gitcli::show(root, path, true)).unwrap_or_default();
+                    gitcli::show(root, &rel, false).or_else(|| gitcli::show(root, &rel, true)).unwrap_or_default();
                 match self.buffer_text(cx, path) {
                     Some((new, version)) => Ok((old, new, Some(version))),
                     None => Ok((old, self.disk_text(path).unwrap_or_default(), None)),
                 }
             }
             Source::Staged => {
-                let root = self.workspace_root().ok_or("Git needs a folder on this device")?;
-                let old = gitcli::show(root, path, true).unwrap_or_default();
-                let new = gitcli::show(root, path, false).unwrap_or_default();
+                let (root, rel) = self
+                    .slots
+                    .get(self.active)
+                    .and_then(|s| s.resolve_local_root_and_rel(path))
+                    .ok_or("Git needs a folder on this device")?;
+                let old = gitcli::show(root, &rel, true).unwrap_or_default();
+                let new = gitcli::show(root, &rel, false).unwrap_or_default();
                 Ok((old, new, None))
             }
         }
@@ -208,7 +222,7 @@ impl App {
         let name = path.rsplit('/').next().unwrap_or(path);
         let title = format!("{name} ({})", source.suffix());
         let Some(live) = self.live() else { return };
-        let (ext, tabs_entity) = (live.ext, live.tabs);
+        let (ext, tabs_entity) = (live.ext, live.active().tabs);
         let model = Rc::new(model);
         let known = cx.read(&ext, |s| s.diffs.iter().position(|d| d.id == id));
         match known {
@@ -244,8 +258,29 @@ impl App {
     /// Lists the files git reports and shows them in the bottom panel.
     pub(crate) fn show_changes(&mut self, cx: &mut Cx) {
         let Some(ext) = self.live().map(|l| l.ext) else { return };
-        let result = match self.workspace_root() {
-            Some(root) => gitcli::status(root),
+        let active_file = self.active_buffer_id(cx);
+        let root_and_prefix = self.slots.get(self.active).and_then(|slot| {
+            let multi = slot.is_multi_root();
+            if let Some(id) = active_file.as_deref()
+                && let Some((idx, _)) = crate::fs::resolve_in_folders(&slot.folders, id)
+                && let Some(folder) = slot.folders.get(idx)
+                && let Some(root) = folder.root.as_deref()
+            {
+                return Some((root.to_owned(), multi.then(|| format!("{}/", folder.key))));
+            }
+            let root = slot.root.as_deref()?.to_owned();
+            let prefix = multi.then(|| format!("{}/", slot.folders[0].key));
+            Some((root, prefix))
+        });
+        let result = match root_and_prefix {
+            Some((root, prefix)) => gitcli::status(&root).map(|mut entries| {
+                if let Some(prefix) = prefix {
+                    for e in &mut entries {
+                        e.path = format!("{prefix}{}", e.path);
+                    }
+                }
+                entries
+            }),
             None => Err("Git needs a folder on this device".to_owned()),
         };
         let (entries, error) = match result {
@@ -261,8 +296,8 @@ impl App {
         if let Some(old) = cx.update(&ext, |s, _| s.changes.replace(ChangeList { entries, list, error })) {
             cx.remove(old.list);
         }
-        self.bottom = Some(BottomView::Changes);
-        cx.request_focus_in(Id::new("bottom-panel"));
+        self.show_panel(cx, Panel::Changes);
+        self.focus_panel(cx, Panel::Changes);
         self.say(message);
     }
 
@@ -286,13 +321,15 @@ impl App {
         }
         let result = match op {
             HunkOp::Revert => self.revert_hunk(cx, &model, &path, hunk),
-            HunkOp::Stage => match (self.workspace_root(), source) {
-                (Some(root), Source::WorkingTree) => {
-                    // The patch names the file; the model's old side is the index's.
-                    gitcli::stage_patch(root, &model.hunk_patch(hunk, &path))
+            HunkOp::Stage => {
+                match (self.slots.get(self.active).and_then(|s| s.resolve_local_root_and_rel(&path)), source) {
+                    (Some((root, rel)), Source::WorkingTree) => {
+                        // The patch names the file; the model's old side is the index's.
+                        gitcli::stage_patch(root, &model.hunk_patch(hunk, &rel))
+                    }
+                    _ => Err("Only changes of the working tree can be staged".to_owned()),
                 }
-                _ => Err("Only changes of the working tree can be staged".to_owned()),
-            },
+            }
         };
         match result {
             Ok(()) => {
@@ -351,7 +388,7 @@ impl App {
     pub(crate) fn diff_upkeep(&mut self, cx: &mut Cx) {
         let Some(live) = self.live() else { return };
         let ext = live.ext;
-        let Some(active) = self.displayed_tab(cx) else { return };
+        let Some(active) = self.displayed_tab(cx, &live.active().id) else { return };
         let stale = cx.read(&ext, |s| {
             let d = s.diffs.iter().find(|d| d.id == active)?;
             let version = self.live()?.buffer(&d.path).map(|b| cx.read(&b.editor, |e| e.doc.model().version()));
@@ -364,30 +401,56 @@ impl App {
 
     pub(crate) fn close_diff(&mut self, cx: &mut Cx, id: &str) -> bool {
         let Some(live) = self.live() else { return false };
-        let (ext, tabs_entity) = (live.ext, live.tabs);
+        let ext = live.ext;
         let Some(i) = cx.read(&ext, |s| s.diffs.iter().position(|d| d.id == id)) else { return false };
+        // The strips that have it open show another tab; the active one takes the focus there.
+        let active_pane = live.active().id.clone();
+        let strips: Vec<(String, Entity<TabsState>, Option<String>)> = live
+            .panes
+            .iter()
+            .filter(|p| p.has(id))
+            .map(|p| {
+                let next = p.files.iter().find(|f| *f != id).cloned();
+                (p.id.clone(), p.tabs, next)
+            })
+            .collect();
         let tab = cx.update(&ext, |s, _| s.diffs.remove(i));
         tab.handles.release(cx);
-        if self.displayed_tab(cx).is_none_or(|shown| shown == id) || cx.read(&tabs_entity, |t| t.active == id) {
-            let next = self.live().and_then(|l| l.buffers.first().map(|b| b.id.clone())).unwrap_or_default();
-            cx.update(&tabs_entity, |t, _| t.active = next.clone());
-            cx.request_focus(if next.is_empty() { ids::tree() } else { ids::editor(&next) });
+        let mut focus = None;
+        for (pane, tabs, next) in strips {
+            if cx.read(&tabs, |t| t.active == id) {
+                cx.update(&tabs, |t, _| t.active = next.clone().unwrap_or_default());
+                if pane == active_pane {
+                    focus = Some(match next.filter(|n| self.live().is_some_and(|l| l.buffer(n).is_some())) {
+                        Some(n) => ids::editor_in(&pane, &n),
+                        None => ids::tree(),
+                    });
+                }
+            }
+            if let Some(p) = self.live_mut().and_then(|l| l.pane_mut(&pane)) {
+                p.files.retain(|f| f != id);
+                p.pinned.remove(id);
+            }
+        }
+        if let Some(focus) = focus {
+            cx.request_focus(focus);
         }
         true
     }
 
-    /// The id of the tab the strip shows as active: the one named in the state, else the first
-    /// (the strip does the same when the state names no open tab).
-    fn displayed_tab(&self, cx: &Cx) -> Option<String> {
+    /// The id of the tab the strip of `pane` shows as open: the one named in its state, else its
+    /// first (the strip does the same when the state names no open tab).
+    fn displayed_tab(&self, cx: &Cx, pane: &str) -> Option<String> {
         let live = self.live()?;
-        let active = cx.read(&live.tabs, |t| t.active.clone());
-        let items = self.tabs(cx);
+        let active = cx.read(&live.pane(pane)?.tabs, |t| t.active.clone());
+        let items = self.pane_items(cx, pane);
         if items.iter().any(|t| t.id == active) { Some(active) } else { items.first().map(|t| t.id.clone()) }
     }
 
-    /// Closes the diff tab that is showing, for Ctrl+W.
+    /// Closes the diff tab that is showing in the active editor, for Ctrl+W.
     pub(crate) fn close_active_diff(&mut self, cx: &mut Cx) -> bool {
-        let Some(shown) = self.displayed_tab(cx) else { return false };
+        let Some(pane) = self.active_pane_id().map(str::to_owned) else { return false };
+        let Some(shown) = self.displayed_tab(cx, &pane) else { return false };
         self.close_diff(cx, &shown)
     }
 
@@ -397,26 +460,61 @@ impl App {
     }
 
     /// The editor area with a diff in it, when the active tab is a diff.
-    pub(crate) fn diff_area(&self, cx: &mut Cx) -> Option<Element> {
+    pub(crate) fn diff_area(&self, cx: &mut Cx, pane: &str) -> Option<Element> {
         let live = self.live()?;
-        let active = self.displayed_tab(cx)?;
+        let active = self.displayed_tab(cx, pane)?;
         let (title, handles, model, source) = cx.read(&live.ext, |s| {
             s.diffs.iter().find(|d| d.id == active).map(|d| (d.title.clone(), d.handles, d.model.clone(), d.source))
         })?;
         let actions = self.hunk_actions(source, &active);
         let content = diff_view(cx, view_id(&active), &title, &handles, &model, &actions);
-        let q = self.queue;
-        let close = Rc::new(move |cx: &mut Cx, id: &str| send(cx, q, Msg::Close(id.to_owned())));
-        let items = self.tabs(cx);
-        let t = cx.theme.clone();
-        let strip = tabs(cx, ids::tabs(), &live.tabs, &items, Some(close), content);
-        Some(div().col().bg(t.paper).border(t.line).child(strip.grow(1.0)).clip())
+        let look = TabsLook {
+            quiet: live.panes.len() > 1 && live.active().id != pane,
+            label: if pane == "editor" {
+                "Open files".to_owned()
+            } else {
+                format!("Open files in {}", crate::editors::pane_title(pane))
+            },
+        };
+        let strip = self.editor_tabs(cx, pane, None, content, &look);
+        Some(div().col().child(strip.grow(1.0)).clip())
+    }
+
+    pub(crate) fn changes_count(&self, cx: &Cx) -> usize {
+        self.live().map_or(0, |l| cx.read(&l.ext, |s| s.changes.as_ref().map_or(0, |c| c.entries.len())))
     }
 
     /// The title of the changes panel.
     pub(crate) fn changes_title(&self, cx: &Cx) -> Option<String> {
         let live = self.live()?;
-        cx.read(&live.ext, |s| s.changes.as_ref().map(|c| format!("Changes {}", c.entries.len())))
+        let branch = self.workspace_root().and_then(gitcli::branch);
+        let count = cx.read(&live.ext, |s| s.changes.as_ref().map(|c| c.entries.len()));
+        match (branch, count) {
+            (Some(b), Some(n)) => Some(format!("{b} · {n} changes")),
+            (Some(b), None) => Some(b),
+            (None, Some(n)) => Some(format!("Changes {n}")),
+            (None, None) => None,
+        }
+    }
+
+    pub(crate) fn changes_parts(&self, cx: &mut Cx) -> (PanelHeader, Element) {
+        let t = cx.theme.clone();
+        let q = self.queue;
+        let refresh = icon_button(
+            cx,
+            Id::new("changes-refresh"),
+            "Refresh changes",
+            24.0,
+            None,
+            extra_icon_sized(ExtraIcon::Refresh, t.text_muted, SIZE_SMALL),
+            move |cx| send(cx, q, Msg::Command("git.changes")),
+        );
+        let mut header =
+            PanelHeader::new("Source control").icon(icon_sized(Icon::Changes, t.text, SIZE_SMALL)).action(refresh);
+        if let Some(title) = self.changes_title(cx) {
+            header = header.counter(title);
+        }
+        (header, self.changes_body(cx))
     }
 
     pub(crate) fn changes_body(&self, cx: &mut Cx) -> Element {
@@ -426,17 +524,17 @@ impl App {
         let Some((entries, state, error)) =
             cx.read(&live.ext, |s| s.changes.as_ref().map(|c| (c.entries.clone(), c.list, c.error.clone())))
         else {
-            return div().col().p(12.0).child(text(
+            return div().col().p(layout::TEXT_INSET).child(text(
                 "Run Source control: Changes (git) to list the changed files.",
                 t.ui_text(),
                 t.text_muted,
             ));
         };
         if let Some(e) = error {
-            return div().col().p(12.0).child(text(e, t.ui_text(), t.error).wrapped());
+            return div().col().p(layout::TEXT_INSET).child(text(e, t.ui_text(), t.note).wrapped());
         }
         if entries.is_empty() {
-            return div().col().p(12.0).child(text(
+            return div().col().p(layout::TEXT_INSET).child(text(
                 "No changes: the working tree matches the index and HEAD.",
                 t.ui_text(),
                 t.text_muted,
@@ -455,15 +553,47 @@ impl App {
                 let t = &cx.theme;
                 let e = &source[i];
                 let what = e.describe();
+                let (letter, staged) = e.badge();
+                let (dir, file) = e.path.rsplit_once('/').unwrap_or(("", e.path.as_str()));
+                let badge_color = if staged {
+                    t.cue
+                } else if e.untracked() {
+                    t.text_muted
+                } else {
+                    t.note
+                };
+                let mut left =
+                    div().row().items_center().gap(8.0).grow(1.0).clip().child(text(file, t.ui_text(), t.text));
+                if !dir.is_empty() {
+                    left = left.child(text(dir, t.small_mono(), t.text_muted));
+                }
                 RowContent {
                     element: div()
                         .row()
                         .items_center()
+                        .justify_between()
                         .gap(12.0)
-                        .px(12.0)
+                        .px(layout::TEXT_INSET)
                         .grow(1.0)
-                        .child(text(&what, t.code_text().line_height(16.0), t.text_muted).w(110.0).no_shrink())
-                        .child(text(&e.path, t.ui_text(), t.text).grow(1.0)),
+                        .child(left)
+                        .child(
+                            div()
+                                .row()
+                                .items_center()
+                                .gap(8.0)
+                                .no_shrink()
+                                .child(text(&what, t.small_mono(), t.text_muted))
+                                .child(
+                                    div()
+                                        .row()
+                                        .items_center()
+                                        .justify_center()
+                                        .w(18.0)
+                                        .h(16.0)
+                                        .bg(t.raised)
+                                        .child(text(letter.to_string(), t.small_mono().weight(600), badge_color)),
+                                ),
+                        ),
                     label: format!("{what}: {}", e.path),
                 }
             },

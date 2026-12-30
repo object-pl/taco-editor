@@ -113,16 +113,97 @@ impl WorktreeManager {
         Ok(out)
     }
 
+    /// Verifies that `path` lies strictly inside `self.root` (never `self.root` itself, never a
+    /// symlink, and never escaping via `..`). Refuses to touch anything outside the worktrees root.
+    pub fn verify_inside_root(&self, path: &Path) -> Result<PathBuf> {
+        if let Ok(meta) = std::fs::symlink_metadata(path)
+            && meta.file_type().is_symlink()
+        {
+            return Err(AgentError::Protocol("refusing to delete path outside the agents worktree folder".into()));
+        }
+        let root_base = std::fs::canonicalize(&self.root)
+            .or_else(|_| std::path::absolute(&self.root))
+            .map_err(|_| AgentError::Protocol("refusing to delete path outside the agents worktree folder".into()))?;
+        let candidate = if path.exists() {
+            std::fs::canonicalize(path).map_err(|_| {
+                AgentError::Protocol("refusing to delete path outside the agents worktree folder".into())
+            })?
+        } else {
+            let parent = path.parent().ok_or_else(|| {
+                AgentError::Protocol("refusing to delete path outside the agents worktree folder".into())
+            })?;
+            let leaf = path.file_name().ok_or_else(|| {
+                AgentError::Protocol("refusing to delete path outside the agents worktree folder".into())
+            })?;
+            let resolved_parent =
+                std::fs::canonicalize(parent).or_else(|_| std::path::absolute(parent)).map_err(|_| {
+                    AgentError::Protocol("refusing to delete path outside the agents worktree folder".into())
+                })?;
+            resolved_parent.join(leaf)
+        };
+        if same_path(&candidate, &root_base) || !candidate.starts_with(&root_base) {
+            return Err(AgentError::Protocol("refusing to delete path outside the agents worktree folder".into()));
+        }
+        Ok(candidate)
+    }
+
+    /// Number of commits on `agent/<name>` not yet reachable from `base`. Returns `0` if the
+    /// branch does not exist.
+    pub fn unmerged_commits(&self, name: &str, base: &str) -> Result<usize> {
+        validate_name(name)?;
+        let branch = branch_of(name);
+        if git(&self.repo, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{branch}")]).is_err() {
+            return Ok(0);
+        }
+        let out = git(&self.repo, &["rev-list", "--count", &format!("{base}..{branch}")])?;
+        Ok(out.trim().parse().unwrap_or(0))
+    }
+
+    /// Removes the worktree directory after verifying that both `expected_path` and any registered
+    /// git worktree for `agent/<name>` lie strictly inside `self.root`. Returns whether the branch
+    /// was deleted.
+    pub fn safe_remove(&self, name: &str, expected_path: &Path, delete_branch: bool) -> Result<bool> {
+        validate_name(name)?;
+        let path = self.path_of(name);
+        let safe_path = self.verify_inside_root(&path)?;
+        let safe_expected = self.verify_inside_root(expected_path)?;
+        if !same_path(&safe_path, &safe_expected) {
+            return Err(AgentError::Protocol("refusing to delete path outside the agents worktree folder".into()));
+        }
+        for wt in self.list()? {
+            if wt.name == name {
+                let safe_listed = self.verify_inside_root(&wt.path)?;
+                if !same_path(&safe_listed, &safe_path) {
+                    return Err(AgentError::Protocol(
+                        "refusing to delete path outside the agents worktree folder".into(),
+                    ));
+                }
+            }
+        }
+        if safe_path.exists() {
+            let path_str = safe_path.to_string_lossy().into_owned();
+            if git(&self.repo, &["worktree", "remove", "--force", &path_str]).is_err() {
+                std::fs::remove_dir_all(&safe_path)?;
+            }
+        }
+        let _ = self.prune();
+        let branch = branch_of(name);
+        let mut branch_deleted = false;
+        if delete_branch
+            && git(&self.repo, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{branch}")]).is_ok()
+        {
+            git(&self.repo, &["branch", "-D", &branch])?;
+            branch_deleted = true;
+        }
+        Ok(branch_deleted)
+    }
+
     /// Removes the worktree directory. The branch stays unless `delete_branch` is set, because
     /// it holds the agent's work until someone has reviewed it. Uncommitted changes in the
     /// worktree are discarded, so the caller commits or reviews first.
     pub fn remove(&self, name: &str, delete_branch: bool) -> Result<()> {
-        validate_name(name)?;
         let path = self.path_of(name);
-        git(&self.repo, &["worktree", "remove", "--force", &path.to_string_lossy()])?;
-        if delete_branch {
-            git(&self.repo, &["branch", "-D", &branch_of(name)])?;
-        }
+        self.safe_remove(name, &path, delete_branch)?;
         Ok(())
     }
 
@@ -172,5 +253,37 @@ mod tests {
         assert!(same_path(Path::new("C:/a/b/"), Path::new("C:\\a\\b")));
         assert!(same_path(Path::new("/a/b"), Path::new("/a/b/")));
         assert!(!same_path(Path::new("/a/b"), Path::new("/a/c")));
+    }
+
+    #[test]
+    fn verify_inside_root_and_safe_remove_refuse_paths_outside_worktrees_folder() {
+        let base = std::env::temp_dir().join(format!("taco-wt-guard-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let repo = base.join("repo");
+        let root = base.join("worktrees").join("demo");
+        let outside = base.join("outside");
+        std::fs::create_dir_all(&repo).unwrap();
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("keep.txt"), "important").unwrap();
+
+        let mgr = WorktreeManager::new(&repo, &root);
+        // Root itself, sibling outside directory, and parent escape are all refused.
+        assert!(mgr.verify_inside_root(&root).is_err());
+        assert!(mgr.verify_inside_root(&outside).is_err());
+        assert!(mgr.verify_inside_root(&root.join("..").join("..").join("outside")).is_err());
+        assert!(mgr.safe_remove("demo", &outside, false).is_err());
+        assert!(outside.join("keep.txt").exists(), "outside file must never be touched");
+
+        #[cfg(unix)]
+        {
+            let link = root.join("sneaky");
+            std::os::unix::fs::symlink(&outside, &link).unwrap();
+            assert!(mgr.verify_inside_root(&link).is_err());
+            assert!(mgr.safe_remove("sneaky", &link, false).is_err());
+            assert!(outside.join("keep.txt").exists(), "symlink target outside root must never be touched");
+        }
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

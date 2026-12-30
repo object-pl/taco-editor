@@ -8,7 +8,7 @@
 #
 #   scripts/a11y-android.sh [--no-build]
 #
-# Meant for LAPTOP-MZ1, which has the tablet on adb. Results: target/a11y-android/<time>/ with the
+# Meant for the Linux laptop, which has the tablet on adb. Results: target/a11y-android/<time>/ with the
 # dumps of each stage and result.txt.
 set -euo pipefail
 
@@ -40,7 +40,7 @@ adb shell am start -n "$pkg/.MainActivity" >/dev/null
 sleep 5
 adb shell am force-stop "$pkg"
 bash scripts/android-push.sh "$seed" workspace
-adb shell am start -S -n "$pkg/.MainActivity" --es automation "127.0.0.1:$port" --es automation_token "$token" >/dev/null
+adb shell am start -S -n "$pkg/.MainActivity" --es folder "/sdcard/Android/data/$pkg/files/workspace" --es automation "127.0.0.1:$port" --es automation_token "$token" >/dev/null
 sleep 6
 adb forward "tcp:$port" "tcp:$port"
 trap 'adb forward --remove "tcp:$port" || true; adb shell am force-stop "$pkg" || true' EXIT

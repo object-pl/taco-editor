@@ -1,0 +1,5 @@
+# The editor starts the tray by itself; the Group panel (rail button) lists this device.
+wait 9000
+click 26,322
+wait 5000
+shot group-panel

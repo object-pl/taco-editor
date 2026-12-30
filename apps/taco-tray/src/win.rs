@@ -3,36 +3,42 @@
 
 use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::ExitCode;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use taco_node_runner::cli::{self, Args};
 use taco_node_runner::log::Logger;
-use taco_node_runner::node::Node;
-use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem};
-use tray_icon::{Icon, TrayIconBuilder};
+use taco_pair::pair;
+use tray_icon::menu::{CheckMenuItem, IsMenuItem, Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem, Submenu};
+use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
 use windows_sys::Win32::Foundation::{ERROR_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, GetLastError};
+use windows_sys::Win32::System::DataExchange::{
+    CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, SetClipboardData,
+};
+use windows_sys::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
+use windows_sys::Win32::System::Ole::CF_UNICODETEXT;
 use windows_sys::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_SET_VALUE, REG_OPTION_NON_VOLATILE, REG_SZ, RegCloseKey, RegCreateKeyExW,
     RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
 };
 use windows_sys::Win32::System::Threading::CreateMutexW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    DispatchMessageW, MB_ICONERROR, MB_OK, MSG, MessageBoxW, MsgWaitForMultipleObjects, PM_REMOVE, PeekMessageW,
-    QS_ALLINPUT, TranslateMessage, WM_QUIT,
+    DispatchMessageW, IDYES, MB_ICONERROR, MB_ICONINFORMATION, MB_ICONQUESTION, MB_OK, MB_YESNO, MSG, MessageBoxW,
+    MsgWaitForMultipleObjects, PM_REMOVE, PeekMessageW, QS_ALLINPUT, TranslateMessage, WM_QUIT,
 };
 
 use crate::autostart::{self, AutostartStore};
+use crate::controller::{self, Backend, Ended, Os, Pump, TITLE};
 use crate::icon;
-use crate::paths::{self, MACHINE_TEMPLATE};
-use crate::view::{self, MenuModel};
+use crate::menu::{Command, Entry};
+use crate::pairing;
+use crate::pairkit;
 
 const RUN_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 const RUN_VALUE: &str = "TacoNode";
 
-fn wide(text: &str) -> Vec<u16> {
+pub(crate) fn wide(text: &str) -> Vec<u16> {
     OsStr::new(text).encode_wide().chain(std::iter::once(0)).collect()
 }
 
@@ -143,161 +149,207 @@ fn first_instance(group_dir: &Path) -> bool {
     }
 }
 
-fn open_with_notepad(path: &Path) {
-    if let Err(e) = std::process::Command::new("notepad").arg(path).spawn() {
-        message("Taco node", &format!("Cannot open {}: {e}", path.display()));
+/// An information box (the tray has no other window).
+fn info_box(title: &str, text: &str) {
+    let (title, text) = (wide(title), wide(text));
+    unsafe {
+        MessageBoxW(std::ptr::null_mut(), text.as_ptr(), title.as_ptr(), MB_OK | MB_ICONINFORMATION);
     }
 }
 
-struct Tray {
-    tray: tray_icon::TrayIcon,
-    menu: Menu,
-    info: Vec<MenuItem>,
-    shown: Vec<String>,
+/// A question with Yes and No; true for Yes.
+pub(crate) fn ask_box(title: &str, text: &str) -> bool {
+    let (title, text) = (wide(title), wide(text));
+    unsafe { MessageBoxW(std::ptr::null_mut(), text.as_ptr(), title.as_ptr(), MB_YESNO | MB_ICONQUESTION) == IDYES }
 }
 
-impl Tray {
-    /// Shows `model`: the tooltip, and the information lines when they changed.
-    fn show(&mut self, model: &MenuModel) {
-        let _ = self.tray.set_tooltip(Some(&model.tooltip));
-        if self.shown == model.info {
+/// Puts `text` on the clipboard as Unicode text. Returns whether it worked.
+pub(crate) fn clipboard_set(text: &str) -> bool {
+    let data = wide(text);
+    let bytes = data.len() * 2;
+    unsafe {
+        if OpenClipboard(std::ptr::null_mut()) == 0 {
+            return false;
+        }
+        let mut done = false;
+        EmptyClipboard();
+        let memory = GlobalAlloc(GMEM_MOVEABLE, bytes);
+        if !memory.is_null() {
+            let target = GlobalLock(memory);
+            if !target.is_null() {
+                std::ptr::copy_nonoverlapping(data.as_ptr().cast::<u8>(), target.cast::<u8>(), bytes);
+                GlobalUnlock(memory);
+                // The system owns the memory after a successful call.
+                done = !SetClipboardData(CF_UNICODETEXT as u32, memory).is_null();
+            }
+        }
+        CloseClipboard();
+        done
+    }
+}
+
+/// The Unicode text on the clipboard, if there is some.
+fn clipboard_get() -> Option<String> {
+    unsafe {
+        if OpenClipboard(std::ptr::null_mut()) == 0 {
+            return None;
+        }
+        let mut text = None;
+        let handle = GetClipboardData(CF_UNICODETEXT as u32);
+        if !handle.is_null() {
+            let locked = GlobalLock(handle).cast::<u16>();
+            if !locked.is_null() {
+                let mut len = 0;
+                while *locked.add(len) != 0 && len < 4096 {
+                    len += 1;
+                }
+                text = Some(String::from_utf16_lossy(std::slice::from_raw_parts(locked, len)));
+                GlobalUnlock(handle);
+            }
+        }
+        CloseClipboard();
+        text
+    }
+}
+
+/// The Windows side of [`Os`]: message boxes, the clipboard, Notepad and Explorer, the `Run` key
+/// and the Win32 pairing window.
+struct WinOs;
+
+impl Os for WinOs {
+    fn error(&self, text: &str) {
+        message(TITLE, text);
+    }
+
+    fn info(&self, title: &str, text: &str) {
+        info_box(title, text);
+    }
+
+    fn ask(&self, title: &str, text: &str) -> bool {
+        ask_box(title, text)
+    }
+
+    fn clipboard_get(&self) -> Option<String> {
+        clipboard_get()
+    }
+
+    fn open_file(&self, path: &Path) -> Result<(), String> {
+        std::process::Command::new("notepad").arg(path).spawn().map(|_| ()).map_err(|e| e.to_string())
+    }
+
+    fn open_folder(&self, path: &Path) -> Result<(), String> {
+        std::process::Command::new("explorer").arg(path).spawn().map(|_| ()).map_err(|e| e.to_string())
+    }
+
+    fn first_instance(&self, group_dir: &Path) -> bool {
+        first_instance(group_dir)
+    }
+
+    fn login_command(&self, exe: &Path, args: &[String]) -> String {
+        autostart::command_line(exe, args)
+    }
+
+    fn login_store(&self) -> Box<dyn AutostartStore> {
+        Box::new(RegistryRun)
+    }
+
+    fn pair_a_device(&self, dir: &Path, log: &Logger) {
+        // The Win32 window is the one known to work here. The kit window of the other systems can be
+        // tried with `TACO_PAIR_WINDOW=kit` until it has been checked by hand on Windows.
+        if std::env::var("TACO_PAIR_WINDOW").is_ok_and(|v| v == "kit") {
+            pairkit::run_in_process(dir, log);
             return;
         }
-        for item in self.info.drain(..) {
-            let _ = self.menu.remove(&item);
+        match pairing::start_pairing(dir, pair::lan_address(), pair::CODE_TTL_SECS) {
+            Err(e) => {
+                log.say(format!("tray: pairing did not start: {e}"));
+                message(TITLE, &format!("Pairing did not start: {e}"));
+            }
+            Ok(host) => {
+                let text = pairing::code_text(host.code(), clipboard_set(host.code()), pair::CODE_TTL_SECS / 60);
+                log.say("tray: pairing code shown (never logged); it works once for 5 minutes");
+                // The window runs its own message loop and returns when it is closed; the listener
+                // stops with it (the host is dropped there).
+                crate::pairwin::show(host, &text, log);
+            }
         }
-        for (at, line) in model.info.iter().enumerate() {
-            let item = MenuItem::new(line, false, None);
-            let _ = self.menu.insert(&item, at);
-            self.info.push(item);
-        }
-        self.shown = model.info.clone();
     }
 }
 
-pub fn main() -> ExitCode {
-    let mut args: Vec<String> = std::env::args().skip(1).collect();
-    if args.first().map(String::as_str) == Some("run") {
-        args.remove(0);
+/// The tray icon of `tray-icon` (Win32 notification area) with a menu made from the entries.
+struct WinTray {
+    tray: TrayIcon,
+    menu: Menu,
+    /// The entries on show; `None` after a click, because the system toggles a check mark on its own.
+    shown: Option<Vec<Entry>>,
+}
+
+impl WinTray {
+    fn new() -> Result<WinTray, String> {
+        let image = icon::tray_icon()?;
+        let mark = Icon::from_rgba(image.pixels, image.width, image.height).map_err(|e| e.to_string())?;
+        let menu = Menu::new();
+        let tray = TrayIconBuilder::new()
+            .with_menu(Box::new(menu.clone()))
+            .with_icon(mark)
+            .with_tooltip(TITLE)
+            .build()
+            .map_err(|e| e.to_string())?;
+        Ok(WinTray { tray, menu, shown: None })
     }
-    // What the login entry starts again: the arguments as the user gave them.
-    let login_args = args.clone();
-    if !args.iter().any(|a| a == "--group-dir")
-        && let Some(dir) = paths::default_group_dir()
-    {
-        args.extend(["--group-dir".to_owned(), dir.to_string_lossy().into_owned()]);
-    }
-    args.insert(0, "run".to_owned());
-    let parsed: Args = match cli::parse(args) {
-        Ok(a) => a,
-        Err(e) => {
-            message("Taco node", &format!("The arguments are wrong: {e}"));
-            return ExitCode::from(2);
-        }
-    };
-    let group_dir: PathBuf = match parsed.group_dir() {
-        Ok(g) => g.path().to_owned(),
-        Err(e) => {
-            message("Taco node", &format!("No group directory: {e}"));
-            return ExitCode::from(2);
-        }
-    };
-    if !first_instance(&group_dir) {
-        return ExitCode::SUCCESS;
-    }
+}
 
-    let log = match Logger::file(&group_dir.join("node.log")) {
-        Ok(l) => l,
-        Err(e) => {
-            message("Taco node", &format!("Cannot write the log in {}: {e}", group_dir.display()));
-            return ExitCode::FAILURE;
-        }
-    };
-    log.say("tray: starting");
-    let mut config = match cli::run_config(&parsed) {
-        Ok(c) => c,
-        Err(e) => {
-            log.say(format!("tray: {e}"));
-            message("Taco node", &e);
-            return ExitCode::FAILURE;
-        }
-    };
-    config.log = log.clone();
-    config.output = Arc::new(|_| {});
-    let machine_path = config.group_dir.machine_settings_path();
-    let node = match Node::start(config) {
-        Ok(n) => n,
-        Err(e) => {
-            log.say(format!("tray: the node did not start: {e}"));
-            message(
-                "Taco node",
-                &format!(
-                    "The node did not start: {e}\n\nThe group directory is {}. Create the group with `taco-node init` \
-                     or copy group.state and device.key from another device.",
-                    group_dir.display()
-                ),
-            );
-            return ExitCode::FAILURE;
-        }
-    };
-
-    let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("taco-tray.exe"));
-    let login_command = autostart::command_line(&exe, &login_args);
-    let mut login_store = RegistryRun;
-
-    let menu = Menu::new();
-    let pause = CheckMenuItem::new("Pause accepting tasks", true, false, None);
-    let login = CheckMenuItem::new("Start at login", true, autostart::is_on(&login_store, &login_command), None);
-    let exclusions = MenuItem::new("Exclusions (open machine.toml)", true, None);
-    let open_log = MenuItem::new("Open log", true, None);
-    let quit = MenuItem::new("Quit", true, None);
-    let _ = menu.append_items(&[
-        &PredefinedMenuItem::separator(),
-        &pause,
-        &login,
-        &exclusions,
-        &open_log,
-        &PredefinedMenuItem::separator(),
-        &quit,
-    ]);
-
-    let mark =
-        match icon::tray_icon().and_then(|i| Icon::from_rgba(i.pixels, i.width, i.height).map_err(|e| e.to_string())) {
-            Ok(i) => i,
-            Err(e) => {
-                log.say(format!("tray: no icon: {e}"));
-                message("Taco node", &format!("The icon cannot be made: {e}"));
-                return ExitCode::FAILURE;
+/// The native items of `entries`, submenus included.
+fn menu_items(entries: &[Entry]) -> Vec<Box<dyn IsMenuItem>> {
+    entries
+        .iter()
+        .map(|entry| -> Box<dyn IsMenuItem> {
+            match entry {
+                Entry::Info(line) => Box::new(MenuItem::new(line, false, None)),
+                Entry::Separator => Box::new(PredefinedMenuItem::separator()),
+                Entry::Item { command, label, enabled, checked: None } => {
+                    Box::new(MenuItem::with_id(MenuId::new(command.id()), label, *enabled, None))
+                }
+                Entry::Item { command, label, enabled, checked: Some(on) } => {
+                    Box::new(CheckMenuItem::with_id(MenuId::new(command.id()), label, *enabled, *on, None))
+                }
+                Entry::Submenu { label, entries } => {
+                    let items = menu_items(entries);
+                    let refs: Vec<&dyn IsMenuItem> = items.iter().map(|i| i.as_ref()).collect();
+                    Box::new(Submenu::with_items(label, true, &refs).unwrap_or_else(|_| Submenu::new(label, true)))
+                }
             }
-        };
-    let built =
-        TrayIconBuilder::new().with_menu(Box::new(menu.clone())).with_icon(mark).with_tooltip("Taco node").build();
-    let tray = match built {
-        Ok(t) => t,
-        Err(e) => {
-            log.say(format!("tray: no tray icon: {e}"));
-            message("Taco node", &format!("The tray icon cannot be made: {e}"));
-            return ExitCode::FAILURE;
-        }
-    };
-    let mut tray = Tray { tray, menu, info: Vec::new(), shown: Vec::new() };
-    tray.show(&view::describe(&node.status()));
+        })
+        .collect()
+}
 
-    let ids: Ids = Ids {
-        pause: pause.id().clone(),
-        login: login.id().clone(),
-        exclusions: exclusions.id().clone(),
-        log: open_log.id().clone(),
-        quit: quit.id().clone(),
-    };
-    let log_path = group_dir.join("node.log");
-    let mut last_refresh = Instant::now();
-    let mut stopped_said = false;
-    'outer: loop {
+impl Backend for WinTray {
+    fn show(&mut self, tooltip: &str, entries: &[Entry]) {
+        let _ = self.tray.set_tooltip(Some(tooltip));
+        if self.shown.as_deref() == Some(entries) {
+            return;
+        }
+        for _ in 0..self.menu.items().len() {
+            self.menu.remove_at(0);
+        }
+        for item in menu_items(entries) {
+            let _ = self.menu.append(item.as_ref());
+        }
+        self.shown = Some(entries.to_vec());
+    }
+
+    fn pump(&mut self, timeout: Duration) -> Pump {
+        let mut pump = Pump::default();
+        if !timeout.is_zero() {
+            unsafe {
+                MsgWaitForMultipleObjects(0, std::ptr::null(), 0, timeout.as_millis() as u32, QS_ALLINPUT);
+            }
+        }
         let mut msg: MSG = unsafe { std::mem::zeroed() };
         while unsafe { PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_REMOVE) } != 0 {
             if msg.message == WM_QUIT {
-                break 'outer;
+                pump.quit = true;
+                return pump;
             }
             unsafe {
                 TranslateMessage(&msg);
@@ -305,60 +357,22 @@ pub fn main() -> ExitCode {
             }
         }
         while let Ok(event) = MenuEvent::receiver().try_recv() {
-            let id = &event.id;
-            if id == &ids.quit {
-                break 'outer;
-            } else if id == &ids.pause {
-                node.set_paused(pause.is_checked());
-                last_refresh = Instant::now() - Duration::from_secs(10);
-            } else if id == &ids.login {
-                let want = login.is_checked();
-                match autostart::set(&mut login_store, &login_command, want) {
-                    Ok(on) => log.say(format!("tray: start at login {}", if on { "on" } else { "off" })),
-                    Err(e) => {
-                        log.say(format!("tray: start at login: {e}"));
-                        login.set_checked(!want);
-                        message("Taco node", &format!("Start at login did not change: {e}"));
-                    }
-                }
-            } else if id == &ids.exclusions {
-                if !machine_path.exists() {
-                    let _ = std::fs::write(&machine_path, MACHINE_TEMPLATE);
-                }
-                open_with_notepad(&machine_path);
-            } else if id == &ids.log {
-                open_with_notepad(&log_path);
+            if let Some(command) = Command::from_id(event.id.as_ref()) {
+                pump.commands.push(command);
+                // A click toggled the check mark of its item; the next `show` sets it right.
+                self.shown = None;
             }
         }
-        if last_refresh.elapsed() >= Duration::from_millis(1000) {
-            last_refresh = Instant::now();
-            let mut model = view::describe(&node.status());
-            if node.is_finished() {
-                model.tooltip = "Taco node has stopped, see the log".to_owned();
-                model.info.insert(0, "The node has stopped: see the log".to_owned());
-                if !stopped_said {
-                    stopped_said = true;
-                    log.say("tray: the node thread ended");
-                }
-            }
-            tray.show(&model);
-        }
-        unsafe {
-            MsgWaitForMultipleObjects(0, std::ptr::null(), 0, 250, QS_ALLINPUT);
-        }
+        pump
     }
-    log.say("tray: quitting");
-    drop(tray);
-    if let Err(e) = node.stop() {
-        log.say(format!("tray: the node ended with an error: {e}"));
-    }
-    ExitCode::SUCCESS
 }
 
-struct Ids {
-    pause: MenuId,
-    login: MenuId,
-    exclusions: MenuId,
-    log: MenuId,
-    quit: MenuId,
+pub fn main() -> ExitCode {
+    match controller::run(Arc::new(WinOs), |_| Ok(Box::new(WinTray::new()?))) {
+        Ended::Exit(code) => code,
+        Ended::NoTray(why) => {
+            message(TITLE, &format!("The tray icon cannot be made: {why}"));
+            ExitCode::FAILURE
+        }
+    }
 }

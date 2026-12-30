@@ -50,6 +50,17 @@ impl Entry {
             format!("staged, {}", word(self.index))
         }
     }
+
+    /// Single-letter status badge and whether the change is staged in the index.
+    pub fn badge(&self) -> (char, bool) {
+        if self.untracked() {
+            ('U', false)
+        } else if self.unstaged() {
+            (self.worktree, false)
+        } else {
+            (self.index, true)
+        }
+    }
 }
 
 fn git(root: &Path) -> Command {
@@ -73,6 +84,19 @@ fn output(mut c: Command) -> Result<Vec<u8>, String> {
 
 fn text(c: Command) -> Result<String, String> {
     output(c).map(|b| String::from_utf8_lossy(&b).into_owned())
+}
+
+/// Current branch name (or short HEAD when detached) for the repository containing `root`.
+pub fn branch(root: &Path) -> Option<String> {
+    let mut c = git(root);
+    c.args(["rev-parse", "--abbrev-ref", "HEAD"]);
+    let name = text(c).ok().map(|s| s.trim().to_owned()).filter(|s| !s.is_empty())?;
+    if name != "HEAD" {
+        return Some(name);
+    }
+    let mut short = git(root);
+    short.args(["rev-parse", "--short", "HEAD"]);
+    text(short).ok().map(|s| s.trim().to_owned()).filter(|s| !s.is_empty())
 }
 
 /// The folder of `root` inside its repository: empty at the top, else `sub/dir/`. An error

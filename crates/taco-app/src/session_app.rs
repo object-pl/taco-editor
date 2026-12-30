@@ -15,32 +15,36 @@
 //! A restore that met this device's own change to a file gives the session's version as a buffer
 //! marked "changed on disk", and the text on disk as a read-only buffer next to it, to compare.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
+use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver};
 use std::time::Duration;
 
 use web_time::Instant;
 
-use taco_platform::Lifecycle;
+use taco_platform::{Lifecycle, Platform, QrScan};
 use taco_render::Rect;
 use taco_session::session_doc::{FoldRange, Pos, Scroll, Selection as UiSelection, UiTab};
 use taco_session::{BusyInfo, LeaseState, LifecycleEvent, RestoredSession, Status, StatusEvent, UiState};
-use taco_ui::widgets::{ButtonKind, InputHooks, InputState, button, input, popup};
-use taco_ui::{Access, Cx, Element, Entity, Id, Role, Side, canvas, div, text};
+use taco_ui::widgets::{ButtonKind, InputHooks, InputState, button, input};
+use taco_ui::{Access, Cx, Element, Entity, Id, Role, canvas, div, text};
 
 use crate::app::{App, Buffer, BufferKind, Msg, send};
-use crate::identity::{GroupDir, device_name};
+use crate::group_dialogs::{CreateGroupDialog, RemoveDialog};
+use crate::identity::{GroupDir, Identity, device_name};
 use crate::pair::{self, Joined, PairHost};
+use crate::panels::Panel;
 use crate::session::{Command, Event, SessionClient, SessionConfig};
 
 /// How often the UI state is looked at for changes, in seconds.
 const UI_CHECK: f64 = 0.2;
 /// How often a waiting device asks again whether the session is free, in seconds.
 const WAIT_RETRY: f64 = 2.0;
-const DIALOG_WIDTH: f32 = 560.0;
+const DIALOG_WIDTH: f32 = 480.0;
 /// Characters of the pairing code per line in the dialog.
-const CODE_LINE: usize = 44;
+const CODE_LINE: usize = 28;
 
 /// Where the session of a workspace stands, as far as the UI tells.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -72,6 +76,8 @@ pub struct RestoreSummary {
 /// The session of one workspace.
 pub struct SessionSlot {
     pub client: SessionClient,
+    /// The folder root the session's coordinator runs in.
+    pub root: PathBuf,
     pub phase: Phase,
     pub status: Option<Status>,
     /// Unix seconds of the last snapshot that reached the remote.
@@ -82,17 +88,25 @@ pub struct SessionSlot {
     pub opened_after: Option<Duration>,
     /// Warnings and other lines of the coordinator's log, for the info dialog.
     pub log: Vec<String>,
+    /// Events read while the workspace was in the background waiting for a task snapshot.
+    pub(crate) pending: VecDeque<Event>,
+    /// Number of `SnapshotNow` requests sent to `client` and answered by `Event::Snapshot`.
+    pub(crate) snapshots_sent: u64,
+    pub(crate) snapshots_answered: u64,
     asked_at: Instant,
     sent: HashMap<String, u64>,
     sent_ui: Option<UiState>,
     ui_checked: f64,
     waiting: Option<f64>,
+    /// UI clock time of the last `SnapshotNow` a save asked for.
+    snapshot_asked: f64,
 }
 
 impl SessionSlot {
-    fn new(client: SessionClient) -> SessionSlot {
+    fn new(client: SessionClient, root: PathBuf) -> SessionSlot {
         SessionSlot {
             client,
+            root,
             phase: Phase::Opening,
             status: None,
             last_pushed: None,
@@ -100,12 +114,31 @@ impl SessionSlot {
             restored: None,
             opened_after: None,
             log: Vec::new(),
+            pending: VecDeque::new(),
+            snapshots_sent: 0,
+            snapshots_answered: 0,
             asked_at: Instant::now(),
             sent: HashMap::new(),
             sent_ui: None,
             ui_checked: f64::NEG_INFINITY,
             waiting: None,
+            snapshot_asked: f64::NEG_INFINITY,
         }
+    }
+
+    /// Sends `Command::SnapshotNow` and returns its 1-based sequence number.
+    pub(crate) fn request_snapshot(&mut self) -> u64 {
+        self.snapshots_sent += 1;
+        self.client.send(Command::SnapshotNow);
+        self.snapshots_sent
+    }
+
+    /// Records one `Event::Snapshot` answer and returns the number of requests answered so far.
+    pub(crate) fn note_snapshot_answered(&mut self) -> u64 {
+        if self.snapshots_answered < self.snapshots_sent {
+            self.snapshots_answered += 1;
+        }
+        self.snapshots_answered
     }
 
     /// True when edits must be refused: the device was cut off, or it released the session.
@@ -138,11 +171,79 @@ pub enum SessionAction {
     Retry,
     Close,
     JoinSubmit,
+    /// Put the words of the new recovery code into the accessibility tree, or take them out again.
+    CodeAloud,
+    /// Tick or untick "I have written the 12 words down".
+    CodeWritten,
+    /// Create the group of the recovery code shown, then go on to the pairing code.
+    CreateGroupConfirm,
+    /// Tick or untick the device of this row of the remove dialog.
+    RemoveToggle(usize),
+    /// Draw the typed recovery code as letters or as dots.
+    CodeShow,
+    /// Open the camera to read the pairing code from a QR code.
+    ScanQr,
+    /// Put the pairing code on the clipboard.
+    CopyCode,
+    /// Leave the group (the confirmation of the dialog).
+    LeaveConfirm,
+    /// Rename this device (the button of the rename dialog).
+    RenameSubmit,
+    /// Sign the list without the ticked devices with the typed code (the confirmation of the dialog).
+    RemoveConfirm,
 }
 
+pub struct RenameDialog {
+    pub input: Entity<InputState>,
+    pub pending: Option<Receiver<Result<(), String>>>,
+    /// The name that was sent, for the line that says it is done.
+    pub sent: String,
+    pub error: Option<String>,
+}
+
+pub struct LeaveDialog {
+    /// The devices that stay in the group; zero when this device is alone in it.
+    pub others: usize,
+    pub pending: Option<Receiver<Result<(), String>>>,
+    pub error: Option<String>,
+}
+
+/// What the pairing dialog says while its host starts.
+pub const PREPARING: &str = "Preparing the code...";
+
+/// The host of the pairing dialog: starting, running, or failed to start.
+pub enum PairState {
+    /// The endpoint and the port start on a thread of their own (binding, waiting for the addresses
+    /// takes up to a second, more for the nearest public relay); the dialog says "Preparing the
+    /// code...". Closing the dialog drops the receiver, and the thread then drops the host it
+    /// started, which closes its endpoint and its port.
+    Preparing(Receiver<Result<PairHost, String>>),
+    /// Boxed: the host holds the listener, the endpoint and the code, far more than the others.
+    Ready(Box<PairHost>),
+    Failed(String),
+}
+
+impl PairState {
+    /// The host, once it runs.
+    pub fn ready(&self) -> Option<&PairHost> {
+        match self {
+            PairState::Ready(h) => Some(h.as_ref()),
+            _ => None,
+        }
+    }
+}
+
+/// Starts the host of "Pair a device", on the thread of the dialog: `PairHost::start_with` unless a
+/// test gives another ([`App::set_pair_starter`]).
+pub type PairStarter = Arc<dyn Fn(&Identity, &pair::HostOptions) -> std::io::Result<PairHost> + Send + Sync>;
+
 pub struct PairDialog {
-    pub host: Result<PairHost, String>,
+    pub host: PairState,
     pub joined: Option<Joined>,
+    /// The code as a picture, made once when the dialog opens.
+    pub qr: Option<taco_render::Image>,
+    /// The code was copied to the clipboard.
+    pub copied: bool,
 }
 
 pub struct JoinDialog {
@@ -158,8 +259,15 @@ pub enum Dialog {
     Notice(String),
     /// The state of the session in words.
     Info,
-    Pair(PairDialog),
+    /// Boxed: it holds the listener and the code, far more than the other dialogs.
+    Pair(Box<PairDialog>),
     Join(JoinDialog),
+    Leave(LeaveDialog),
+    Rename(RenameDialog),
+    /// The recovery code of a group about to be created. Boxed: it holds the code and two fields.
+    CreateGroup(Box<CreateGroupDialog>),
+    /// Remove devices from the group with the recovery code. Boxed: it holds the group state.
+    Remove(Box<RemoveDialog>),
 }
 
 fn unix_now() -> u64 {
@@ -205,7 +313,7 @@ impl App {
         let identity = self.identity.as_ref().expect("loaded above");
         let token = self.settings.session_token();
         let config = SessionConfig {
-            workdir: root,
+            workdir: root.clone(),
             remote,
             adapter: self.settings.session_adapter,
             token,
@@ -214,7 +322,7 @@ impl App {
         match SessionClient::start(config) {
             Ok(client) => {
                 client.send(Command::Open);
-                self.slots[index].session = Some(SessionSlot::new(client));
+                self.slots[index].session = Some(SessionSlot::new(client, root));
                 self.say("Session: opening");
             }
             Err(e) => self.say(format!("Session: cannot start: {e}")),
@@ -236,7 +344,8 @@ impl App {
     pub(crate) fn pump_session(&mut self, cx: &mut Cx) {
         self.pump_pairing(cx);
         let Some(slot) = self.session_mut() else { return };
-        let events = slot.client.poll();
+        let mut events: Vec<Event> = slot.pending.drain(..).collect();
+        events.extend(slot.client.poll());
         for event in events {
             self.on_session_event(cx, event);
         }
@@ -429,7 +538,23 @@ impl App {
     /// The tabs, carets, scroll and panels as the session stores them.
     pub fn ui_state(&self, cx: &Cx) -> UiState {
         let Some(live) = self.live() else { return UiState::default() };
-        let files: Vec<&Buffer> = live.buffers.iter().filter(|b| b.kind == BufferKind::File).collect();
+        // The files in the order of the editor panels, each once; a file in two panels has one
+        // entry (its carets are the ones of the panel the keys act on).
+        let mut files: Vec<&Buffer> = Vec::new();
+        for pane in &live.panes {
+            for id in &pane.files {
+                if let Some(b) = live.buffer(id).filter(|b| b.kind == BufferKind::File)
+                    && !files.iter().any(|f| f.id == b.id)
+                {
+                    files.push(b);
+                }
+            }
+        }
+        for b in live.buffers.iter().filter(|b| b.kind == BufferKind::File) {
+            if !files.iter().any(|f| f.id == b.id) {
+                files.push(b);
+            }
+        }
         let tabs = files
             .iter()
             .map(|b| {
@@ -454,40 +579,70 @@ impl App {
                             left_col: (e.view.scroll_left() / m.char_width).round() as u32,
                         },
                         folds: Vec::<FoldRange>::new(),
+                        pinned: live.panes.iter().any(|p| p.is_pinned(&b.id)),
                     }
                 })
             })
             .collect();
         let active = self.active_buffer_id(cx);
         let active_tab = active.and_then(|a| files.iter().position(|b| b.id == a));
+        // The lists of references and changes are results of a request, not layout to restore. Where the
+        // panels sit is the business of each device (`layout.json`); what is open is part of the session.
+        let open: Vec<&str> = Panel::ALL
+            .into_iter()
+            .filter(|p| !matches!(p, Panel::References | Panel::Changes | Panel::Web) && self.dock_open(cx, *p))
+            .map(Panel::id)
+            .collect();
+        // The editor panels and what is open in each. A session from before editor panels has no
+        // "editors" and comes back as one.
+        let editors: Vec<serde_json::Value> = live
+            .panes
+            .iter()
+            .map(|p| {
+                let tabs: Vec<&str> =
+                    p.files.iter().filter(|f| files.iter().any(|b| b.id == **f)).map(String::as_str).collect();
+                let open = live.pane_buffer(cx, &p.id).filter(|b| tabs.contains(&b.as_str()));
+                let pinned: Vec<&str> = p
+                    .files
+                    .iter()
+                    .filter(|f| p.is_pinned(f) && tabs.contains(&f.as_str()))
+                    .map(String::as_str)
+                    .collect();
+                let mut e = serde_json::json!({ "id": p.id, "tabs": tabs, "active": open });
+                if !pinned.is_empty() {
+                    e["pinned"] = serde_json::json!(pinned);
+                }
+                if let Some((of, side)) = &p.split {
+                    e["of"] = serde_json::json!(of);
+                    e["side"] = serde_json::json!(crate::editors::side_name(*side));
+                }
+                e
+            })
+            .collect();
         let layout = serde_json::json!({
-            "side_open": self.side_open,
-            "side": match self.side {
-                crate::SideView::Explorer => "explorer",
-                crate::SideView::Search => "search",
-            },
-            // The lists of references and changes are results of a request, not layout to restore.
-            "bottom": self.bottom.and_then(|b| match b {
-                crate::BottomView::Terminal => Some("terminal"),
-                crate::BottomView::Problems => Some("problems"),
-                crate::BottomView::Tasks => Some("tasks"),
-                crate::BottomView::Tests => Some("tests"),
-                crate::BottomView::References | crate::BottomView::Changes | crate::BottomView::Agents => None,
-            }),
+            "open_panels": open,
+            "editors": editors,
+            "active_editor": live.active().id,
         });
         UiState { tabs, active_tab, layout }
     }
 
     /// Called after a file was saved: it is on disk, so the buffer is no longer unsaved, and a
     /// save is a moment for a snapshot.
-    pub(crate) fn session_saved(&mut self, id: &str) {
+    pub(crate) fn session_saved(&mut self, id: &str, snapshot: bool, now: f64) {
         let Some(slot) = self.session_mut() else { return };
         if !slot.writable() {
             return;
         }
         slot.sent.remove(id);
         slot.client.send(Command::Saved(id.to_owned()));
-        slot.client.send(Command::SnapshotNow);
+        // An auto save comes every pause in typing; a snapshot (a commit pushed to the remote)
+        // for each of them would flood it, so those ask at most once in a while.
+        let due = snapshot || now - slot.snapshot_asked >= crate::autosave::SNAPSHOT_EVERY;
+        if due {
+            slot.snapshot_asked = now;
+            slot.request_snapshot();
+        }
     }
 
     /// The platform's lifecycle: a pause (focus lost, Android's `onPause`) takes a snapshot.
@@ -569,11 +724,18 @@ impl App {
         summary
     }
 
+    /// What an open does with the UI state of a session: tabs, editor panels, carets, scroll and panels.
+    /// Public so a host or a test can apply a state it holds.
+    pub fn apply_ui_state(&mut self, cx: &mut Cx, ui: &UiState) -> usize {
+        self.apply_ui(cx, ui)
+    }
+
     /// Opens the tabs of `ui` in order and puts carets, selections and scroll back. Returns how
     /// many tabs came back; a file that is gone is left out.
     fn apply_ui(&mut self, cx: &mut Cx, ui: &UiState) -> usize {
         let mut restored = 0;
         let mut order: Vec<String> = Vec::new();
+        let mut pinned_all: Vec<String> = Vec::new();
         for tab in &ui.tabs {
             if self.live().is_some_and(|l| l.buffer(&tab.path).is_none()) {
                 self.open_file(cx, &tab.path);
@@ -582,35 +744,172 @@ impl App {
             let editor = buffer.editor;
             cx.update(&editor, |e, _| apply_tab(e, tab));
             order.push(tab.path.clone());
+            if tab.pinned {
+                pinned_all.push(tab.path.clone());
+            }
             restored += 1;
         }
-        // The buffers of the session's tabs first, in its order; whatever else is open after them.
-        if let Some(live) = self.live_mut() {
-            let mut rest = std::mem::take(&mut live.buffers);
-            let mut sorted = Vec::with_capacity(rest.len());
-            for id in &order {
-                if let Some(i) = rest.iter().position(|b| &b.id == id) {
-                    sorted.push(rest.remove(i));
+        let layout = ui.layout.as_object();
+        let active = ui.active_tab.and_then(|i| ui.tabs.get(i)).map(|t| t.path.clone());
+        self.apply_editors(
+            cx,
+            &order,
+            &pinned_all,
+            active,
+            layout.and_then(|l| l.get("editors")),
+            layout.and_then(|l| l.get("active_editor")),
+        );
+        if let Some(open) = layout.and_then(|l| l.get("open_panels")).and_then(|v| v.as_array()) {
+            let open: Vec<&str> = open.iter().filter_map(|v| v.as_str()).collect();
+            for p in Panel::ALL {
+                if !matches!(p, Panel::References | Panel::Changes | Panel::Web) {
+                    cx.update(&self.dock, |d, _| if open.contains(&p.id()) { d.show(p.id()) } else { d.hide(p.id()) });
                 }
             }
-            sorted.extend(rest);
-            live.buffers = sorted;
+        } else if let Some(open) = layout.and_then(|l| l.get("side_open")).and_then(|v| v.as_bool()) {
+            // A snapshot of an older version: the side bar was the explorer.
+            cx.update(&self.dock, |d, _| if open { d.show("explorer") } else { d.hide("explorer") });
         }
-        let active = ui.active_tab.and_then(|i| ui.tabs.get(i)).map(|t| t.path.clone());
-        if let Some(path) = active.filter(|p| self.live().is_some_and(|l| l.buffer(p).is_some())) {
-            self.activate_tab(cx, &path);
-        }
-        if let Some(layout) = ui.layout.as_object() {
-            if let Some(open) = layout.get("side_open").and_then(|v| v.as_bool()) {
-                self.side_open = open;
-            }
-            match layout.get("side").and_then(|v| v.as_str()) {
-                Some("search") => self.side = crate::SideView::Search,
-                Some("explorer") => self.side = crate::SideView::Explorer,
-                _ => {}
+        for p in [Panel::Tasks, Panel::Tests] {
+            if self.panel_open(cx, p) {
+                self.prepare_panel(cx, p);
             }
         }
         restored
+    }
+
+    /// Puts the tabs of the session in the editor panels: the panels it names (made beside the
+    /// panel they were split from when this device's layout lacks them), each with its tabs in
+    /// order. A session without panels is one editor with all its tabs. The carets of a file come
+    /// from the session's entry for it and are the same in every panel that shows it.
+    fn apply_editors(
+        &mut self,
+        cx: &mut Cx,
+        order: &[String],
+        pinned_all: &[String],
+        active: Option<String>,
+        editors: Option<&serde_json::Value>,
+        active_editor: Option<&serde_json::Value>,
+    ) {
+        use taco_ui::dock::DockSide;
+        struct Spec {
+            id: String,
+            of: Option<String>,
+            side: DockSide,
+            tabs: Vec<String>,
+            pinned: Vec<String>,
+            open: Option<String>,
+        }
+        let mut specs: Vec<Spec> = Vec::new();
+        for e in editors.and_then(|e| e.as_array()).into_iter().flatten() {
+            let Some(id) = e.get("id").and_then(|v| v.as_str()).filter(|id| crate::panels::editor_number(id).is_some())
+            else {
+                continue;
+            };
+            if specs.iter().any(|s| s.id == id) {
+                continue;
+            }
+            specs.push(Spec {
+                id: id.to_owned(),
+                of: e.get("of").and_then(|v| v.as_str()).map(str::to_owned),
+                side: e
+                    .get("side")
+                    .and_then(|v| v.as_str())
+                    .and_then(crate::editors::side_from)
+                    .unwrap_or(DockSide::Right),
+                tabs: e
+                    .get("tabs")
+                    .and_then(|v| v.as_array())
+                    .map(|a| a.iter().filter_map(|t| t.as_str().map(str::to_owned)).collect())
+                    .unwrap_or_default(),
+                pinned: e
+                    .get("pinned")
+                    .and_then(|v| v.as_array())
+                    .map(|a| a.iter().filter_map(|t| t.as_str().map(str::to_owned)).collect())
+                    .unwrap_or_default(),
+                open: e.get("active").and_then(|v| v.as_str()).map(str::to_owned),
+            });
+        }
+        if !specs.iter().any(|s| s.id == "editor") {
+            // Without the first editor in it the session is the old format: everything is in it.
+            specs.clear();
+            specs.push(Spec {
+                id: "editor".into(),
+                of: None,
+                side: DockSide::Right,
+                tabs: order.to_vec(),
+                pinned: pinned_all.to_vec(),
+                open: active.clone(),
+            });
+        }
+        specs.sort_by_key(|s| crate::panels::editor_number(&s.id));
+        specs.truncate(crate::panels::MOST_EDITORS);
+        // The panels this device's layout lacks.
+        for s in specs.iter().filter(|s| s.id != "editor") {
+            let known = cx.read(&self.dock, |d| d.layout.panel_ids());
+            if known.contains(&s.id) {
+                continue;
+            }
+            let of = s.of.clone().filter(|o| known.contains(o)).unwrap_or_else(|| "editor".to_owned());
+            cx.update(&self.dock, |d, _| d.add_panel(&s.id, &of, s.side));
+        }
+        self.sync_panes(cx);
+        let Some(live) = self.live_mut() else { return };
+        let exists = |live: &crate::app::Live, id: &String| live.buffer(id).is_some();
+        let claimed: Vec<String> =
+            specs.iter().flat_map(|s| s.tabs.iter().cloned()).filter(|t| exists(live, t)).collect();
+        let mut tabs_to_set: Vec<(taco_ui::Entity<taco_ui::widgets::TabsState>, String)> = Vec::new();
+        for pane in &mut live.panes {
+            match specs.iter().find(|s| s.id == pane.id) {
+                Some(s) => {
+                    // What the pane keeps that is not a file (a diff) stays after its files.
+                    let others: Vec<String> =
+                        pane.files.iter().filter(|f| !order.contains(f) && !claimed.contains(f)).cloned().collect();
+                    pane.files = s.tabs.iter().filter(|t| live.buffers.iter().any(|b| &b.id == *t)).cloned().collect();
+                    pane.files.extend(others.into_iter().filter(|f| !live.buffers.iter().any(|b| &b.id == f)));
+                    pane.pinned = s.pinned.iter().filter(|t| pane.files.contains(t)).cloned().collect();
+                    pane.normalize_tab_order();
+                    let open =
+                        s.open.clone().filter(|o| pane.files.contains(o)).or_else(|| pane.files.first().cloned());
+                    tabs_to_set.push((pane.tabs, open.unwrap_or_default()));
+                }
+                None => pane.files.retain(|f| !claimed.contains(f)),
+            }
+        }
+        for (tabs, open) in tabs_to_set {
+            cx.update(&tabs, |t, _| t.active = open);
+        }
+        // A panel of this device that the session does not have and nothing is left in goes.
+        let empty: Vec<String> = self
+            .live()
+            .map(|l| l.panes.iter().filter(|p| p.id != "editor" && p.files.is_empty()).map(|p| p.id.clone()).collect())
+            .unwrap_or_default();
+        for id in empty {
+            if !specs.iter().any(|s| s.id == id) {
+                cx.update(&self.dock, |d, _| d.remove_panel(&id));
+            }
+        }
+        self.sync_panes(cx);
+        // Every view of a file starts at the carets and scroll the session stored for it.
+        let views: Vec<(taco_ui::Entity<taco_ui::RustacoEditor>, Vec<taco_ui::Entity<taco_ui::widgets::ViewSlot>>)> =
+            self.live()
+                .map(|l| {
+                    l.buffers
+                        .iter()
+                        .map(|b| (b.editor, l.panes.iter().filter_map(|p| p.view(&b.id)).collect::<Vec<_>>()))
+                        .collect()
+                })
+                .unwrap_or_default();
+        for (editor, slots) in views {
+            let state = cx.read(&editor, |e| e.view_state());
+            for v in slots {
+                cx.update(&v, |m, _| m.state = state.clone());
+            }
+        }
+        let wanted = active_editor.and_then(|v| v.as_str()).map(str::to_owned);
+        let pane =
+            wanted.filter(|w| self.live().is_some_and(|l| l.pane(w).is_some())).unwrap_or_else(|| "editor".to_owned());
+        self.activate_pane(cx, &pane);
     }
 
     // ---- commands ----
@@ -651,6 +950,9 @@ impl App {
             }
             "device.pair" => self.open_pair_dialog(cx),
             "device.join" => self.open_join_dialog(cx),
+            "group.leave" => self.open_leave_dialog(cx),
+            "group.remove" => self.open_remove_dialog(cx),
+            "device.rename" => self.open_rename_dialog(cx),
             _ => return false,
         }
         true
@@ -664,7 +966,11 @@ impl App {
         if matches!(command, Command::Open | Command::TakeOver) {
             slot.asked_at = Instant::now();
         }
-        slot.client.send(command);
+        if matches!(command, Command::SnapshotNow) {
+            slot.request_snapshot();
+        } else {
+            slot.client.send(command);
+        }
         self.say(said);
     }
 
@@ -692,33 +998,111 @@ impl App {
             }
             SessionAction::Close => self.close_dialog(cx),
             SessionAction::JoinSubmit => self.submit_join(cx),
+            SessionAction::CodeAloud => self.toggle_code_aloud(cx),
+            SessionAction::CodeWritten => self.toggle_code_written(cx),
+            SessionAction::CreateGroupConfirm => self.confirm_create_group(cx),
+            SessionAction::RemoveToggle(i) => self.toggle_remove_entry(cx, i),
+            SessionAction::CodeShow => self.toggle_code_shown(cx),
+            SessionAction::ScanQr => {
+                if self.services.scanning.is_none() {
+                    self.services.want_scan = true;
+                    if let Some(Dialog::Join(j)) = &mut self.dialog {
+                        j.error = None;
+                    }
+                    cx.notify();
+                }
+            }
+            SessionAction::LeaveConfirm => self.confirm_leave(cx),
+            SessionAction::RemoveConfirm => self.confirm_remove(cx),
+            SessionAction::RenameSubmit => self.submit_rename(cx),
+            SessionAction::CopyCode => {
+                if let Some(Dialog::Pair(p)) = &mut self.dialog
+                    && let Some(h) = p.host.ready()
+                {
+                    cx.set_clipboard(h.code().to_owned());
+                    p.copied = true;
+                    cx.notify();
+                }
+            }
         }
     }
 
     pub(crate) fn close_dialog(&mut self, cx: &mut Cx) {
-        if let Some(Dialog::Join(j)) = self.dialog.take() {
-            cx.remove(j.input);
-        } else {
-            self.dialog = None;
+        match self.dialog.take() {
+            Some(Dialog::Join(j)) => cx.remove(j.input),
+            Some(Dialog::Rename(r)) => cx.remove(r.input),
+            // The typed words are overwritten here; the code shown goes with the dialog, and a
+            // dialog closed before the confirmation creates nothing.
+            Some(Dialog::CreateGroup(c)) => {
+                for field in c.answers {
+                    cx.update(&field, |s, _| s.clear());
+                    cx.remove(field);
+                }
+            }
+            Some(Dialog::Remove(r)) => {
+                cx.update(&r.code, |s, _| s.clear());
+                cx.remove(r.code);
+            }
+            _ => {}
         }
+        cx.notify();
+    }
+
+    // ---- renaming this device ----
+
+    /// The name of this device as the group panel shows it now, if the panel has read the group.
+    fn own_group_name(&self) -> Option<String> {
+        let view = self.group.view.as_ref()?;
+        view.devices.iter().find(|d| d.this).map(|d| d.name.clone())
+    }
+
+    fn open_rename_dialog(&mut self, cx: &mut Cx) {
+        if self.group_connector().is_none() || self.group_size().is_none() {
+            self.say("This device is not in a group, so there is no name to change");
+            return;
+        }
+        let current = self.own_group_name().unwrap_or_default();
+        let input = cx.new_entity(InputState::new(&current));
+        self.dialog = Some(Dialog::Rename(RenameDialog { input, pending: None, sent: String::new(), error: None }));
+        cx.request_focus(Id::new("rename-name"));
+        cx.notify();
+    }
+
+    fn submit_rename(&mut self, cx: &mut Cx) {
+        let Some(connector) = self.group_connector() else { return };
+        let Some(Dialog::Rename(r)) = &mut self.dialog else { return };
+        if r.pending.is_some() {
+            return;
+        }
+        let name = taco_identity::clean_name(&cx.read(&r.input, |i| i.text.clone()));
+        if name.is_empty() {
+            r.error = Some("Type a name first".into());
+            cx.notify();
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        r.pending = Some(rx);
+        r.sent = name.clone();
+        r.error = None;
+        std::thread::spawn(move || {
+            let _ = tx.send(connector.rename(&name));
+        });
         cx.notify();
     }
 
     // ---- pairing ----
 
-    fn open_pair_dialog(&mut self, cx: &mut Cx) {
+    pub(crate) fn open_pair_dialog(&mut self, cx: &mut Cx) {
         let Some(dir) = self.host.identity.clone() else {
             self.say("No identity folder is configured on this device");
             return;
         };
         let dir = GroupDir::new(dir);
         if !dir.has_group() {
-            if let Err(e) = dir.create_group(&device_name()) {
-                self.say(format!("Could not create the device group: {e}"));
-                return;
-            }
-            self.identity = None;
-            self.say("Created a device group with this device in it");
+            // No group yet: its recovery code is shown first, and the group is created only when the
+            // person confirms that the words are written down. The pairing dialog follows.
+            self.open_create_group_dialog(cx);
+            return;
         }
         if self.identity.is_none() {
             match dir.load() {
@@ -729,18 +1113,51 @@ impl App {
                 }
             }
         }
-        let identity = self.identity.as_ref().expect("loaded");
+        let identity = self.identity.clone().expect("loaded");
         // TACO_PAIR_PORT fixes the port, for a device behind a port forward (the Windows VM check).
         let port = std::env::var("TACO_PAIR_PORT").ok().and_then(|p| p.trim().parse().ok()).unwrap_or(0);
-        let host = PairHost::start(identity, pair::lan_address(), port, pair::CODE_TTL_SECS).map_err(|e| e.to_string());
-        if let (Ok(h), Some(path)) = (&host, std::env::var_os("TACO_PAIR_CODE_FILE")) {
-            // For scripts and device checks: the one-time code as a file, while the dialog is open.
-            let _ = std::fs::write(path, h.code());
-        }
-        self.dialog = Some(Dialog::Pair(PairDialog { host, joined: None }));
+        // The code is served through the relay and on the local network at once: the relay needs
+        // no open port, the local network works without the internet.
+        let options =
+            pair::HostOptions::everywhere(pair::lan_address(), port, pair::CODE_TTL_SECS, self.relay_setting());
+        // Starting the relay endpoint takes a moment: not on this thread. The dialog shows at once.
+        let starter = self.pair_starter.clone();
+        let (tx, rx) = mpsc::channel();
+        let started = std::thread::Builder::new().name("taco-pair-start".into()).spawn(move || {
+            let host = match starter {
+                Some(start) => start(&identity, &options),
+                None => PairHost::start_with(&identity, &options),
+            };
+            // A dialog closed meanwhile has dropped the receiver: the host is dropped here, and its
+            // endpoint and port close with it.
+            let _ = tx.send(host.map_err(|e| e.to_string()));
+        });
+        let host = match started {
+            Ok(_) => PairState::Preparing(rx),
+            Err(e) => PairState::Failed(format!("the pairing could not start a thread: {e}")),
+        };
+        self.dialog = Some(Dialog::Pair(Box::new(PairDialog { qr: None, host, joined: None, copied: false })));
         cx.notify();
         // A device that was waiting for a group can start its session now.
         self.ensure_session();
+    }
+
+    /// Gives "Pair a device" another way to start its host, for a test that holds the start back.
+    pub fn set_pair_starter(&mut self, starter: PairStarter) {
+        self.pair_starter = Some(starter);
+    }
+
+    /// The host of the dialog has started: the code and the QR code.
+    fn pair_host_ready(p: &mut PairDialog, host: PairHost) {
+        for why in host.unavailable() {
+            log::warn!("pairing: a path is not offered, {why}");
+        }
+        if let Some(path) = std::env::var_os("TACO_PAIR_CODE_FILE") {
+            // For scripts and device checks: the one-time code as a file, while the dialog is open.
+            let _ = std::fs::write(path, host.code());
+        }
+        p.qr = host.qr().and_then(pair::qr_image);
+        p.host = PairState::Ready(Box::new(host));
     }
 
     fn open_join_dialog(&mut self, cx: &mut Cx) {
@@ -763,34 +1180,224 @@ impl App {
         let code = cx.read(&j.input, |i| i.text.trim().to_owned());
         if code.is_empty() {
             j.error = Some("Paste the pairing code first".into());
+            cx.notify();
             return;
         }
         let (tx, rx) = mpsc::channel();
         j.pending = Some(rx);
         j.error = None;
         let name = device_name();
+        let options = pair::JoinOptions {
+            net: Some(pair::NetPaths { relay: self.relay_setting(), ..pair::NetPaths::default() }),
+            ..pair::JoinOptions::default()
+        };
         std::thread::spawn(move || {
-            let _ = tx.send(pair::join(&GroupDir::new(path), &code, &name).map_err(|e| e.to_string()));
+            let result = pair::join_with(&GroupDir::new(path), &code, &name, &options, taco_pair::machine::hint);
+            if let Err(e) = &result {
+                log::warn!("joining a group failed: {e}");
+            }
+            let _ = tx.send(result.map_err(|e| e.to_string()));
         });
         cx.notify();
     }
 
+    /// The relay this device uses: the file `relay` in the node's folder, else `network.relay` of the
+    /// settings, as the node of the app reads it. `None` is the default, `public`.
+    fn relay_setting(&self) -> Option<String> {
+        let from_file = self
+            .host
+            .identity
+            .as_ref()
+            // An empty file is `public`, and it wins over the settings, as for the node.
+            .and_then(|dir| std::fs::read_to_string(dir.join("relay")).ok());
+        from_file.or_else(|| self.settings.network_relay.clone())
+    }
+
+    // ---- leaving the group ----
+
+    fn open_leave_dialog(&mut self, cx: &mut Cx) {
+        if self.group_connector().is_none() {
+            self.say("This device has no Taco node, so it has no group to leave");
+            return;
+        }
+        let Some(size) = self.group_size() else {
+            self.say("This device is not in a group");
+            return;
+        };
+        self.dialog = Some(Dialog::Leave(LeaveDialog { others: size - 1, pending: None, error: None }));
+        cx.notify();
+    }
+
+    /// Stops the node and removes the membership files, on a thread of its own (the node takes a
+    /// moment to stop); `pump_pairing` reads the answer.
+    fn confirm_leave(&mut self, cx: &mut Cx) {
+        let Some(connector) = self.group_connector() else { return };
+        let Some(Dialog::Leave(l)) = &mut self.dialog else { return };
+        if l.pending.is_some() {
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        l.pending = Some(rx);
+        l.error = None;
+        std::thread::spawn(move || {
+            let _ = tx.send(connector.leave());
+        });
+        cx.notify();
+    }
+
+    /// The device is out of its group: nothing of the old one is kept running or shown.
+    fn left_group(&mut self, cx: &mut Cx) {
+        self.dialog = None;
+        for slot in &mut self.slots {
+            slot.session = None;
+        }
+        self.identity = None;
+        self.forget_group();
+        self.say("Left the group. This device keeps its key; Pair a device creates a group, Join a group joins one");
+        cx.notify();
+    }
+
+    /// Every frame, with the platform: opens the camera scanner when asked and reads its answer. A
+    /// code that was read is typed into the field and joined like a typed one.
+    pub(crate) fn scan_service(&mut self, cx: &mut Cx, platform: &mut dyn Platform) {
+        let can = platform.can_scan_qr();
+        if can != self.services.can_scan {
+            self.services.can_scan = can;
+            cx.notify();
+        }
+        if std::mem::take(&mut self.services.want_scan) && self.services.scanning.is_none() {
+            match platform.scan_qr() {
+                Ok(rx) => self.services.scanning = Some(rx),
+                Err(e) => self.join_error(cx, format!("The camera cannot be opened: {e}. Type the code instead.")),
+            }
+        }
+        let Some(rx) = &self.services.scanning else { return };
+        let answer = match rx.try_recv() {
+            Ok(answer) => answer,
+            Err(mpsc::TryRecvError::Empty) => {
+                let at = cx.now() + 0.25;
+                cx.request_frame_at(at);
+                return;
+            }
+            Err(mpsc::TryRecvError::Disconnected) => QrScan::Failed("the scanner stopped without an answer".into()),
+        };
+        self.services.scanning = None;
+        match answer {
+            QrScan::Code(code) => {
+                if let Some(Dialog::Join(j)) = &self.dialog {
+                    let input = j.input;
+                    cx.update(&input, |i, _| *i = InputState::new(&code));
+                    self.submit_join(cx);
+                }
+            }
+            QrScan::Cancelled => cx.notify(),
+            QrScan::NoCamera => self.join_error(cx, "This device has no camera. Type the code instead.".into()),
+            QrScan::PermissionDenied => self.join_error(
+                cx,
+                "Camera access is denied. Allow it for Taco in the Android settings, or type the code.".into(),
+            ),
+            QrScan::Failed(why) => {
+                self.join_error(cx, format!("The camera did not work: {why}. Type the code instead."))
+            }
+        }
+    }
+
+    /// One line under the code field; in the status bar when the dialog is gone.
+    fn join_error(&mut self, cx: &mut Cx, line: String) {
+        match &mut self.dialog {
+            Some(Dialog::Join(j)) => {
+                j.error = Some(line);
+                cx.notify();
+            }
+            _ => self.say(line),
+        }
+    }
+
     fn pump_pairing(&mut self, cx: &mut Cx) {
+        self.pump_group_dialogs(cx);
         let mut joined_here = false;
+        let mut left_here = false;
         match &mut self.dialog {
             Some(Dialog::Pair(p)) => {
-                if let Ok(h) = &p.host
+                if let PairState::Preparing(rx) = &p.host {
+                    match rx.try_recv() {
+                        Ok(Ok(host)) => {
+                            Self::pair_host_ready(p, host);
+                            cx.notify();
+                        }
+                        Ok(Err(e)) => {
+                            p.host = PairState::Failed(e);
+                            cx.notify();
+                        }
+                        Err(mpsc::TryRecvError::Empty) => {
+                            let at = cx.now() + 0.05;
+                            cx.request_frame_at(at);
+                        }
+                        Err(mpsc::TryRecvError::Disconnected) => {
+                            p.host = PairState::Failed("the pairing stopped while it started".into());
+                            cx.notify();
+                        }
+                    }
+                }
+                if let Some(h) = p.host.ready()
                     && let Some(j) = h.joined()
                 {
                     p.joined = Some(j);
                     cx.notify();
                 }
                 let now = unix_now();
-                if let Ok(h) = &p.host {
-                    // The countdown on the dialog.
+                if let Some(h) = p.host.ready() {
+                    // The countdown on the dialog, and a look for a device that joined a few times a second.
                     if now <= h.expires_at() {
-                        let at = cx.now() + 1.0;
+                        let at = cx.now() + 0.25;
                         cx.request_frame_at(at);
+                    }
+                }
+            }
+            Some(Dialog::Leave(l)) => {
+                if let Some(rx) = &l.pending {
+                    match rx.try_recv() {
+                        Ok(Ok(())) => left_here = true,
+                        Ok(Err(e)) => {
+                            l.pending = None;
+                            l.error = Some(format!("Leaving failed: {e}"));
+                            cx.notify();
+                        }
+                        Err(mpsc::TryRecvError::Empty) => {
+                            let at = cx.now() + 0.1;
+                            cx.request_frame_at(at);
+                        }
+                        Err(mpsc::TryRecvError::Disconnected) => {
+                            l.pending = None;
+                            l.error = Some("Leaving stopped without an answer".into());
+                            cx.notify();
+                        }
+                    }
+                }
+            }
+            Some(Dialog::Rename(r)) => {
+                if let Some(rx) = &r.pending {
+                    match rx.try_recv() {
+                        Ok(Ok(())) => {
+                            let msg = format!("This device is called \"{}\" in the group now", r.sent);
+                            self.close_dialog(cx);
+                            self.say(msg);
+                            self.group.next_poll = 0.0;
+                        }
+                        Ok(Err(e)) => {
+                            r.pending = None;
+                            r.error = Some(format!("Renaming failed: {e}"));
+                            cx.notify();
+                        }
+                        Err(mpsc::TryRecvError::Empty) => {
+                            let at = cx.now() + 0.1;
+                            cx.request_frame_at(at);
+                        }
+                        Err(mpsc::TryRecvError::Disconnected) => {
+                            r.pending = None;
+                            r.error = Some("Renaming stopped without an answer".into());
+                            cx.notify();
+                        }
                     }
                 }
             }
@@ -824,6 +1431,9 @@ impl App {
         if joined_here {
             self.identity = None;
             self.ensure_session();
+        }
+        if left_here {
+            self.left_group(cx);
         }
     }
 
@@ -870,9 +1480,18 @@ impl App {
         let t = cx.theme.clone();
         let q = self.queue;
         let act = move |a: SessionAction| move |cx: &mut Cx| send(cx, q, Msg::Session(a));
-        let line = |s: String| text(&s, t.ui_text(), t.text).wrapped();
-        let muted = |s: String| text(&s, t.ui_text(), t.text_muted).wrapped();
-        let mut body = div().col().gap(12.0).p(16.0).w(DIALOG_WIDTH);
+        // Every sentence of a dialog is in the accessibility tree: what it says as a label, and what
+        // changes while it is open (progress, a failure) as a status that a screen reader reads out.
+        let line = |s: String| text(&s, t.ui_text(), t.text).wrapped().access(Access::new(Role::Label).label(&s));
+        let muted =
+            |s: String| text(&s, t.ui_text(), t.text_muted).wrapped().access(Access::new(Role::Label).label(&s));
+        let status = |s: String, color| {
+            div()
+                .child(text(&s, t.ui_text(), color).wrapped())
+                .access(Access::new(Role::Status).label(&s).live(taco_ui::Live::Polite))
+        };
+        let width = crate::view::modal_width(cx, DIALOG_WIDTH);
+        let mut body = div().col().gap(12.0).p(16.0).w(width);
         let mut buttons: Vec<Element> = Vec::new();
         let title: &str;
         match dialog {
@@ -964,55 +1583,180 @@ impl App {
             Dialog::Pair(p) => {
                 title = "Pair a device";
                 match &p.host {
-                    Ok(host) => {
+                    PairState::Ready(host) => {
                         if let Some(j) = &p.joined {
                             body = body.child(line(format!(
                                 "Device {} joined the group as \"{}\".",
                                 j.device.short(),
                                 j.name
                             )));
+                            if let Some(old) = &j.same_machine {
+                                body = body.child(muted(format!(
+                                    "It is on the same machine as \"{}\", which is still in the group. If that entry \
+                                     is the old key of this machine, remove it with the recovery code.",
+                                    old.name
+                                )));
+                            }
                         } else {
                             let left = host.expires_at().saturating_sub(unix_now());
                             body = body.child(muted(format!(
-                                "On the other device run \"Join a group\" and type this code. It works once and \
-                                     expires in {} min {} s.",
+                                "On the other device run \"Join a group\" and scan the QR code or enter the one-time \
+                                 code below (expires in {} min {} s).",
                                 left / 60,
                                 left % 60
                             )));
-                            if let Some(image) = host.qr() {
+                            let stack = width < 430.0;
+                            let mut side_by_side = if stack {
+                                div().col().items_center().gap(12.0)
+                            } else {
+                                div().row().items_center().gap(14.0)
+                            };
+                            if let Some(image) = &p.qr {
                                 let image = image.clone();
-                                body = body.child(
-                                    canvas(move |rect: Rect, scene, _| scene.image(rect, &image))
-                                        .size(216.0, 216.0)
-                                        .no_shrink()
-                                        .access(Access::new(Role::Image).label("Pairing QR code")),
+                                side_by_side = side_by_side.child(
+                                    div().border(t.line).no_shrink().child(
+                                        canvas(move |rect: Rect, scene, _| scene.image(rect, &image))
+                                            .size(144.0, 144.0)
+                                            .no_shrink()
+                                            .access(Access::new(Role::Image).label("Pairing QR code")),
+                                    ),
                                 );
                             }
                             let code = host.code();
                             let mut block = div()
                                 .col()
                                 .gap(2.0)
+                                .p(10.0)
+                                .bg(t.raised)
+                                .border(t.line)
+                                .child(text("ONE-TIME CODE", t.label_text(), t.text_muted))
+                                .child(div().h(2.0))
                                 .access(Access::new(Role::Group).label("Pairing code").value(code.to_owned()));
+                            if stack {
+                                block = block.w_full();
+                            } else {
+                                block = block.grow(1.0);
+                            }
                             let chars: Vec<char> = code.chars().collect();
                             for chunk in chars.chunks(CODE_LINE) {
-                                block = block.child(text(
-                                    chunk.iter().collect::<String>(),
-                                    t.code_text().line_height(16.0),
-                                    t.text,
-                                ));
+                                block = block.child(text(chunk.iter().collect::<String>(), t.small_mono(), t.text));
                             }
-                            body = body.child(block);
+                            side_by_side = side_by_side.child(block);
+                            body = body.child(side_by_side);
                         }
                     }
-                    Err(e) => body = body.child(line(format!("Cannot start pairing: {e}"))),
+                    PairState::Preparing(_) => {
+                        body = body.child(
+                            div()
+                                .child(muted(PREPARING.to_owned()))
+                                .access(Access::new(Role::Status).label(PREPARING).live(taco_ui::Live::Polite)),
+                        );
+                    }
+                    PairState::Failed(e) => body = body.child(status(format!("Cannot start pairing: {e}"), t.note)),
+                }
+                let ready = p.host.ready().is_some();
+                if ready && p.joined.is_none() {
+                    let label = if p.copied { "Copied" } else { "Copy code" };
+                    buttons.push(button(
+                        cx,
+                        Id::new("pair-copy"),
+                        label,
+                        ButtonKind::Secondary,
+                        act(SessionAction::CopyCode),
+                    ));
                 }
                 let close = Id::new("session-close");
-                buttons.push(button(cx, close, "Close", ButtonKind::Primary, act(SessionAction::Close)));
+                let kind = ButtonKind::Primary;
+                // The header has the "Close" of the kit; this one says what closing does here.
+                let label = if p.joined.is_some() {
+                    "Done"
+                } else if matches!(p.host, PairState::Failed(_)) {
+                    "OK"
+                } else {
+                    "Stop pairing"
+                };
+                buttons.push(button(cx, close, label, kind, act(SessionAction::Close)));
+            }
+            Dialog::Leave(l) => {
+                title = "Leave this group";
+                let what = if l.others == 0 {
+                    "This device is the only one in the group. Leaving deletes the group: its device list is \
+                     removed from this device and no other device holds it. The device key stays."
+                        .to_owned()
+                } else {
+                    format!(
+                        "The node of this device stops and the device forgets the device list of the group. \
+                         The device key stays. The {} other {} keep the group and show this device as offline \
+                         until it is removed with the recovery code.",
+                        l.others,
+                        if l.others == 1 { "device" } else { "devices" }
+                    )
+                };
+                body = body.child(muted(what));
+                if l.pending.is_some() {
+                    body = body.child(status("Leaving...".into(), t.text_muted));
+                } else {
+                    buttons.push(button(
+                        cx,
+                        Id::new("leave-confirm"),
+                        "Leave this group",
+                        ButtonKind::Primary,
+                        act(SessionAction::LeaveConfirm),
+                    ));
+                    buttons.push(button(
+                        cx,
+                        Id::new("session-close"),
+                        "Cancel",
+                        ButtonKind::Ghost,
+                        act(SessionAction::Close),
+                    ));
+                }
+                if let Some(e) = &l.error {
+                    body = body.child(status(e.clone(), t.note));
+                }
+            }
+            Dialog::Rename(r) => {
+                title = "Rename this device";
+                body = body.child(muted(
+                    "The new name is shown for this device on every device of the group. Other devices cannot change it."
+                        .into(),
+                ));
+                let hooks = InputHooks {
+                    on_submit: Some(Rc::new(move |cx, _| send(cx, q, Msg::Session(SessionAction::RenameSubmit)))),
+                    on_escape: Some(Rc::new(move |cx| send(cx, q, Msg::Session(SessionAction::Close)))),
+                    ..InputHooks::default()
+                };
+                body = body.child(input(cx, Id::new("rename-name"), "Device name", "Device name", &r.input, hooks));
+                if r.pending.is_some() {
+                    body = body.child(status("Renaming...".into(), t.text_muted));
+                }
+                if let Some(e) = &r.error {
+                    body = body.child(status(e.clone(), t.note));
+                }
+                buttons.push(button(
+                    cx,
+                    Id::new("rename-submit"),
+                    "Rename",
+                    ButtonKind::Primary,
+                    act(SessionAction::RenameSubmit),
+                ));
+                buttons.push(button(
+                    cx,
+                    Id::new("session-close"),
+                    "Cancel",
+                    ButtonKind::Ghost,
+                    act(SessionAction::Close),
+                ));
             }
             Dialog::Join(j) => {
                 title = "Join a group";
                 body = body.child(muted(
-                    "Type or paste the pairing code shown by \"Pair a device\" on the other device.".into(),
+                    (if self.services.can_scan {
+                        "Scan the QR code shown by \"Pair a device\" on the other device, or type or paste the code."
+                    } else {
+                        "Type or paste the pairing code shown by \"Pair a device\" on the other device."
+                    })
+                    .into(),
                 ));
                 let hooks = InputHooks {
                     on_submit: Some(Rc::new(move |cx, _| send(cx, q, Msg::Session(SessionAction::JoinSubmit)))),
@@ -1021,10 +1765,15 @@ impl App {
                 };
                 body = body.child(input(cx, Id::new("join-code"), "Pairing code", "taco-pair:1:...", &j.input, hooks));
                 if j.pending.is_some() {
-                    body = body.child(muted("Joining...".into()));
+                    body = body.child(status("Joining...".into(), t.text_muted));
                 }
                 if let Some(e) = &j.error {
-                    body = body.child(text(e, t.ui_text(), t.error));
+                    // What to check first; the technical detail (each path and its error) below it.
+                    let (first, detail) = e.split_once('\n').unwrap_or((e.as_str(), ""));
+                    body = body.child(status(first.to_owned(), t.note));
+                    if !detail.is_empty() {
+                        body = body.child(muted(detail.to_owned()));
+                    }
                 }
                 buttons.push(button(
                     cx,
@@ -1033,24 +1782,39 @@ impl App {
                     ButtonKind::Primary,
                     act(SessionAction::JoinSubmit),
                 ));
+                if self.services.can_scan {
+                    buttons.push(button(
+                        cx,
+                        Id::new("join-scan"),
+                        "Scan QR code",
+                        ButtonKind::Secondary,
+                        act(SessionAction::ScanQr),
+                    ));
+                }
                 buttons.push(button(
                     cx,
                     Id::new("session-close"),
-                    "Close",
+                    "Cancel",
                     ButtonKind::Ghost,
                     act(SessionAction::Close),
                 ));
             }
+            Dialog::CreateGroup(c) => {
+                title = "Recovery code of the new group";
+                body = self.create_group_parts(cx, c, body, &mut buttons);
+            }
+            Dialog::Remove(r) => {
+                title = "Remove a device from the group";
+                body = self.remove_parts(cx, r, body, &mut buttons);
+            }
         }
-        let content = div()
-            .col()
-            .child(div().px(16.0).pt(12.0).child(text(title, t.label_text().weight(600), t.text_muted)))
-            .child(body)
-            .child(div().row().gap(8.0).px(16.0).pb(16.0).children(buttons));
-        let root = cx.rect_of(Id::new("app")).unwrap_or(Rect::new(0.0, 0.0, 1280.0, 800.0));
-        let anchor = Rect::new(root.x + (root.w - DIALOG_WIDTH) / 2.0, root.y + 80.0, DIALOG_WIDTH, 0.0);
+        // The kit's dialog: a header with the title and a close button, centred in the window.
+        let content =
+            div().col().w(width).child(body).child(div().h(1.0).bg(t.line).no_shrink()).child(
+                div().row().items_center().justify_end().gap(8.0).px(16.0).py(10.0).bg(t.raised).children(buttons),
+            );
         let dismiss: Rc<dyn Fn(&mut Cx)> = Rc::new(move |cx| send(cx, q, Msg::Session(SessionAction::Close)));
-        Some(popup(cx, Id::new("session-dialog"), title, anchor, Side::Below, f64::NEG_INFINITY, dismiss, content))
+        Some(taco_ui::widgets::dialog(cx, Id::new("session-dialog"), title, dismiss, content))
     }
 }
 

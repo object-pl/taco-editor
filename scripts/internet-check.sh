@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The check of Taco over the real internet (docs/internet-check/README.md): a headless node on a
 # machine on another network (a VPS), another node on this machine, and the git remote that is the meeting
-# point of the group. Meant for LAPTOP-MZ1, which has the tablet on adb, a browser and ssh to the VPS.
+# point of the group. Meant for the Linux laptop, which has the tablet on adb, a browser and ssh to the VPS.
 #
 #   scripts/internet-check.sh install       copy taco-node to the VPS, make the group, push the demo crate
 #   scripts/internet-check.sh tasks [auto|relay]
@@ -11,6 +11,7 @@
 #   scripts/internet-check.sh tablet-handover  a session handover between this machine and the tablet, both ways
 #   scripts/internet-check.sh tablet        `cargo test` started in the Taco app on the tablet runs on the node on the VPS (not in `all`;
 #                                           TABLET_TUNNEL=1 uses a git server here reached through ssh -R and adb reverse)
+#                                           (TABLET_RELAY_SETTING=1 gives the tablet the relay as network.relay in machine.toml, not as the file `relay`)
 #   scripts/internet-check.sh peers-ref     what the git host holds in refs/taco/<group>/peers
 #   scripts/internet-check.sh all           the four checks above, then `stop`
 #   scripts/internet-check.sh stop          stop the node on the VPS (nothing else is left running)
@@ -20,7 +21,7 @@
 # log of what happened on stderr; the raw output of each run is kept in $WORK/ev.
 #
 # Environment (nothing has a default that names a real machine or account):
-#   VPS_SSH          how to reach the VPS as a user that may `sudo -u $VPS_USER`, e.g. root@host
+#   VPS_SSH          how to reach the VPS as a user that may `sudo -u $VPS_USER`, e.g. root@host (or in scripts/devices.local.env)
 #   GIT_REMOTE       https URL of the private test repository (the meeting point and the snapshot remote)
 #   TACO_SESSION_TOKEN  the token for GIT_REMOTE (never printed; written to a 0600 file on the VPS)
 #   VPS_USER         the unprivileged user the VPS node runs as (default taco-test; must exist)
@@ -34,7 +35,9 @@
 set -uo pipefail
 
 repo="$(cd "$(dirname "$0")/.." && pwd)"
-vps_ssh="${VPS_SSH:?VPS_SSH is not set}"
+. "$repo/scripts/lib/devices.sh"
+devices_require VPS_SSH || exit 1
+vps_ssh="$VPS_SSH"
 remote="${GIT_REMOTE:?GIT_REMOTE is not set}"
 : "${TACO_SESSION_TOKEN:?TACO_SESSION_TOKEN is not set}"
 vps_user="${VPS_USER:-taco-test}"
@@ -134,7 +137,7 @@ do_install() {
     install_helpers
     say "== the group"
     rm -rf "$work/gm" "$work/gtablet" "$work/proj"
-    "$node" init --group-dir "$work/gm" --name mz1 > /dev/null || return 1
+    "$node" init --group-dir "$work/gm" --name mz1 --recovery-code-file "$work/gm.code" > /dev/null || return 1
     vpsid="$(vps_as "rm -rf $vps_dir/group; $vps_dir/bin/taco-node device --group-dir $vps_dir/group" | awk '{print $NF}')"
     "$node" enroll --group-dir "$work/gm" --device "$vpsid" --name vps > /dev/null || return 1
     # The tablet is the third device: its identity is made here and pushed by `tablet` (the app has no CLI).
@@ -200,7 +203,7 @@ do_handover() {
     mkdir -p "$work/ho-gdir"
     # Both sessions use the group of the check (the same device on both sides would hold the lease twice, so A
     # is this machine's device and B is the VPS node's device).
-    cp "$work/gm/device.key" "$work/gm/group.key" "$work/gm/group.state" "$work/ho-gdir/"
+    cp "$work/gm/device.key" "$work/gm/group.state" "$work/ho-gdir/"
     "$node" run --group-dir "$work/ho-gdir" --name mz1-session --form-factor laptop --relay "$relay" \
         --repo "$a" --session-remote "$remote" > "$log_a" 2>&1 &
     local pa=$!
@@ -248,10 +251,10 @@ do_browser() {
     python3 -m http.server "$port" --bind 127.0.0.1 --directory "$dist" > "$ev/http.log" 2>&1 &
     http_pid=$!
     sleep 1
+    (cd "$repo" && cargo build -q -p taco-web-driver --bin taco-web-smoke >&2)
     t0="$(now)"
-    (cd "$repo/tests/web" && [ -d node_modules ] || npm install --no-audit --no-fund >&2)
     mkdir -p "$ev/shots"
-    (cd "$repo/tests/web" && timeout 280 node smoke.mjs --browser chromium --url "http://127.0.0.1:$port/" \
+    (cd "$repo" && timeout 280 cargo run -q -p taco-web-driver --bin taco-web-smoke -- --browser chromium --url "http://127.0.0.1:$port/" \
         --code-file "$ev/pair.code" --project "$vps_dir/webproject" --project-ssh "$vps_ssh" --out "$ev/shots") > "$ev/browser.txt" 2>&1
     local code=$?
     kill "$http_pid" 2>/dev/null
@@ -319,7 +322,10 @@ tablet_start() { # puts the project and the configuration on the tablet and star
     cp "$work/gtablet/device.key" "$work/gtablet/group.state" "$t/identity/"
     cp "$work/gtablet/device.key" "$work/gtablet/group.state" "$t/node/"
     [ "${TABLET_PEERS:-file}" = file ] && echo "$line" > "$t/node/peers.txt"
-    case "$relay" in public) : > "$t/node/relay" ;; none) ;; *) echo "$relay" > "$t/node/relay" ;; esac
+    # TABLET_RELAY_SETTING=1 gives the relay as `network.relay` in machine.toml instead of the file `relay`.
+    if [ -z "${TABLET_RELAY_SETTING:-}" ]; then
+        case "$relay" in public) : > "$t/node/relay" ;; none) ;; *) echo "$relay" > "$t/node/relay" ;; esac
+    fi
     if [ -n "${TABLET_TUNNEL:-}" ]; then
         tablet_remote="http://127.0.0.1:$tport/repo.git"
         printf '[lsp]\nrust = "off"\n[session]\nremote = "%s"\n' "$tablet_remote" > "$t/machine.toml"
@@ -328,6 +334,7 @@ tablet_start() { # puts the project and the configuration on the tablet and star
         printf '[lsp]\nrust = "off"\n[session]\nremote = "%s"\ntoken_file = "%s/token"\n' "$remote" "$tcfg" > "$t/machine.toml"
         (umask 077; printf '%s' "$TACO_SESSION_TOKEN" > "$t/token")
     fi
+    [ -n "${TABLET_RELAY_SETTING:-}" ] && printf '[network]\nrelay = "%s"\n' "$relay" >> "$t/machine.toml"
     tadb shell am force-stop "$pkg"
     tadb shell "rm -rf $tfiles/workspace $tcfg; mkdir -p $tfiles/workspace $tcfg"
     tadb push "$work/proj/." "$tfiles/workspace/" > /dev/null
@@ -427,7 +434,7 @@ do_tablet_handover() {
             | while read -r ref; do git_remote -C "$work/proj" push -q "$remote" ":$ref" >&2 || true; done
     fi
     rm -rf "$a" "$b" "$work/tho-gdir"; mkdir -p "$work/tho-gdir"
-    cp "$work/gm/device.key" "$work/gm/group.key" "$work/gm/group.state" "$work/tho-gdir/"
+    cp "$work/gm/device.key" "$work/gm/group.state" "$work/tho-gdir/"
     git_remote clone -q "$tablet_remote" "$a" 2>/dev/null && git -C "$a" checkout -q main || { say "FAIL: clone"; return 1; }
     "$node" run --group-dir "$work/tho-gdir" --name mz1-session --form-factor laptop --relay "$relay" \
         --repo "$a" --session-remote "$tablet_remote" > "$log_a" 2>&1 &

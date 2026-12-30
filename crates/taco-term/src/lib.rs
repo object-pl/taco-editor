@@ -484,6 +484,20 @@ impl Terminal {
         self.state.scrollback.get(i).map(Vec::as_slice)
     }
 
+    /// Trims only the scrollback so that at most `max_rows` used rows (scrollback plus screen)
+    /// remain; the screen itself is never shortened.
+    pub fn retain_last_rows(&mut self, max_rows: usize) {
+        let used =
+            (0..self.rows()).rev().find(|&r| self.row(r).iter().any(|c| c.ch != ' ' && !c.spacer)).map_or(0, |r| r + 1);
+        let keep_sb = max_rows.saturating_sub(used);
+        if self.state.scrollback.len() > keep_sb {
+            let drop = self.state.scrollback.len() - keep_sb;
+            self.state.scrollback.drain(..drop);
+            self.state.scrollback.shrink_to_fit();
+            self.version += 1;
+        }
+    }
+
     /// Changes the size, keeping what fits (rows are cut at the top into the scrollback).
     pub fn resize(&mut self, cols: usize, rows: usize) {
         let (cols, rows) = (cols.max(2), rows.max(2));
@@ -626,5 +640,27 @@ mod tests {
         t.resize(10, 6);
         assert_eq!(t.rows(), 6);
         assert_eq!(t.text(), "3\n4");
+    }
+
+    #[test]
+    fn retain_last_rows_trims_only_the_scrollback() {
+        let mut t = Terminal::new(12, 4);
+        for i in 0..30 {
+            if i > 0 {
+                t.feed(b"\r\n");
+            }
+            t.feed(format!("line-{i}").as_bytes());
+        }
+        assert_eq!(t.scrollback_len(), 26);
+        t.retain_last_rows(10);
+        assert_eq!(t.scrollback_len(), 6);
+        let first_kept: String = t.scrollback_row(0).unwrap().iter().map(|c| c.ch).collect();
+        assert_eq!(first_kept.trim_end(), "line-20");
+        assert_eq!(t.text(), "line-26\nline-27\nline-28\nline-29");
+
+        // Asking for fewer rows than the used screen clears scrollback without shortening the screen.
+        t.retain_last_rows(2);
+        assert_eq!(t.scrollback_len(), 0);
+        assert_eq!(t.text(), "line-26\nline-27\nline-28\nline-29");
     }
 }

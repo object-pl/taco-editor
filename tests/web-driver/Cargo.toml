@@ -1,0 +1,29 @@
+[package]
+name = "taco-web-driver"
+description = "Test-only browser driver for the web build of Taco: Chrome DevTools Protocol for Chromium, WebDriver BiDi for Firefox, over one WebSocket each"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "taco-web-smoke"
+path = "src/bin/smoke.rs"
+
+[[bin]]
+name = "taco-aria-snapshot"
+path = "src/bin/aria_snapshot.rs"
+
+[[bin]]
+name = "taco-webgl-probe"
+path = "src/bin/webgl_probe.rs"
+
+[dependencies]
+base64.workspace = true
+serde_json = "1"
+# The WebSocket client (MIT OR Apache-2.0), plain `ws://` on loopback only, so no TLS feature.
+tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }

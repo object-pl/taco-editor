@@ -1,6 +1,6 @@
 Feature: Find in files
-  The search panel lists hits with file and line, leaves out build output and opens a hit at
-  its line.
+  The find-in-files field at the bottom of the explorer lists hits with file and line in place of
+  the tree, leaves out build output, opens a hit at its line and gives the tree back on Escape.
 
   Background:
     Given the demo project is open
@@ -8,7 +8,7 @@ Feature: Find in files
   @headless @windows @android
   Scenario: A search lists the hit and opens it at its line
     When I press "ctrl-shift-f"
-    Then the region "Search" is shown
+    Then the region "Explorer" is shown
     And the text input "Search in files" is focused
     When I press "ctrl-a"
     And I press "delete"
@@ -20,3 +20,13 @@ Feature: Find in files
     And I press "enter"
     Then the tab "main.rs" is shown
     And the multiline text input "src/main.rs" has the value "    println!(\"hello\");"
+
+  @headless @windows @android
+  Scenario: Escape ends the search and the tree comes back
+    When I press "ctrl-shift-f"
+    And I type "hello"
+    And I press "enter"
+    Then there are 1 nodes with the role "list box option"
+    When I press "escape"
+    Then there are 0 nodes with the role "list box option"
+    And the region "Explorer" is shown

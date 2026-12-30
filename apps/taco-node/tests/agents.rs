@@ -105,6 +105,15 @@ fn an_agent_on_another_node_asks_the_tablet_and_its_work_is_accepted() {
         (!n.is_empty()).then_some(n)
     });
     assert_eq!(nodes, ["b"], "a hosts nothing, b hosts agents");
+    // Both devices exchange their protocol version label in gossip.
+    assert!(
+        client
+            .handles()
+            .cache
+            .members()
+            .iter()
+            .any(|s| s.id.0 == "b" && s.caps.protocol_version() == taco_node::caps::GROUP_PROTOCOL_VERSION)
+    );
 
     // Bidding for the agent picks b: a excludes agents.
     assert_eq!(connector.place("demo").as_deref(), Ok("b"));
@@ -122,6 +131,7 @@ fn an_agent_on_another_node_asks_the_tablet_and_its_work_is_accepted() {
                 repo: "demo".into(),
                 base: String::new(),
                 task: "edit src/lib.rs pub fn answer() -> u32 { 43 }".into(),
+                title: None,
             }),
         )
         .unwrap();

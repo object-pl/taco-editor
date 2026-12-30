@@ -6,7 +6,7 @@ use std::fs;
 use std::process::Command;
 
 use serde::{Deserialize, Serialize};
-use taco_exec::{Os, SnapshotId, Toolchain};
+use taco_exec::{Os, SnapshotId, Toolchain, WorkKind};
 use taco_policy::{MachineSettings, NodeId, PowerState};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -107,6 +107,79 @@ fn run_text(program: &str, args: &[&str]) -> Option<String> {
     out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
+/// The label a node announces while the owner has paused it.
+pub const PAUSED_LABEL: &str = "paused";
+
+/// The label a node announces while it is in the background: the app of a tablet that is not on the
+/// screen, a desktop node none of whose editor windows is in the front. Gossip carries it, so the
+/// other devices show the node as idle at once and not when its silence has lasted long enough.
+pub const BACKGROUND_LABEL: &str = "background";
+
+/// Current group protocol version announced in `Capabilities::labels` so gossip keeps wire
+/// compatibility with older nodes (nodes without a `proto:` label are treated as version 1).
+pub const GROUP_PROTOCOL_VERSION: u32 = 2;
+
+const PROTOCOL_PREFIX: &str = "proto:";
+const BUILD_VERSION_PREFIX: &str = "ver:";
+
+/// Label carrying this node's protocol version in gossip.
+pub fn protocol_label(version: u32) -> String {
+    format!("{PROTOCOL_PREFIX}{version}")
+}
+
+/// Label carrying this node's build version in gossip.
+pub fn build_version_label(version: &str) -> String {
+    format!("{BUILD_VERSION_PREFIX}{version}")
+}
+
+/// The label a node announces for a work kind it excludes for every project. The exclusions travel
+/// in the labels, which gossip already carries, so the gossip format stays as it was and an older
+/// node in the group is still understood.
+pub fn excluded_label(kind: WorkKind) -> String {
+    format!("no:{kind}")
+}
+
+/// The settings of a machine with the labels its gossip carries: its own, and the exclusions that hold
+/// for every project.
+pub fn with_announced_exclusions(settings: &MachineSettings) -> MachineSettings {
+    let mut out = settings.clone();
+    for e in settings.exclusions.iter().filter(|e| e.project.is_none()) {
+        out.labels.insert(excluded_label(e.kind));
+    }
+    out
+}
+
+impl Capabilities {
+    /// Whether the node announced that it takes no work of `kind`.
+    pub fn excludes(&self, kind: WorkKind) -> bool {
+        self.labels.contains(&excluded_label(kind))
+    }
+
+    /// Whether the node announced that the owner paused it.
+    pub fn paused(&self) -> bool {
+        self.labels.contains(PAUSED_LABEL)
+    }
+
+    /// Whether the node announced that it is in the background.
+    pub fn background(&self) -> bool {
+        self.labels.contains(BACKGROUND_LABEL)
+    }
+
+    /// Protocol version announced by this node, defaulting to `1` for older nodes that do not send
+    /// a `proto:<n>` label.
+    pub fn protocol_version(&self) -> u32 {
+        self.labels
+            .iter()
+            .find_map(|l| l.strip_prefix(PROTOCOL_PREFIX).and_then(|v| v.parse::<u32>().ok()))
+            .unwrap_or(1)
+    }
+
+    /// Build version announced by this node, if present.
+    pub fn build_version(&self) -> Option<&str> {
+        self.labels.iter().find_map(|l| l.strip_prefix(BUILD_VERSION_PREFIX)).filter(|s| !s.is_empty())
+    }
+}
+
 impl Capabilities {
     /// Gathers the capabilities of this machine. The labels come from the owner's settings;
     /// the form factor is the owner's statement too, since a machine cannot tell a laptop
@@ -192,6 +265,28 @@ mod tests {
     }
 
     #[test]
+    fn exclusions_for_every_project_and_a_pause_travel_in_the_labels() {
+        let settings = MachineSettings::from_toml(
+            "labels = [\"firmowa\"]
+[[exclude]]
+kind = \"build\"
+[[exclude]]
+kind = \"test\"
+project = \"demo\"
+",
+        )
+        .unwrap();
+        let announced = with_announced_exclusions(&settings);
+        let mut c = Capabilities::gather_local(&announced, FormFactor::Laptop, &Fixed(PowerState::Mains));
+        assert!(c.excludes(WorkKind::Build));
+        // An exclusion for one project is not an exclusion of the kind.
+        assert!(!c.excludes(WorkKind::Test));
+        assert!(c.labels.contains("firmowa") && !c.paused());
+        c.labels.insert(PAUSED_LABEL.to_owned());
+        assert!(c.paused());
+    }
+
+    #[test]
     fn load_is_the_share_of_busy_cores() {
         let settings = MachineSettings::default();
         let mut caps = Capabilities::gather_local(&settings, FormFactor::Desktop, &Fixed(PowerState::Mains));
@@ -202,5 +297,17 @@ mod tests {
         assert_eq!(s.load(), 0.25);
         s.running = 9;
         assert_eq!(s.load(), 1.0);
+    }
+
+    #[test]
+    fn protocol_and_build_version_travel_in_labels_with_v1_default() {
+        let mut c =
+            Capabilities::gather_local(&MachineSettings::default(), FormFactor::Desktop, &Fixed(PowerState::Mains));
+        assert_eq!(c.protocol_version(), 1);
+        assert_eq!(c.build_version(), None);
+        c.labels.insert(protocol_label(GROUP_PROTOCOL_VERSION));
+        c.labels.insert(build_version_label("0.2.0"));
+        assert_eq!(c.protocol_version(), GROUP_PROTOCOL_VERSION);
+        assert_eq!(c.build_version(), Some("0.2.0"));
     }
 }

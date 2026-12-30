@@ -7,7 +7,7 @@ what is known not to work. The rules behind it are in `docs/spec.md`, section 5.
 
 ## What is exposed
 
-Every widget describes itself with an `Access` (`crates/taco-ui/src/a11y.rs`). `Ui::accessibility_update`
+Every widget describes itself with an `Access` (`src/a11y.rs` of object-kit-apps). `Ui::accessibility_update`
 turns the laid out UI into an AccessKit `TreeUpdate`; `taco-platform-winit` hands it to AccessKit's Windows
 adapter (UI Automation) or Android adapter (`AccessibilityNodeInfo`), `taco-platform-web` to the ARIA mirror.
 A widget with an action and no node fails `Ui::audit_accessibility`, and `A11yTree::audit` fails a control
@@ -22,15 +22,15 @@ the shell, a file, the palette, search, every panel, every menu and both themes.
 | Single-line field | Role text input with label, placeholder, value and one run; `SetTextSelection` works too. |
 | Completion list | A list box named "Completions" with an option per entry (label, kind or detail, position "2 of 7", selected). The text area names the active option and says it is expanded, so the platform reports the active option as the focus: NVDA says "println!, macro, 1 of 6" and TalkBack reads the option. Up, Down, Enter and Tab work as before; the click action on an option accepts it (a double tap in TalkBack, Invoke in UI Automation). |
 | Diagnostics | Underlined in the text. At the caret: in the description of the text area and, when the caret arrives on one by moving (not by typing), in the live region of the status bar ("error: FIXME must be fixed before release"). F8 and Shift+F8 say "Problem 1 of 3, error: ..." The Problems panel lists them as list items. |
-| Status bar | One group named "Status" with the caret position, the language and the unsaved count; it is not a live region, so moving the caret says nothing. Beside it a polite live region whose name is the message: the session state, agent requests and the last message of the editor ("Saved src/main.rs", "Test explorer: 12 tests ..."). |
+| Status | There is no status bar; the status line is at the right end of the top bar. One group named "Status" with the caret position, the language and the unsaved count (the editor shows them in the right end of its tab strip); it is not a live region, so moving the caret says nothing. Inside it a polite live region whose name is the message: the session state, agent requests and the last message of the editor ("Saved src/main.rs", "Test explorer: 12 tests ..."). |
 | Tasks and tests | Status lines "Task status" and "Test summary" are polite live regions; the test tree, the output and the details are named groups. |
 | Agents | The panel is a region with named buttons and a prompt field. A permission request is a group "Approval request: ... asks ..." with the buttons Allow once and Reject, and a line in the live region of the status bar. The activity log is a status that is not live, so a working agent does not talk. |
 | Dialogs | The command palette and the menus are dialogs, named and modal. The focus moves into them when they open and back to where it was when they close. |
 | Panels | Opening a panel from a command (Problems, Tasks, Tests, Agents, References, Changes) puts the focus in its body; Escape in a panel, or closing it, gives the focus back to the open file. Escape in the terminal goes to the program in it. |
 | Regions | F6 and Shift+F6 move the focus between the side panel, the editor and the bottom panel. Every region is a named landmark. |
 | Tabs, tree, lists, menus | Tab list "Open files" with tabs that say whether they are selected and a Close button each; a tree with levels, expanded state and positions; list boxes with positions; menus with shortcuts. |
-| Focus | Every focused element shows a one pixel ring in the focus colour; the text area and the terminal show their caret instead. |
-| Contrast and motion | "Theme: Toggle high contrast" (Ctrl+Alt+H) switches to the high contrast theme (7:1 for text, tested), "Theme: Toggle reduced motion" (Ctrl+Alt+M) stops the caret blink and the fades. |
+| Focus | The focused element shows a one pixel ring in the focus colour after a key; after a press of the pointer only text fields and the current row of a tree or a list show it (`docs/look.md`, "Focus"). The text area and the terminal show their caret instead. |
+| Contrast and motion | "Theme: Toggle high contrast" (Ctrl+Alt+H) switches to the matching high contrast theme, Contrast Night for a dark theme and Contrast Day for a light one (7:1 for text, tested for every theme; `docs/look.md`), "Theme: Choose theme" lists the eight themes, "Theme: Toggle reduced motion" (Ctrl+Alt+M) stops the caret blink and the fades. |
 | Text size | On Windows the window follows the display scaling (DPI) of the monitor. On Android the editor follows the density of the screen; the font size of the system settings is not followed yet (see the gaps). |
 
 Two rules came out of the checks on Windows and explain choices that look odd in the tree:
@@ -65,9 +65,9 @@ Two rules came out of the checks on Windows and explain choices that look odd in
 | UI Automation | `scripts/windows-vm-a11y.sh`, `scripts/windows-vm/uia-a11y.ps1` | what NVDA and Narrator read: Text pattern (text, selection, move by line, word and character, Select, bounding rectangles), names and control types, the focus on the active completion option, Invoke, the live region event (`LiveRegionChanged`, caught with the COM client), focus return |
 | NVDA itself | `scripts/windows-vm-a11y.sh --nvda`, `scripts/windows-vm/nvda-a11y.ps1` | a portable NVDA with the silent synthesizer and its log at the input/output level: the text it said for the keys of the four actions |
 | Android | `scripts/a11y-android.sh`, `tests/acceptance/examples/a11y_android.rs`, `scripts/acceptance-android.sh` | `uiautomator dump` after each stage: EditText with the whole text, content description, focus, the live region, the completion options; the scenarios on the tablet |
-| Browser | `tests/web/aria-snapshot.mjs`, `taco_platform_web::aria::html_of` | the mirror pages of the flow read with the accessibility tree of Chromium (names, roles, states, text per line) |
+| Browser | `taco-aria-snapshot` (`tests/web-driver`), `taco_platform_web::aria::html_of` | the mirror pages of the flow read with the accessibility tree of Chromium (`Accessibility.getFullAXTree`: names, roles, states, text per line); in Firefox, which has no call for its tree, the roles and names are read from the DOM of the mirror |
 
-Results of the run of 2026-12-02 (LAPTOP-MZ1, Windows VM, Galaxy Tab A9+ with Android 16, after the line break and
+Results of the run of 2026-12-02 (the Linux laptop, Windows VM, Galaxy Tab A9+ with Android 16, after the line break and
 the window of the text area were changed) are in `docs/a11y-check/`; the run of 2026-12-01 is in the history of git:
 
 - `windows-uia.txt`: 52 checks of the UI Automation run, all true (the new one: the char after the caret at the end
@@ -84,11 +84,11 @@ the window of the text area were changed) are in `docs/a11y-check/`; the run of 
 cargo test -p taco-app --test screen_reader                  # the tree tests
 cargo test -p taco-acceptance --test acceptance              # all features, headless
 TACO_DRIVER=loopback cargo test -p taco-acceptance --test acceptance
-scripts/windows-vm-a11y.sh [--no-build] [--nvda]            # LAPTOP-MZ1: UI Automation, optionally NVDA
+scripts/windows-vm-a11y.sh [--no-build] [--nvda]            # the Linux laptop: UI Automation, optionally NVDA
 scripts/acceptance-windows-vm.sh                            # the features on the VM through the endpoint
-scripts/a11y-android.sh                                      # LAPTOP-MZ1: the tablet, uiautomator
+scripts/a11y-android.sh                                      # the Linux laptop: the tablet, uiautomator
 scripts/acceptance-android.sh                                # the features on the tablet
-TACO_ARIA_HTML_DIR=out cargo test -p taco-app --test screen_reader && node tests/web/aria-snapshot.mjs out
+TACO_ARIA_HTML_DIR=out cargo test -p taco-app --test screen_reader && cargo run -p taco-web-driver --bin taco-aria-snapshot -- out [--browser chromium|firefox]
 ```
 
 ### NVDA in the VM
@@ -217,6 +217,7 @@ it on.
 
 ## Known gaps
 
+- The phone layout has not been run with TalkBack. The swipe between panels is a gesture that TalkBack's own swipes (explore by touch) replace; the panel button and its list are the way a TalkBack user changes panel, and they have roles and labels (`Panel: Explorer`, a menu of check boxes).
 - Windows: AccessKit's adapter does not implement `GetVisibleRanges` (it returns nothing). NVDA reads the caret
   without it; a magnifier that follows the text may not.
 - A Narrator or JAWS user hears the invisible char at the end of a line as the synthesizer treats U+200B;

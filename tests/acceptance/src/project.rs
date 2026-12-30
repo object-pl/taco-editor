@@ -60,7 +60,14 @@ impl Project {
         // `TACO_DEMO_SHELL` names the shell of the machine the project is copied to.
         let shell = std::env::var("TACO_DEMO_SHELL")
             .unwrap_or_else(|_| if cfg!(windows) { "cmd.exe" } else { "sh" }.to_owned());
-        self.write(".taco/settings.toml", &format!("[terminal]\nshell = \"{shell}\"\n"));
+        // Auto save is off, so that saving stays a step of the scenario; `use_auto_save` turns it on.
+        self.write(".taco/settings.toml", &format!("auto_save = false\n[terminal]\nshell = \"{shell}\"\n"));
+    }
+
+    /// Turns auto save on in the project's settings; the demo project has it off.
+    pub fn use_auto_save(&self) {
+        let settings = self.read(".taco/settings.toml").unwrap_or_default();
+        self.write(".taco/settings.toml", &settings.replace("auto_save = false", "auto_save = true"));
     }
 
     /// Adds `src/lib.rs`, which calls `answer`, and points the project's language server at the
@@ -126,9 +133,13 @@ impl Drop for Project {
 /// has a `Cargo.toml` and a rust-analyzer installed on the machine would put its own messages
 /// in the status line the scenarios read.
 pub fn quiet_host() -> taco_app::HostPaths {
-    let dir = std::env::temp_dir().join(format!("taco-acceptance-host-{}", std::process::id()));
+    // A folder for each window: the layout of the panels is kept next to the machine settings, and a
+    // scenario must not start with the layout the one before it left.
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("taco-acceptance-host-{}-{n}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("a folder for the host settings");
     let machine = dir.join("machine.toml");
-    std::fs::write(&machine, "[lsp]\nrust = \"off\"\n").expect("the machine settings");
+    std::fs::write(&machine, "auto_save = false\n[lsp]\nrust = \"off\"\n").expect("the machine settings");
     taco_app::HostPaths { group: None, machine: Some(machine), identity: None }
 }

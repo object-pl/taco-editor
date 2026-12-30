@@ -18,6 +18,7 @@ use crate::model::*;
 pub struct Methods {
     pub initialize: &'static str,
     pub new_session: &'static str,
+    pub load_session: &'static str,
     pub prompt: &'static str,
     pub cancel: &'static str,
     pub update: &'static str,
@@ -30,15 +31,47 @@ pub trait Dialect: Send + Sync {
     fn methods(&self) -> &'static Methods;
     fn initialize_params(&self) -> Value;
     fn new_session_params(&self, cwd: &str) -> Value;
+    fn new_session_params_with_mcp(&self, cwd: &str, mcp_servers: &[Value]) -> Value {
+        let mut params = self.new_session_params(cwd);
+        if !mcp_servers.is_empty()
+            && let Some(obj) = params.as_object_mut()
+        {
+            obj.insert("mcpServers".into(), Value::Array(mcp_servers.to_vec()));
+        }
+        params
+    }
     fn session_id(&self, result: &Value) -> Result<String>;
+    /// Whether the agent advertised `agentCapabilities.loadSession: true` in `initialize`.
+    fn supports_load_session(&self, init_result: &Value) -> bool;
+    /// Parameters for `session/load` to resume an existing conversation in `cwd`.
+    fn load_session_params(&self, session: &str, cwd: &str, mcp_servers: &[Value]) -> Value;
     /// The parameters of the call that puts a new session into the mode in which the agent asks before it
     /// acts, when the agent offers one and the session is not in it already. Taco decides what is
     /// allowed without asking in the project's `[agents]` rules, not in the agent's own settings.
-    fn ask_mode_params(&self, new_session: &Value, session: &str) -> Option<Value>;
+    fn ask_mode_params(&self, new_session: &Value, session: &str) -> Option<Value> {
+        self.mode_params(new_session, session, SessionMode::Default)
+    }
+    /// The parameters of the call that puts a session into `mode`, when the agent offers it in its
+    /// answer to `session/new` or `session/load` and the session is not in it already.
+    fn mode_params(&self, new_session: &Value, session: &str, mode: SessionMode) -> Option<Value>;
+    /// The modes of [`SessionMode`] the agent offers in its answer to `session/new` or
+    /// `session/load`, and the ACP id of the mode the session is in.
+    fn offered_modes(&self, new_session: &Value) -> (Vec<SessionMode>, Option<String>);
+    /// The parameters of `session/set_mode` for `mode`.
+    fn set_mode_params(&self, session: &str, mode: SessionMode) -> Value;
     fn prompt_params(&self, session: &str, text: &str) -> Value;
     fn cancel_params(&self, session: &str) -> Value;
-    /// `None` for updates Taco has no use for (user message echoes, mode changes, command lists).
+    /// `None` for updates Taco has no use for (user message echoes, command lists).
     fn decode_update(&self, params: &Value) -> Option<Update>;
+    /// Whether a `session/update` notification is a user prompt chunk (`user_message_chunk`),
+    /// which separates turns when `session/load` replays a conversation.
+    fn is_user_message(&self, _params: &Value) -> bool {
+        false
+    }
+    /// The protocol message id of an `agent_message_chunk`, when the agent sends one.
+    fn message_id<'a>(&self, _params: &'a Value) -> Option<&'a str> {
+        None
+    }
     fn decode_permission(&self, params: &Value) -> Result<RawPermission>;
     fn encode_outcome(&self, outcome: &Outcome) -> Value;
     fn decode_prompt_result(&self, result: &Value) -> PromptResult;
@@ -63,6 +96,7 @@ pub struct V1;
 static V1_METHODS: Methods = Methods {
     initialize: "initialize",
     new_session: "session/new",
+    load_session: "session/load",
     prompt: "session/prompt",
     cancel: "session/cancel",
     update: "session/update",
@@ -163,13 +197,41 @@ impl Dialect for V1 {
             .ok_or_else(|| AgentError::Protocol("session/new answered without a sessionId".into()))
     }
 
-    fn ask_mode_params(&self, new_session: &Value, session: &str) -> Option<Value> {
+    fn supports_load_session(&self, init_result: &Value) -> bool {
+        init_result
+            .get("agentCapabilities")
+            .and_then(|c| c.get("loadSession"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+    }
+
+    fn load_session_params(&self, session: &str, cwd: &str, mcp_servers: &[Value]) -> Value {
+        json!({"sessionId": session, "cwd": cwd, "mcpServers": mcp_servers})
+    }
+
+    fn mode_params(&self, new_session: &Value, session: &str, mode: SessionMode) -> Option<Value> {
         let modes = new_session.get("modes")?;
-        if text(modes, "currentModeId") == Some("default") {
+        if text(modes, "currentModeId") == Some(mode.acp_id()) {
             return None;
         }
-        let offered = modes.get("availableModes")?.as_array()?.iter().any(|m| text(m, "id") == Some("default"));
-        offered.then(|| json!({"sessionId": session, "modeId": "default"}))
+        let offered = modes.get("availableModes")?.as_array()?.iter().any(|m| text(m, "id") == Some(mode.acp_id()));
+        offered.then(|| self.set_mode_params(session, mode))
+    }
+
+    fn offered_modes(&self, new_session: &Value) -> (Vec<SessionMode>, Option<String>) {
+        let Some(modes) = new_session.get("modes") else { return (Vec::new(), None) };
+        let mut offered: Vec<SessionMode> = modes
+            .get("availableModes")
+            .and_then(Value::as_array)
+            .map(|list| list.iter().filter_map(|m| text(m, "id").and_then(SessionMode::from_acp)).collect())
+            .unwrap_or_default();
+        offered.sort();
+        offered.dedup();
+        (offered, text(modes, "currentModeId").map(str::to_owned))
+    }
+
+    fn set_mode_params(&self, session: &str, mode: SessionMode) -> Value {
+        json!({"sessionId": session, "modeId": mode.acp_id()})
     }
 
     fn prompt_params(&self, session: &str, prompt: &str) -> Value {
@@ -183,7 +245,16 @@ impl Dialect for V1 {
     fn decode_update(&self, params: &Value) -> Option<Update> {
         let update = params.get("update")?;
         match text(update, "sessionUpdate")? {
-            "agent_message_chunk" => content_text(update).map(Update::Message),
+            "agent_message_chunk" => content_text(update).map(|mut text| {
+                // Keep adapter-injected MCP status notices on their own line so they can never
+                // merge with the following streamed reply chunks.
+                if update.pointer("/_meta/claudeCode/kind").and_then(Value::as_str) == Some("mcpServerStatus")
+                    && !text.ends_with('\n')
+                {
+                    text.push('\n');
+                }
+                Update::Message(text)
+            }),
             "agent_thought_chunk" => content_text(update).map(Update::Thought),
             "tool_call" => Some(Update::ToolCall(ToolCall {
                 id: text(update, "toolCallId")?.to_owned(),
@@ -212,8 +283,18 @@ impl Dialect for V1 {
                 ))
             }
             "usage_update" => Some(Update::Usage(usage_of(update))),
+            "current_mode_update" => text(update, "currentModeId").map(|id| Update::Mode(id.to_owned())),
             _ => None,
         }
+    }
+
+    fn is_user_message(&self, params: &Value) -> bool {
+        params.get("update").and_then(|u| text(u, "sessionUpdate")) == Some("user_message_chunk")
+    }
+
+    fn message_id<'a>(&self, params: &'a Value) -> Option<&'a str> {
+        let update = params.get("update")?;
+        (text(update, "sessionUpdate") == Some("agent_message_chunk")).then(|| text(update, "messageId")).flatten()
     }
 
     fn decode_permission(&self, params: &Value) -> Result<RawPermission> {
@@ -240,7 +321,14 @@ impl Dialect for V1 {
                 })
             })
             .collect();
-        Ok(RawPermission { session, tool, options, edits: edits_of(call) })
+        let meta_tool_name = call
+            .get("_meta")
+            .and_then(|m| m.get("claudeCode"))
+            .and_then(|c| c.get("toolName"))
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        let command = call.get("rawInput").and_then(|r| r.get("command")).and_then(Value::as_str).map(str::to_owned);
+        Ok(RawPermission { session, tool, options, edits: edits_of(call), meta_tool_name, command })
     }
 
     fn encode_outcome(&self, outcome: &Outcome) -> Value {
@@ -271,6 +359,14 @@ mod tests {
         assert_eq!(
             update(json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "hi"}})),
             Some(Update::Message("hi".into()))
+        );
+        assert_eq!(
+            update(json!({
+                "sessionUpdate": "agent_message_chunk",
+                "content": {"type": "text", "text": "MCP server taco-present failed"},
+                "_meta": {"claudeCode": {"kind": "mcpServerStatus", "server": "taco-present", "status": "failed"}}
+            })),
+            Some(Update::Message("MCP server taco-present failed\n".into()))
         );
         assert_eq!(update(json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "image"}})), None);
         let call = update(json!({
@@ -329,6 +425,16 @@ mod tests {
         assert_eq!(raw.tool.paths, vec!["/w/src/lib.rs"]);
         assert_eq!(raw.options.iter().map(|o| o.id.as_str()).collect::<Vec<_>>(), ["once", "always", "reject"]);
         assert_eq!(raw.edits, vec![EditPreview::new("/w/src/lib.rs", Some("a\n"), "a\nb\n")]);
+        assert_eq!(raw.command, None);
+        let bash = V1
+            .decode_permission(&json!({
+                "sessionId": "s",
+                "toolCall": {"toolCallId": "t", "title": "git status", "kind": "execute",
+                             "rawInput": {"command": "git status", "description": "Show status"}},
+                "options": [{"optionId": "once", "kind": "allow_once", "name": "Allow once"}]
+            }))
+            .unwrap();
+        assert_eq!(bash.command.as_deref(), Some("git status"));
 
         // A tool call starts with empty raw input and no path, the path comes with the next update.
         let Some(Update::ToolCall(call)) = update(json!({
@@ -420,6 +526,28 @@ mod tests {
     }
 
     #[test]
+    fn the_offered_modes_are_the_ones_a_device_may_choose() {
+        let claude = json!({"modes": {"currentModeId": "auto", "availableModes": [
+            {"id": "auto"}, {"id": "plan"}, {"id": "default"}, {"id": "acceptEdits"}, {"id": "bypassPermissions"}]}});
+        assert_eq!(
+            V1.offered_modes(&claude),
+            (vec![SessionMode::Default, SessionMode::AcceptEdits, SessionMode::Plan], Some("auto".to_owned()))
+        );
+        assert_eq!(V1.offered_modes(&json!({"sessionId": "s"})), (Vec::new(), None));
+        assert_eq!(V1.mode_params(&claude, "s", SessionMode::Plan), Some(json!({"sessionId": "s", "modeId": "plan"})));
+        let no_plan = json!({"modes": {"currentModeId": "default", "availableModes": [{"id": "default"}]}});
+        assert_eq!(V1.mode_params(&no_plan, "s", SessionMode::Plan), None);
+        assert_eq!(
+            V1.set_mode_params("s", SessionMode::AcceptEdits),
+            json!({"sessionId": "s", "modeId": "acceptEdits"})
+        );
+        let update =
+            json!({"sessionId": "s", "update": {"sessionUpdate": "current_mode_update", "currentModeId": "plan"}});
+        assert_eq!(V1.decode_update(&update), Some(Update::Mode("plan".into())));
+        assert!(!Update::Mode("plan".into()).is_activity() && Update::Message("x".into()).is_activity());
+    }
+
+    #[test]
     fn outcomes_encode_as_the_protocol_wants() {
         assert_eq!(
             V1.encode_outcome(&Outcome::Selected("a".into())),
@@ -432,5 +560,16 @@ mod tests {
     fn only_version_one_is_known() {
         assert_eq!(for_version(1).unwrap().version(), 1);
         assert!(matches!(for_version(2), Err(AgentError::UnsupportedVersion(2))));
+    }
+
+    #[test]
+    fn load_session_capability_and_params_follow_acp_v1() {
+        assert!(V1.supports_load_session(&json!({"agentCapabilities": {"loadSession": true}})));
+        assert!(!V1.supports_load_session(&json!({"agentCapabilities": {"loadSession": false}})));
+        assert!(!V1.supports_load_session(&json!({})));
+        let params = V1.load_session_params("sess-42", "/work/a1", &[json!({"name": "taco-present"})]);
+        assert_eq!(params["sessionId"], "sess-42");
+        assert_eq!(params["cwd"], "/work/a1");
+        assert_eq!(params["mcpServers"].as_array().unwrap().len(), 1);
     }
 }

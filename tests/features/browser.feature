@@ -26,3 +26,14 @@ Feature: A session in the browser
     And I click the button "Problems"
     Then a list box option containing "mismatched types" is shown
     And a list box option containing "src/main.rs line 2" is shown
+
+  Scenario: The browser offers no removal of a device
+    Given a node hosts a session of the demo project
+    When the session is opened in a browser through the relay
+    And I press "ctrl-alt-g"
+    Then a tree item containing "test-node" is shown
+    When I click a tree item containing "test-node"
+    Then no button containing "from group..." is shown
+    When I press "ctrl-shift-p"
+    And I type "Remove the selected device"
+    Then no list box option containing "Remove the selected device" is shown

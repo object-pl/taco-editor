@@ -225,7 +225,7 @@ impl Device {
         let config = Temp::new(&format!("{name}-config"));
         std::fs::write(
             config.0.join("machine.toml"),
-            format!("[lsp]\nrust = \"off\"\n[session]\nremote = \"{remote_url}\"\n"),
+            format!("auto_save = false\n[lsp]\nrust = \"off\"\n[session]\nremote = \"{remote_url}\"\n"),
         )
         .expect("machine settings");
         Device { name, driver: None, checkout, config, launcher: None }

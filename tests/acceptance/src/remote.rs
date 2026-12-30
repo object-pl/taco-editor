@@ -17,7 +17,7 @@ use taco_automation::host::Hosted;
 use taco_automation::{ActionKind, Client, Config, Target, Traversal, TreeSnapshot, Unit};
 use taco_platform::headless::HeadlessWindow;
 use taco_platform::{App, Context};
-use taco_platform_windows::WindowsPlatform;
+use taco_platform_desktop::DesktopPlatform;
 
 use crate::driver::{Driver, DriverError, Profile, Result};
 
@@ -53,9 +53,20 @@ impl RemoteDriver {
     pub fn reset_ui(&mut self) -> Result<()> {
         self.client.key("escape")?;
         // Chords need a focused element to travel from (a fresh start on the tablet has none,
-        // and a closed tab takes its focus with it). The explorer may be hidden by the search
-        // view of an earlier scenario; its rail button works with any focus.
-        self.client.act(Target::find("button", "Explorer"), ActionKind::Click)?;
+        // and a closed tab takes its focus with it). The explorer and the editor may have been hidden by
+        // an earlier scenario; their rail buttons work with any focus, and press a panel on only when it is off.
+        for panel in ["Explorer", "Editor"] {
+            let tree = self.client.tree()?;
+            if tree.find("button", panel).and_then(|n| n.toggled.as_deref()) != Some("true") {
+                self.client.act(Target::find("button", panel), ActionKind::Click)?;
+            }
+        }
+        // A search that was left on (a hit was opened) shows its results in place of the tree; Escape in
+        // its field ends it.
+        if self.client.tree()?.find("tree", "Project files").is_none() {
+            self.client.act(Target::find("text input", "Search in files"), ActionKind::Focus)?;
+            self.client.key("escape")?;
+        }
         self.client.act(Target::find("tree", "Project files"), ActionKind::Focus)?;
         for _ in 0..40 {
             let tree = self.client.tree()?;
@@ -67,7 +78,7 @@ impl RemoteDriver {
         }
         // The bottom panel: a click works with any focus; Ctrl+J would go to the terminal when
         // it has focus, and a key that toggles the Problems panel would close one that is open.
-        for panel in ["Terminal", "Problems"] {
+        for panel in ["Terminal", "Problems", "Tasks", "Test explorer", "Agents", "Source control", "References"] {
             let tree = self.client.tree()?;
             if tree.find("button", panel).and_then(|n| n.toggled.as_deref()) == Some("true") {
                 self.client.act(Target::find("button", panel), ActionKind::Click)?;
@@ -140,7 +151,7 @@ impl Loopback {
                 let mut app = Hosted::new(shell, Some(config));
                 let server = app.server().expect("the endpoint is bound");
                 tx.send((server.addr().to_string(), server.token().to_owned())).expect("the test is waiting");
-                let (mut platform, mut window) = (WindowsPlatform::new(), HeadlessWindow::default());
+                let (mut platform, mut window) = (DesktopPlatform::new().without_trash(), HeadlessWindow::default());
                 let start = Instant::now();
                 while !flag.load(Ordering::Relaxed) {
                     let now = start.elapsed().as_secs_f64();

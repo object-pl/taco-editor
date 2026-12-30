@@ -11,7 +11,7 @@ use taco_ui::widgets::{
     TabsState, TreeCallbacks, TreeState, button, editor_slot, input, list, menu, panel, split, status_bar, tabs,
     toggle, tree,
 };
-use taco_ui::{Cx, Element, Entity, Id, RustacoEditor, Side, Theme, div, text};
+use taco_ui::{Cx, Element, Entity, Id, RustacoEditor, Side, Theme, ThemeExt, div, text};
 
 use crate::files;
 
@@ -104,7 +104,7 @@ impl Gallery {
             menu: None,
             restore_focus: None,
         };
-        let tabs_state = TabsState { active: "src/lib.rs".into() };
+        let tabs_state = TabsState::new("src/lib.rs");
         Gallery {
             app: cx.new_entity(app),
             tree: cx.new_entity(tree_state),
@@ -236,7 +236,7 @@ impl Gallery {
             .child(button(cx, ids::more(), "More", ButtonKind::Ghost, move |cx| {
                 let anchor = cx.rect_of(ids::more()).unwrap_or_default();
                 let now = cx.now();
-                cx.update(&more_menu, |m, _| *m = MenuState { active: 0, opened_at: now });
+                cx.update(&more_menu, |m, _| *m = MenuState::opened(now));
                 cx.update(&app, |a, _| {
                     a.menu = Some((anchor, None));
                     a.restore_focus = Some(ids::more());
@@ -259,7 +259,7 @@ impl Gallery {
             .h(t.bar_height() + 8.0)
             .px(12.0)
             .no_shrink()
-            .bg(t.panel)
+            .bg(t.paper)
             .border(t.line)
             .child(
                 div().row().items_center().gap(16.0).child(text("TACO GALLERY", t.label_text(), t.text)).child(toolbar),
@@ -285,7 +285,7 @@ impl Gallery {
             on_open: Some(Rc::new(move |cx, id| g.open_file(cx, id))),
             on_menu: Some(Rc::new(move |cx, node, anchor| {
                 let now = cx.now();
-                cx.update(&menu_state, |m, _| *m = MenuState { active: 0, opened_at: now });
+                cx.update(&menu_state, |m, _| *m = MenuState::opened(now));
                 cx.update(&app, |a, _| {
                     a.menu = Some((anchor, Some(node.to_owned())));
                     a.restore_focus = Some(ids::tree());
@@ -334,7 +334,7 @@ impl Gallery {
             |cx, i, _| {
                 let t = &cx.theme;
                 let (kind, message, place) = problem(i);
-                let kind_color = if kind == "error" { t.error } else { t.text_muted };
+                let kind_color = if kind == "error" { t.note } else { t.text_muted };
                 RowContent {
                     element: div()
                         .row()

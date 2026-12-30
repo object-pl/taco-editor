@@ -34,3 +34,5 @@ tokio = { version = "1", default-features = false, features = ["sync", "rt", "ma
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }
 iroh = { workspace = true, features = ["test-utils"] }
+# The access control of the relay in tests/relay.rs; the same crate iroh's test-utils runs.
+iroh-relay = { version = "1.5", features = ["server"] }

@@ -41,6 +41,10 @@ pub struct Options {
     pub client_decorations: bool,
     /// The icon of the window and the taskbar entry.
     pub icon: Option<WindowIcon>,
+    /// Linux: the application id of the window (the Wayland `app_id`, the X11 class of `WM_CLASS`). Shells match it
+    /// to the desktop file of the same name (`<app_id>.desktop`) to give the window the icon and name of its
+    /// launcher. Other systems ignore it.
+    pub app_id: Option<String>,
 }
 
 /// An RGBA bitmap for the window icon.
@@ -59,6 +63,7 @@ impl Default for Options {
             exit_after_frames: None,
             client_decorations: false,
             icon: None,
+            app_id: None,
         }
     }
 }
@@ -75,6 +80,18 @@ pub fn run<P: Platform + 'static>(
     app: impl App + 'static,
     options: Options,
 ) -> Result<(), PlatformError> {
+    run_with_window(event_loop, platform, app, options, |_| {})
+}
+
+/// Like [`run`], calling `on_window` once when the native winit window is created (used by
+/// desktop platforms to attach child views such as `wry` WebView2).
+pub fn run_with_window<P: Platform + 'static>(
+    event_loop: EventLoop<UserEvent>,
+    platform: P,
+    app: impl App + 'static,
+    options: Options,
+    on_window: impl FnMut(Arc<Window>) + 'static,
+) -> Result<(), PlatformError> {
     let exit_after =
         options.exit_after_frames.or_else(|| std::env::var("TACO_EXIT_AFTER").ok().and_then(|v| v.parse().ok()));
     let mut host = Host {
@@ -82,6 +99,7 @@ pub fn run<P: Platform + 'static>(
         options,
         platform,
         app: Box::new(app),
+        on_window: Box::new(on_window),
         window: None,
         adapter: None,
         gpu: None,
@@ -93,6 +111,7 @@ pub fn run<P: Platform + 'static>(
         frames: 0,
         exit_after,
         exit: false,
+        unfocused: false,
     };
     event_loop.run_app(&mut host).map_err(|e| PlatformError(e.to_string()))
 }
@@ -102,6 +121,7 @@ struct Host<P: Platform> {
     options: Options,
     platform: P,
     app: Box<dyn App>,
+    on_window: Box<dyn FnMut(Arc<Window>)>,
     window: Option<Arc<Window>>,
     adapter: Option<Adapter>,
     gpu: Option<(Renderer, WindowSurface)>,
@@ -116,6 +136,8 @@ struct Host<P: Platform> {
     frames: u32,
     exit_after: Option<u32>,
     exit: bool,
+    /// The window lost the focus and has not got it back: the app was told `Paused`.
+    unfocused: bool,
 }
 
 /// The `Window` port over a winit window and its accessibility adapter.
@@ -166,6 +188,16 @@ impl taco_platform::Window for WinitWindow<'_> {
         self.window.is_maximized()
     }
 
+    fn corner_radius(&self) -> f32 {
+        if !self.client_decorations {
+            return 0.0;
+        }
+        let preference = crate::corner::preference(self.window);
+        let fullscreen = self.window.fullscreen().is_some();
+        let at_96 = crate::corner::radius_at_96_dpi(preference, self.window.is_maximized(), fullscreen);
+        crate::corner::logical_radius(at_96, self.window.scale_factor() as f32, self.scale())
+    }
+
     fn drag_window(&mut self) {
         if let Err(e) = self.window.drag_window() {
             log::warn!("drag the window: {e}");
@@ -203,6 +235,8 @@ impl taco_platform::Window for WinitWindow<'_> {
             CursorIcon::ResizeVertical => WinitCursor::NsResize,
             CursorIcon::ResizeNwSe => WinitCursor::NwseResize,
             CursorIcon::ResizeNeSw => WinitCursor::NeswResize,
+            CursorIcon::Grab => WinitCursor::Grab,
+            CursorIcon::Grabbing => WinitCursor::Grabbing,
         });
     }
 
@@ -307,9 +341,23 @@ impl<P: Platform> ApplicationHandler<UserEvent> for Host<P> {
                     .with_visible(false);
                 if let Some(icon) = &self.options.icon {
                     match Icon::from_rgba(icon.rgba.clone(), icon.width, icon.height) {
-                        Ok(icon) => attributes = attributes.with_window_icon(Some(icon)),
+                        Ok(icon) => {
+                            // The taskbar and Alt+Tab use the big icon, the title bar the small one.
+                            #[cfg(windows)]
+                            {
+                                use winit::platform::windows::WindowAttributesExtWindows as _;
+                                attributes = attributes.with_taskbar_icon(Some(icon.clone()));
+                            }
+                            attributes = attributes.with_window_icon(Some(icon));
+                        }
                         Err(e) => log::warn!("window icon: {e}"),
                     }
+                }
+                // winit keeps one name for the Wayland app id and the X11 class; either extension trait sets it.
+                #[cfg(all(unix, not(target_os = "android"), not(target_os = "macos"), not(target_os = "ios")))]
+                if let Some(id) = &self.options.app_id {
+                    use winit::platform::wayland::WindowAttributesExtWayland as _;
+                    attributes = attributes.with_name(id.clone(), id.clone());
                 }
                 // A frameless window keeps the shadow and the border of the system.
                 #[cfg(windows)]
@@ -320,6 +368,7 @@ impl<P: Platform> ApplicationHandler<UserEvent> for Host<P> {
                 let w = Arc::new(event_loop.create_window(attributes).expect("create a window"));
                 self.adapter = Some(Adapter::with_event_loop_proxy(event_loop, &w, self.proxy.clone()));
                 w.set_visible(true);
+                (self.on_window)(w.clone());
                 self.window = Some(w.clone());
                 w
             }
@@ -329,7 +378,6 @@ impl<P: Platform> ApplicationHandler<UserEvent> for Host<P> {
             Ok((renderer, surface)) => {
                 log::info!("rendering with {}", renderer.backend);
                 eprintln!("rendering with {}", renderer.backend);
-                window.set_title(&format!("{} ({})", self.options.title, renderer.backend));
                 self.gpu = Some((renderer, surface));
             }
             Err(e) => {
@@ -387,7 +435,15 @@ impl<P: Platform> ApplicationHandler<UserEvent> for Host<P> {
         // forward the activity callbacks; a desktop window that loses focus is also a good
         // moment for a snapshot (spec 6).
         if let WindowEvent::Focused(false) = event {
+            self.unfocused = true;
             self.dispatch(event_loop, Event::Lifecycle(Lifecycle::Paused));
+        }
+        // The way back: without it the app would stay paused for good, and the node of this device
+        // (which follows the lifecycle) would never wake.
+        if let WindowEvent::Focused(true) = event
+            && std::mem::take(&mut self.unfocused)
+        {
+            self.dispatch(event_loop, Event::Lifecycle(Lifecycle::Resumed));
         }
         if let Some(e) = self.converter.convert(&event, scale) {
             self.dispatch(event_loop, e);

@@ -11,6 +11,10 @@
 //! | definition | `fn NAME` in the same document, else `answer` in `src/util/mod.rs` |
 //! | references | every occurrence of the word in the document, and for `answer` also its definition in `src/util/mod.rs` |
 //! | diagnostics | a warning on every `TODO` word, an error on every `FIXME` word |
+//! | rename | every occurrence of the word in the document, and for `answer` also its definition in `src/util/mod.rs` |
+//! | formatting | the blanks at the end of every line are removed |
+//! | code actions | on `TODO`: replace it with `DONE`, or remove it; on `FIXME`: ten numbered replacements, `fixed_1` to `fixed_10` |
+//! | signature help | inside the brackets of a call: `NAME(left: u32, right: u32)`, with the second parameter active after a comma |
 //!
 //! [`serve_stdio`] is the program (`taco-fake-lsp`), [`in_process`] a client on a thread of this
 //! process, for hosts that cannot start a program (the tablet).
@@ -20,8 +24,8 @@ use std::ops::Range;
 
 use rustaco_core::TextModel;
 use rustaco_lsp::{
-    CompletionItem, Connection, Context, Diagnostic, Features, Hover, LanguageService, Location, LspClient, Severity,
-    TextEdit, serve,
+    CodeAction, CompletionItem, Connection, Context, Diagnostic, Features, Hover, LanguageService, Location, LspClient,
+    Severity, SignatureHelp, TextEdit, WorkspaceEdit, serve,
 };
 
 /// The path of the library file the server knows a function in.
@@ -79,6 +83,10 @@ impl LanguageService for FakeService {
         f.definition = true;
         f.references = true;
         f.diagnostics = true;
+        f.rename = true;
+        f.formatting = true;
+        f.code_actions = true;
+        f.signature_help = Some(vec!['(', ',']);
         f
     }
 
@@ -171,6 +179,72 @@ impl LanguageService for FakeService {
             out.push(Location::remote(uri, serde_json_range(0, 7, 13)));
         }
         out
+    }
+
+    fn rename(&mut self, cx: &Context, at: usize, new_name: &str) -> Option<WorkspaceEdit> {
+        let (_, w) = word_at(cx.model, at)?;
+        let here = words(&cx.model.text()).into_iter().filter(|(_, x)| *x == w);
+        let mut edit = WorkspaceEdit::local(here.map(|(r, _)| TextEdit::new(r, new_name)).collect());
+        if w == "answer"
+            && !cx.uri.ends_with(UTIL)
+            && let Some(uri) = sibling(cx.uri, UTIL)
+        {
+            let there = serde_json::json!({ "range": serde_json_range(0, 7, 13), "newText": new_name });
+            edit.other.push((uri, vec![there]));
+        }
+        Some(edit)
+    }
+
+    fn formatting(&mut self, cx: &Context, _tab_size: usize, _insert_spaces: bool) -> Vec<TextEdit> {
+        let mut out = Vec::new();
+        let mut start = 0;
+        for line in cx.model.text().split('\n') {
+            let (all, kept) = (line.chars().count(), line.trim_end_matches([' ', '\t']).chars().count());
+            if kept < all {
+                out.push(TextEdit::new(start + kept..start + all, ""));
+            }
+            start += all + 1;
+        }
+        out
+    }
+
+    fn code_actions(&mut self, cx: &Context, range: Range<usize>) -> Vec<CodeAction> {
+        let Some((at, w)) = word_at(cx.model, range.start) else { return Vec::new() };
+        let replace = |title: String, text: &str| {
+            let mut action = CodeAction::new(title);
+            action.edit = Some(WorkspaceEdit::local(vec![TextEdit::new(at.clone(), text)]));
+            action
+        };
+        match w.as_str() {
+            "TODO" => {
+                vec![replace("Replace TODO with DONE".to_owned(), "DONE"), replace("Remove the TODO".to_owned(), "")]
+            }
+            "FIXME" => (1..=10).map(|n| replace(format!("Fix number {n}"), &format!("fixed_{n}"))).collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    fn signature_help(&mut self, cx: &Context, at: usize) -> Option<SignatureHelp> {
+        let before: Vec<char> = cx.model.text().chars().take(at).collect();
+        let (mut depth, mut commas, mut open) = (0, 0, None);
+        for (i, c) in before.iter().enumerate().rev() {
+            match c {
+                '\n' => break,
+                ')' => depth += 1,
+                '(' if depth == 0 => {
+                    open = Some(i);
+                    break;
+                }
+                '(' => depth -= 1,
+                ',' if depth == 0 => commas += 1,
+                _ => {}
+            }
+        }
+        let (_, name) = word_at(cx.model, open?)?;
+        let params = vec!["left: u32".to_owned(), "right: u32".to_owned()];
+        let mut help = SignatureHelp::new(vec![(format!("{name}(left: u32, right: u32)"), None, params)]);
+        help.active_parameter = commas.min(1);
+        Some(help)
     }
 }
 

@@ -55,8 +55,13 @@ impl Completion {
 
     /// The first visible row, so that the selected row is inside the window.
     fn window_start(&self) -> usize {
-        self.selected.saturating_sub(ROWS - 1).min(self.filtered.len().saturating_sub(ROWS))
+        window_start(self.selected, self.filtered.len())
     }
+}
+
+/// The first of the [`ROWS`] rows shown of a list of `n` with row `selected` in sight.
+pub(super) fn window_start(selected: usize, n: usize) -> usize {
+    selected.saturating_sub(ROWS - 1).min(n.saturating_sub(ROWS))
 }
 
 pub(super) fn is_word(c: char) -> bool {
@@ -374,7 +379,7 @@ impl App {
             e.view.reveal(e.doc.rope(), sel.head);
         });
         self.close_completion(cx);
-        cx.request_focus(ids::editor(&path));
+        cx.request_focus(self.active_editor_element(cx).unwrap_or_else(|| ids::editor(&path)));
     }
 
     /// The completion list as a floating card at the start of the word, if one is open.
@@ -401,7 +406,7 @@ impl App {
             return None;
         }
         let buffer = live.buffer(&path)?;
-        let area = cx.rect_of(ids::editor(&path))?;
+        let area = cx.rect_of(self.active_editor_element(cx)?)?;
         let caret = cx.read(&buffer.editor, |e| e.view.position_rect(e.doc.rope(), start))?;
         let anchor = taco_render::Rect::new(area.x + caret.x, area.y + caret.y, 0.0, caret.height);
         let t = cx.theme.clone();

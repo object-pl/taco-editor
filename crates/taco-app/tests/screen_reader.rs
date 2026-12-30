@@ -24,7 +24,7 @@ impl TempDir {
         std::fs::create_dir_all(dir.join("src")).unwrap();
         std::fs::create_dir_all(dir.join(".taco")).unwrap();
         // No real server: the scripted one is attached by hand where a test wants it.
-        std::fs::write(dir.join(".taco/settings.toml"), "[lsp]\nrust = \"off\"\n").unwrap();
+        std::fs::write(dir.join(".taco/settings.toml"), "auto_save = false\n[lsp]\nrust = \"off\"\n").unwrap();
         std::fs::write(dir.join("Cargo.toml"), "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n").unwrap();
         std::fs::write(dir.join("src/main.rs"), "fn main() {\n    println!(\"hello\");\n}\n").unwrap();
         std::fs::write(dir.join("src/lib.rs"), "mod util;\n\npub fn run() -> u32 {\n    util::answer()\n}\n").unwrap();
@@ -488,7 +488,9 @@ fn every_surface_has_names_states_and_a_consistent_tree() {
         // The palette and its list close with Escape; for the rest it does no harm.
         h.key("escape");
     }
-    for kind in [taco_app::MenuKind::File, taco_app::MenuKind::View, taco_app::MenuKind::Go] {
+    for kind in
+        [taco_app::MenuKind::File, taco_app::MenuKind::View, taco_app::MenuKind::Go, taco_app::MenuKind::Settings]
+    {
         let rect = h.ui.rect_of(ids::menu_button(kind.name())).unwrap_or_default();
         h.app.handle(&mut h.ui.cx, Msg::ShowMenu(kind, rect));
         h.frames(4);
@@ -506,12 +508,12 @@ fn f6_cycles_the_regions_and_escape_goes_back_to_the_file() {
     h.open("src/main.rs");
     h.command("view.problems");
     let editor = ids::editor("src/main.rs");
-    assert!(h.ui.cx.focus_within(Id::new("bottom-panel")), "opening a panel moves the focus into it");
+    assert!(h.ui.cx.focus_within(taco_app::Panel::Problems.element()), "opening a panel moves the focus into it");
     h.key("escape");
     assert_eq!(h.ui.focused(), Some(editor), "Escape in a panel goes back to the file");
     // The side panel, the editor and the bottom panel, in that order, and round again.
     h.key("f6");
-    assert!(h.ui.cx.focus_within(Id::new("bottom-panel")), "F6 from the editor goes to the bottom panel");
+    assert!(h.ui.cx.focus_within(taco_app::Panel::Problems.element()), "F6 from the editor goes to the bottom panel");
     h.key("f6");
     assert_eq!(h.ui.focused(), Some(ids::tree()), "then round to the side panel");
     h.key("f6");
@@ -521,7 +523,7 @@ fn f6_cycles_the_regions_and_escape_goes_back_to_the_file() {
     // Closing the panel the focus is in gives the focus to the file.
     h.key("f6");
     h.key("f6");
-    assert!(h.ui.cx.focus_within(Id::new("bottom-panel")));
+    assert!(h.ui.cx.focus_within(taco_app::Panel::Problems.element()));
     h.command("view.problems");
     assert_eq!(h.ui.focused(), Some(editor), "a panel that closes under the focus hands it to the file");
 }
@@ -546,7 +548,7 @@ fn a_popup_is_a_modal_dialog_and_gives_the_focus_back() {
 
 impl Harness {
     /// The mirror page of the current tree; written to `TACO_ARIA_HTML_DIR/<name>.html` when that
-    /// is set, so that a browser test (`tests/web/aria-snapshot.mjs`) can read it.
+    /// is set, so that `taco-aria-snapshot` (`tests/web-driver`) can read it in a browser.
     fn mirror(&self, name: &str) -> String {
         let html = taco_platform_web::aria::html_of(&self.ui.accessibility_update());
         if let Some(dir) = std::env::var_os("TACO_ARIA_HTML_DIR") {

@@ -24,13 +24,16 @@ pub mod error;
 pub mod host;
 pub mod inbox;
 pub mod model;
+pub mod present;
+pub mod present_mcp;
+pub mod publish;
 pub mod review;
 pub mod rpc;
 pub mod status;
 pub mod wire;
 pub mod worktree;
 
-pub use agent::{Agent, AgentSpec, relative_to_worktree};
+pub use agent::{Agent, AgentSpec, ResumeMode, relative_to_worktree};
 pub use connector::{AgentsConnector, InProcess};
 pub use dialect::{Dialect, V1};
 pub use error::AgentError;
@@ -39,6 +42,15 @@ pub use inbox::{
     ApprovalDecision, Change, Inbox, InboxError, Pending, PermissionRequest, RequestId, ResolvedBy, Submitted,
 };
 pub use model::{Outcome, StopReason, ToolKind};
-pub use status::{AgentEvent, AgentSnapshot, AgentStatus, Tokens};
-pub use wire::{AGENTS_ALPN, AgentRequest, AgentResponse, NodeInfo, PendingView, StartSpec};
+pub use present::{
+    CommandArgSpec, CommandInfo, EditorGroupInfo, EditorViewInfo, ElementKind, FileEditSpec, FocusedInfo,
+    HighlightStyle, LayoutInfo, MarkTarget, NamedElement, PRESENT_PROTOCOL_VERSION, PRESENT_TOOL_NAMES, PanelState,
+    PathScope, PresentCommand, PresentEnvelope, PresentHub, PresentToolClass, SettingInfo, SettingLayer, TabState,
+    TextRange, ThemeInfo, Tone, UiAction, UiActionReply, UiControlMode, UiEvent, UiSnapshot, classify_present_mcp_tool,
+    classify_present_tool_name, extract_present_mcp_tool, validate_web_url,
+};
+pub use status::{AgentEvent, AgentSnapshot, AgentStatus, Tokens, derive_session_title};
+pub use wire::{
+    AGENTS_ALPN, ActivityEntry, AgentRequest, AgentResponse, DeleteInfo, Deleted, NodeInfo, PendingView, StartSpec,
+};
 pub use worktree::{Worktree, WorktreeManager};

@@ -39,10 +39,19 @@ Feature: Agent permission requests
 
   Scenario: An agent started from the panel is placed by bidding
     Given the nodes of the group are up and the tablet shows the agents panel
-    When I focus the text input "Agent name"
-    And I type "scout"
-    And I focus the text input "Task for the agent"
+    When I focus the text input "Prompt"
     And I type "say hello"
-    And I click the button "Start agent"
-    Then a list box option containing "scout on desktop" is shown
-    And the status line contains "started scout on desktop"
+    And I click the button "Start session"
+    Then the button "Session: say hello (agent/say-hello) on desktop" is shown
+    And the status line contains "started say hello on desktop"
+    When I click the button "Agent sessions"
+    Then a list box option containing "say hello (agent/say-hello) on desktop" is shown
+
+  Scenario: A finished session can be deleted from the tablet across the group
+    Given an agent runs on a node on the branch "agent/example"
+    And the tablet shows the agents panel
+    When I click the button "Session actions"
+    And I click the menu item "Delete session..."
+    Then the dialog "Delete session" is shown
+    When I click the button "Delete session"
+    Then the agent "example" is gone from the node and its worktree is removed

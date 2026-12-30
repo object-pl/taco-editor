@@ -4,6 +4,13 @@ use taco_identity::IdentityError;
 /// the group.
 pub const CLOSE_REFUSED: u32 = 403;
 
+/// Application close code (with [`BACKGROUND_REASON`]) of a node that closes its endpoint because
+/// its app went to the background: the device is asleep, not gone.
+pub const CLOSE_BACKGROUND: u32 = 410;
+
+/// The reason text sent with [`CLOSE_BACKGROUND`].
+pub const BACKGROUND_REASON: &[u8] = b"background";
+
 #[derive(Debug, thiserror::Error)]
 pub enum NetError {
     #[error("cannot start the endpoint: {0}")]
@@ -13,6 +20,9 @@ pub enum NetError {
     /// The peer closed the connection because this device is not a member of its group.
     #[error("the peer refused this device: {0}")]
     Refused(String),
+    /// This node does not call the device: the group does not admit it (it was removed).
+    #[error("{0} is not a member of the group")]
+    NotMember(String),
     #[error("connection failed: {0}")]
     Io(String),
     /// The peer handled the request and answered with an error.

@@ -58,6 +58,22 @@ fn slow_command(secs: u32) -> (&'static str, Vec<String>) {
     }
 }
 
+/// The announcer of an earlier step may still hold its port for a moment after it returned (the endpoint
+/// closes on its own thread), so a start that fails to bind is tried again for a few seconds.
+async fn run_when_the_port_is_free(
+    config: impl Fn() -> RunConfig,
+) -> std::io::Result<Option<taco_node_runner::runner::Finished>> {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        match run(config(), std::future::pending()).await {
+            Err(e) if e.to_string().contains("bind") && Instant::now() < deadline => {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+            other => return other,
+        }
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_status_shows_the_group_the_peer_the_task_and_the_warm_project_and_a_pause_declines() {
     let (a_dir, b_dir) = (temp("a"), temp("b"));
@@ -121,7 +137,7 @@ async fn the_status_shows_the_group_the_peer_the_task_and_the_warm_project_and_a
     // Paused: b declines and says the owner paused it; a has nobody else, so no node runs it.
     node.set_paused(true);
     assert!(node.status().paused);
-    let declined = tokio::time::timeout(Duration::from_secs(60), run(announce(1), std::future::pending()))
+    let declined = tokio::time::timeout(Duration::from_secs(60), run_when_the_port_is_free(|| announce(1)))
         .await
         .unwrap()
         .unwrap()
@@ -129,7 +145,7 @@ async fn the_status_shows_the_group_the_peer_the_task_and_the_warm_project_and_a
     assert!(declined.report.is_none(), "nobody ran it");
     assert!(declined.why_here.contains("paused"), "{}", declined.why_here);
     node.set_paused(false);
-    let resumed = tokio::time::timeout(Duration::from_secs(90), run(announce(1), std::future::pending()))
+    let resumed = tokio::time::timeout(Duration::from_secs(90), run_when_the_port_is_free(|| announce(1)))
         .await
         .unwrap()
         .unwrap()

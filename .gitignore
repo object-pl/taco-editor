@@ -7,7 +7,17 @@ build/
 local.properties
 spikes/text-area/android/app/src/main/jniLibs/
 apps/gallery/android/app/src/main/jniLibs/
-# The web bundle and the browser test tools (scripts/build-web.sh, tests/web)
+# The web bundle (scripts/build-web.sh)
 /web/dist/
-/tests/web/node_modules/
-/tests/web/package-lock.json
+
+# Links to internal systems; the repository is public (AGENTS.md)
+AGENTS.local.md
+mutants.out/
+mutants.out.old/
+mutants-pr.diff
+mutants-pr.log
+# Installed copies of agent-config/ (scripts/install-agent-config.sh)
+/.claude/
+
+# Machine-specific values of the device scripts (scripts/devices.example.env)
+scripts/devices.local.env

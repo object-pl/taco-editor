@@ -12,11 +12,13 @@
 
 pub mod bid;
 pub mod caps;
+pub mod group;
 pub mod history;
 pub mod launch;
 pub mod lsp;
 pub mod sched;
 pub mod score;
+pub mod shell;
 pub mod transport;
 
 use std::io;

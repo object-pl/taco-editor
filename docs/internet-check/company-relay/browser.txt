@@ -1,0 +1,7 @@
+[chromium] ready: backend=Gl on ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver) project=demo fonts=6 lsp=starting
+[chromium] tree has 21 nodes; roles: Window, Group, Toolbar, Image, Button, Region, Tree, TreeItem, Splitter, Status
+[chromium] main.rs is open in a tab
+[chromium] typed into the editor
+[chromium] saved: the file on the node has the typed text
+[chromium] rust-analyzer reported 2 problem(s), lsp=ready
+[chromium] the problems panel lists: warning: expected due to this, src/main.rs line 3 | error: mismatched types, src/main.rs line 3

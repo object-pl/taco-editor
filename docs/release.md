@@ -6,7 +6,7 @@ Taco publishes two channels on GitHub Releases of this repository. The installer
 | Channel | Trigger | Built from | Assets live in | Version |
 |---|---|---|---|---|
 | stable | a tag `v*` | the tagged commit | the release of the tag | the tag without `v`, e.g. `0.1.0` |
-| preview | every night at 01:23 UTC, and `workflow_dispatch` | `develop` (a dispatch: the branch it is started from) | the rolling pre-release `preview`, whose tag moves to the built commit | `0.0.0-preview.<YYYYMMDD>.<run number>` |
+| preview | every night at 01:23 UTC, and `workflow_dispatch` | `develop` (a dispatch: the branch it is started from) | the rolling pre-release `preview`, whose tag moves to the built commit | `<next patch after the latest stable>-preview.<YYYYMMDD>.<run number>`, e.g. `0.1.1-preview.20261203.19` after v0.1.0 (`0.0.0-…` before the first stable release) |
 
 The workflow is `.github/workflows/release.yml`. GitHub runs a schedule only from the workflow file on the
 default branch (`main`), so the nightly build starts once `develop` has been merged into `main`; a
@@ -17,68 +17,72 @@ dispatch needs the file there too. The scheduled run checks out `develop`.
 | Package | Target | Archive | Contents (at the top level, no wrapping folder) |
 |---|---|---|---|
 | `taco-editor` | `x86_64-pc-windows-msvc` | `taco-editor-<version>-x86_64-pc-windows-msvc.zip` | `taco.exe` |
-| `taco-editor` | `x86_64-unknown-linux-gnu` | `taco-editor-<version>-x86_64-unknown-linux-gnu.tar.zst` | `taco` |
+| `taco-editor` | `x86_64-unknown-linux-gnu` | `taco-editor-<version>-x86_64-unknown-linux-gnu.tar.zst` | `taco`, `share/icons/hicolor/<size>x<size>/apps/taco.png` (16 to 256 px) |
 | `taco-node` | `x86_64-pc-windows-msvc` | `taco-node-<version>-x86_64-pc-windows-msvc.zip` | `taco-tray.exe`, `taco-node.exe` |
-| `taco-node` | `x86_64-unknown-linux-gnu` | `taco-node-<version>-x86_64-unknown-linux-gnu.tar.zst` | `taco-node` |
+| `taco-node` | `x86_64-unknown-linux-gnu` | `taco-node-<version>-x86_64-unknown-linux-gnu.tar.zst` | `taco-tray`, `taco-node` |
+| `taco-agent` | `x86_64-pc-windows-msvc` | `taco-agent-<version>-x86_64-pc-windows-msvc.zip` | `taco-agent.exe` |
+| `taco-agent` | `x86_64-unknown-linux-gnu` | `taco-agent-<version>-x86_64-unknown-linux-gnu.tar.zst` | `taco-agent` |
 | `taco-android` | `aarch64-linux-android` | `taco-android-<version>-aarch64-linux-android.apk` | the signed APK (`pl.taco.editor`) |
-| `rust-analyzer`, `node-runtime`, `agent-kilo` | both desktop targets | `<package>-<pinned version>-<target>.zip` / `.tar.zst` | see "Upstream packages" |
+| `rust-analyzer` | both desktop targets | `<package>-<pinned version>-<target>.zip` / `.tar.zst` | see "Upstream packages" |
 
-Every desktop archive also holds `LICENSE`, `THIRD-PARTY-NOTICES.txt` (the licence texts of the crates in
-the binaries, from `cargo about` with `about.toml` and `about.hbs`) and `licenses/` (the font and icon
-licences of `assets/fonts`). Linux archives are `tar.zst` because the installer's design names that
+Every desktop archive also holds `LICENSE` and `THIRD-PARTY-NOTICES.txt` (the licence texts of the crates in
+the binaries, from `cargo about` with `about.toml` and `about.hbs`); the archives of `taco-editor` and `taco-node` hold `licenses/` (the font and icon
+licences of `assets/fonts`), the one of `taco-agent` does not, because the agent has neither. Linux archives are `tar.zst` because the installer's design names that
 format; the Linux binaries are built on Ubuntu 22.04 and need glibc 2.35 or newer. Windows binaries link
 the C runtime statically. `scripts/package-release.sh` makes an archive from a cargo `release` folder.
 
 `release/packages.json` holds what the feed says besides the archives: title, licence, dependencies, an optional
 `version` (the pin of an upstream package, see below) and the workloads. A package without an archive in a run is left out of the feed, and so is a workload
 without packages. The workspace version is `0.0.0`; the version of a release is the one in the file
-names and the feed, and it is not written into the binaries yet.
+names and the feed. The editor binaries (`taco`, and the library of the APK) carry the version of their release, set by
+the build as `TACO_VERSION` (see "Updates from inside the editor"); a build without it is a development build.
+
+`taco-agent` is built from `crates/taco-agent` in the same two jobs as the editor and the node and is listed with
+its own version, the one of the release. The workload `agents` holds only `taco-agent`: Kilo CLI and `node-runtime` were
+dropped on 2026-12-03, so the installer and the feed carry no Node.js. The installer writes the `[agents.kinds.taco]` entry
+of `machine.toml` for it (`docs/agents.md`, "Taco agent").
+
+What the Linux installer needs from the archives (the installer repository describes what it does with them): the editor
+archive holds the icons in the icon-theme layout, `share/icons/hicolor/<size>x<size>/apps/taco.png`, made from
+`assets/icons/rustaco.png` with `make-icon` of the installer repository (`cargo run -p make-icon -- assets/icons/rustaco.png
+assets/icons/hicolor --hicolor taco`, the mark centred in a transparent square, 16, 24, 32, 48, 64, 128 and 256 px) and committed
+in `assets/icons/hicolor`. The installer copies them to `~/.local/share/icons/hicolor`, writes
+`~/.local/share/applications/pl.taco.editor.desktop` (`Icon=taco`, `StartupWMClass=pl.taco.editor`, "Open with Taco"
+for folders) and links `~/.local/bin/taco`. `pl.taco.editor` is the application id that the editor window sets
+(`taco-platform-winit`, `Options::app_id`): Wayland shells match a window to its launcher by the file name, X11 shells by
+`StartupWMClass`. The node archive holds `taco-tray` next to `taco-node`; the installer starts the tray after an install and
+registers it for the login of the user in `~/.config/autostart/taco-tray.desktop`, the file the tray's own menu writes too.
+The Windows archives need no such files: the icon is in the `.exe`.
 
 ## Upstream packages
 
-Three packages are not built from this repository. Their pins are in `release/upstream.json`; the jobs
+One package is not built from this repository. Its pin is in `release/upstream.json`; the jobs
 `upstream-windows` and `upstream-linux` of the workflow run `scripts/package-upstream.sh <package> <target> dist` for each
 and the `publish` job puts the archives on the release next to the others. The feed lists them like any package: the
 URL is an asset of the release of the channel (not an upstream URL, which differs from the sentence in the installer's
 `DESIGN.md`), the `sha256` is the one of the Taco-built archive, and `version` is the pinned upstream version, not the
 version of the release. The installer reads only `.zip` and `.tar.zst` archives with the files at the top level;
-rust-analyzer ships a `.gz` on Linux and Node.js a `.tar.xz` inside a wrapper folder, so a repackaging is needed in any case.
+rust-analyzer ships a `.gz` on Linux, so a repackaging is needed in any case. The script reads the pins with `jq`, which the GitHub runners have.
 
 | Package | Pin | Licence | Contents of the archive | Source of the pin |
 |---|---|---|---|---|
 | `rust-analyzer` | 0.3.3138 (tag 2026-11-30) | MIT OR Apache-2.0 | `rust-analyzer[.exe]`, `licenses/LICENSE-MIT`, `licenses/LICENSE-APACHE` (copied from the repository at that tag into `release/licenses/rust-analyzer`) | the sha256 of the files of the GitHub release |
-| `node-runtime` | 26.14.0 (LTS "Lithium") | MIT | `node[.exe]`, `LICENSE` (the text of the official archive, which lists the licences of the bundled components), `licenses/INDEX.txt`. No npm. | the sha256 of the official archive; the script also compares it with `SHASUMS256.txt` of nodejs.org |
-| `agent-kilo` | `@kilocode/cli` 7.4.22 | MIT | the same layout. Entry script: `node_modules/@kilocode/cli/bin/kilo`, started with `node`; the program is the `@kilocode/cli-<os>-<arch>` package next to it | `release/agents/kilo/package-lock.json` |
 
-`agent-kilo` depends on `node-runtime`. The workloads are `rust` (`rust-analyzer`) and `agents` (`node-runtime`
-and `agent-kilo`). Nothing in the feed declares system entries for them; the installer knows them by package id and writes
-the `[agents.kinds.*]` entries of `machine.toml` (`docs/agents.md`).
-
-How an npm package is made: `npm ci --ignore-scripts --omit=dev` from the committed lockfile, on a runner of the target's
-own OS with Node.js 26.14.0 (the platform binaries are optional packages, so each OS installs its own). No install script
-ever runs, and the lockfile fixes every version with its integrity hash, so the result is the same on each run. Then the
-script deletes `node_modules/.bin` (the installer refuses links in an archive; the entry script is started by path), checks
-that no link is left, checks the installed version against the pin and runs `scripts/collect-licenses.mjs`: the licence,
-notice and copying files of every package in `node_modules` go to `licenses/<name>@<version>/` and `licenses/INDEX.txt` lists
-name, version and the licence field. A licence field of the form `SEE LICENSE IN <file>` copies that file.
+The workloads are `rust` (`rust-analyzer`) and `agents` (`taco-agent`, built here, see "Packages"). Nothing in the feed declares system entries for them; the installer knows them by package id and writes
+the `[agents.kinds.taco]` entry of `machine.toml` (`docs/agents.md`).
 
 **Licence rule.** The release and the feed contain only code under a permissive licence (MIT, Apache-2.0, BSD, ISC and
 similar). A proprietary agent is not packaged: Claude Code (`@agentclientprotocol/claude-agent-acp` is Apache-2.0, but it
 depends on `@anthropic-ai/claude-agent-sdk` and on the platform package that holds the `claude` program, both under
 Anthropic's terms) is not in the feed as an archive. The installer fetches such an agent from its publisher on the user's
-machine, after the user accepts the publisher's licence. `@kilocode/cli` is MIT; the licence field of
-`@kilocode/cli-linux-x64*` says "SEE LICENSE IN LICENSE" and the file is MIT.
+machine, after the user accepts the publisher's licence.
 
-Sizes of the archives (Linux / Windows): rust-analyzer 12 / 14 MB, node-runtime 36 / 37 MB, agent-kilo 101 / 129 MB.
-Unpacked, `agent-kilo` is 475 MB on Windows.
+Size of the archives (Linux / Windows): rust-analyzer 12 / 14 MB.
 
-**Bumping a pin.** rust-analyzer and Node.js: change `version`, `url`, `sha256` in `release/upstream.json` (and `shasums`
-for Node.js), the same `version` in `release/packages.json`, and for rust-analyzer the licence files if they changed. The `version` of rust-analyzer is the number its binary reports with `--version` (`rust-analyzer 0.3.3138-standalone` for the tag 2026-11-30, so `0.3.3138`), not the date tag, which stays in `tag` and is used in the download URL; the number has to rise with each pin, because the installer compares versions as semver. `taco-feed` refuses a package version that is not `MAJOR.MINOR.PATCH[-pre]`. An npm agent:
-in `release/agents/<name>` change the version in `package.json`, run `npm install --package-lock-only --ignore-scripts`,
-commit both files, and change `version` in the two JSON files above. A unit test of `taco-feed` fails when the two JSON files
+**Bumping a pin.** Change `version`, `url`, `sha256` in `release/upstream.json`, the same `version` in `release/packages.json`, and the licence files if they changed. The `version` of rust-analyzer is the number its binary reports with `--version` (`rust-analyzer 0.3.3138-standalone` for the tag 2026-11-30, so `0.3.3138`), not the date tag, which stays in `tag` and is used in the download URL; the number has to rise with each pin, because the installer compares versions as semver. `taco-feed` refuses a package version that is not `MAJOR.MINOR.PATCH[-pre]`. A unit test of `taco-feed` fails when the two JSON files
 disagree on a version.
 
-**Cost.** The archives are rebuilt only when a pin, a lockfile or a script changes: the jobs restore `dist` from a cache
+**Cost.** The archives are rebuilt only when a pin or a script changes: the jobs restore `dist` from a cache
 keyed on the hash of those files. The `publish` job uploads all of them on every preview run, because the preview release deletes
 the assets that are not in `dist` (about 330 MB per night, both targets). A stable release uploads them once, to the release of its tag.
 
@@ -156,6 +160,34 @@ write access to this repository in the other one). A change of the installer tha
 The bootstrapper reads this repository's feed (stable or preview, the channel it was built for), installs the installer
 and opens the window, where the workloads and packages are chosen. `TacoSetup.exe` is not code-signed yet, so SmartScreen warns
 once. Stable downloads work from the first `v*` tag of both repositories on.
+
+## Updates from inside the editor
+
+The editor looks at the signed feed of its own channel and offers a newer version. Nothing is downloaded or installed
+without the person saying yes; the editor's side is in `docs/updates.md`.
+
+- The crate is `crates/taco-update`, used by the editor on Android and on desktops. It reads
+  `https://github.com/object-pl/taco-editor/releases/download/feed/<channel>.json` and its `.sig`, and checks, in this
+  order: the Ed25519 signature over the exact bytes against the public key built in from `keys/release.pub`, `format`
+  1, `channel` (a stable file served as the preview feed is refused), and `expires`. Only then does it read the
+  package of the device (`taco-editor` for `x86_64-pc-windows-msvc` and `x86_64-unknown-linux-gnu`, `taco-android` for
+  `aarch64-linux-android`) and compare its version with the running one, in semver order.
+- The running version is `TACO_VERSION`, which the jobs `windows`, `linux` and `android` of `release.yml` set to the
+  version of the release. A version whose pre-release part starts with `preview` follows `preview.json`, any other
+  follows `stable.json`. A build without `TACO_VERSION` (a build from source) takes no updates.
+- The download is only from `https://github.com/object-pl/taco-editor/releases/download/<tag>/<file>`, goes to a
+  `.part` file, is counted and hashed while it is written, and is renamed only when its size and its SHA-256 equal the
+  `size` and `sha256` of the signed feed. A file that differs is deleted. The feed already carries both for every
+  archive, the APK included, so the feed format did not change for this.
+- The signed feed names only the key it was signed with. A key rotation (`--next-keys`, for the installer) does not
+  reach the editor: an editor release with the new key in `keys/release.pub` has to come out while the old key still
+  signs, or the editors in the field have to be updated by hand.
+- On a desktop the editor does not replace itself. It runs `taco-installer --channel <channel> update` through a
+  detached shell that waits until the editor has closed, because the installer refuses to replace a running editor.
+
+Tests: `cargo test -p taco-update` (versions and their order, a good and a tampered signature, a wrong channel, an
+expired feed, a wrong hash or size, an address outside the repository, cancelling, the desktop command and, with a
+stand-in installer, the whole desktop launch).
 
 ## Keys
 

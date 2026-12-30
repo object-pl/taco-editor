@@ -16,6 +16,7 @@ pub mod agent;
 pub mod chain;
 pub mod machine;
 pub mod project;
+pub mod readonly;
 
 pub use agent::{AgentPolicy, AgentRule, Decision, Verdict};
 pub use chain::{
@@ -24,5 +25,7 @@ pub use chain::{
 };
 pub use machine::{
     AgentKindSettings, AgentSettings, Exclusion, Machine, MachineRules, MachineSettings, NodeId, PowerState,
+    ShellSettings,
 };
 pub use project::{ExecutionPolicy, PolicyError, ProjectPolicy};
+pub use readonly::is_read_only_command;

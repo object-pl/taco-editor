@@ -6,7 +6,7 @@
 #
 #   scripts/windows-vm-a11y.sh [--no-build] [--keep-running] [--nvda] [--no-uia]
 #
-# Meant for LAPTOP-MZ1 (see scripts/windows-vm/README.md for the VM and its ssh key). The editor
+# Meant for the Linux laptop (see scripts/windows-vm/README.md for the VM and its ssh key). The editor
 # is built like for scripts/acceptance-windows-vm.sh (cargo xwin, static C runtime, the
 # `automation` feature, which carries the scripted server). Results: target/a11y-vm/<time>/.
 set -uo pipefail

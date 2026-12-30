@@ -13,6 +13,9 @@
 //!   the window loses focus, which on a phone or tablet is the same moment within a few
 //!   milliseconds, and `Lifecycle::Suspended` when the surface goes.
 //! - Text events of GameActivity: lost by winit, so [`ime`] reads the keyboard's text buffer.
+//! - The camera: a small Java activity (`ScanActivity`) shows the preview and hands the frames to
+//!   Rust, which reads the QR code, see [`scan`].
+//! - Updates: the system's package installer takes the downloaded APK (`UpdateInstaller`, `UpdateReceiver`), see [`update`].
 
 #![cfg(target_os = "android")]
 
@@ -21,8 +24,15 @@ mod fontscale;
 mod ime;
 mod insets;
 mod intent;
+mod names;
+pub mod scan;
+pub mod update;
+pub mod webview;
 
-use taco_platform::{App, Clipboard, FileWatcher, Insets, Platform, PlatformError, Pty, PtySpec};
+use taco_platform::{
+    App, Clipboard, FileWatcher, Insets, Platform, PlatformError, Pty, PtySpec, WebViewCommand, WebViewEvent,
+    WebViewSync,
+};
 pub use taco_platform_winit::winit::platform::android::activity::AndroidApp;
 use taco_platform_winit::{NotifyWatcher, Options};
 
@@ -32,16 +42,45 @@ pub fn intent_extra(app: &AndroidApp, name: &str) -> Option<String> {
     intent::string_extra(app, name)
 }
 
+/// Hands the system's names for this device (device name, Bluetooth name, make and model) to
+/// `taco_pair::naming`, which chooses the name of this device in the group. Call it before the group
+/// is created, joined or the node starts.
+pub fn install_device_names(app: &AndroidApp) {
+    taco_pair::naming::install(Box::new(names::read(app)));
+}
+
+/// Hands `Settings.Secure.ANDROID_ID` to `taco_pair::machine`, which turns it into the hint that lets
+/// another device of the group recognize this one when it joins again with a new device key. Call it
+/// next to [`install_device_names`].
+pub fn install_machine_id(app: &AndroidApp) {
+    struct AndroidId(Option<String>);
+    impl taco_pair::machine::SystemMachine for AndroidId {
+        fn machine_id(&self) -> Option<String> {
+            self.0.clone()
+        }
+    }
+    taco_pair::machine::install(Box::new(AndroidId(names::android_id(app))));
+}
+
 /// Sends `log` to logcat. Idempotent; `run` calls it too, call it earlier to log from `android_main`
 /// before the loop starts.
 pub fn init_logger() {
-    android_logger::init_once(android_logger::Config::default().with_max_level(log::LevelFilter::Info));
+    android_logger::init_once(
+        android_logger::Config::default()
+            .with_max_level(log::LevelFilter::Info)
+            .with_filter(android_logger::FilterBuilder::new().parse(LOG_FILTER).build()),
+    );
 }
+
+/// Taco and the app at `info`; the networking stack (iroh, QUIC, relay, DNS) only from `warn`, because at
+/// `info` it logs a line for every packet it sends.
+const LOG_FILTER: &str = "info,iroh=warn,iroh_base=warn,iroh_relay=warn,iroh_dns=warn,iroh_metrics=warn,noq=warn,noq_proto=warn,noq_udp=warn,quinn=warn,quinn_proto=warn,netwatch=warn,portmapper=warn,hickory_proto=warn,hickory_resolver=warn,rustls=warn,n0_future=warn,reqwest=warn,hyper=warn,hyper_util=warn,h2=warn,tokio_tungstenite=warn,tungstenite=warn,swarm_discovery=warn,mainline=warn,pkarr=warn";
 
 pub struct AndroidPlatform {
     app: AndroidApp,
     clipboard: clipboard::AndroidClipboard,
     ime: ime::ImeSync,
+    webview: webview::AndroidWebView,
 }
 
 impl AndroidPlatform {
@@ -53,7 +92,12 @@ impl AndroidPlatform {
             TextInputAction::None,
             ImeOptions::IME_FLAG_NO_ENTER_ACTION,
         );
-        AndroidPlatform { clipboard: clipboard::AndroidClipboard::new(&app), app, ime: ime::ImeSync::default() }
+        AndroidPlatform {
+            clipboard: clipboard::AndroidClipboard::new(&app),
+            app,
+            ime: ime::ImeSync::default(),
+            webview: webview::AndroidWebView::default(),
+        }
     }
 }
 
@@ -68,6 +112,24 @@ impl Platform for AndroidPlatform {
 
     fn file_watcher(&mut self) -> Result<Box<dyn FileWatcher>, PlatformError> {
         Ok(Box::new(NotifyWatcher::new()?))
+    }
+
+    fn folder_roots(&self) -> Vec<std::path::PathBuf> {
+        // The app's files folder is where `adb push` puts projects; shared storage is readable only
+        // when the person gave the app access to all files, and is listed when it can be read.
+        let mut roots = Vec::new();
+        if let Some(p) = self.app.external_data_path() {
+            roots.push(p.to_path_buf());
+        }
+        let shared = std::path::PathBuf::from("/sdcard");
+        if std::fs::read_dir(&shared).is_ok_and(|mut d| d.next().is_some()) {
+            roots.push(shared);
+        }
+        roots
+    }
+
+    fn has_pty(&self) -> bool {
+        false
     }
 
     fn spawn_pty(&mut self, _spec: &PtySpec) -> Result<Box<dyn Pty>, PlatformError> {
@@ -95,8 +157,59 @@ impl Platform for AndroidPlatform {
         }
     }
 
+    fn can_scan_qr(&self) -> bool {
+        true
+    }
+
+    fn scan_qr(&mut self) -> Result<std::sync::mpsc::Receiver<taco_platform::QrScan>, PlatformError> {
+        scan::start(&self.app)
+    }
+
+    fn network_is_metered(&mut self) -> bool {
+        update::metered(&self.app)
+    }
+
+    fn can_install_packages(&self) -> bool {
+        true
+    }
+
+    fn install_permitted(&mut self) -> bool {
+        update::permitted(&self.app)
+    }
+
+    fn open_install_settings(&mut self) -> Result<(), PlatformError> {
+        update::open_settings(&self.app)
+    }
+
+    fn install_package(
+        &mut self,
+        file: &std::path::Path,
+    ) -> Result<std::sync::mpsc::Receiver<taco_platform::InstallOutcome>, PlatformError> {
+        update::install(&self.app, file)
+    }
+
     fn sync_ime(&mut self, client: &mut dyn taco_platform::ImeClient) {
         self.ime.sync(&self.app, client);
+    }
+
+    fn has_webview(&self) -> bool {
+        true
+    }
+
+    fn webview_sync(&mut self, state: WebViewSync) {
+        self.webview.sync(&self.app, state);
+    }
+
+    fn webview_command(&mut self, cmd: WebViewCommand) -> Result<(), PlatformError> {
+        self.webview.command(&self.app, cmd)
+    }
+
+    fn webview_poll(&mut self) -> Vec<WebViewEvent> {
+        self.webview.poll()
+    }
+
+    fn open_external_url(&mut self, url: &str) -> Result<(), PlatformError> {
+        self.webview.open_external(&self.app, url)
     }
 }
 

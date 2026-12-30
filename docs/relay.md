@@ -11,21 +11,40 @@ that this metadata stays with the company.
 
 | Setting | Where | Meaning |
 |---|---|---|
-| `--relay public` | `taco-node run` | the public relays of the iroh project; the default |
+| `--relay public` | `taco-node run` | one public relay of the iroh project (`euc1`), the same for every device; the default |
+| `--relay public-nearest` | `taco-node run` | all public relays of the iroh project, each device on the one with the lowest latency; devices of a group can end up on different relays |
 | `--relay none` | `taco-node run` | no relay; direct paths only (a home network) |
 | `--relay https://relay.example.net/` | `taco-node run` | a relay of your own; several URLs separated by commas |
 | file `relay` in the group directory | `taco-node run` without `--relay`, and the node inside the Taco app | the same text as `--relay`; an empty file means `public` |
 | `network.relay` in `group.toml` or `machine.toml` | the node inside the Taco app, when there is no file `relay` | the same text; the machine's value wins over the group's |
 
 In the app the file is `<config folder>/node/relay`, and `network.relay` is a setting like the others, so
-the group's `group.toml` (shared by the devices of the group) can carry it. Without either the app's node uses no
-relay (the home network is enough, as before). `taco-node run --relay` wins over the file.
+the group's `group.toml` (shared by the devices of the group) can carry it. Without either the app's node uses the default `public`
+relay, as `taco-node` does (before 2026-12-05 it used none, so a tablet away from the home network reached nothing). `taco-node run --relay` wins over the file.
 
 The URL a node attaches to is part of its address. The pairing code carries it, the signed peer list
 publishes it (encrypted), and `peers.txt` lines may name it (`<device id> relay=URL`), so a device
 that joins with a code needs no relay setting of its own to reach the introducer.
 
-Decision: the default stays `public`. A URL written into the code as the default would send the
+## Pairing through the relay
+
+"Pair a device" in the editor and in the tray pairs through the relay by default. While the code is
+shown, the device runs an iroh endpoint of its own for that code, attached to the relay of the table
+above (the file `relay` of the node's folder, else `network.relay`, else `public`), and the code names
+the endpoint (`node=`) and the relay (`relay=`). "Join a group" dials it through the relay in the code;
+its own setting is used only for a code that names no relay. Nothing on the device that shows the code
+listens on a port, so no firewall rule is asked for. This is what lets a tablet away from home (for
+example on mobile data, or behind a VPN client that routes the home network) join a Windows laptop at
+home, where the local network path below is blocked by the firewall.
+
+The local network path (TCP, `lan=` in the code) runs at the same time, for two devices on one network
+without the internet; the first path that answers wins and a failure of one does not stop the other
+(`docs/security.md`, "Pairing in the editor and the tray"). With `none` in the file `relay` or in
+`network.relay` no endpoint is started: the code names the TCP port alone (`lan=`), and pairing works only
+where the joining device reaches that port. A browser pairs differently: with the code `taco-node` writes to `pair.code`, through
+the node's own endpoint (`docs/web.md`).
+
+Decision: the default stays `public`, which is one fixed public relay (`euc1`) and not the nearest of four. A relay only delivers to clients attached to it, so two devices that each pick the nearest one reach each other only when they pick the same, and on a link whose latency jitters (satellite, mobile) a device switches its relay every few seconds and the relay recorded in the address of the others is wrong half the time. A node also tries its own relay for every peer, next to the one recorded for the peer. A URL written into the code as the default would send the
 metadata of every installation through one company's server, and a relay costs bandwidth. A group
 that wants its own relay writes the URL into `network.relay` of its group settings, or into `relay` once per device
 (or into the `--relay` of the node's service).
@@ -87,47 +106,20 @@ Notes from running it:
   can use the relay as a free pipe.
 - The relay keeps no state worth backing up: no keys, no content.
 
-## The company relay (state of 2026-12-03)
+## The company relay
 
-Planned name: `https://taco-relay.object.pl/`. Every name under `object.pl` resolves to the VPS (a wildcard
-record), so no DNS change is needed. On the VPS (checked 2026-12-02): the firewall (`ufw`) is on and lets
-through 22, 80, 443 (TCP and UDP), 2222, 3478 and a range of UDP ports for the TURN server; 80 and 443 belong to
-Caddy, which holds the certificates of all sites.
+`https://taco-relay.object.pl/` has run since 2026-12-03 on the company VPS (`iroh-relay` 1.5.0, built in
+`rust:1-bookworm`). Every name under `object.pl` resolves to the VPS through a wildcard record, so no DNS entry was added.
 
-Done on the VPS: a system user `taco-relay` (no login shell, home `/srv/taco-relay`) and the binary
-`/srv/taco-relay/bin/iroh-relay` (1.5.0, built in `rust:1-bookworm`). Nothing listens yet and no existing service,
-firewall rule or proxy entry was changed.
+| Part | Where on the VPS |
+|---|---|
+| binary and configuration | `/srv/taco-relay/bin/iroh-relay`, `/srv/taco-relay/relay.toml` (the file shown above, `access` left out), owner: the system user `taco-relay` (no login shell) |
+| service | `taco-relay.service` (the unit below), `Restart=always`, listens on `127.0.0.1:7843` (HTTPS) and `0.0.0.0:7842/udp` (QUIC address discovery) |
+| HTTPS on 443 | a block `# >>> app taco-relay` in `/etc/caddy/Caddyfile` that forwards to `https://127.0.0.1:7843` with `tls_server_name taco-relay.object.pl`; Caddy obtains and renews the certificate |
+| certificate of the relay's own listeners | `/usr/local/sbin/taco-relay-certs` copies the certificate and key that Caddy keeps for the name to `/srv/taco-relay/certs/relay.crt` and `relay.key`; `taco-relay-certs.timer` runs it daily (`taco-relay-certs.service`, `Persistent=true`); `cert_mode = "Reloading"` picks the new files up without a restart |
+| firewall | `ufw allow 7842/udp comment taco-relay` (IPv4 and IPv6); nothing else was opened |
 
-Not done: the relay is not started and not reachable. Exposing it needs three additions to a production host,
-which were not made without the owner (an attempt to append a block to `/etc/caddy/Caddyfile` was refused by the
-session's permission check):
-
-1. A Caddy block for the name, put between `# >>> app taco-relay` and `# <<< app taco-relay` like the other apps, that serves
-   `/.well-known/acme-challenge/` from `/srv/taco-relay/acme` and forwards everything else to the relay's HTTPS port:
-
-   ```
-   taco-relay.object.pl {
-       handle /.well-known/acme-challenge/* {
-           root * /srv/taco-relay/acme
-           file_server
-       }
-       handle {
-           reverse_proxy https://127.0.0.1:7843 {
-               transport http {
-                   tls_server_name taco-relay.object.pl
-               }
-           }
-       }
-   }
-   ```
-
-   Undo: delete the block and `systemctl reload caddy`.
-2. One firewall rule for QUIC address discovery: `ufw allow 7842/udp comment taco-relay`. Undo: `ufw delete allow 7842/udp`.
-3. A certificate for the relay's own listeners, obtained as `taco-relay` with an ACME client through the webroot of
-   block 1 (for example `lego --http.webroot /srv/taco-relay/acme --domains taco-relay.object.pl run`, or `certbot`),
-   copied to `/srv/taco-relay/certs/relay.crt` and `relay.key`; `cert_mode = "Reloading"` picks up renewals.
-
-The unit that keeps the relay running:
+The unit:
 
 ```ini
 # /etc/systemd/system/taco-relay.service
@@ -151,4 +143,33 @@ ReadWritePaths=/srv/taco-relay
 WantedBy=multi-user.target
 ```
 
-A node then uses it with `--relay https://taco-relay.object.pl/` or the file `relay`.
+Undo, in this order: `systemctl disable --now taco-relay taco-relay-certs.timer`; delete the Caddy block between
+`# >>> app taco-relay` and `# <<< app taco-relay` and `systemctl reload caddy`; `ufw delete allow 7842/udp`; remove
+`/etc/systemd/system/taco-relay*`, `/usr/local/sbin/taco-relay-certs` and `/srv/taco-relay`; `userdel taco-relay`.
+Devices that name the relay then fall back to nothing (a node with `relay=https://taco-relay.object.pl/` has no other relay),
+so groups that use it need `network.relay` or `relay` changed first.
+
+Access: the relay is open to anyone who knows the URL (no `access.allowlist`; the owner decided on 2026-12-03). Protection is the per-client
+limit (`limits.client.rx`, 2 MB/s, bursts of 8 MB) and the connection rate limit; the VPS has a large transfer allowance and the
+owner watches the usage. Content stays end-to-end encrypted, the relay sees device ids, packet sizes and timing. A device id list
+(`access.allowlist`) can be added later at the price of a restart for every new device.
+
+Checked on 2026-12-03 (`docs/internet-check/company-relay/`): `cargo test` from the Linux laptop on a VPS node and from the Taco app on
+the tablet, both ways of a session handover, and the web build in headless Chromium, all with this relay on both sides. Every
+node logged `path to <device>: relay relay:https://taco-relay.object.pl/`; in auto mode the call moved to `direct` within 0.2 s,
+and the addresses a node published included its router's public address with a port that is not its local one, which a node learns
+only from QUIC address discovery (UDP 7842 on the relay). With `--paths relay` the path stayed on the relay for the whole run.
+Times next to the public relays' are in the README of that directory: the same within a second or two, except the session
+handover (21.2 s against 9.6 s), which does not use the relay.
+
+Which relay a group uses: the settings of the company's groups carry the company relay, in `group.toml` (shared by the devices of
+the group, read by the node inside the Taco app):
+
+```toml
+[network]
+relay = "https://taco-relay.object.pl/"
+```
+
+A headless `taco-node run` reads no `group.toml`; it takes `--relay https://taco-relay.object.pl/` or the file `relay`.
+Decision (owner, 2026-12-03): company groups use this relay, because the metadata of client work then stays on the company's machine;
+the default in the code stays `public`.

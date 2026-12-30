@@ -7,9 +7,9 @@
 
 use std::time::Duration;
 
+use rustaco_syntax::{Colors, Style, Theme as SyntaxTheme, ThemeRule, detect};
 #[cfg(feature = "grammars")]
 use rustaco_syntax::{Syntax, by_id};
-use rustaco_syntax::{detect, themes};
 use rustaco_view::paint::TextStyle;
 use taco_ui::{RustacoEditor, Theme};
 
@@ -24,10 +24,47 @@ pub fn language_id(path: &str, first_line: &str) -> Option<&'static str> {
     Some(info.id)
 }
 
-/// The colours for the style ids of the highlighter, matching the UI theme.
+/// The colours for the style ids of the highlighter, derived from the roles of the UI theme the
+/// way the kit's code editor derives them (a comment is muted and italic, a string takes the note
+/// colour, a number the cue, a keyword and a type the cue in bold, a function the ink in bold, an
+/// operator the muted ink, a link the cue underlined). Kinds differ by weight, slant or underline
+/// as well as by colour.
 pub fn style_table(theme: &Theme) -> Vec<TextStyle> {
-    let colours = if theme.high_contrast { themes::high_contrast() } else { themes::dark() };
-    colours.palette().styles
+    syntax_theme(theme).palette().styles
+}
+
+fn syntax_theme(theme: &Theme) -> SyntaxTheme {
+    let rgba = |c: taco_render::Color| u32::from_be_bytes([c.r, c.g, c.b, 255]);
+    let (ink, muted, cue, note) = (rgba(theme.text), rgba(theme.text_muted), rgba(theme.cue), rgba(theme.note));
+    let rules: [(&[&str], u32, Style); 11] = [
+        (&["comment", "punctuation.definition.comment"], muted, Style { italic: Some(true), ..Style::default() }),
+        (&["string", "markup.raw", "markup.inline.raw"], note, Style::default()),
+        (&["constant", "variable.language"], cue, Style::default()),
+        (&["keyword", "storage"], cue, Style { bold: Some(true), ..Style::default() }),
+        (&["keyword.operator", "punctuation"], muted, Style { bold: Some(false), ..Style::default() }),
+        (
+            &["entity.name.tag", "entity.name.type", "entity.name.namespace", "support.type"],
+            cue,
+            Style { bold: Some(true), ..Style::default() },
+        ),
+        (&["entity.other.attribute-name", "variable.parameter"], ink, Style { italic: Some(true), ..Style::default() }),
+        (&["entity.name.function", "support.function"], ink, Style { bold: Some(true), ..Style::default() }),
+        (&["markup.heading", "markup.bold"], ink, Style { bold: Some(true), ..Style::default() }),
+        (&["markup.italic"], ink, Style { italic: Some(true), ..Style::default() }),
+        (&["markup.underline.link", "string.other.link"], cue, Style { underline: Some(true), ..Style::default() }),
+    ];
+    let mut out = Vec::new();
+    for (selectors, color, style) in rules {
+        for selector in selectors {
+            out.push(ThemeRule { selector: (*selector).to_owned(), style: Style { foreground: Some(color), ..style } });
+        }
+    }
+    let colors = Colors {
+        background: rgba(theme.paper),
+        foreground: ink,
+        ..if theme.dark { Colors::DARK } else { Colors::LIGHT }
+    };
+    SyntaxTheme { rules: out, colors }
 }
 
 #[cfg(feature = "grammars")]
@@ -119,6 +156,7 @@ impl FileSyntax {
 #[cfg(all(test, feature = "grammars"))]
 mod tests {
     use super::*;
+    use taco_ui::ThemeExt;
 
     #[test]
     fn languages_are_found_by_name_and_extension() {
@@ -180,5 +218,57 @@ mod tests {
         assert!(!syn.update(&mut ed, Duration::from_secs(5)));
         assert_eq!(syn.synced, ed.doc.model().version());
         assert!(syn.syntax.tree().is_some());
+    }
+}
+
+#[cfg(test)]
+mod colour_tests {
+    use super::*;
+    use taco_ui::ThemeExt;
+
+    fn rgba(c: taco_render::Color) -> u32 {
+        u32::from_be_bytes([c.r, c.g, c.b, 255])
+    }
+
+    /// The look of a highlight name in a theme.
+    fn look(theme: &Theme, capture: &str) -> TextStyle {
+        style_table(theme)[rustaco_syntax::style_for_capture(capture) as usize]
+    }
+
+    #[test]
+    fn code_colours_come_from_the_roles_of_every_theme() {
+        for theme in Theme::all() {
+            let id = theme.id;
+            let comment = look(&theme, "comment");
+            assert_eq!((comment.color, comment.italic, comment.bold), (rgba(theme.text_muted), true, false), "{id}");
+            assert_eq!(look(&theme, "string").color, rgba(theme.note), "{id}");
+            assert_eq!(look(&theme, "number").color, rgba(theme.cue), "{id}");
+            let keyword = look(&theme, "keyword");
+            assert_eq!((keyword.color, keyword.bold), (rgba(theme.cue), true), "{id}");
+            let ty = look(&theme, "type");
+            assert_eq!((ty.color, ty.bold), (rgba(theme.cue), true), "{id}");
+            let function = look(&theme, "function");
+            assert_eq!((function.color, function.bold), (rgba(theme.text), true), "{id}");
+            let operator = look(&theme, "operator");
+            assert_eq!((operator.color, operator.bold), (rgba(theme.text_muted), false), "{id}");
+            let link = look(&theme, "markup.link");
+            assert_eq!((link.color, link.underline), (rgba(theme.cue), true), "{id}");
+        }
+    }
+
+    #[test]
+    fn kinds_differ_by_more_than_colour() {
+        // Comment, keyword, function and link are told apart by slant, weight or underline too.
+        let theme = Theme::dark();
+        let marks = |c: &str| {
+            let s = look(&theme, c);
+            (s.bold, s.italic, s.underline)
+        };
+        let all = [marks("comment"), marks("keyword"), marks("markup.link"), marks("string")];
+        for (i, a) in all.iter().enumerate() {
+            for b in &all[i + 1..] {
+                assert_ne!(a, b);
+            }
+        }
     }
 }

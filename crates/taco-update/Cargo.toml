@@ -1,0 +1,23 @@
+[package]
+name = "taco-update"
+description = "The update check shared by the editor on Android and on desktops: the signed feed, versions, the verified download"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+base64.workspace = true
+ed25519-dalek.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+
+# The HTTP client (rustls with the bundled roots, so it also builds for Android) and the threads that use it;
+# the browser build has neither.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+ureq = { version = "3", default-features = false, features = ["rustls"] }
+
+[dev-dependencies]
+rand.workspace = true

@@ -10,11 +10,13 @@ use std::rc::Rc;
 
 use rustaco_core::Rope;
 use rustaco_lsp::{JsonValue, Location, PositionEncoding};
+use taco_ui::tokens::layout;
 use taco_ui::widgets::{ListState, RowContent, list};
 use taco_ui::{Cx, Element, Entity, div, text};
 
 use super::{ExtMsg, Kind, Pending, references_id};
-use crate::app::{App, BottomView, Msg, send};
+use crate::app::{App, Msg, send};
+use crate::panels::Panel;
 
 /// Where a jump started.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -94,13 +96,15 @@ impl App {
 
     /// Opens `path` with the caret at a char offset.
     fn open_offset(&mut self, cx: &mut Cx, path: &str, offset: usize) {
+        let shown_before = self.active_editor_element(cx).and_then(|id| cx.rect_of(id));
         self.open_file(cx, path);
         let Some(buffer) = self.live().and_then(|l| l.buffer(path)) else { return };
-        cx.update(&buffer.editor, |e, _| {
-            let at = offset.min(e.doc.len_chars());
-            e.doc.set_selections(rustaco_core::Selections::single(rustaco_core::Selection::cursor(at)));
-            e.view.reveal(e.doc.rope(), at);
+        let target = cx.read(&buffer.editor, |e| {
+            let caret = offset.min(e.doc.len_chars());
+            let line = e.doc.rope().char_to_line(caret);
+            crate::reveal::Target { first: line, last: line, caret }
         });
+        self.reveal_in(cx, path, target, shown_before);
     }
 
     pub(crate) fn go_back(&mut self, cx: &mut Cx) {
@@ -162,7 +166,7 @@ impl App {
         let mut outside = 0;
         let mut out = Vec::new();
         for loc in locations.iter().take(MAX_TARGETS) {
-            let Some(target_path) = lsp.relative_path(&loc.uri) else {
+            let Some(target_path) = self.lsp_buffer_id(&loc.uri) else {
                 outside += 1;
                 continue;
             };
@@ -233,8 +237,8 @@ impl App {
         if let Some(old) = cx.update(&ext, |s, _| s.refs.replace(RefList { title, entries, list })) {
             cx.remove(old.list);
         }
-        self.bottom = Some(BottomView::References);
-        cx.request_focus_in(taco_ui::Id::new("bottom-panel"));
+        self.show_panel(cx, Panel::References);
+        self.focus_panel(cx, Panel::References);
         let n = cx.read(&ext, |s| s.refs.as_ref().map_or(0, |r| r.entries.len()));
         self.say(format!("{n} places listed in the References panel"));
     }
@@ -281,7 +285,7 @@ impl App {
         let Some(live) = self.live() else { return div() };
         let Some((entries, state)) = cx.read(&live.ext, |s| s.refs.as_ref().map(|r| (r.entries.clone(), r.list)))
         else {
-            return div().col().p(12.0).child(text(
+            return div().col().p(layout::TEXT_INSET).child(text(
                 "Nothing listed yet. Shift+F12 lists references.",
                 t.ui_text(),
                 t.text_muted,
@@ -303,15 +307,12 @@ impl App {
                     element: div()
                         .row()
                         .items_center()
-                        .gap(12.0)
-                        .px(12.0)
+                        .gap(10.0)
+                        .px(layout::TEXT_INSET)
                         .grow(1.0)
+                        .child(text(format!("{:>4}", r.line + 1), t.small_mono(), t.cue).w(36.0).no_shrink())
                         .child(text(&r.preview, t.code_text().line_height(16.0), t.text).grow(1.0))
-                        .child(text(
-                            format!("{}:{}", r.path, r.line + 1),
-                            t.code_text().line_height(16.0),
-                            t.text_muted,
-                        )),
+                        .child(text(&r.path, t.small_mono(), t.text_muted).no_shrink()),
                     label: format!("{}, line {}: {}", r.path, r.line + 1, r.preview),
                 }
             },

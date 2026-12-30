@@ -16,6 +16,10 @@ pub const MAX_MESSAGE: usize = 16 * 1024 * 1024;
 /// The calling side: sends one request to a peer and waits for the answer.
 pub trait Transport: Send + Sync {
     fn call(&self, peer: &PeerAddr, request: Vec<u8>) -> impl Future<Output = Result<Vec<u8>>> + Send;
+
+    /// Closes the connections that carry nothing now; the next call dials again. A transport that
+    /// holds no connections has nothing to do.
+    fn sleep(&self) {}
 }
 
 /// The serving side: answers one request from a device that was already admitted.
@@ -24,6 +28,10 @@ pub trait Handler: Send + Sync + 'static {
 }
 
 impl<T: Transport> Transport for Arc<T> {
+    fn sleep(&self) {
+        (**self).sleep()
+    }
+
     fn call(&self, peer: &PeerAddr, request: Vec<u8>) -> impl Future<Output = Result<Vec<u8>>> + Send {
         (**self).call(peer, request)
     }

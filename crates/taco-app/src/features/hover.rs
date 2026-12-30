@@ -15,7 +15,7 @@ use taco_render::{Color, Rect};
 use taco_ui::{Access, Cx, DiagnosticSeverity, Element, Role, Side, div, text};
 
 use super::{ExtMsg, HOVER_DELAY, Kind, Pending, hover_id};
-use crate::app::{App, Msg, ids, send};
+use crate::app::{App, Msg, send};
 
 /// Lines of text a card shows at most; the rest is cut with an ellipsis.
 const MAX_LINES: usize = 22;
@@ -29,6 +29,8 @@ pub(crate) enum Block {
     Heading(String),
     Text(String),
     Code(String),
+    /// The parameter of the active call, shown in the cue colour.
+    ActiveParameter(String),
     Rule,
 }
 
@@ -38,6 +40,8 @@ pub(crate) struct HoverCard {
     pub range: Range<usize>,
     pub blocks: Vec<Block>,
     pub problems: Vec<(DiagnosticSeverity, String)>,
+    /// True for signature help: typing continues the call and keeps the card.
+    pub signature: bool,
 }
 
 /// Markdown as blocks of plain text.
@@ -139,7 +143,7 @@ fn strip_inline(s: &str) -> String {
 }
 
 /// The bounds of the word around `at`.
-fn word_bounds(rope: &rustaco_core::Rope, at: usize) -> Range<usize> {
+pub(super) fn word_bounds(rope: &rustaco_core::Rope, at: usize) -> Range<usize> {
     let is_word = |c: char| c.is_alphanumeric() || c == '_';
     let len = rope.len_chars();
     let mut start = at.min(len);
@@ -234,7 +238,7 @@ impl App {
             self.close_hover(cx);
             return;
         }
-        let card = HoverCard { path: path.to_owned(), range, blocks, problems };
+        let card = HoverCard { path: path.to_owned(), range, blocks, problems, signature: false };
         cx.update(&ext, |s, _| {
             s.hover = Some(card);
             s.over_card = false;
@@ -261,12 +265,16 @@ impl App {
         let editor = buffer.editor;
         let now = cx.now();
         let (probe, leave_at, over_card, card) = cx.read(&ext, |s| {
-            (s.probe, s.leave_at, s.over_card, s.hover.as_ref().map(|h| (h.path.clone(), h.range.clone())))
+            (s.probe, s.leave_at, s.over_card, s.hover.as_ref().map(|h| (h.path.clone(), h.range.clone(), h.signature)))
         });
-        if let Some((card_path, _)) = &card
+        if let Some((card_path, _, _)) = &card
             && *card_path != path
         {
             self.close_hover(cx);
+            return;
+        }
+        if card.as_ref().is_some_and(|(_, _, signature)| *signature) {
+            // A signature card follows the call at the caret, not the pointer.
             return;
         }
         if let (Some(_), Some(l)) = (&card, leave_at)
@@ -277,11 +285,11 @@ impl App {
             return;
         }
         let Some(p) = probe else { return };
-        if !cx.is_focused(ids::editor(&path)) && card.is_none() {
+        if !self.active_editor_element(cx).is_some_and(|e| cx.is_focused(e)) && card.is_none() {
             return;
         }
         let under = cx.read(&editor, |e| e.char_at(p.x, p.y));
-        if let Some((_, range)) = &card
+        if let Some((_, range, _)) = &card
             && under.is_none_or(|u| !range.contains(&u))
             && !over_card
         {
@@ -307,15 +315,15 @@ impl App {
     /// The hover card as a floating card above the text it is about.
     pub(crate) fn hover_card(&self, cx: &mut Cx) -> Option<Element> {
         let live = self.live()?;
-        let (path, range, blocks, problems) = cx.read(&live.ext, |s| {
+        let (path, range, blocks, problems, signature) = cx.read(&live.ext, |s| {
             let h = s.hover.as_ref()?;
-            Some((h.path.clone(), h.range.clone(), h.blocks.clone(), h.problems.clone()))
+            Some((h.path.clone(), h.range.clone(), h.blocks.clone(), h.problems.clone(), h.signature))
         })?;
         if self.active_buffer_id(cx).as_deref() != Some(&path) {
             return None;
         }
         let buffer = live.buffer(&path)?;
-        let area = cx.rect_of(ids::editor(&path))?;
+        let area = cx.rect_of(self.active_editor_element(cx)?)?;
         let at = cx.read(&buffer.editor, |e| e.view.position_rect(e.doc.rope(), range.start))?;
         let anchor = Rect::new(area.x + at.x, area.y + at.y, 0.0, at.height);
         let t = cx.theme.clone();
@@ -326,7 +334,7 @@ impl App {
         let mut lines = 0;
         for (severity, message) in &problems {
             let (word, color) = match severity {
-                DiagnosticSeverity::Error => ("error", t.error),
+                DiagnosticSeverity::Error => ("error", t.note),
                 DiagnosticSeverity::Warning => ("warning", t.accent),
                 DiagnosticSeverity::Hint => ("hint", t.text_muted),
             };
@@ -370,17 +378,24 @@ impl App {
                     }
                     column = column.child(code);
                 }
+                Block::ActiveParameter(p) => {
+                    spoken.push(p.clone());
+                    column = column.child(text(p, t.ui_text().weight(600), t.cue).wrapped());
+                    lines += 1;
+                }
                 Block::Rule => column = column.child(div().h(1.0).bg(t.line).no_shrink()),
             }
         }
-        let card = column
+        let mut card = column
             .id(hover_id())
             .bg(t.raised)
             .border(t.line_strong)
             .on_hover_enter(move |cx| cx.update(&ext, |s, _| s.over_card = true))
-            .on_hover_leave(move |cx| send(cx, q, Msg::Ext(ExtMsg::CloseHover)))
             .floating(anchor, Side::Above)
             .access(Access::new(Role::Tooltip).label(spoken.join(". ")));
+        if !signature {
+            card = card.on_hover_leave(move |cx| send(cx, q, Msg::Ext(ExtMsg::CloseHover)));
+        }
         let _ = Color::TRANSPARENT;
         Some(card)
     }

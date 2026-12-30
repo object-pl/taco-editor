@@ -14,6 +14,8 @@
 //! | `Given a device shows a pairing code on the local network` | `PairHost` on loopback |
 //! | `When a new device named after the marker pairs through a recording proxy` | `join_at` |
 //! | `When a stranger sends a join request in the clear to the pairing port` | no answer expected |
+//! | `Given a device shows a pairing code through a relay that runs in the test and on the local network` | `PairHost::start_with` with both paths, the relay on plain http behind a recording proxy |
+//! | `When a new device named after the marker pairs while the local network path is unreachable` | `join_with`, the `lan=` address replaced by a closed port, the relay path relay only |
 //! | `Given two nodes of one group that reach each other only through a relay on plain http` | relay, proxy, two nodes without IP transports |
 //! | `When each node sends the other a chunk of task output containing the marker` | `ContractNet::output` |
 //! | `Given two nodes of one group and a third device that is not on the signed list` | direct paths on loopback |
@@ -31,9 +33,9 @@ use base64::Engine;
 use cucumber::step::Context;
 use futures::future::LocalBoxFuture;
 use taco_app::identity::{GroupDir, Identity};
-use taco_app::pair::{PairHost, join_at};
+use taco_app::pair::{HostOptions, JoinOptions, NetPaths, PairHost, join_at, join_with};
 use taco_exec::TaskId;
-use taco_identity::{DeviceId, DeviceKey, GroupKey, GroupState, PairingOffer};
+use taco_identity::{DeviceId, DeviceKey, GroupState, PairingOffer, RecoveryKey};
 use taco_net::contract::{Awarded, ContractNet, ContractService, GossipCache, NODE_ALPN, PeerBook, TaskOutput};
 use taco_net::strategy::PathStrategy;
 use taco_net::{
@@ -54,10 +56,10 @@ use crate::world::TacoWorld;
 // ---------------------------------------------------------------------------------------------
 // Small tools
 
-struct TempDir(PathBuf);
+pub(crate) struct TempDir(PathBuf);
 
 impl TempDir {
-    fn new(tag: &str) -> TempDir {
+    pub(crate) fn new(tag: &str) -> TempDir {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let n = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
         let k = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -66,7 +68,7 @@ impl TempDir {
         TempDir(dir)
     }
 
-    fn path(&self) -> &Path {
+    pub(crate) fn path(&self) -> &Path {
         &self.0
     }
 }
@@ -199,13 +201,40 @@ struct Pair {
     recording: Option<Capture>,
     joined: Option<Result<usize, String>>,
     stranger_answer: Option<std::io::Result<usize>>,
+    /// The relay of the pairing through a relay; its recording is the recording of the pairing.
+    relay: Option<PairRelay>,
 }
 
-type Chosen = Strategy;
+/// An iroh relay on plain http in this process, reached only through a recording proxy.
+struct PairRelay {
+    recorder: Recorder,
+    _server: Entered<iroh_relay::server::Server>,
+    // Last: the runtime outlives the relay that lives on it.
+    _rt: Runtime,
+}
+
+impl PairRelay {
+    fn start() -> PairRelay {
+        let rt = runtime();
+        let server = rt.block_on(async {
+            let mut config = iroh_relay::server::ServerConfig::default();
+            config.relay = Some(iroh_relay::server::RelayConfig::new(SocketAddr::from((Ipv4Addr::LOCALHOST, 0))));
+            iroh_relay::server::Server::spawn(config).await.expect("a relay on plain http")
+        });
+        let recorder = Recorder::start(server.http_addr().expect("the relay's http address"));
+        PairRelay { recorder, _server: Entered::new(server, &rt), _rt: rt }
+    }
+
+    fn url(&self) -> String {
+        format!("http://127.0.0.1:{}", self.recorder.port)
+    }
+}
+
+pub(crate) type Chosen = Strategy;
 
 /// The path a node calls over: the relay only (no other address is dialed), or whatever is known.
 #[derive(Clone, Copy)]
-enum Strategy {
+pub(crate) enum Strategy {
     Relay,
     Any,
 }
@@ -219,7 +248,7 @@ impl PathStrategy for Strategy {
     }
 }
 
-type Net = ContractNet<Reconnecting<Compressed<Logged<taco_net::IrohTransport<Chosen>>>>>;
+pub(crate) type Net = ContractNet<Reconnecting<Compressed<Logged<taco_net::IrohTransport<Chosen>>>>>;
 
 struct Mains;
 impl PowerProbe for Mains {
@@ -229,11 +258,11 @@ impl PowerProbe for Mains {
 }
 
 /// A node of a group: an endpoint, the server that checks the device list, and the way to send.
-struct Side {
+pub(crate) struct Side {
     key: DeviceKey,
     node: Node,
     membership: Membership,
-    net: Net,
+    pub(crate) net: Net,
     received: mpsc::UnboundedReceiver<TaskOutput>,
     _server: ServerHandle,
 }
@@ -244,7 +273,7 @@ impl Side {
     }
 }
 
-async fn make_side(
+pub(crate) async fn make_side(
     name: &'static str,
     key: DeviceKey,
     state: GroupState,
@@ -281,28 +310,30 @@ async fn make_side(
     Side { key, node, membership, net, received, _server: server }
 }
 
-fn chunk(marker: &str, seq: u64) -> TaskOutput {
+pub(crate) fn chunk(marker: &str, seq: u64) -> TaskOutput {
     let text = format!("$ cargo test\r\nsrc/secret.rs:42: let token = \"{marker}\";\r\ntest result: ok\r\n");
     TaskOutput { task: TaskId(7), node: NodeId("sender".into()), seq, bytes: text.into_bytes() }
 }
 
-fn group_of(keys: &[(&DeviceKey, &str)]) -> (GroupKey, GroupState) {
-    let gk = GroupKey::generate();
-    let mut state = GroupState::create(&gk, keys[0].0, keys[0].1, 1).unwrap();
+/// A group whose list the recovery key signed with the first device in it; the first device adds
+/// the others with `Add` entries signed by its device key, as a pairing does.
+pub(crate) fn group_of(keys: &[(&DeviceKey, &str)]) -> (RecoveryKey, GroupState) {
+    let recovery = RecoveryKey::generate();
+    let mut state = GroupState::create(&recovery, keys[0].0, keys[0].1, 1).unwrap();
     for (key, name) in &keys[1..] {
-        state.add_device(&gk, key.id(), name, 2).unwrap();
+        state.add_device(keys[0].0, key.id(), name, 2).unwrap();
     }
-    (gk, state)
+    (recovery, state)
 }
 
 /// A value that is dropped with its runtime entered: an endpoint spawns tasks when it goes.
-struct Entered<T> {
+pub(crate) struct Entered<T> {
     value: std::mem::ManuallyDrop<T>,
     handle: tokio::runtime::Handle,
 }
 
 impl<T> Entered<T> {
-    fn new(value: T, rt: &Runtime) -> Self {
+    pub(crate) fn new(value: T, rt: &Runtime) -> Self {
         Self { value: std::mem::ManuallyDrop::new(value), handle: rt.handle().clone() }
     }
 }
@@ -339,7 +370,7 @@ struct RelayScene {
 }
 
 struct LanScene {
-    first_key: DeviceKey,
+    recovery: RecoveryKey,
     a: Entered<Side>,
     b: Entered<Side>,
     third: Entered<Side>,
@@ -427,6 +458,51 @@ step!(host_shows_code, |w, a| {
         recording: None,
         joined: None,
         stranger_answer: None,
+        relay: None,
+    });
+});
+
+step!(host_shows_code_relay_and_lan, |w, a| {
+    let relay = PairRelay::start();
+    let host_dir = TempDir::new("pair-host");
+    let host_group = GroupDir::new(host_dir.path());
+    host_group.create_group("desktop").expect("a group");
+    let host_identity = host_group.load().expect("the identity");
+    // Both paths, as "Pair a device" serves them; the relay is the one in the test, never a public one.
+    let options = HostOptions {
+        advertise: IpAddr::V4(Ipv4Addr::LOCALHOST),
+        port: 0,
+        ttl_secs: 120,
+        lan: true,
+        net: Some(NetPaths { relay: Some(relay.url()), relay_only: true, ..NetPaths::default() }),
+    };
+    let host = PairHost::start_with(&host_identity, &options).expect("the pairing paths");
+    assert!(host.unavailable().is_empty(), "a path did not start: {:?}", host.unavailable());
+    let offer = PairingOffer::decode(host.code()).expect("a pairing code");
+    for hint in ["lan=", "node=", "relay="] {
+        assert!(offer.hints.iter().any(|h| h.starts_with(hint)), "the code has no {hint} hint: {:?}", offer.hints);
+    }
+    // The code may write the URL with a trailing slash; the relay is the same either way.
+    let wanted = relay.url();
+    assert!(
+        offer
+            .hints
+            .iter()
+            .filter_map(|h| h.strip_prefix("relay="))
+            .any(|u| u.trim_end_matches('/') == wanted.trim_end_matches('/')),
+        "the code does not name the relay of the test ({wanted}): {:?}",
+        offer.hints
+    );
+    w.secure.pair = Some(Pair {
+        _host_dir: host_dir,
+        host_group,
+        host_identity,
+        host,
+        joiner_dir: TempDir::new("pair-joiner"),
+        recording: None,
+        joined: None,
+        stranger_answer: None,
+        relay: Some(relay),
     });
 });
 
@@ -446,6 +522,31 @@ step!(join_through_proxy, |w, a| {
     pair.recording = Some(recorder.snapshot());
 });
 
+step!(join_with_lan_unreachable, |w, a| {
+    let marker = w.secure.marker.clone();
+    let pair = w.secure.pair.as_mut().expect("a pairing host");
+    let code = pair.host.code().to_owned();
+    // The local network path goes to a port nothing listens on, as behind a firewall that drops it.
+    let closed = {
+        let l = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        l.local_addr().unwrap()
+    };
+    let options = JoinOptions {
+        connect_to: Some(closed),
+        lan: true,
+        net: Some(NetPaths { relay_only: true, ..NetPaths::default() }),
+    };
+    let joiner = GroupDir::new(pair.joiner_dir.path());
+    pair.joined = Some(join_with(&joiner, &code, &marker, &options, |_| None).map_err(|e| e.to_string()));
+    std::thread::sleep(Duration::from_millis(200));
+    pair.recording = Some(pair.relay.as_ref().expect("a relay in the test").recorder.snapshot());
+});
+
+step!(pairing_has_relay_http, |w, a| {
+    let c = w.secure.pair.as_ref().and_then(|p| p.recording.as_ref()).expect("a recording");
+    assert!(contains(&c.to_server, b"HTTP/1.1"), "the proxy did not see the relay's http request");
+});
+
 step!(pairing_succeeds, |w, a| {
     let marker = w.secure.marker.clone();
     let pair = w.secure.pair.as_ref().expect("a pairing host");
@@ -462,7 +563,8 @@ step!(pairing_succeeds, |w, a| {
     assert!(on_host.iter().any(|(_, name)| *name == marker), "the host lists the new device by its name");
     let on_joiner = GroupDir::new(pair.joiner_dir.path()).load().expect("the new device's identity");
     assert_eq!(on_joiner.members().len(), 2);
-    assert!(on_joiner.group_key().is_some(), "the group key arrived");
+    let host_group = pair.host_identity.state().read().unwrap().group();
+    assert_eq!(on_joiner.state().read().unwrap().group(), host_group, "the new device holds the host's group");
     assert_eq!(pair.host_identity.members().len(), 2);
 });
 
@@ -528,7 +630,7 @@ step!(code_still_pairs, |w, a| {
 // ---------------------------------------------------------------------------------------------
 // Task output between nodes over a relay on plain http
 
-fn runtime() -> Runtime {
+pub(crate) fn runtime() -> Runtime {
     tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().expect("a runtime")
 }
 
@@ -625,13 +727,12 @@ step!(relay_lacks_marker, |w, a| {
 
 step!(three_devices, |w, a| {
     let rt = runtime();
-    let (first_key, a, b, third, a_addr, third_addr) = rt.block_on(async {
+    let (recovery, a, b, third, a_addr, third_addr) = rt.block_on(async {
         let (ka, kb, kt) = (DeviceKey::generate(), DeviceKey::generate(), DeviceKey::generate());
-        let (_, state) = group_of(&[(&ka, "desktop"), (&kb, "tablet")]);
+        let (recovery, state) = group_of(&[(&ka, "desktop"), (&kb, "tablet")]);
         // The third device has a group of its own: it is not on the list of the first two.
         let (_, other_state) = group_of(&[(&kt, "stranger")]);
         let net = NetConfig::default().with_relay(RelayChoice::None).with_bind("127.0.0.1:0".parse().unwrap());
-        let first_key = DeviceKey::from_secret_bytes(ka.secret_bytes());
         let a = make_side("desktop", ka, state.clone(), &net, Strategy::Any, false).await;
         let b = make_side("tablet", kb, state, &net, Strategy::Any, false).await;
         let third = make_side("stranger", kt, other_state, &net, Strategy::Any, false).await;
@@ -639,10 +740,10 @@ step!(three_devices, |w, a| {
         a.net.set_peers(vec![b_addr.clone()]);
         b.net.set_peers(vec![a_addr.clone()]);
         third.net.set_peers(vec![a_addr.clone()]);
-        (first_key, a, b, third, a_addr, third_addr)
+        (recovery, a, b, third, a_addr, third_addr)
     });
     w.secure.lan = Some(LanScene {
-        first_key,
+        recovery,
         a: Entered::new(a, &rt),
         b: Entered::new(b, &rt),
         third: Entered::new(third, &rt),
@@ -666,8 +767,8 @@ step!(second_sends_then_removed, |w, a| {
     let (net, to, b_id) = (s.b.net.clone(), s.a.id(), s.b.id());
     s.rt.block_on(async { net.output(&to, chunk("first", 0)).await }).expect("a member is answered");
     s.sent_ok += 1;
-    // The first node's list now carries a revocation of the second, signed by the first.
-    s.a.membership.update(|state| state.revoke(&s.first_key, b_id, 3)).expect("a revocation");
+    // The first node now holds the list of the next epoch, signed with the recovery code, without the second.
+    s.a.membership.update(|state| state.remove_with_code(&s.recovery, &[b_id], 3)).expect("a removal with the code");
     assert!(!s.a.membership.admits(&b_id));
 });
 
@@ -945,6 +1046,15 @@ pub fn add(c: cucumber::step::Collection<TacoWorld>) -> cucumber::step::Collecti
         (r"^the recording of the pairing carries at least (\d+) bytes in each direction$".into(), pairing_bytes),
         (r"^the recording of the pairing does not contain the marker$".into(), pairing_lacks_marker),
         (r"^the recording of the pairing does not contain any part of the code$".into(), pairing_lacks_code),
+        (
+            r"^a device shows a pairing code through a relay that runs in the test and on the local network$".into(),
+            host_shows_code_relay_and_lan,
+        ),
+        (
+            r"^a new device named after the marker pairs while the local network path is unreachable$".into(),
+            join_with_lan_unreachable,
+        ),
+        (r"^the recording of the pairing holds the relay's plain http request$".into(), pairing_has_relay_http),
         (r"^a stranger sends a join request in the clear to the pairing port$".into(), stranger_sends),
         (r"^the stranger receives no answer$".into(), stranger_no_answer),
         (r"^the host still lists one device$".into(), host_lists_one),

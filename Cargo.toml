@@ -5,7 +5,7 @@ members = [
     "crates/taco-render",
     "crates/taco-platform",
     "crates/taco-platform-winit",
-    "crates/taco-platform-windows",
+    "crates/taco-platform-desktop",
     "crates/taco-platform-android",
     "crates/taco-platform-web",
     "crates/taco-app",
@@ -14,12 +14,18 @@ members = [
     "crates/taco-node",
     "crates/taco-exec",
     "crates/taco-agents",
+    "crates/taco-agent",
+    "crates/taco-agent-claude",
     "crates/taco-net",
     "crates/taco-identity",
+    "crates/taco-pair",
+    "crates/taco-update",
     "crates/taco-policy",
+    "crates/taco-module",
     "crates/taco-automation",
     "crates/taco-fake-lsp",
     "tests/acceptance",
+    "tests/web-driver",
     "apps/gallery",
     "apps/taco",
     "apps/taco-node",
@@ -37,27 +43,38 @@ rust-version = "1.91"
 publish = false
 
 [workspace.dependencies]
+# The Object kit for apps (MIT, public), mirrored from the Object monorepo; pinned to a release tag.
+object-kit-apps = { git = "https://github.com/object-pl/object-kit-apps", tag = "v0.4.0" }
 rustaco-core = { version = "1", git = "https://github.com/object-pl/rustaco", branch = "taco-phase1" }
 rustaco-view = { version = "1", git = "https://github.com/object-pl/rustaco", branch = "taco-phase1" }
-rustaco-input = { version = "0.1", git = "https://github.com/object-pl/rustaco", branch = "taco-phase1" }
 rustaco-syntax = { version = "1", git = "https://github.com/object-pl/rustaco", branch = "taco-phase1", default-features = false }
 rustaco-lsp = { version = "1", git = "https://github.com/object-pl/rustaco", branch = "taco-phase1" }
 age = { version = "0.12", default-features = false }
 base64 = "0.22"
 chacha20poly1305 = "0.10"
 sha2 = "0.10"
+# The recovery key: HKDF-SHA256 of the code, erased after use.
+hkdf = "0.12"
+zeroize = "1"
+# Only the English word list of BIP-39 (CC0-1.0); Taco derives no BIP-39 seed.
+bip39 = { version = "3", default-features = false }
 bech32 = "0.11"
 ed25519-dalek = { version = "2", features = ["rand_core", "zeroize"] }
 iroh = "1.5"
 lz4_flex = "0.14"
 postcard = { version = "1", features = ["use-std"] }
 qrcode = { version = "0.15", default-features = false }
+# Reads a QR code from a camera frame (the tablet scans the code that a desktop shows).
+rqrr = { version = "0.10", default-features = false }
 rand = "0.8"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "io-std", "io-util"] }
+toml = "1"
 tracing = "0.1"
+# Stored (uncompressed) entries are enough for a `.taco` container; no compression backends needed.
+zip = { version = "9.9.0", default-features = false }
 
 # The web bundle (scripts/build-web.sh): smaller than a plain release build, linked once.
 [profile.web]

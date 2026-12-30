@@ -180,11 +180,22 @@ impl Connection {
 
     /// The next message, waiting up to `timeout`. After [`Message::Closed`] it keeps answering
     /// with `Closed`.
+    /// The notifications with `method` that arrived during a [`Connection::call`] and wait for `recv`.
+    pub fn stashed_notifications(&self, method: &str) -> usize {
+        self.stash.iter().filter(|m| matches!(m, Message::Notification { method: got, .. } if got == method)).count()
+    }
+
     pub fn recv(&mut self, timeout: Duration) -> Option<Message> {
         match self.stash.pop_front() {
             Some(m) => Some(m),
             None => self.recv_channel(timeout),
         }
+    }
+
+    /// Drops stashed notifications with `method` (used when `session/load` replays history that the
+    /// host already restored from disk).
+    pub fn discard_stashed_notifications(&mut self, method: &str) {
+        self.stash.retain(|m| !matches!(m, Message::Notification { method: got, .. } if got == method));
     }
 
     /// Sends a request and waits for its answer. Other messages that arrive meanwhile are kept
@@ -211,9 +222,7 @@ impl Connection {
                 Some(other) => kept.push(other),
             }
         };
-        for m in kept.into_iter().rev() {
-            self.stash.push_front(m);
-        }
+        self.stash.extend(kept);
         outcome
     }
 }
@@ -294,6 +303,25 @@ mod tests {
         let t = Duration::from_secs(5);
         assert!(matches!(c.recv(t), Some(Message::Notification { method, .. }) if method == "first"));
         assert!(matches!(c.recv(t), Some(Message::Notification { method, .. }) if method == "second"));
+    }
+
+    #[test]
+    fn two_calls_keep_stashed_messages_in_arrival_order() {
+        let input = concat!(
+            "{\"method\":\"first\"}\n",
+            "{\"method\":\"second\"}\n",
+            "{\"id\":1,\"result\":{\"step\":1}}\n",
+            "{\"method\":\"third\"}\n",
+            "{\"method\":\"fourth\"}\n",
+            "{\"id\":2,\"result\":{\"step\":2}}\n",
+        );
+        let mut c = connection(input);
+        let t = Duration::from_secs(5);
+        assert_eq!(c.call("one", json!({}), t).unwrap(), json!({"step": 1}));
+        assert_eq!(c.call("two", json!({}), t).unwrap(), json!({"step": 2}));
+        for expected in ["first", "second", "third", "fourth"] {
+            assert!(matches!(c.recv(t), Some(Message::Notification { method, .. }) if method == expected));
+        }
     }
 
     #[test]

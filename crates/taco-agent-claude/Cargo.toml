@@ -1,0 +1,22 @@
+[package]
+name = "taco-agent-claude"
+description = "Spike: an ACP agent in Rust that drives the user's own installed Claude Code CLI in headless mode"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+rand.workspace = true
+serde_json.workspace = true
+# The wire words (tool kinds, stop reasons, permission option kinds) and the JSON-RPC line decoder.
+taco-agents = { version = "0.0.0", path = "../taco-agents" }
+
+[dev-dependencies]
+taco-exec = { version = "0.0.0", path = "../taco-exec" }
+taco-identity = { version = "0.0.0", path = "../taco-identity" }
+
+[[bin]]
+name = "taco-agent-claude"
+path = "src/main.rs"

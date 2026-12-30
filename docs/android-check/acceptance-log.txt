@@ -1,0 +1,651 @@
+demo project in /tmp/tmp.bGcvElvrET/demo
+/tmp/tmp.bGcvElvrET/demo/./: 7 files pushed, 0 skipped. 0.0 MB/s (298 bytes in 0.076s)
+chmod: chmod '/sdcard/Android/data/pl.taco.editor/files/workspace' to 2777: Operation not permitted
+pushed /tmp/tmp.bGcvElvrET/demo to /sdcard/Android/data/pl.taco.editor/files/workspace
+7878
+   Compiling taco-acceptance v0.0.0 (~/work/taco-android/src/tests/acceptance)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 3.17s
+     Running tests/acceptance.rs (~/work/taco-android/target/debug/build/taco-acceptance/122401a09fd5d998/out/acceptance-122401a09fd5d998)
+acceptance: driver android
+acceptance: 0 pending scenarios listed, not run
+connected to taco on android (1920x1200)
+Feature: Agents on a node, seen from a device
+  Scenario: The device answers the request of an agent that works on a node and accepts its change
+   ✔> Given the demo project is open
+   ✔  When I press "ctrl-shift-a"
+   ✘  Then a group containing "Approval request" is shown
+      Step failed:
+      Defined: var/home/user/work/taco-android/src/tests/features/agent_devices.feature:14:5
+      Step panicked. Captured output: timed out waiting for a group whose label contains "Approval request"
+      [1] Window "Taco"
+        [e74fa719056a838e] Group "Taco"
+          [e7062692060f5d2e] Toolbar "Application bar"
+            [860fa4dd4ac8222f] Image "Taco"
+            [d1504a4a2c30ffe2] Button "File"
+            [fb4327c6023148ef] Button "View"
+            [418c00a3b42ca4f2] Button "Go"
+            [c4d5696d6cc12c2f] Status "Status" value="taco-fake-lsp:in-process is ready, workspace, Ember"
+              [22eff1c1095f07b3] Status "taco-fake-lsp:in-process is ready"
+          [6dbdff1fd1f507bb] Toolbar "Views"
+            [dd535ba2e45d5063] Button "Explorer" toggled=true
+            [877042d3541a7847] Button "Editor" toggled=true
+            [4bbb13f76f490e6e] Button "Terminal" toggled=false
+            [ccdb28fcf536bc8a] Button "Problems" toggled=false
+            [cab7df79fb5a47e] Button "Tasks" toggled=false
+            [ce11361ad12efae3] Button "Test explorer" toggled=false
+            [b67a02ff62bdd582] Button "Agents" toggled=true
+            [2a94514ee76583f] Button "Group, 1 of 2 online" toggled=false
+            [58eeef6ba9f97ff] Button "Source control" toggled=false
+            [f694bad5b5b3396] Button "References" toggled=false
+          [88ef2d3b1973277f] Region "Explorer"
+            [d7830fdb40ff05f] Label "workspace"
+            [7993c0bb56b19b8f] Button "Explorer panel menu" collapsed
+            [75b2ae708c25d357] Tree "Project files"
+              [5a5e1d95d0a7fccb] TreeItem ".taco" collapsed
+              [e80c79f24f043726] TreeItem "src" collapsed
+              [3e0b76235887542a] TreeItem "Cargo.toml"
+              [68dc82beeb5fef47] TreeItem "README.md"
+            [d45e697f7b79d822] TextInput "Search in files" value=""
+              [2e8ed8f393283831] TextRun value=""
+          [28f6a7bc4f7bc1f2] Splitter "Resize panels"
+          [c4be2276f6fa42d3] Region "Editor"
+            [454b6b5b2d0bf523] Button "Editor panel menu" collapsed
+          [905918f5bf2b21a7] Splitter "Resize panels"
+          [1b90c08b1bac200e] Region "Agents"
+            [dbb65aa7f2efc61e] Button "Agents panel menu" collapsed
+            [bc78730175af4cea] TextInput "Agent name" value="" (focus)
+              [4d1b666fcb5b02f5] TextRun value=""
+            [264728263e88c562] TextInput "Task for the agent" value=""
+              [ecad22fdea176e7f] TextRun value=""
+            [65bac9014484e6db] Button "Node: auto"
+            [689cdbd7a93444af] Button "Agent: none"
+            [89cae41955319bbb] Button "Repository: none"
+            [a9330bed32330a23] Button "Start agent"
+            [86656020f82edd5f] TextInput "Prompt for the selected agent" value=""
+              [a7f1e5d746e7315c] TextRun value=""
+            [37c3ef0d346db923] Button "Send prompt"
+            [18c9b85a3006bf0f] Button "Cancel turn"
+            [b9c3560d7e146d53] Button "Stop agent"
+            [8b1d25eb4bac7f4f] Button "Review changes"
+            [8c4f0f7410cd9248] Status "Agent activity" value=""
+connected to taco on android (1920x1200)
+Feature: Kilo CLI on a node, seen from a device
+  Scenario: The device answers the request of an agent that works on a node and accepts its change
+   ✔> Given the demo project is open
+   ✔  When I press "ctrl-shift-a"
+   ✘  Then a group containing "Approval request" is shown
+      Step failed:
+      Defined: var/home/user/work/taco-android/src/tests/features/agent_devices_kilo.feature:15:5
+      Step panicked. Captured output: timed out waiting for a group whose label contains "Approval request"
+      [1] Window "Taco"
+        [e74fa719056a838e] Group "Taco"
+          [e7062692060f5d2e] Toolbar "Application bar"
+            [860fa4dd4ac8222f] Image "Taco"
+            [d1504a4a2c30ffe2] Button "File"
+            [fb4327c6023148ef] Button "View"
+            [418c00a3b42ca4f2] Button "Go"
+            [c4d5696d6cc12c2f] Status "Status" value="taco-fake-lsp:in-process is ready, workspace, Ember"
+              [22eff1c1095f07b3] Status "taco-fake-lsp:in-process is ready"
+          [6dbdff1fd1f507bb] Toolbar "Views"
+            [dd535ba2e45d5063] Button "Explorer" toggled=true
+            [877042d3541a7847] Button "Editor" toggled=true
+            [4bbb13f76f490e6e] Button "Terminal" toggled=false
+            [ccdb28fcf536bc8a] Button "Problems" toggled=false
+            [cab7df79fb5a47e] Button "Tasks" toggled=false
+            [ce11361ad12efae3] Button "Test explorer" toggled=false
+            [b67a02ff62bdd582] Button "Agents" toggled=true
+            [2a94514ee76583f] Button "Group, 1 of 2 online" toggled=false
+            [58eeef6ba9f97ff] Button "Source control" toggled=false
+            [f694bad5b5b3396] Button "References" toggled=false
+          [88ef2d3b1973277f] Region "Explorer"
+            [d7830fdb40ff05f] Label "workspace"
+            [7993c0bb56b19b8f] Button "Explorer panel menu" collapsed
+            [75b2ae708c25d357] Tree "Project files"
+              [5a5e1d95d0a7fccb] TreeItem ".taco" collapsed
+              [e80c79f24f043726] TreeItem "src" collapsed
+              [3e0b76235887542a] TreeItem "Cargo.toml"
+              [68dc82beeb5fef47] TreeItem "README.md"
+            [d45e697f7b79d822] TextInput "Search in files" value=""
+              [2e8ed8f393283831] TextRun value=""
+          [28f6a7bc4f7bc1f2] Splitter "Resize panels"
+          [c4be2276f6fa42d3] Region "Editor"
+            [454b6b5b2d0bf523] Button "Editor panel menu" collapsed
+          [905918f5bf2b21a7] Splitter "Resize panels"
+          [1b90c08b1bac200e] Region "Agents"
+            [dbb65aa7f2efc61e] Button "Agents panel menu" collapsed
+            [bc78730175af4cea] TextInput "Agent name" value="" (focus)
+              [4d1b666fcb5b02f5] TextRun value=""
+            [264728263e88c562] TextInput "Task for the agent" value=""
+              [ecad22fdea176e7f] TextRun value=""
+            [65bac9014484e6db] Button "Node: auto"
+            [689cdbd7a93444af] Button "Agent: none"
+            [89cae41955319bbb] Button "Repository: none"
+            [a9330bed32330a23] Button "Start agent"
+            [86656020f82edd5f] TextInput "Prompt for the selected agent" value=""
+              [a7f1e5d746e7315c] TextRun value=""
+            [37c3ef0d346db923] Button "Send prompt"
+            [18c9b85a3006bf0f] Button "Cancel turn"
+            [b9c3560d7e146d53] Button "Stop agent"
+            [8b1d25eb4bac7f4f] Button "Review changes"
+            [8c4f0f7410cd9248] Status "Agent activity" value=""
+connected to taco on android (1920x1200)
+Feature: Taco's own agent on a node, seen from a device
+  Scenario: The device answers the request of an agent that works on a node and accepts its change
+   ✔> Given the demo project is open
+   ✔  When I press "ctrl-shift-a"
+   ✘  Then a group containing "Approval request" is shown
+      Step failed:
+      Defined: var/home/user/work/taco-android/src/tests/features/agent_devices_taco.feature:16:5
+      Step panicked. Captured output: timed out waiting for a group whose label contains "Approval request"
+      [1] Window "Taco"
+        [e74fa719056a838e] Group "Taco"
+          [e7062692060f5d2e] Toolbar "Application bar"
+            [860fa4dd4ac8222f] Image "Taco"
+            [d1504a4a2c30ffe2] Button "File"
+            [fb4327c6023148ef] Button "View"
+            [418c00a3b42ca4f2] Button "Go"
+            [c4d5696d6cc12c2f] Status "Status" value="taco-fake-lsp:in-process is ready, workspace, Ember"
+              [22eff1c1095f07b3] Status "taco-fake-lsp:in-process is ready"
+          [6dbdff1fd1f507bb] Toolbar "Views"
+            [dd535ba2e45d5063] Button "Explorer" toggled=true
+            [877042d3541a7847] Button "Editor" toggled=true
+            [4bbb13f76f490e6e] Button "Terminal" toggled=false
+            [ccdb28fcf536bc8a] Button "Problems" toggled=false
+            [cab7df79fb5a47e] Button "Tasks" toggled=false
+            [ce11361ad12efae3] Button "Test explorer" toggled=false
+            [b67a02ff62bdd582] Button "Agents" toggled=true
+            [2a94514ee76583f] Button "Group, 1 of 2 online" toggled=false
+            [58eeef6ba9f97ff] Button "Source control" toggled=false
+            [f694bad5b5b3396] Button "References" toggled=false
+          [88ef2d3b1973277f] Region "Explorer"
+            [d7830fdb40ff05f] Label "workspace"
+            [7993c0bb56b19b8f] Button "Explorer panel menu" collapsed
+            [75b2ae708c25d357] Tree "Project files"
+              [5a5e1d95d0a7fccb] TreeItem ".taco" collapsed
+              [e80c79f24f043726] TreeItem "src" collapsed
+              [3e0b76235887542a] TreeItem "Cargo.toml"
+              [68dc82beeb5fef47] TreeItem "README.md"
+            [d45e697f7b79d822] TextInput "Search in files" value=""
+              [2e8ed8f393283831] TextRun value=""
+          [28f6a7bc4f7bc1f2] Splitter "Resize panels"
+          [c4be2276f6fa42d3] Region "Editor"
+            [454b6b5b2d0bf523] Button "Editor panel menu" collapsed
+          [905918f5bf2b21a7] Splitter "Resize panels"
+          [1b90c08b1bac200e] Region "Agents"
+            [dbb65aa7f2efc61e] Button "Agents panel menu" collapsed
+            [bc78730175af4cea] TextInput "Agent name" value="" (focus)
+              [4d1b666fcb5b02f5] TextRun value=""
+            [264728263e88c562] TextInput "Task for the agent" value=""
+              [ecad22fdea176e7f] TextRun value=""
+            [65bac9014484e6db] Button "Node: auto"
+            [689cdbd7a93444af] Button "Agent: none"
+            [89cae41955319bbb] Button "Repository: none"
+            [a9330bed32330a23] Button "Start agent"
+            [86656020f82edd5f] TextInput "Prompt for the selected agent" value=""
+              [a7f1e5d746e7315c] TextRun value=""
+            [37c3ef0d346db923] Button "Send prompt"
+            [18c9b85a3006bf0f] Button "Cancel turn"
+            [b9c3560d7e146d53] Button "Stop agent"
+            [8b1d25eb4bac7f4f] Button "Review changes"
+            [8c4f0f7410cd9248] Status "Agent activity" value=""
+Feature: Command palette and go to file
+connected to taco on android (1920x1200)
+  Scenario: The palette filters commands and runs the first one
+   ✔> Given the demo project is open
+   ✔  When I press "ctrl-shift-p"
+   ✔  Then the dialog "Command palette" is shown
+   ✔  And the text input "Command palette" is focused
+   ✔  When I type "toggle term"
+   ✔  Then the first list box option starts with "View: Toggle terminal"
+   ✔  When I press "enter"
+   ✔  Then the dialog "Command palette" is not shown
+   ✔  And the button "Terminal" is toggled on
+  Scenario: Go to file ranks by name and opens the choice
+connected to taco on android (1920x1200)
+   ✔> Given the demo project is open
+   ✔  When I press "ctrl-p"
+   ✔  And I type "mod"
+   ✔  Then the dialog "Go to file" is shown
+   ✔  And the first list box option starts with "mod.rs"
+   ✔  When I press "enter"
+   ✔  Then the tab "mod.rs" is shown
+   ✔  And the multiline text input "src/util/mod.rs" is shown
+  Scenario: Escape closes the palette without running anything
+connected to taco on android (1920x1200)
+   ✔> Given the demo project is open
+   ✔  When I press "ctrl-shift-p"
+   ✔  And I type "toggle term"
+   ✔  And I press "escape"
+   ✔  Then the dialog "Command palette" is not shown
+   ✔  And the button "Terminal" is toggled off
+Feature: Completion
+connected to taco on android (1920x1200)
+  Scenario: Typing opens a list that narrows with every letter
+   ✔> Given the demo project is open with the fake language server
+   ✔> When I open "src/lib.rs" from the file tree
+   ✔> And I press "ctrl-end"
+   ✔  When I type "pri"
+   ✔  Then the list box "Completions" is shown
+   ✔  And a list box option containing "print!" is shown
+   ✔  And the list box option "println!, macro" is selected
+   ✔  And the multiline text input "src/lib.rs" is focused
+   ✔  And I take a screenshot "completion-list"
+   ✔  When I type "ntl"
+   ✔  Then there is 1 node with the role "list box option"
+  Scenario: Enter inserts a snippet with its placeholder selected
+connected to taco on android (1920x1200)
+   ✔> Given the demo project is open with the fake language server
+   ✔> When I open "src/lib.rs" from the file tree
+   ✔> And I press "ctrl-end"
+   ✔  When I type "printl"
+   ✔  And I press "enter"
+   ✔  Then the list box "Completions" is not shown
+   ✔  And the multiline text input "src/lib.rs" has the value "println!(\"text\")"
+   ✔  When I type "hello"
+   ✔  Then the multiline text input "src/lib.rs" has the value "println!(\"hello\")"
+  Scenario: Escape closes the list and inserts nothing
+connected to taco on android (1920x1200)
+   ✔> Given the demo project is open with the fake language server
+   ✔> When I open "src/lib.rs" from the file tree
+   ✔> And I press "ctrl-end"
+   ✔  When I type "ma"
+   ✔  Then the list box "Completions" is shown
+   ✔  When I press "escape"
+   ✔  Then the list box "Completions" is not shown
+   ✔  And the multiline text input "src/lib.rs" has the value "ma"
+  Scenario: Tab inserts the completion and its additional edit
+connected to taco on android (1920x1200)
+   ✔> Given the demo project is open with the fake language server
+   ✔> When I open "src/lib.rs" from the file tree
+   ✔> And I press "ctrl-end"
+   ✔  When I type "ans"
+   ✔  And I press "tab"
+   ✔  Then the multiline text input "src/lib.rs" has the value "answer"
+   ✔  When I press "ctrl-home"
+   ✔  Then the multiline text input "src/lib.rs" has the value "use crate::util::answer;"
+  Scenario: Ctrl+Space asks without typing and a click on an option inserts it
+connected to taco on android (1920x1200)
+   ✔> Given the demo project is open with the fake language server
+   ✔> When I open "src/lib.rs" from the file tree
+   ✔> And I press "ctrl-end"
+   ✔  When I press "ctrl-space"
+   ✔  Then the list box "Completions" is shown
+   ✔  And there are 6 nodes with the role "list box option"
+   ✔  When I click the list box option "String::new, fn new() -> String"
+   ✔  Then the multiline text input "src/lib.rs" has the value "String::new"
+   ✔  And the multiline text input "src/lib.rs" is focused
+   ✔  And the list box "Completions" is not shown
+Feature: Diff view
+connected to taco on android (1920x1200)
+  Scenario: Compare with saved lists the change, and Revert puts the saved text back
+   ✔> Given the demo project is open
+   ✔  When I open "README.md" from the file tree
+   ✔  And I type "Hi "
+   ✔  And I press "ctrl-shift-p"
+   ✔  And I type "Compare with saved"
+   ✔  And I press "enter"
+   ✔  Then the tab "README.md (saved)" is shown
+   ✔  And the group "Diff: README.md (saved)" is shown
+   ✔  And a list box option containing "Changed line 1" is shown
+   ✔  And a list item containing "removed: # Demo" is shown
+   ✔  And a list item containing "added: Hi # Demo" is shown
+   ✔  And I take a screenshot "diff-unified"
+   ✔  When I click the button "Revert hunk 1"
+   ✔  Then the status line contains "Reverted change 1 in README.md"
+   ✔  And the status "No differences" is shown
+   ✔  When I click the tab "README.md"
+   ✔  And I focus the multiline text input "README.md"
+   ✔  And I press "ctrl-home"
+   ✔  Then the multiline text input "README.md" has the value "# Demo"
+  Scenario: F7 moves between changes and the side by side layout pairs the lines
+connected to taco on android (1920x1200)
+   ✔> Given the demo project is open
+   ✔  When I open "src/main.rs" from the file tree
+   ✔  And I type "x"
+   ✔  And I press "ctrl-end"
+   ✔  And I type "// end"
+   ✔  And I press "ctrl-shift-p"
+   ✔  And I type "Compare with saved"
+   ✔  And I press "enter"
+   ✔  Then there are 2 nodes with the role "list box option"
+   ✔  And the list box option "Changed line 1: xfn main() {" is selected
+   ✔  When I press "f7"
+   ✔  Then the list box option "Added line 4: // end" is selected
+   ✔  When I click the button "Side by side"
+   ✔  Then the button "Side by side" is toggled on
+   ✔  And a list item containing "removed: fn main() {; added: xfn main() {" is shown
+   ✔  And I take a screenshot "diff-side-by-side"
+Feature: Editing basics
+connected to taco on android (1920x1200)
+  Scenario: The shell is in the accessibility tree
+   ✔> Given the demo project is open
+   ✔  Then the region "Explorer" is shown
+   ✔  And the region "Editor" is shown
+   ✔  And the tree "Project files" is shown
+   ✔  And the toolbar "Application bar" is shown
+   ✔  And the status "Status" is shown
+   ✔  And the button "Explorer" is toggled on
+   ✔  And the button "Terminal" is toggled off
+   ✔  And the tree item "src" is shown
+   ✔  And the tree item "README.md" is shown
+  Scenario: Build output is left out of the file tree
+connected to taco on android (1920x1200)
+   ✔> Given the demo project is open
+   ✔  Then the tree item "src" is shown
+   ✔  And the tree item "target" is not shown
+  Scenario: A file opens from the tree in a tab with an editor
+connected to taco on android (1920x1200)
+   ✔> Given the demo project is open
+   ✔  When I open "src/main.rs" from the file tree
+   ✔  Then the tab "main.rs" is shown
+   ✔  And the tab panel "main.rs" is shown
+   ✔  And the multiline text input "src/main.rs" is focused
+   ✔  And the multiline text input "src/main.rs" has the value "fn main() {"
+  Scenario: A second file opens in a second tab and Ctrl+PageUp goes back
+connected to taco on android (1920x1200)
+   ✔> Given the demo project is open
+   ✔  When I open "src/main.rs" from the file tree
+   ✔  And I open "README.md" from the file tree
+   ✔  Then there are 2 nodes with the role "tab"
+   ✔  When I press "ctrl-pageup"
+   ✔  Then the tab "main.rs" is selected
+  Scenario: Typing marks the buffer unsaved
+connected to taco on android (1920x1200)
+   ✔> Given the demo project is open
+   ✔  When I open "README.md" from the file tree
+   ✔  And I type "Hi "
+   ✔  Then the status line contains "1 unsaved"
+   ✔  And the multiline text input "README.md" has the value "Hi # Demo"
+  Scenario: Closing a tab with unsaved changes asks twice
+connected to taco on android (1920x1200)
+   ✔> Given the demo project is open
+   ✔  When I open "README.md" from the file tree
+   ✔  And I type "x"
+   ✔  And I press "ctrl-w"
+   ✔  Then there are 1 nodes with the role "tab"
+   ✔  And the status line contains "unsaved changes"
+   ✔  When I press "ctrl-w"
+   ✔  Then there are 0 nodes with the role "tab"
+  Scenario: Folding a block hides its lines
+connected to taco on android (1920x1200)
+   ✔> Given the demo project is open
+   ✔  When I open "src/main.rs" from the file tree
+   ✔  And I press "ctrl-shift-["
+   ✔  Then the multiline text input "src/main.rs" has the value "fn main() {"
+   ✔  And the status line contains "Rust"
+   ✔  When I press "down"
+   ✔  Then the multiline text input "src/main.rs" has the value "}"
+Feature: Find in files
+connected to taco on android (1920x1200)
+  Scenario: A search lists the hit and opens it at its line
+   ✔> Given the demo project is open
+   ✔  When I press "ctrl-shift-f"
+   ✔  Then the region "Explorer" is shown
+   ✔  And the text input "Search in files" is focused
+   ✔  When I press "ctrl-a"
+   ✔  And I press "delete"
+   ✔  And I type "hello"
+   ✔  And I press "enter"
+   ✔  Then there are 1 nodes with the role "list box option"
+   ✔  And a list box option containing "src/main.rs, line 2" is shown
+   ✔  When I click a list box option containing "src/main.rs, line 2"
+   ✔  And I press "enter"
+   ✔  Then the tab "main.rs" is shown
+   ✔  And the multiline text input "src/main.rs" has the value "    println!(\"hello\");"
+  Scenario: Escape ends the search and the tree comes back
+connected to taco on android (1920x1200)
+   ✔> Given the demo project is open
+   ✔  When I press "ctrl-shift-f"
+   ✔  And I type "hello"
+   ✔  And I press "enter"
+   ✔  Then there are 1 nodes with the role "list box option"
+   ✔  When I press "escape"
+   ✔  Then there are 0 nodes with the role "list box option"
+   ✔  And the region "Explorer" is shown
+Feature: Hover, definitions and references
+connected to taco on android (1920x1200)
+  Scenario: The hover command shows the server's markdown as text
+   ✔> Given the demo project is open with the fake language server
+   ✔> When I open "src/lib.rs" from the file tree
+   ✔> And I press "ctrl-end"
+   ✔> And I press "up"
+   ✔> And I press "up"
+   ✔> And I press "end"
+   ✔> And I press "left"
+   ✔> And I press "left"
+   ✔> And I press "left"
+   ✔  When I press "ctrl-k"
+   ✔  And I press "ctrl-i"
+   ✔  Then a tooltip containing "fn answer() -> u32" is shown
+   ✔  And a tooltip containing "Returns the demo answer, see the docs and main." is shown
+   ✔  And I take a screenshot "hover-card"
+  Scenario: A key closes the hover card
+connected to taco on android (1920x1200)
+   ✔> Given the demo project is open with the fake language server
+   ✔> When I open "src/lib.rs" from the file tree
+   ✔> And I press "ctrl-end"
+   ✔> And I press "up"
+   ✔> And I press "up"
+   ✔> And I press "end"
+   ✔> And I press "left"
+   ✔> And I press "left"
+   ✔> And I press "left"
+   ✔  When I press "ctrl-k"
+   ✔  And I press "ctrl-i"
+   ✔  Then a tooltip containing "fn answer" is shown
+   ✔  When I press "right"
+   ✔  Then there are 0 nodes with the role "tooltip"
+  Scenario: F12 opens the definition and Alt+Left goes back
+connected to taco on android (1920x1200)
+   ✔> Given the demo project is open with the fake language server
+   ✔> When I open "src/lib.rs" from the file tree
+   ✔> And I press "ctrl-end"
+   ✔> And I press "up"
+   ✔> And I press "up"
+   ✔> And I press "end"
+   ✔> And I press "left"
+   ✔> And I press "left"
+   ✔> And I press "left"
+   ✔  When I press "f12"
+   ✔  Then the multiline text input "src/util/mod.rs" is focused
+   ✔  And the tab "mod.rs" is shown
+   ✔  And the multiline text input "src/util/mod.rs" has the value "pub fn answer() -> u32 {"
+   ✔  When I press "alt-left"
+   ✔  Then the multiline text input "src/lib.rs" is focused
+   ✔  And the multiline text input "src/lib.rs" has the value "    util::answer()"
+  Scenario: Shift+F12 lists the references and a row opens the place
+connected to taco on android (1920x1200)
+   ✔> Given the demo project is open with the fake language server
+   ✔> When I open "src/lib.rs" from the file tree
+   ✔> And I press "ctrl-end"
+   ✔> And I press "up"
+   ✔> And I press "up"
+   ✔> And I press "end"
+   ✔> And I press "left"
+   ✔> And I press "left"
+   ✔> And I press "left"
+   ✔  When I press "shift-f12"
+   ✔  Then the list box "References" is shown
+   ✔  And a list box option containing "src/lib.rs, line 4" is shown
+   ✔  And a list box option containing "src/util/mod.rs, line 1" is shown
+   ✔  And I take a screenshot "references-panel"
+   ✔  When I click a list box option containing "src/util/mod.rs, line 1"
+   ✔  And I press "enter"
+   ✔  Then the multiline text input "src/util/mod.rs" is focused
+Feature: Problems in the text
+connected to taco on android (1920x1200)
+  Scenario: A warning reaches the problems panel and F8 goes to it
+   ✔> Given the demo project is open with the fake language server
+   ✔> When I open "src/lib.rs" from the file tree
+   ✔> And I press "ctrl-end"
+   ✔  When I type "// TODO later"
+   ✔  And I press "ctrl-shift-m"
+   ✔  Then a list box option containing "warning: unfinished work: TODO" is shown
+   ✔  When I press "ctrl-home"
+   ✔  And I press "f8"
+   ✔  Then the status line contains "Problem 1 of 1, warning: unfinished work: TODO"
+  Scenario: Hovering a problem shows its message
+connected to taco on android (1920x1200)
+   ✔> Given the demo project is open with the fake language server
+   ✔> When I open "src/lib.rs" from the file tree
+   ✔> And I press "ctrl-end"
+   ✔  When I type "// FIXME now"
+   ✔  And I press "ctrl-shift-m"
+   ✔  Then a list box option containing "error: FIXME must be fixed before release" is shown
+   ✔  And I take a screenshot "diagnostics-underlined"
+   ✔  When I press "escape"
+   ✔  When I press "left"
+   ✔  And I press "left"
+   ✔  And I press "left"
+   ✔  And I press "left"
+   ✔  And I press "left"
+   ✔  And I press "left"
+   ✔  And I press "ctrl-k"
+   ✔  And I press "ctrl-i"
+   ✔  Then a tooltip containing "error: FIXME must be fixed before release" is shown
+Feature: Screen readers
+connected to taco on android (1920x1200)
+  Scenario: Opening a file gives a named text area with one run of text per line
+   ✔> Given the demo project is open with the fake language server
+   ✔  When I open "src/main.rs" from the file tree
+   ✔  Then the tab "main.rs" is selected
+   ✔  And the multiline text input "src/main.rs" is focused
+   ✔  And the multiline text input "src/main.rs" has 4 text runs
+   ✔  And the multiline text input "src/main.rs" has the text "fn main() {\n    println!(\"hello\");\n}\n"
+   ✔  And the multiline text input "src/main.rs" has the value "fn main() {"
+   ✔  And the multiline text input "src/main.rs" has the description "Line 1 of 4, column 1."
+   ✔  And the multiline text input "src/main.rs" offers the action "set_text_selection"
+   ✔  And the selection of the multiline text input "src/main.rs" is 0 to 0
+  Scenario: The caret keys keep the selection and the description in step
+connected to taco on android (1920x1200)
+   ✔> Given the demo project is open with the fake language server
+   ✔  When I open "src/main.rs" from the file tree
+   ✔  And I press "down"
+   ✔  And I press "end"
+   ✔  Then the multiline text input "src/main.rs" has the value "    println!(\"hello\");"
+   ✔  And the caret of the multiline text input "src/main.rs" is at column 22
+   ✔  And the multiline text input "src/main.rs" has the description "Line 2 of 4, column 23."
+   ✔  When I press "shift-up"
+   ✔  Then the multiline text input "src/main.rs" has a description containing "characters selected."
+  Scenario: The screen reader moves through the text by line
+connected to taco on android (1920x1200)
+   ✔> Given the demo project is open with the fake language server
+   ✔  When I open "src/main.rs" from the file tree
+   ✔  And the screen reader moves to the next line
+   ✔  Then the screen reader says "fn main() {"
+   ✔  And the multiline text input "src/main.rs" has the value "    println!(\"hello\");"
+   ✔  When the screen reader moves to the next line
+   ✔  Then the screen reader says "    println!(\"hello\");"
+   ✔  And the multiline text input "src/main.rs" has the value "}"
+   ✔  When the screen reader moves to the previous line
+   ✔  Then the screen reader says "    println!(\"hello\");"
+  Scenario: The screen reader moves through a line by word
+connected to taco on android (1920x1200)
+   ✔> Given the demo project is open with the fake language server
+   ✔  When I open "src/main.rs" from the file tree
+   ✔  And I press "down"
+   ✔  And the screen reader moves to the next word
+   ✔  Then the screen reader says "    "
+   ✔  When the screen reader moves to the next word
+   ✔  Then the screen reader says "println"
+   ✔  When the screen reader moves to the next word
+   ✔  Then the screen reader says "!(\""
+   ✔  When the screen reader moves to the next word
+   ✔  Then the screen reader says "hello"
+   ✔  And the caret of the multiline text input "src/main.rs" is at column 19
+   ✔  When the screen reader moves to the previous word
+   ✔  Then the screen reader says "hello"
+  Scenario: The screen reader moves by character and stops at both ends
+connected to taco on android (1920x1200)
+   ✔> Given the demo project is open with the fake language server
+   ✔  When I open "src/main.rs" from the file tree
+   ✔  Then the screen reader cannot move to the previous character
+   ✔  When the screen reader moves to the next character
+   ✔  Then the screen reader says "f"
+   ✔  When the screen reader moves to the next character
+   ✔  Then the screen reader says "n"
+   ✔  When the screen reader moves to the previous character
+   ✔  Then the screen reader says "n"
+   ✔  When I press "ctrl-end"
+   ✔  Then the screen reader cannot move to the next line
+  Scenario: The screen reader extends the selection by word
+connected to taco on android (1920x1200)
+   ✔> Given the demo project is open with the fake language server
+   ✔  When I open "src/main.rs" from the file tree
+   ✔  And the screen reader selects the next word
+   ✔  Then the screen reader says "fn "
+   ✔  And the selection of the multiline text input "src/main.rs" is 0 to 3
+   ✔  And the multiline text input "src/main.rs" has a description containing "3 characters selected."
+  Scenario: A diagnostic is read when the caret arrives on it
+connected to taco on android (1920x1200)
+   ✔> Given the demo project is open with the fake language server
+   ✔  When I open "src/lib.rs" from the file tree
+   ✔  And I press "ctrl-end"
+   ✔  And I type "// FIXME now"
+   ✔  And I press "ctrl-shift-m"
+   ✔  Then a list box option containing "error: FIXME must be fixed before release" is shown
+   ✔  When I press "escape"
+   ✔  And I press "home"
+   ✔  And I press "right"
+   ✔  And I press "right"
+   ✔  And I press "right"
+   ✔  Then the multiline text input "src/lib.rs" has a description containing "error: FIXME must be fixed before release"
+   ✔  And the live region contains "error: FIXME must be fixed before release"
+  Scenario: A completion is a list box the reader can accept with Enter
+connected to taco on android (1920x1200)
+   ✔> Given the demo project is open with the fake language server
+   ✔  When I open "src/lib.rs" from the file tree
+   ✔  And I press "ctrl-end"
+   ✔  And I type "pri"
+   ✔  Then the list box "Completions" is shown
+   ✔  And the list box option "println!, macro" is selected
+   ✔  And a list box option containing "println!" offers the action "click"
+   ✔  And the multiline text input "src/lib.rs" is focused
+   ✔  When I press "enter"
+   ✔  Then the list box "Completions" is not shown
+   ✔  And the multiline text input "src/lib.rs" has the value "println!(\"text\")"
+  Scenario: A completion is accepted by the click action, which is a double tap in TalkBack
+connected to taco on android (1920x1200)
+   ✔> Given the demo project is open with the fake language server
+   ✔  When I open "src/lib.rs" from the file tree
+   ✔  And I press "ctrl-end"
+   ✔  And I type "pri"
+   ✔  Then the list box "Completions" is shown
+   ✔  When the screen reader activates the list box option containing "print!"
+   ✔  Then the list box "Completions" is not shown
+   ✔  And the multiline text input "src/lib.rs" has the value "print!"
+  Scenario: Moving the caret is not announced and a message is
+connected to taco on android (1920x1200)
+   ✔> Given the demo project is open with the fake language server
+   ✔  When I open "src/main.rs" from the file tree
+   ✔  And I note the live regions
+   ✔  And I press "down"
+   ✔  And I press "end"
+   ✔  Then no live region has changed since I noted them
+   ✔  And the status line contains "Ln 2, Col 23"
+   ✔  When I type "x"
+   ✔  And I press "ctrl-s"
+   ✔  Then the live region contains "Saved src/main.rs"
+  Scenario: Every control has a name and a palette is a modal dialog
+connected to taco on android (1920x1200)
+   ✔> Given the demo project is open with the fake language server
+   ✔  When I open "src/main.rs" from the file tree
+   ✔  Then every node that can be operated has a name
+   ✔  When I press "ctrl-shift-p"
+   ✔  Then the dialog "Command palette" is modal
+   ✔  And every node that can be operated has a name
+   ✔  When I press "escape"
+   ✔  Then the multiline text input "src/main.rs" is focused
+[Summary]
+11 features
+39 scenarios (36 passed, 3 failed)
+377 steps (374 passed, 3 failed)
+
+thread 'acceptance' (330937) panicked at ~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/cucumber-0.23.0/src/cucumber.rs:1243:13:
+3 steps failed
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+error: test failed, to rerun pass `-p taco-acceptance --test acceptance`
+
+Caused by:
+  process didn't exit successfully: `~/work/taco-android/target/debug/build/taco-acceptance/122401a09fd5d998/out/acceptance-122401a09fd5d998` (exit status: 1)
+report: ~/work/taco-android/target/acceptance-android/20261204-074231

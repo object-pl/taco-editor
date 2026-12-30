@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use taco_exec::{Command, Task, WorkKind};
-use taco_identity::{DeviceKey, GroupKey, GroupState};
+use taco_identity::{DeviceKey, GroupState, RecoveryKey};
 use taco_net::contract::{Awarded, ContractNet, ContractService, GossipCache, GossipHandle, NODE_ALPN, PeerBook};
 use taco_net::{Auto, Compressed, Logged, Membership, NetConfig, Node, Reconnecting, RelayChoice, ServerHandle};
 use taco_node::bid::NodeAgent;
@@ -49,11 +49,11 @@ fn config() -> NetConfig {
 }
 
 async fn group(specs: &[(&'static str, &str, bool)]) -> Vec<Peer> {
-    let gk = GroupKey::generate();
+    let gk = RecoveryKey::generate();
     let keys: Vec<DeviceKey> = specs.iter().map(|_| DeviceKey::generate()).collect();
     let mut state = GroupState::create(&gk, &keys[0], specs[0].0, 1).unwrap();
     for (key, spec) in keys.iter().zip(specs).skip(1) {
-        state.add_device(&gk, key.id(), spec.0, 2).unwrap();
+        state.add_device(&keys[0], key.id(), spec.0, 2).unwrap();
     }
     let mut peers = Vec::new();
     for (key, (name, settings, warm)) in keys.into_iter().zip(specs) {

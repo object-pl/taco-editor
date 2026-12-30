@@ -13,7 +13,7 @@ use crate::crypto::{CryptoError, DeviceId, GroupCrypto};
 const CONTEXT: &str = "taco/session/1";
 
 /// The group as one device sees it. The group state is shared (`Arc<RwLock<..>>`), so a device
-/// added or revoked while the process runs is seen by the next sign, verify and encrypt.
+/// added or removed while the process runs is seen by the next sign, verify and encrypt.
 pub struct IdentityCrypto {
     key: DeviceKey,
     device: DeviceId,
@@ -64,47 +64,46 @@ impl GroupCrypto for IdentityCrypto {
 
 #[cfg(test)]
 mod tests {
-    use taco_identity::GroupKey;
+    use taco_identity::RecoveryKey;
 
     use super::*;
 
-    fn pair() -> (IdentityCrypto, IdentityCrypto, Arc<RwLock<GroupState>>, DeviceKey) {
-        let gk = GroupKey::generate();
+    fn pair() -> (IdentityCrypto, IdentityCrypto, Arc<RwLock<GroupState>>, RecoveryKey) {
+        let recovery = RecoveryKey::generate();
         let a = DeviceKey::generate();
         let b = DeviceKey::generate();
-        let mut state = GroupState::create(&gk, &a, "a", 1).unwrap();
-        state.add_device(&gk, b.id(), "b", 2).unwrap();
+        let mut state = GroupState::create(&recovery, &a, "a", 1).unwrap();
+        state.add_device(&a, b.id(), "b", 2).unwrap();
         let shared = Arc::new(RwLock::new(state));
-        let a_copy = DeviceKey::from_secret_bytes(a.secret_bytes());
         (
             IdentityCrypto::new(a, shared.clone()),
             IdentityCrypto::new(DeviceKey::from_secret_bytes(b.secret_bytes()), shared.clone()),
             shared,
-            a_copy,
+            recovery,
         )
     }
 
     #[test]
     fn signatures_verify_for_members_only() {
-        let (a, b, shared, a_key) = pair();
+        let (a, b, shared, recovery) = pair();
         let sig = a.sign(b"lease");
         assert!(b.verify(a.device(), b"lease", &sig));
         assert!(!b.verify(a.device(), b"other", &sig));
         assert!(!b.verify(b.device(), b"lease", &sig), "a signature is tied to its signer");
         assert!(!b.verify(&DeviceId("not hex".into()), b"lease", &sig));
-        // Once a is revoked, its older signatures stop counting at once.
-        shared.write().unwrap().revoke(&a_key, a.device().0.parse().unwrap(), 6).unwrap();
+        // Once a is removed, its older signatures stop counting at once.
+        shared.write().unwrap().remove_with_code(&recovery, &[a.device().0.parse().unwrap()], 6).unwrap();
         assert!(!b.verify(a.device(), b"lease", &sig));
     }
 
     #[test]
     fn encryption_goes_to_current_members() {
-        let (a, b, shared, a_key) = pair();
+        let (a, b, shared, recovery) = pair();
         let ct = a.encrypt(b"session state").unwrap();
         assert!(ct.starts_with(b"age-encryption.org/v1"));
         assert_eq!(b.decrypt(&ct).unwrap(), b"session state");
-        // After b is revoked, new documents are not encrypted to it.
-        shared.write().unwrap().revoke(&a_key, b.device().0.parse().unwrap(), 5).unwrap();
+        // After b is removed, new documents are not encrypted to it.
+        shared.write().unwrap().remove_with_code(&recovery, &[b.device().0.parse().unwrap()], 5).unwrap();
         let later = a.encrypt(b"later").unwrap();
         assert!(b.decrypt(&later).is_err());
         assert_eq!(a.decrypt(&later).unwrap(), b"later");

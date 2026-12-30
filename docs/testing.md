@@ -11,10 +11,10 @@ projects (part B) is a roadmap phase, see `ROADMAP.md`, phase 4b.
 |-------|----------|--------|------|
 | Unit | `#[cfg(test)]` in each crate | one type or function, no I/O or a temporary folder | every PR |
 | Integration | `tests/` of a crate | several modules with real git (`git http-backend`), real iroh endpoints on loopback, real PTY and file watcher | every PR |
-| UI | `crates/taco-app/tests/ui.rs`, `apps/gallery/tests` | the application on synthetic events, asserted on the AccessKit tree (`A11yTree`); no window, no GPU, deterministic | every PR |
+| UI | `crates/taco-app/tests/ui.rs`, `crates/taco-app/tests/phone.rs`, `apps/gallery/tests` | the application on synthetic events, asserted on the AccessKit tree (`A11yTree`); no window, no GPU, deterministic | every PR |
 | Visual | `tests/visual/` (planned, see below) | an offscreen render of a few key screens against a reference image with a tolerance | every PR, where a GPU or a software rasterizer exists |
 | Acceptance | `tests/features/*.feature`, steps in `tests/acceptance` | one feature per alpha criterion and per key flow, in Gherkin, through the Driver port | headless on every PR, device drivers on demand and nightly |
-| Device runs | `scripts/windows-vm-*.sh`, `scripts/android-push.sh`, the acceptance suite with the remote driver | the real window, UI Automation, the tablet | manual or nightly on LAPTOP-MZ1, with a report and screenshots |
+| Device runs | `scripts/windows-vm-*.sh`, `scripts/android-push.sh`, the acceptance suite with the remote driver | the real window, UI Automation, the tablet | manual or nightly on the Linux laptop, with a report and screenshots |
 | Agent runs | an agent (Claude Code) on the MCP server `taco-mcp` | exploratory checks and written checklists on a real app | on demand |
 
 A level answers one kind of question. A parser bug is a unit test. A handover that needs a git
@@ -66,7 +66,7 @@ The adapter is chosen by environment variables:
 | `TACO_PROJECT_DIR` | the folder the remote app has open, if this machine can write to it; its content is replaced by the demo project |
 | `TACO_REPORT_DIR` | screenshots and tree dumps of failed scenarios are written here |
 | `TACO_WAIT_SECONDS` | how long a `Then` step polls before it fails (10) |
-| `TACO_BROWSER`, `TACO_WEB_NODE`, `TACO_WEB_RELAY`, `TACO_WEB_DIST`, `TACO_WEB_TOOLS`, `TACO_WEB_KEEP` | the browser driver, see "The browser" below |
+| `TACO_BROWSER`, `TACO_WEB_NODE`, `TACO_WEB_RELAY`, `TACO_WEB_DIST`, `TACO_WEB_KEEP`, `TACO_CHROMIUM`, `TACO_FIREFOX`, `TACO_BROWSERS` | the browser driver, see "The browser" below |
 
 ### Tags
 
@@ -75,8 +75,9 @@ The adapter is chosen by environment variables:
 | `@headless`, `@windows`, `@android`, `@browser`, `@internet` | the drivers or platforms the scenario runs on; loopback runs `@headless` scenarios; `@internet` needs `TACO_DRIVER=internet` and the variables of `scripts/internet-check.sh` (`docs/internet-check/`) |
 | `@files` | the scenario writes or reads the project folder; skipped where the driver cannot reach it (the tablet) |
 | `@multi-device` | needs two app instances, for example session handover; see "Two devices" below |
-| `@agents`, `@agents-device`, `@agents-device-kilo` | nodes that host the scripted agent in the test process; a real agent on a real device (by hand); see "Agents on a node" |
+| `@agents`, `@agents-taco`, `@agents-device`, `@agents-device-kilo`, `@agents-device-taco` | nodes that host the scripted agent, or Taco's own agent behind a scripted model server, in the test process; a real agent on a real device (by hand); see "Agents on a node" |
 | `@pending` | the steps are not defined yet; the scenario is listed and skipped |
+| `@unix_host`, `@windows_host` | the scenario checks what the operating system the tests run on does, for example the recovery code file that only Unix writes; skipped on the other system |
 
 A scenario without a tag for the current driver is not run. Feature-level tags apply to all
 scenarios of the file.
@@ -127,28 +128,39 @@ header of `crates/taco-fake-lsp/src/lib.rs`.
 Chrome. A scenario with `@browser` starts with `Given a node hosts a session of the demo project`,
 which starts `iroh-relay --dev` (plain HTTP on a loopback port) and a `taco-node` with
 `--web-workspace`, `--web-listen` and `--web-pair-secs`, and `When the session is opened in a browser
-through the relay`, which starts `tests/web/driver.mjs`. The driver script is a Playwright session
-that answers the Driver port's questions on stdin and stdout, one JSON object per line: the tree
-is the ARIA mirror of the page (`data-role` is the AccessKit role, `data-bounds` the box in physical
-pixels, so the steps and the labels are the ones of every other platform), a click lands in the middle
-of a node's box, keys and text are typed into the page, the screenshot is the browser's. The browser
-automation stays in `tests/web`; nothing of it is shipped. The project folder of the scenario is the
-folder the node serves, so `the project file "x" equals "..."` reads what reached the node.
+through the relay`, which opens the page in the browser, in the test process. The browser automation is the
+crate `tests/web-driver` (`taco-web-driver`), written for this and used by nothing that ships. It starts
+Chromium (headless, `--remote-debugging-port=0`) and talks Chrome DevTools Protocol over one WebSocket
+(`tungstenite`, MIT or Apache-2.0): `Page.navigate`, `Runtime.evaluate`, `Input.dispatchMouseEvent` and
+`Input.dispatchKeyEvent`, `Page.captureScreenshot`, `Accessibility.getFullAXTree`, and the console events. Firefox
+dropped CDP in version 129, so it is started with `--remote-debugging-port` and driven through WebDriver BiDi
+(`browsingContext`, `script.evaluate`, `input.performActions`, `log.entryAdded`) over the same kind of WebSocket;
+no geckodriver is needed. The driver answers the Driver port's questions: the tree is the ARIA mirror of the
+page (`data-role` is the AccessKit role, `data-bounds` the box in physical pixels, so the steps and the labels
+are the ones of every other platform), a click lands in the middle of a node's box, keys and text are typed into
+the page as key events of a US keyboard, the screenshot is the browser's. The project folder of the scenario is
+the folder the node serves, so `the project file "x" equals "..."` reads what reached the node.
 
 What the run needs: the `taco-node` binary (`TACO_WEB_NODE`), `iroh-relay` (`TACO_WEB_RELAY`, or on the
 `PATH`; `cargo install iroh-relay --version 1.5.0 --features server`), the bundle (`TACO_WEB_DIST`,
-`scripts/build-web.sh`, default `web/dist`), `node` with `npm install` done in `tests/web` (Playwright
-1.62 and its browsers), `rust-analyzer` for the diagnostics scenario, and for Firefox a display, because
-headless Firefox has no WebGL without one (`Xvfb :97 +extension GLX` and `DISPLAY=:97` is enough; Chrome
-falls back to WebGL2 on SwiftShader and needs nothing). Set `TACO_WAIT_SECONDS` to 60 or more: a cold
-rust-analyzer takes its time. `TACO_WEB_KEEP=1` keeps the logs of the node and the relay and the project
-folder after the scenario. `scripts/web-smoke.sh` does the same flow outside Cucumber (pair, open a file,
-type, wait for a diagnostic, save, compare the file on the node) and writes screenshots; `scripts/web-session.sh`
-starts the relay and the node by hand. `tests/web/webgl-probe.mjs` says which browsers on a machine have
-WebGL2 or WebGPU.
+`scripts/build-web.sh`, default `web/dist`, or the `taco-web` artifact of CI), `rust-analyzer` for the diagnostics
+scenario, and a browser. The browser is the one in `TACO_CHROMIUM` or `TACO_FIREFOX`, else the first
+`chrome`, `chromium`, `google-chrome` or `firefox` on the `PATH`, else the one `scripts/fetch-browsers.sh`
+downloaded into `~/.cache/taco-browsers` (`TACO_BROWSERS`): Chrome for Testing and Firefox, linux x86_64, no npm.
+Firefox needs a display, because headless Firefox has no WebGL without one (`Xvfb :97 +extension GLX` and
+`DISPLAY=:97` is enough, or the display of a desktop session); Chromium falls back to WebGL2 on SwiftShader and
+needs nothing. The browser runs with `--no-sandbox`, since a CI container has no user namespaces for it; it only
+opens the bundle served from loopback. Set `TACO_WAIT_SECONDS` to 60 or more: a cold rust-analyzer takes its time.
+`TACO_WEB_KEEP=1` keeps the logs of the node and the relay and the project folder after the scenario.
+`scripts/web-smoke.sh` does the same flow outside Cucumber (`taco-web-smoke`: pair, open a file, type, wait for a
+diagnostic, save, compare the file on the node) and writes screenshots; `scripts/web-session.sh` starts the relay
+and the node by hand. `taco-webgl-probe` (`cargo run -p taco-web-driver --bin taco-webgl-probe -- firefox`) says
+which settings of a browser on a machine give WebGL2 or WebGPU. What the driver does not do: touch input, and
+a second tab or window. The unit tests (`cargo test -p taco-web-driver`) check the chord
+notation without a browser.
 
 The browser scenarios are not part of `cargo test --workspace`: they need the things above and are
-skipped where `TACO_DRIVER` is not `browser`. They ran on LAPTOP-MZ1 for this phase (the numbers are in
+skipped where `TACO_DRIVER` is not `browser`. They ran on the Linux laptop for this phase (the numbers are in
 `ROADMAP.md`); a nightly job there is the place for them.
 
 ### Encrypted traffic
@@ -161,7 +173,17 @@ byte they exchange goes through the proxy. A marker string is planted in a devic
 task output chunks, and the recording must not contain it; a control scenario finds the same
 marker in plain text through the same kind of proxy. The scenarios on who may connect use real
 `taco-net` nodes on loopback, the remote scenarios open both session store adapters. What each
-path uses is in `docs/security.md`.
+path uses is in `docs/security.md`. Pairing through a relay uses the same kind of relay in the test
+process, and the joining device's `lan=` address is replaced by a closed port, so the only way to
+the introducer is the relay.
+
+### Devices of a group
+
+`tests/acceptance/src/group_steps.rs` adds the steps of `group_devices.feature`: three real nodes of
+one group (`taco_node_runner::node::Node`) on loopback without a relay, the editor of one of them with
+that node's group connector, and the `taco-node` binary (`TACO_NODE_BIN`, else the one beside the test
+binaries, built on demand). Whether a node admits a device is checked with a call under that device's
+key from an endpoint of the test.
 
 ### Two devices
 
@@ -194,8 +216,8 @@ signed decision. The scenarios need `git` and no network beyond loopback.
 `agent_devices.feature` (`@android @windows @agents-device`) runs a real agent on a real device and is not
 part of CI: `scripts/agents-devices.sh` hosts the agent on a headless node and runs it against the tablet
 or the Windows VM through the automation endpoint (`-- --tags @agents-device`). `agent_devices_kilo.feature` (`@agents-device-kilo`) is the
-same flow with Kilo CLI on a local model, started with `AGENT=kilo scripts/agents-devices.sh android|windows`; it needs the model on the
-home network.
+same flow with Kilo CLI on a local model (a manual, optional check; the script installs Kilo with npm itself), started with `AGENT=kilo scripts/agents-devices.sh android|windows`; it needs the model on the
+home network. `agent_taco.feature` (`@agents-taco`, in CI) is the scenarios of `agent_approvals.feature` with Taco's own agent: `Rig::start_taco` hosts the kind `taco` (`taco-agent`, found like the scripted agent, `TACO_AGENT_BIN` overrides) behind `taco_agent::fake_server`, a model server on a loopback port that answers from a script the steps add to (`the model will answer`, `will run the command`, `will create`, `will go on writing until it is stopped`) and keeps the requests it got, so a step can check what the model was told and whether it saw the connection close after a cancel. `agent_devices_taco.feature` (`@agents-device-taco`) is the same flow with the real model: `AGENT=taco scripts/agents-devices.sh android|windows`.
 
 ### Adding a scenario
 
@@ -235,8 +257,10 @@ Security:
   the peer address of every connection is checked again.
 - Every request carries a token: 128 random bits made at startup, printed to stderr and the
   log as `taco automation: listening on 127.0.0.1:PORT token=...`. `TACO_AUTOMATION_TOKEN` fixes
-  the token for a launcher that cannot read stderr (a test setting, never a default). A wrong
-  token gets one error answer and the connection is closed.
+  the token for a launcher that cannot read stderr (a test setting, never a default). The
+  launcher knows such a token already, so it is not printed: the line then ends with
+  `token=(from TACO_AUTOMATION_TOKEN)`, also when the token came from the Android intent extra
+  `automation_token`. A wrong token gets one error answer and the connection is closed.
 - The endpoint can type text and press keys, so it can edit files and run commands in the
   terminal panel with the rights of the user who started Taco. It is a development and test
   tool; it is not shown to users and has no setting in the UI.
@@ -254,7 +278,8 @@ claude mcp add taco -e TACO_AUTOMATION_ADDR=127.0.0.1:7878 -e TACO_AUTOMATION_TO
 ```
 
 Without the two variables the agent calls `taco_connect` with the address and token printed by
-the app. An agent run follows a checklist (a feature file read as text works) or explores; the
+the app (printed only when the app made the token; with `TACO_AUTOMATION_TOKEN` it is the value
+of that variable). An agent run follows a checklist (a feature file read as text works) or explores; the
 findings are filed as issues with the tree and a screenshot attached.
 
 ## Visual tests
@@ -271,7 +296,7 @@ the structure, and screenshots decide only what the tree cannot.
 
 - Every pull request, CI on Linux and Windows: unit, integration, UI, headless acceptance and
   the loopback run. Time added by acceptance is in the CI notes below.
-- Device runs, manual or nightly on LAPTOP-MZ1: the acceptance suite with the remote driver
+- Device runs, manual or nightly on the Linux laptop: the acceptance suite with the remote driver
   against the app on the tablet (`adb forward`) and in the Windows VM, plus the scripts in
   `scripts/`. Each run writes a report folder with the console log, a screenshot per scenario
   and the tree of every failed scenario. Tablet access takes `flock ~/tablet.lock`.
@@ -297,7 +322,7 @@ retried to turn red into green.
 
 ## Device scripts
 
-Both scripts are for LAPTOP-MZ1 (they use its adb, its libvirt VM and its Rust targets), take
+Both scripts are for the Linux laptop (they use its adb, its libvirt VM and its Rust targets), take
 the device lock where one exists and write a report folder under `target/`.
 
 - `scripts/acceptance-android.sh`: builds the APK with `--features automation`, installs it,
@@ -345,7 +370,7 @@ A window on a Windows desktop works the same way: start `taco.exe` built with th
   and, in the keyboard's suggestion bar, the word at the caret, so the IME window follows the
   caret while the list is open.
 - The reset between scenarios on a long-running application now clicks the Explorer button first
-  (an earlier scenario may have left the search view up), focuses the tree so that chords have a
+  (an earlier scenario may have left search results in place of the tree), focuses the tree so that chords have a
   place to start, and closes the Problems panel. Closing the last tab puts the focus on the
   explorer; before, the keys had nowhere to go.
 - A step defined only for `When` does not match after a `Then` ("And I take a screenshot"):
@@ -360,14 +385,14 @@ A window on a Windows desktop works the same way: start `taco.exe` built with th
 The Linux and Windows jobs run `cargo test --workspace`, which includes the acceptance
 harness (`taco-acceptance`, `harness = false`) with the headless driver. The loopback run
 is a second invocation of the same test binary with `TACO_DRIVER=loopback`, with nothing to
-rebuild. Measured on LAPTOP-MZ1 (Linux, warm cache): the headless run takes 9 seconds and the
+rebuild. Measured on the Linux laptop (Linux, warm cache): the headless run takes 9 seconds and the
 loopback run 8 seconds, 18 scenarios each. The first build adds the `cucumber` dependency
 tree (about 40 small crates) and the three new crates to the cached build.
 
 ## Accessibility checks on the devices
 
 `scripts/windows-vm-a11y.sh` (UI Automation, optionally NVDA), `scripts/a11y-android.sh` (`uiautomator` after each stage) and
-`tests/web/aria-snapshot.mjs` (the browser mirror in Chromium) check the platform layer for alpha criterion 6; what they prove, how
+`taco-aria-snapshot` (`tests/web-driver`, the browser mirror in Chromium) check the platform layer for alpha criterion 6; what they prove, how
 to run them and where the evidence of the run of 2026-12-01 is (`docs/a11y-check/`) is in `docs/accessibility.md`.
 
 ## Findings of the hardening run (2026-12-02, branch `night/hardening`)

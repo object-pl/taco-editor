@@ -1,0 +1,12 @@
+RESTORE_SECONDS 4.568266868
+node vps-session listening as device 8c2787f7
+peer line: 8c2787f7468da74e28eecf8690778f9d49a176dc86a069c2aa9fc9fa78b339bc relay=https://taco-relay.object.pl/ addr=192.0.2.1:51381 addr=192.0.2.1:51381 addr=192.0.2.1:51381 addr=192.0.2.1:51381 addr=192.0.2.1:51381 addr=192.0.2.1:51381 addr=192.0.2.1:51381 addr=203.0.113.10:51381
+capabilities: linux x86_64, 2 cores, 3914 MB, form factor server
+peer list: published this node's address
+peer list: 1 other node(s) on the remote
+session: open, 1 file(s) restored
+session: Lease(Held)
+session: Opened { generation: 2 }
+shutting down
+session: lease released
+FILE: handover marker 1796265105

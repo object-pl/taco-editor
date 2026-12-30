@@ -87,6 +87,8 @@ pub struct TacoWorld {
     pub driver: Option<Box<dyn Driver>>,
     /// The scenario wants the scripted language server in the project it opens.
     pub fake_lsp: bool,
+    /// The scenario wants auto save on (the demo project turns it off so saving stays a step).
+    pub auto_save: bool,
     /// The devices of a multi-device scenario, once `Given the desktop and the tablet belong to
     /// one group` has made them, and the one the steps act on.
     pub multi: Option<crate::multi::Multi>,
@@ -97,6 +99,10 @@ pub struct TacoWorld {
     pub nodes: Option<crate::tasks_steps::Nodes>,
     /// The nodes, the repository and the agent of an agent scenario (phase 8).
     pub agents: Option<crate::agents::Rig>,
+    /// The nodes and folders of the group devices scenarios.
+    pub group: Option<crate::group_steps::GroupScene>,
+    /// The folders, the words and the remote of the recovery code scenarios.
+    pub recovery: Option<crate::recovery_steps::RecoveryScene>,
     /// The recordings, nodes and remotes of the encrypted traffic scenarios.
     pub secure: Box<crate::encrypted::Secure>,
     /// The `key=value` lines of the last run of `scripts/internet-check.sh`.
@@ -121,11 +127,14 @@ impl World for TacoWorld {
             project: None,
             driver: None,
             fake_lsp: false,
+            auto_save: false,
             multi: None,
             current_device: None,
             web: None,
             nodes: None,
             agents: None,
+            group: None,
+            recovery: None,
             secure: Default::default(),
             internet: Default::default(),
             spoken: None,
@@ -145,6 +154,9 @@ impl TacoWorld {
                 if self.fake_lsp {
                     project.use_fake_lsp();
                 }
+                if self.auto_save {
+                    project.use_auto_save();
+                }
                 let d = HeadlessDriver::start(project.dir());
                 self.project = Some(project);
                 Box::new(d)
@@ -153,6 +165,9 @@ impl TacoWorld {
                 let project = Project::demo_in_temp();
                 if self.fake_lsp {
                     project.use_fake_lsp();
+                }
+                if self.auto_save {
+                    project.use_auto_save();
                 }
                 let d = RemoteDriver::loopback(project.dir()).unwrap_or_else(|e| panic!("loopback: {e}"));
                 self.project = Some(project);
@@ -164,6 +179,9 @@ impl TacoWorld {
                 self.project = s.project_dir.as_deref().map(Project::demo_in);
                 if let (Some(project), true) = (&self.project, self.fake_lsp) {
                     project.use_fake_lsp();
+                }
+                if let (Some(project), true) = (&self.project, self.auto_save) {
+                    project.use_auto_save();
                 }
                 let addr = s.addr.as_deref().expect("TACO_REMOTE_ADDR for the remote driver");
                 let token = s.token.as_deref().expect("TACO_REMOTE_TOKEN for the remote driver");

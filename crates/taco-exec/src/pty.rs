@@ -75,6 +75,9 @@ pub struct PtyRun {
     /// Taken by the waiter thread when the run ends.
     master: Arc<Mutex<Option<Box<dyn MasterPty + Send>>>>,
     waiter: Option<JoinHandle<()>>,
+    /// The child's process group (its pid), ended with the run when the run is dropped.
+    #[cfg_attr(not(unix), allow(dead_code))]
+    group: Option<u32>,
 }
 
 /// The result of [`PtyRun::collect`].
@@ -100,6 +103,17 @@ const TASK_COLS: u16 = 32_000;
 #[cfg(all(not(windows), not(target_arch = "wasm32")))]
 const TASK_COLS: u16 = 200;
 
+/// After the process ends, how long the reader may go on draining output before the run ends
+/// without it (on Unix, where a process left behind can hold the terminal open).
+#[cfg(not(target_arch = "wasm32"))]
+const READER_GRACE: Duration = Duration::from_secs(3);
+/// The reader is not waited for once the terminal has been quiet this long after the process ended.
+#[cfg(not(target_arch = "wasm32"))]
+const READER_QUIET: Duration = Duration::from_millis(500);
+/// How long dropping a run waits for its threads before leaving them to finish.
+#[cfg(not(target_arch = "wasm32"))]
+const DROP_JOIN_LIMIT: Duration = Duration::from_secs(5);
+
 #[cfg(not(target_arch = "wasm32"))]
 impl PtyRun {
     /// Starts `command` with `cwd` resolved against `worktree`.
@@ -123,6 +137,8 @@ impl PtyRun {
         let mut child = pair.slave.spawn_command(builder).map_err(to_io)?;
         drop(pair.slave);
         let killer = child.clone_killer();
+        // portable-pty starts the child with `setsid`, so its pid is also its process group.
+        let group = child.process_id();
         let mut reader = pair.master.try_clone_reader().map_err(to_io)?;
         let writer = Arc::new(Mutex::new(pair.master.take_writer().map_err(to_io)?));
         let master: Arc<Mutex<Option<Box<dyn MasterPty + Send>>>> = Arc::new(Mutex::new(Some(pair.master)));
@@ -135,7 +151,10 @@ impl PtyRun {
         let epoch = Instant::now();
         let last_read = Arc::new(AtomicU64::new(0));
         let last_read_reader = Arc::clone(&last_read);
+        let (reader_done_tx, reader_done) = mpsc::channel::<()>();
         let reader_thread = thread::spawn(move || {
+            // Dropped when the thread ends, however it ends: the waiter sees the channel close.
+            let _done = reader_done_tx;
             let mut buf = [0u8; 8192];
             loop {
                 match reader.read(&mut buf) {
@@ -181,17 +200,36 @@ impl PtyRun {
                 waiter_master.lock().unwrap_or_else(|e| e.into_inner()).take();
                 let _ = reader_thread.join();
             } else {
-                let _ = reader_thread.join();
+                // The reader ends when every holder of the terminal has closed it. A process the
+                // child left behind (a language server, a daemon in its own session) can hold it
+                // for hours, so the reader gets the time to drain the output and is then left
+                // to end on its own; the run still ends.
+                let waited = Instant::now();
+                let ended = loop {
+                    match reader_done.recv_timeout(Duration::from_millis(25)) {
+                        Err(RecvTimeoutError::Timeout) => {}
+                        _ => break true,
+                    }
+                    let idle = (epoch.elapsed().as_millis() as u64).saturating_sub(last_read.load(Ordering::SeqCst));
+                    let elapsed = waited.elapsed();
+                    if elapsed >= READER_GRACE || (elapsed >= READER_QUIET && idle >= READER_QUIET.as_millis() as u64) {
+                        break false;
+                    }
+                };
+                if ended {
+                    let _ = reader_thread.join();
+                }
                 waiter_master.lock().unwrap_or_else(|e| e.into_inner()).take();
             }
             let _ = tx.send(RunEvent::Exit(ExitInfo { code }));
         });
 
-        Ok(PtyRun { events: rx, writer, killer, master, waiter: Some(waiter) })
+        Ok(PtyRun { events: rx, writer, killer, master, waiter: Some(waiter), group })
     }
 
-    /// The next event, waiting at most `timeout`. `Ok(None)` is a timeout; after the `Exit`
-    /// event the channel is closed and this returns an error.
+    /// The next event, waiting at most `timeout`. `Ok(None)` is a timeout. `Exit` is the last
+    /// event; after it the channel is closed and this returns an error, unless a process the
+    /// child left behind still holds the terminal (then it times out until that one ends).
     pub fn recv_timeout(&self, timeout: Duration) -> io::Result<Option<RunEvent>> {
         match self.events.recv_timeout(timeout) {
             Ok(e) => Ok(Some(e)),
@@ -259,10 +297,30 @@ impl PtyRun {
 #[cfg(not(target_arch = "wasm32"))]
 impl Drop for PtyRun {
     fn drop(&mut self) {
-        if let Some(w) = self.waiter.take() {
-            // The waiter ends when the process does; a run dropped while still going is killed
-            // so the thread does not outlive it.
+        let Some(w) = self.waiter.take() else { return };
+        if !w.is_finished() {
+            // A run dropped while still going is ended with everything it started in its
+            // process group, so no grandchild keeps the terminal open.
+            #[cfg(unix)]
+            if let Some(group) = self.group.and_then(|g| libc::pid_t::try_from(g).ok()) {
+                // SAFETY: `killpg` only sends a signal; the group is the child's own session.
+                unsafe { libc::killpg(group, libc::SIGHUP) };
+            }
             let _ = self.killer.kill();
+            #[cfg(unix)]
+            if let Some(group) = self.group.and_then(|g| libc::pid_t::try_from(g).ok()) {
+                // SAFETY: as above; what ignored the hangup is killed.
+                unsafe { libc::killpg(group, libc::SIGKILL) };
+            }
+        }
+        self.master.lock().unwrap_or_else(|e| e.into_inner()).take();
+        // The waiter is bounded (the process is gone, the reader gets `READER_GRACE`), but a
+        // drop on the UI thread must never hang: past the limit the thread is left to finish.
+        let waited = Instant::now();
+        while !w.is_finished() && waited.elapsed() < DROP_JOIN_LIMIT {
+            thread::sleep(Duration::from_millis(5));
+        }
+        if w.is_finished() {
             let _ = w.join();
         }
     }

@@ -20,12 +20,29 @@ use crate::runner::{Announce, RunConfig, stdout_sink};
 pub const HELP: &str = "\
 taco-node: the node process of a Taco group
 
-  taco-node init   --group-dir DIR [--name NAME]      create a group with this device as its first member
+  taco-node init   --group-dir DIR [--name NAME] [--recovery-code-file FILE]
+                                                      create a group with this device as its first member.
+                                                      Shows the 12-word recovery code once, only on a
+                                                      terminal; otherwise writes it to FILE, a new file
+                                                      only you can read, to be deleted once written down
   taco-node device --group-dir DIR                    create only a device key and print its id
   taco-node enroll --group-dir DIR --device ID [--name NAME]
-                                                      add a device (on the device that created the group),
-                                                      then copy DIR/group.state to the new device
+                                                      add a device with an entry signed by this device
+                                                      (any member that is not a browser), then copy
+                                                      DIR/group.state to the new device
   taco-node id     --group-dir DIR                    print this device's id
+  taco-node group list --group-dir DIR                the devices of the group: name, short id, whole id,
+                                                      then the devices removed with the recovery code
+  taco-node group remove NAME|ID --group-dir DIR [--only] [--yes] [--recovery-code-stdin]
+                                                      remove a device with the recovery code, typed hidden
+                                                      (or all of standard input, up to 4 KiB: the file
+                                                      init wrote works as it is; needs --yes, since the
+                                                      question reads the same input). The devices that
+                                                      only it added go with it unless --only. The signed
+                                                      list goes to DIR/group.state, through the node
+                                                      when one runs on DIR, and from there to the other
+                                                      devices. Asks first unless --yes. The device comes
+                                                      back only by pairing again.
   taco-node run    --group-dir DIR [options]          host the node
 
 run options:
@@ -34,15 +51,17 @@ run options:
                           under DIR/work, not here)
   --name NAME             name of this node in bids (default: the computer name)
   --bind IP:PORT          local address of the endpoint (default 0.0.0.0, random port)
-  --relay none|public|URL relays to use: the public ones (default), none, or the URL of your own relay
-                          (several separated by commas). Without it the file DIR/relay (same text) is read.|public|URL relays to use: the public ones (default), none, or the URL of your own relay
-                          (several separated by commas)
+  --relay none|public|public-nearest|URL
+                          public (default): one public relay, the same for all devices; public-nearest: the
+                          public relay with the lowest latency (devices may end up on different ones); none;
+                          or the URL of your own relay (several separated by commas). Without it the file
+                          DIR/relay (same text) is read.
   --paths auto|relay     auto (default): direct paths and the relay; relay: no IP transport at all, every
                           connection goes through the relay (needs a relay; for tests and for a network that
                           blocks UDP)
   --form-factor KIND      desktop, laptop, server or tablet (default laptop)
   --machine FILE          machine settings (default DIR/machine.toml if present)
-  --gossip-ms N           gossip interval in milliseconds (default 1000)
+  --gossip-ms N           gossip interval in milliseconds while something is going on (default 2000); an idle node gossips 150 times less often
   --session-remote URL    git remote for the session refs; needs --repo
                           (the token, if any, is read from TACO_SESSION_TOKEN)
   --peers-remote URL      git remote that holds refs/taco/<group>/peers (default: the session remote)
@@ -55,6 +74,8 @@ run options:
                           fetch the snapshot; default the session remote). The output streams here
                           live; Ctrl+C cancels the task on the node that runs it.
   --exit-when-done        leave when the announced task has ended
+  --wait-for-group        a device that is in no group yet waits for one (paired from the editor or the tray) instead of
+                          ending; what an editor starts when it needs the node
   --lsp-program NAME      language server clients may start on this node (repeatable), added to
                           `[lsp] programs` of machine.toml; with neither, only rust-analyzer. Bare names
                           resolved on the PATH; clients cannot give paths or arguments. The node serves
@@ -77,23 +98,35 @@ pub struct Args {
     pub command: String,
     pub flags: BTreeMap<String, Vec<String>>,
     pub switches: Vec<String>,
+    /// The words after the command that are not flags: only `group` takes them (`group remove tablet`).
+    pub words: Vec<String>,
 }
+
+/// The switches: flags without a value.
+const SWITCHES: [&str; 5] = ["exit-when-done", "wait-for-group", "yes", "only", "recovery-code-stdin"];
 
 pub fn parse(args: Vec<String>) -> Result<Args, String> {
     let mut iter = args.into_iter();
     let command = iter.next().unwrap_or_else(|| "help".into());
     let mut flags: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut switches = Vec::new();
+    let mut words = Vec::new();
     while let Some(arg) = iter.next() {
-        let name = arg.strip_prefix("--").ok_or_else(|| format!("unexpected argument `{arg}`"))?;
-        if name == "exit-when-done" {
+        let Some(name) = arg.strip_prefix("--") else {
+            if command == "group" {
+                words.push(arg);
+                continue;
+            }
+            return Err(format!("unexpected argument `{arg}`"));
+        };
+        if SWITCHES.contains(&name) {
             switches.push(name.to_owned());
         } else {
             let value = iter.next().ok_or_else(|| format!("`--{name}` needs a value"))?;
             flags.entry(name.to_owned()).or_default().push(value);
         }
     }
-    Ok(Args { command, flags, switches })
+    Ok(Args { command, flags, switches, words })
 }
 
 impl Args {
@@ -149,7 +182,7 @@ pub fn run_config(args: &Args) -> Result<RunConfig, String> {
     let paths = Paths::parse(args.get("paths").unwrap_or("auto")).map_err(|e| e.to_string())?;
     let bind: Option<SocketAddr> =
         args.get("bind").map(|b| b.parse().map_err(|e| format!("--bind: {e}"))).transpose()?;
-    let gossip_ms: u64 = args.get("gossip-ms").unwrap_or("1000").parse().map_err(|e| format!("--gossip-ms: {e}"))?;
+    let gossip_ms: u64 = args.get("gossip-ms").unwrap_or("2000").parse().map_err(|e| format!("--gossip-ms: {e}"))?;
     let repo = args.get("repo").map(PathBuf::from);
 
     let announce = match args.get("announce") {
@@ -211,13 +244,21 @@ pub fn run_config(args: &Args) -> Result<RunConfig, String> {
     Ok(RunConfig {
         group_dir,
         repo,
-        name: args.get("name").map(str::to_owned).unwrap_or_else(computer_name),
+        name: match args.get("name") {
+            Some(name) => name.to_owned(),
+            None => {
+                taco_pair::naming::set_chosen(machine.device.name.clone());
+                taco_pair::naming::device_name()
+            }
+        },
         bind,
         relay,
         paths,
         form_factor,
         machine,
         gossip_interval: Duration::from_millis(gossip_ms),
+        gossip_idle: None,
+        background: taco_net::presence::Background::Idle,
         session_remote: args.get("session-remote").map(str::to_owned),
         session_token: std::env::var("TACO_SESSION_TOKEN").ok().filter(|t| !t.is_empty()),
         peers_remote: args.get("peers-remote").map(str::to_owned),
@@ -238,6 +279,10 @@ pub fn run_config(args: &Args) -> Result<RunConfig, String> {
 pub fn run_headless(args: &Args) -> Result<(), String> {
     let io = |e: std::io::Error| e.to_string();
     let config = run_config(args)?;
+    // Without a task to announce the node serves the editor of this device on the local link, as the tray does.
+    if config.announce.is_none() && !config.exit_when_done {
+        return serve_headless(config, args.switches.iter().any(|s| s == "wait-for-group"));
+    }
     let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().map_err(io)?;
     runtime
         .block_on(crate::runner::run(config, async {
@@ -250,4 +295,114 @@ pub fn run_headless(args: &Args) -> Result<(), String> {
             }
             _ => Ok(()),
         })
+}
+
+/// What the editor is told while the node does not run for lack of a group.
+const NO_GROUP: &str = "this device is not in a group yet";
+
+/// The node for the editor of this device, without a window: the local link of [`crate::ipc`] is
+/// open from the start; the node starts once the device is in a group, at once or, with `wait`, after
+/// the editor paired it. Runs until Ctrl+C.
+fn serve_headless(config: crate::runner::RunConfig, wait: bool) -> Result<(), String> {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use crate::ipc::{Hub, IpcServer, Services};
+    use crate::node::Node;
+
+    let io = |e: std::io::Error| e.to_string();
+    let dir = config.group_dir.path().to_owned();
+    let in_a_group = || dir.join("device.key").is_file() && dir.join("group.state").is_file();
+    if !wait && !in_a_group() {
+        // Load reports why: no device key, or not in a group.
+        return config.group_dir.load().map(|_| ()).map_err(io);
+    }
+    let hub = Hub::new(NO_GROUP);
+    let server = IpcServer::start(&dir, hub.clone()).map_err(io)?;
+    let stop = Arc::new(AtomicBool::new(false));
+    {
+        let stop = stop.clone();
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(io)?;
+        std::thread::Builder::new()
+            .name("taco-signal".into())
+            .spawn(move || {
+                runtime.block_on(async {
+                    #[cfg(unix)]
+                    {
+                        use tokio::signal::unix::{SignalKind, signal};
+                        if let Ok(mut term) = signal(SignalKind::terminate()) {
+                            tokio::select! {
+                                _ = tokio::signal::ctrl_c() => {}
+                                _ = term.recv() => {}
+                            }
+                            return;
+                        }
+                    }
+                    let _ = tokio::signal::ctrl_c().await;
+                });
+                stop.store(true, Ordering::SeqCst);
+            })
+            .map_err(io)?;
+    }
+    let mut config = Some(config);
+    let mut node: Option<Node> = None;
+    let mut result = Ok(());
+    while !stop.load(Ordering::SeqCst) {
+        if hub.shutdown_requested() {
+            break;
+        }
+        if node.is_none()
+            && in_a_group()
+            && let Some(config) = config.take()
+        {
+            match Node::start(config) {
+                Ok(n) => {
+                    hub.serve(Services::of(&n));
+                    node = Some(n);
+                }
+                Err(e) => {
+                    result = Err(e.to_string());
+                    break;
+                }
+            }
+        }
+        if let Some(request) = hub.take_leave() {
+            let answer = crate::node::leave_group(&dir, node.take());
+            hub.withdraw(NO_GROUP);
+            // `config` went into the node that ran; a device that joins a group later is started by
+            // starting the process again.
+            request.answer(answer);
+            continue;
+        }
+        if node.as_ref().is_some_and(Node::is_finished) {
+            result = Err("the node stopped".to_owned());
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    hub.withdraw("the node is stopping");
+    drop(server);
+    if let Some(node) = node {
+        node.stop().map_err(io)?;
+    }
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn words(line: &str) -> Vec<String> {
+        line.split_whitespace().map(str::to_owned).collect()
+    }
+
+    #[test]
+    fn group_takes_words_and_the_other_commands_do_not() {
+        let a = parse(words("group remove fake-tab --group-dir /tmp/g --yes")).unwrap();
+        assert_eq!(a.command, "group");
+        assert_eq!(a.words, ["remove", "fake-tab"]);
+        assert_eq!(a.get("group-dir"), Some("/tmp/g"));
+        assert!(a.switches.iter().any(|s| s == "yes"));
+        assert!(parse(words("run stray --group-dir /tmp/g")).is_err(), "a word after run is a mistake");
+    }
 }

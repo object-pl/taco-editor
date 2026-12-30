@@ -70,7 +70,7 @@ pub struct Accepted {
     pub files: usize,
 }
 
-fn identity_args(dir: &Path) -> Vec<String> {
+pub(crate) fn identity_args(dir: &Path) -> Vec<String> {
     let has = |key: &str| git(dir, &["config", "--get", key]).is_ok_and(|v| !v.trim().is_empty());
     let mut out = Vec::new();
     if !has("user.name") {
@@ -83,7 +83,7 @@ fn identity_args(dir: &Path) -> Vec<String> {
     out
 }
 
-fn git_as(dir: &Path, identity: &[String], args: &[&str]) -> Result<String> {
+pub(crate) fn git_as(dir: &Path, identity: &[String], args: &[&str]) -> Result<String> {
     let mut all: Vec<&str> = identity.iter().map(String::as_str).collect();
     all.extend_from_slice(args);
     git(dir, &all)

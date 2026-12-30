@@ -540,21 +540,21 @@ fn without_a_connection_the_device_works_on_a_fork() {
 }
 
 #[test]
-fn a_lease_of_a_revoked_device_does_not_hold() {
-    let Some(fx) = fixture("revoked") else { return };
+fn a_lease_of_a_removed_device_does_not_hold() {
+    let Some(fx) = fixture("removed") else { return };
     let group = TestGroup::new(&["tab-a", "tab-b"]);
     let mut a = device(&fx, &group, "tab-a", false);
     let mut b = device(&fx, &group, "tab-b", false);
     opened(a.coord.open().unwrap());
-    group.revoke("tab-a");
-    // The lease document of a revoked device fails verification and is ignored: B just opens.
+    group.remove("tab-a");
+    // The lease document of a removed device fails verification and is ignored: B just opens.
     opened(b.coord.open().unwrap());
     assert_eq!(b.coord.status().generation, 1, "an ignored lease counts as no lease");
 }
 
 #[test]
-fn documents_of_a_revoked_device_are_ignored_on_restore() {
-    let Some(fx) = fixture("revoked-restore") else { return };
+fn documents_of_a_removed_device_are_ignored_on_restore() {
+    let Some(fx) = fixture("removed-restore") else { return };
     let group = TestGroup::new(&["tab-a", "tab-b"]);
     let mut a = device(&fx, &group, "tab-a", false);
     opened(a.coord.open().unwrap());
@@ -563,7 +563,7 @@ fn documents_of_a_revoked_device_are_ignored_on_restore() {
     a.coord.release().unwrap();
     // The device list no longer holds A: its snapshot and session fail verification, so B
     // restores nothing and does not trust A's files.
-    group.revoke("tab-a");
+    group.remove("tab-a");
     let mut b = device(&fx, &group, "tab-b", false);
     let restored = opened(b.coord.open().unwrap());
     assert_eq!(restored.snapshot, None);

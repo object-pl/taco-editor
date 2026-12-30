@@ -3,9 +3,9 @@
 //! The server is a child process on stdio. Starting it (the handshake of rust-analyzer takes
 //! seconds) runs on a thread; the application polls for the result every frame. Open buffers of
 //! the server's language are opened on it and kept in sync from the editor's edit log, and the
-//! diagnostics it publishes become the problems list. Completion, hover, definitions and
-//! references are requested through `requests` (without waiting on the UI thread) and shown by
-//! `features`; rename, code actions and formatting are in `LspClient` and not in the UI yet.
+//! diagnostics it publishes become the problems list. Completion, hover, definitions,
+//! references, signature help, rename, code actions and formatting are requested through
+//! `requests` (without waiting on the UI thread) and shown by `features`.
 //!
 //! The same client can sit on a connection to a server on another node, which is why the
 //! application holds an [`LspHandle`] and not a process.
@@ -135,6 +135,46 @@ impl LspHandle {
     pub fn is_ready(&self) -> bool {
         matches!(self.state, State::Ready { .. })
     }
+
+    pub(crate) fn is_starting(&self) -> bool {
+        matches!(self.state, State::Starting(_))
+    }
+
+    /// Whether buffer `id` is open on the server.
+    pub(crate) fn serves(&self, id: &str) -> bool {
+        self.docs.contains_key(id)
+    }
+
+    /// Sends the edits of buffer `id` that the server does not have yet.
+    pub(crate) fn sync(&mut self, id: &str, model: &rustaco_core::TextModel) {
+        if let (State::Ready { client, .. }, Some(doc)) = (&self.state, self.docs.get_mut(id)) {
+            let _ = client.sync(doc, model);
+        }
+    }
+
+    /// Answers a request of the server.
+    pub(crate) fn respond(&self, id: JsonValue, result: JsonValue) {
+        if let State::Ready { client, .. } = &self.state {
+            let _ = client.connection().respond(id, result);
+        }
+    }
+
+    pub(crate) fn remap_paths(&mut self, map: &impl Fn(&str) -> Option<String>) {
+        self.docs = self.docs.drain().map(|(k, v)| (map(&k).unwrap_or(k), v)).collect();
+        self.diagnostics = self
+            .diagnostics
+            .drain()
+            .map(|(k, mut list)| {
+                let new_k = map(&k).unwrap_or(k);
+                for p in &mut list {
+                    if let Some(np) = map(&p.path) {
+                        p.path = np;
+                    }
+                }
+                (new_k, list)
+            })
+            .collect();
+    }
 }
 
 impl Drop for LspHandle {
@@ -223,9 +263,14 @@ impl App {
     /// server (Android) a group's connector makes `node:auto` the default. Without a
     /// connector Android starts nothing: there is no group to ask.
     pub(crate) fn start_language_server(&mut self) {
+        self.start_language_server_with(false);
+    }
+
+    /// `quiet`: a retry, which says nothing in the status bar.
+    fn start_language_server_with(&mut self, quiet: bool) {
         let Some(slot) = self.slots.get(self.active) else { return };
         let Some(root) = slot.root.clone() else { return };
-        let has_cargo = slot.live.as_ref().is_some_and(|l| l.scan.files.iter().any(|f| f == "Cargo.toml"));
+        let has_cargo = slot.primary_ws().read(Path::new("Cargo.toml")).is_ok();
         let setting = self.settings.lsp_rust.clone();
         if setting.as_deref() == Some("off") {
             return;
@@ -253,7 +298,9 @@ impl App {
             if let Some(live) = self.live_mut() {
                 live.lsp = Some(handle);
             }
-            self.say("Asking the group for a rust-analyzer");
+            if !quiet {
+                self.say("Asking the group for a rust-analyzer");
+            }
             return;
         }
         // Android starts no program; the scripted in-process server of tests is no program.
@@ -289,7 +336,27 @@ impl App {
         self.open_documents_on_server(cx);
     }
 
+    /// The buffer id of a file the server names: under the folder the server runs in, or under
+    /// another folder of the workspace. `None` for a file elsewhere. Where the file system
+    /// folds case, an open buffer is found under any spelling.
+    pub(crate) fn lsp_buffer_id(&self, uri: &str) -> Option<String> {
+        let slot = self.active_slot()?;
+        let live = slot.live.as_ref()?;
+        let primary = live.lsp.as_ref()?.relative_path(uri);
+        let id = match primary {
+            Some(rel) => slot.primary_prefix().unwrap_or_default() + &rel,
+            None => slot.local_roots().into_iter().find_map(|(key, root)| {
+                let rel = requests::relative_path(&root, uri)?;
+                Some(key.map_or(rel.clone(), |k| format!("{k}/{rel}")))
+            })?,
+        };
+        let open =
+            live.buffers.iter().find(|b| b.id == id || (cfg!(windows) && b.id.to_lowercase() == id.to_lowercase()));
+        Some(open.map_or(id, |b| b.id.clone()))
+    }
+
     fn open_documents_on_server(&mut self, cx: &mut Cx) {
+        let primary_prefix = self.active_slot().and_then(|s| s.primary_prefix());
         let Some(live) = self.slots.get_mut(self.active).and_then(|s| s.live.as_mut()) else { return };
         let Some(lsp) = live.lsp.as_mut() else { return };
         let State::Ready { client, .. } = &lsp.state else { return };
@@ -297,7 +364,14 @@ impl App {
             if b.language != Some(lsp.language) || lsp.docs.contains_key(&b.id) {
                 continue;
             }
-            let uri = file_uri(&lsp.root.join(&b.id));
+            let rel = match &primary_prefix {
+                Some(prefix) => match b.id.strip_prefix(prefix) {
+                    Some(rest) => rest,
+                    None => continue,
+                },
+                None => b.id.as_str(),
+            };
+            let uri = file_uri(&lsp.root.join(rel));
             let opened = cx.read(&b.editor, |e| client.open(&uri, lsp.language, e.doc.model()));
             if let Ok(doc) = opened {
                 lsp.docs.insert(b.id.clone(), doc);
@@ -318,9 +392,9 @@ impl App {
     }
 
     /// Rebuilds the problems list from the language server's diagnostics and the compiler
-    /// messages of the last task.
+    /// messages of tasks in the active workspace's folders.
     pub(crate) fn refresh_problems(&mut self, cx: &mut Cx) {
-        let extra = self.tasks.diagnostics.clone();
+        let extra = self.active_task_problems();
         let Some(live) = self.slots.get_mut(self.active).and_then(|s| s.live.as_mut()) else { return };
         let mut all: Vec<Problem> =
             live.lsp.as_ref().map(|l| l.diagnostics.values().flatten().cloned().collect()).unwrap_or_default();
@@ -337,8 +411,21 @@ impl App {
     /// Picks up the handshake result, sends edits, and turns published diagnostics into the
     /// problems list. Touches the context only when something changed.
     pub(crate) fn poll_language_server(&mut self, cx: &mut Cx) {
+        if self.lsp_retry.is_some_and(|at| cx.now() >= at) {
+            self.lsp_retry = None;
+            if self.live().is_some_and(|l| l.lsp.is_none()) {
+                self.start_language_server_with(true);
+            }
+        }
         let mut message = None;
         let mut opened = false;
+        let mut no_group = false;
+        let mut edits = Vec::new();
+        // The server is being asked for and a device is being dialed (it slept): said once, below.
+        let mut waiting = false;
+        let mut settled = false;
+        let mut changed = false;
+        let primary_prefix = self.active_slot().and_then(|s| s.primary_prefix());
         {
             let Some(live) = self.slots.get_mut(self.active).and_then(|s| s.live.as_mut()) else { return };
             let Some(lsp) = live.lsp.as_mut() else { return };
@@ -349,21 +436,29 @@ impl App {
                             lsp.program = label;
                         }
                         message = Some(format!("{} is ready", lsp.program));
+                        settled = true;
                         lsp.state = State::Ready { client: Box::new(client), child };
                         opened = true;
                     }
                     Ok(Err(e)) => {
-                        message = Some(format!("{} could not start: {e}", lsp.program));
-                        lsp.state = State::Failed;
+                        settled = true;
+                        if e.kind() == std::io::ErrorKind::NotConnected {
+                            // No group yet (the tablet before it is paired): ask again in a while, quietly.
+                            self.lsp_retry = Some(cx.now() + 5.0);
+                            no_group = true;
+                        } else {
+                            message = Some(format!("{} could not start: {e}", lsp.program));
+                            lsp.state = State::Failed;
+                        }
                     }
                     Err(TryRecvError::Empty) => {
+                        waiting = true;
                         let at = cx.now() + 0.25;
                         cx.request_frame_at(at);
                     }
                     Err(TryRecvError::Disconnected) => lsp.state = State::Failed,
                 }
             }
-            let mut changed = false;
             if let State::Ready { client, .. } = &lsp.state {
                 for b in &live.buffers {
                     if let Some(doc) = lsp.docs.get_mut(&b.id) {
@@ -380,10 +475,18 @@ impl App {
                             if let Some(rel) =
                                 params["uri"].as_str().and_then(|u| requests::relative_path(&lsp.root, u))
                             {
-                                lsp.diagnostics.insert(rel.clone(), problems_of(&rel, &params));
-                                lsp.fresh.push((rel, params));
+                                let id = match &primary_prefix {
+                                    Some(prefix) => format!("{prefix}{rel}"),
+                                    None => rel,
+                                };
+                                lsp.diagnostics.insert(id.clone(), problems_of(&id, &params));
+                                lsp.fresh.push((id, params));
                                 changed = true;
                             }
+                        }
+                        // Applied below, where the application is at hand; the answer says how it went.
+                        ServerMessage::Request { id, method, params } if method == "workspace/applyEdit" => {
+                            edits.push((id, params));
                         }
                         ServerMessage::Request { id, .. } => {
                             let _ = client.connection().respond(id, JsonValue::Null);
@@ -395,15 +498,20 @@ impl App {
                 let at = cx.now() + 0.25;
                 cx.request_frame_at(at);
             }
-            if changed {
-                let mut all: Vec<Problem> = lsp.diagnostics.values().flatten().cloned().collect();
-                all.extend(self.tasks.diagnostics.iter().cloned());
-                all.sort_by(|a, b| (&a.path, a.line, a.column).cmp(&(&b.path, b.line, b.column)));
-                if all != live.problems {
-                    live.problems = all;
-                    cx.notify();
-                }
-            }
+        }
+        if changed {
+            self.refresh_problems(cx);
+        }
+        for (id, params) in edits {
+            self.apply_server_edit(cx, id, &params);
+        }
+        if no_group && let Some(live) = self.live_mut() {
+            live.lsp = None;
+        }
+        if waiting {
+            self.say_connecting_once("lsp");
+        } else if settled {
+            self.connecting_over("lsp");
         }
         if let Some(m) = message {
             self.say(m);

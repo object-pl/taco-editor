@@ -12,6 +12,12 @@ use crate::peers::PeerAddr;
 
 pub trait PathStrategy: Send + Sync {
     fn plan(&self, peer: &PeerAddr) -> Result<EndpointAddr>;
+
+    /// Whether a peer that has no relay of its own may be dialed through the relay this node is
+    /// attached to. Strategies that pin the path say no.
+    fn may_use_home_relay(&self) -> bool {
+        false
+    }
 }
 
 fn endpoint_id(peer: &PeerAddr) -> Result<EndpointId> {
@@ -77,6 +83,10 @@ impl Paths {
 }
 
 impl PathStrategy for Paths {
+    fn may_use_home_relay(&self) -> bool {
+        matches!(self, Paths::Auto)
+    }
+
     fn plan(&self, peer: &PeerAddr) -> Result<EndpointAddr> {
         match self {
             Paths::Auto => Auto.plan(peer),
@@ -89,6 +99,10 @@ impl PathStrategy for Paths {
 pub struct Auto;
 
 impl PathStrategy for Auto {
+    fn may_use_home_relay(&self) -> bool {
+        true
+    }
+
     fn plan(&self, peer: &PeerAddr) -> Result<EndpointAddr> {
         let mut addrs: Vec<TransportAddr> = direct_addrs(peer).collect();
         addrs.extend(relay_addr(peer)?);

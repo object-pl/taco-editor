@@ -7,9 +7,13 @@
 //! application settled in. Read requests (`tree`, `status`, `screenshot`) are answered after a
 //! frame, one request at a time, in the order they arrived.
 //!
-//! The host loop only runs frames when something changed, so with a server on `Hosted` asks for
-//! a frame every [`POLL_SECONDS`] to look at the queue. A window that is minimised may not be
+//! The host loop only runs frames when something changed, so with a server on `Hosted` wakes the
+//! loop every [`POLL_SECONDS`] to look at the queue. The look is one atomic load: a frame runs only
+//! when a request is waiting. (A frame per look cost a window with a long agent chat 33 frames a
+//! second and ~90% of a core while nothing happened.) A window that is minimised may not be
 //! redrawn by the system; the endpoint then answers when it is shown again.
+
+use std::cell::Cell;
 
 use std::collections::{HashMap, VecDeque};
 
@@ -48,7 +52,9 @@ pub struct Hosted {
     last_status: Option<String>,
     renderer: Option<Renderer>,
     now: f64,
-    poll_due: f64,
+    /// When the loop looks at the request queue next. A `Cell`, because the look happens in
+    /// `needs_frame`, which has only `&self`.
+    poll_due: Cell<f64>,
     size: (u32, u32),
     scale: f32,
 }
@@ -80,7 +86,7 @@ impl Hosted {
             last_status: None,
             renderer: None,
             now: 0.0,
-            poll_due: 0.0,
+            poll_due: Cell::new(0.0),
             size: (0, 0),
             scale: 1.0,
         }
@@ -96,6 +102,15 @@ impl Hosted {
 
     fn snapshot(&self) -> (TreeSnapshot, Option<String>) {
         snapshot(&self.shell.ui)
+    }
+
+    /// The periodic look at the queue: `true` when a request waits. Moves the next look on, so the
+    /// loop sleeps until then instead of spinning on a time in the past.
+    fn look_at_queue(&self, server: &Server, now: f64) -> bool {
+        if now >= self.poll_due.get() {
+            self.poll_due.set(now + POLL_SECONDS);
+        }
+        server.has_waiting()
     }
 
     fn record_status(&mut self, status: Option<String>) {
@@ -288,7 +303,7 @@ impl App for Hosted {
 
     fn frame(&mut self, cx: &mut Context<'_>) {
         self.now = cx.now;
-        self.poll_due = cx.now + POLL_SECONDS;
+        self.poll_due.set(cx.now + POLL_SECONDS);
         self.size = cx.window.size();
         self.scale = cx.window.scale();
 
@@ -341,11 +356,11 @@ impl App for Hosted {
         self.shell.needs_frame(now)
             || self.settling.is_some()
             || !self.queue.is_empty()
-            || (self.server.is_some() && now >= self.poll_due)
+            || self.server.as_ref().is_some_and(|s| self.look_at_queue(s, now))
     }
 
     fn next_frame_at(&self) -> Option<f64> {
-        let own = self.server.is_some().then_some(self.poll_due.max(self.now));
+        let own = self.server.is_some().then(|| self.poll_due.get().max(self.now));
         match (self.shell.next_frame_at(), own) {
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),

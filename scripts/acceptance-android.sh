@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Runs the acceptance features against Taco on the tablet through the automation endpoint.
-# Meant for LAPTOP-MZ1, which has the tablet on adb.
+# Meant for the Linux laptop, which has the tablet on adb.
 #
 #   scripts/acceptance-android.sh [--no-build]
 #
@@ -15,7 +15,7 @@ repo="$(cd "$(dirname "$0")/.." && pwd)"
 port="${TACO_AUTOMATION_PORT:-7878}"
 pkg=pl.taco.editor
 adb() { flock "$HOME/tablet.lock" adb "$@"; }
-# A non-interactive shell on LAPTOP-MZ1 has neither Homebrew's gradle on PATH nor a JDK the Android
+# A non-interactive shell on the Linux laptop has neither Homebrew's gradle on PATH nor a JDK the Android
 # plugin accepts (jlink of JDK 27 fails on android-35); use Homebrew's JDK 21 when it is there.
 if [ -d /home/linuxbrew/.linuxbrew/opt/openjdk@21 ]; then
     export JAVA_HOME=/home/linuxbrew/.linuxbrew/opt/openjdk@21
@@ -41,7 +41,7 @@ adb shell am start -n "$pkg/.MainActivity" >/dev/null
 sleep 5
 adb shell am force-stop "$pkg"
 bash scripts/android-push.sh "$seed" workspace
-adb shell am start -S -n "$pkg/.MainActivity" --es automation "127.0.0.1:$port" --es automation_token "$token" >/dev/null
+adb shell am start -S -n "$pkg/.MainActivity" --es folder "/sdcard/Android/data/$pkg/files/workspace" --es automation "127.0.0.1:$port" --es automation_token "$token" >/dev/null
 sleep 6
 adb forward "tcp:$port" "tcp:$port"
 trap 'adb forward --remove "tcp:$port" || true; adb shell am force-stop "$pkg" || true' EXIT

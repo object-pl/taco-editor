@@ -167,7 +167,7 @@ fn tasks_toml() -> String {
     }
 }
 
-fn node_config(dir: &Path, name: &str, port: u16, machine: &str) -> RunConfig {
+pub(crate) fn node_config(dir: &Path, name: &str, port: u16, machine: &str) -> RunConfig {
     let mut c = RunConfig::new(GroupDir::new(dir), name);
     c.bind = Some(format!("127.0.0.1:{port}").parse().expect("an address"));
     c.relay = RelayChoice::None;
@@ -269,6 +269,7 @@ step!(run_in_progress, |w, a| {
     // The failing test is the first to end; the slow one keeps the run going.
     with_wait(w, 120, |w| {
         w.eventually("the failing test to be reported", |t| {
+            // The count is in the label of the rail button of the Test explorer panel.
             t.by_role("button").iter().find(|n| n.label.as_deref().is_some_and(|l| l.contains("1 failed"))).map(|_| ())
         });
     });

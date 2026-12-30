@@ -18,7 +18,9 @@
 //! | `Then the multiline text input "x" has the value "text"` | the value, or `containing` |
 //! | `Then the status line contains "text"` | the Status node's value |
 //! | `Then there are 2 nodes with the role "tab"` | a count |
+//! | `Then no button containing "x" is shown` | no node with that role has a label containing the text |
 //! | `Then the project file "x" equals "text"` | the file on disk (`@files`) |
+//! | `When I wait 2 seconds` | lets the application run, for checks that something does not happen (auto save of a conflicted file) |
 //!
 //! Inside quotes `\n` is a line break and `\"` is a quote.
 
@@ -65,6 +67,11 @@ step!(open_demo, |w, a| {
 
 step!(open_demo_with_server, |w, a| {
     w.fake_lsp = true;
+    w.open_demo_project();
+});
+
+step!(open_demo_with_auto_save, |w, a| {
+    w.auto_save = true;
     w.open_demo_project();
 });
 
@@ -190,6 +197,12 @@ step!(some_label_contains, |w, a| {
     });
 });
 
+step!(none_contains, |w, a| {
+    w.eventually(&format!("no {} whose label contains {:?}", &a[0], &a[1]), |t| {
+        t.by_role(&a[0]).iter().all(|n| !n.label.as_deref().is_some_and(|l| l.contains(&a[1]))).then_some(())
+    });
+});
+
 step!(terminal_line, |w, a| {
     // The command line itself shows too; the output is a line that is only the text.
     w.eventually(&format!("the terminal to show the line {:?}", &a[0]), |t| {
@@ -213,6 +226,14 @@ step!(file_equals, |w, a| {
         if std::time::Instant::now() >= deadline {
             panic!("the project file {path:?} is {last:?}, expected {want:?}");
         }
+        w.driver().wait(std::time::Duration::from_millis(50));
+    }
+});
+
+step!(wait_seconds, |w, a| {
+    let seconds: u64 = a[0].parse().expect("a number of seconds");
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(seconds);
+    while std::time::Instant::now() < until {
         w.driver().wait(std::time::Duration::from_millis(50));
     }
 });
@@ -249,6 +270,7 @@ pub fn collection() -> Collection<TacoWorld> {
     let mut c = Collection::new()
         .given(None, re(r#"^the demo project is open$"#), open_demo as Run)
         .given(None, re(r#"^the demo project is open with the fake language server$"#), open_demo_with_server as Run)
+        .given(None, re(r#"^the demo project is open with auto save on$"#), open_demo_with_auto_save as Run)
         .given(None, re(r#"^everything in the project is committed to git$"#), commit_project as Run);
     let actions: [(&str, Run); 8] = [
         (r#"^I open "((?:[^"\\]|\\.)*)" from the file tree$"#, open_from_tree),
@@ -268,7 +290,8 @@ pub fn collection() -> Collection<TacoWorld> {
     c = c.given(None, shot.clone(), screenshot as Run);
     c = c.when(None, shot.clone(), screenshot as Run);
     c = c.then(None, shot, screenshot as Run);
-    let checks: [(&str, Run); 15] = [
+    c = c.when(None, re(r#"^I wait (\d+) seconds?$"#), wait_seconds as Run);
+    let checks: [(&str, Run); 16] = [
         (r#"^the (.+?) "((?:[^"\\]|\\.)*)" is shown$"#, shown),
         (r#"^the (.+?) "((?:[^"\\]|\\.)*)" is not shown$"#, not_shown),
         (r#"^the (.+?) "((?:[^"\\]|\\.)*)" is selected$"#, is_selected),
@@ -281,6 +304,7 @@ pub fn collection() -> Collection<TacoWorld> {
         (r#"^there (?:is|are) (\d+) nodes? with the role "((?:[^"\\]|\\.)*)"$"#, count_nodes),
         (r#"^the first (.+?) starts with "((?:[^"\\]|\\.)*)"$"#, first_label_starts),
         (r#"^a (.+?) containing "((?:[^"\\]|\\.)*)" is shown$"#, some_label_contains),
+        (r#"^no (.+?) containing "((?:[^"\\]|\\.)*)" is shown$"#, none_contains),
         (r#"^the terminal shows the line "((?:[^"\\]|\\.)*)"$"#, terminal_line),
         (r#"^the project file "((?:[^"\\]|\\.)*)" equals "((?:[^"\\]|\\.)*)"$"#, file_equals),
         (r#"^the project file "((?:[^"\\]|\\.)*)" is missing$"#, file_missing),
@@ -288,7 +312,9 @@ pub fn collection() -> Collection<TacoWorld> {
     for (pattern, run) in checks {
         c = c.then(None, re(pattern), run);
     }
-    crate::internet::add(crate::encrypted::add(crate::reader_steps::add(crate::agents::add(crate::tasks_steps::add(
-        crate::browser_steps::add(crate::multi::add(c)),
-    )))))
+    crate::recovery_steps::add(crate::internet::add(crate::group_steps::add(crate::encrypted::add(
+        crate::reader_steps::add(crate::agents::add(crate::tasks_steps::add(crate::browser_steps::add(
+            crate::multi::add(c),
+        )))),
+    ))))
 }

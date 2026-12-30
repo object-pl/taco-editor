@@ -97,7 +97,7 @@ fi
 
 echo "== group"
 group="$work/group"
-"$host_node" init --group-dir "$group" --name host >/dev/null || { echo "FAIL: init"; exit 1; }
+"$host_node" init --group-dir "$group" --name host --recovery-code-file "$group.code" >/dev/null || { echo "FAIL: init"; exit 1; }
 vmid="$(vmssh 'C:\taco\taco-node.exe device --group-dir C:\taco\node' | tr -d '\r' | awk '{print $NF}')"
 [ -n "$vmid" ] || { echo "FAIL: no device id from the VM"; exit 1; }
 "$host_node" enroll --group-dir "$group" --device "$vmid" --name vm >/dev/null || { echo "FAIL: enroll"; exit 1; }
