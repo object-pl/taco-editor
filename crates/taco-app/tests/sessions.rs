@@ -19,6 +19,7 @@ use std::time::{Duration, Instant};
 use taco_app::identity::GroupDir;
 use taco_app::{App, Dialog, HostPaths, Msg, Phase, WorkspaceSpec, ids, new_app};
 use taco_platform::headless::HeadlessPlatform;
+use taco_platform::{FsEvent, FsEventKind};
 use taco_ui::widgets::InputState;
 use taco_ui::{Button, Id, Keystroke, Modifiers, Role, TextInput, Ui};
 
@@ -434,6 +435,10 @@ fn a_session_closed_on_one_device_opens_on_the_other_in_the_same_state_within_te
     assert_eq!(project.b.read("src/main.rs"), "fn main() {\n    println!(\"hello\");\n}\n");
     assert_eq!(b.text_of("src/main.rs"), a_main);
     assert!(b.app.dirty_count(&b.ui.cx) >= 1, "the restored buffer is a modified one");
+    // An event of the file watcher with the file as it was is no change made by someone else.
+    b.platform.emit(FsEvent { kind: FsEventKind::Modified, path: project.b.0.join("src/main.rs") });
+    b.frames(40);
+    assert!(!b.app.live().unwrap().buffer("src/main.rs").unwrap().conflict, "the file on disk did not change");
     // Tabs in A's order, the same active tab, the same caret and scroll.
     assert_eq!(b.tab_ids(), a.tab_ids());
     assert_eq!(b.app.active_buffer_id(&b.ui.cx).as_deref(), Some("src/main.rs"));
@@ -453,6 +458,37 @@ fn a_session_closed_on_one_device_opens_on_the_other_in_the_same_state_within_te
     assert!(a_edit_refused, "a released device takes no input");
     let refs = remote.group_refs(&dev_a.identity().load().unwrap().state().read().unwrap().group().to_hex());
     assert!(refs.contains("/lease") && refs.contains("/session") && refs.contains("/wip/main"), "{refs}");
+}
+
+#[test]
+fn a_conflict_brought_back_by_a_session_stays_until_the_person_decides() {
+    let Some(remote) = Remote::start() else { return };
+    let project = project(&remote);
+    let (dev_a, dev_b) = (Device::new("cfg-a", &remote.url()), Device::new("cfg-b", &remote.url()));
+    group(&dev_a, &dev_b);
+    let mut a = start(&project.a.0, &dev_a);
+    a.open_file("README.md");
+    a.type_text("Notes from A. ");
+    a.key("ctrl-s");
+    a.wait("A's snapshot", 15, |h| h.app.session().is_some_and(|s| s.last_pushed.is_some()) && !h.unpushed());
+    a.command("session.release");
+    a.wait("the lease to be released", 15, |h| h.phase() == Some(Phase::Released));
+
+    // The same file was changed on B, outside the session.
+    std::fs::write(project.b.0.join("README.md"), "Written on B.\n").unwrap();
+    let mut b = Harness::open(&project.b.0, dev_b.host());
+    b.wait("the session to open on B", 20, |h| {
+        h.phase() == Some(Phase::Open) && h.app.session().is_some_and(|s| s.restored.is_some())
+    });
+    assert_eq!(b.app.session().unwrap().restored.as_ref().unwrap().conflicts, ["README.md"]);
+    let conflict = |b: &Harness| b.app.live().unwrap().buffer("README.md").unwrap().conflict;
+    assert!(conflict(&b));
+    b.platform.emit(FsEvent { kind: FsEventKind::Modified, path: project.b.0.join("README.md") });
+    b.frames(40);
+    assert!(conflict(&b), "an event of the file watcher took the mark off");
+    b.open_file("README.md");
+    b.key("ctrl-s");
+    assert_eq!(project.b.read("README.md"), "Written on B.\n", "B's own change was overwritten without a question");
 }
 
 // ---- criterion 7: a device cut off mid-session ends on a fork branch, nothing overwritten ----

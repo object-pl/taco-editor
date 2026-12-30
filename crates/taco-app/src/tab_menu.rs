@@ -426,7 +426,7 @@ impl App {
                 kept_dirty.push(id.clone());
                 continue;
             }
-            self.write_buffer(cx, id, false);
+            let _ = self.write_buffer(cx, id, false);
             if self.is_tab_dirty(cx, id) {
                 kept_dirty.push(id.clone());
             }

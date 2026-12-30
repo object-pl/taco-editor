@@ -604,7 +604,7 @@ impl App {
             UiAction::RunCommand { id: cmd_id, args_json } => {
                 let args: Value =
                     args_json.as_deref().and_then(|s| serde_json::from_str(s).ok()).unwrap_or_else(|| json!({}));
-                match self.run_command_with_args(cx, &cmd_id, &args) {
+                match self.agent_run_command(cx, &cmd_id, &args) {
                     Ok(summary) => {
                         self.log_ui_action(node, agent, summary.clone(), true);
                         let data = json!({
@@ -1284,12 +1284,69 @@ impl App {
             Some(p) => clean_workspace_rel(p)?,
             None => self.active_buffer_id(cx).ok_or_else(|| "no active text buffer to save".to_owned())?,
         };
-        if self.live().and_then(|l| l.buffer(&target)).is_none() {
+        self.agent_save_buffer(cx, target)
+    }
+
+    fn agent_save_buffer(&mut self, cx: &mut Cx, target: String) -> Result<(String, String), String> {
+        let Some(buffer) = self.live().and_then(|l| l.buffer(&target)) else {
             return Err(format!("buffer `{target}` is not open"));
+        };
+        let mut changed = buffer.conflict;
+        // The file watcher may not have spoken yet, and a remote workspace has none.
+        if buffer.kind == BufferKind::File {
+            let text = cx.read(&buffer.editor, |e| e.doc.text());
+            let on_disk = match self.slots[self.active].ws.read(Path::new(&target)) {
+                Ok(bytes) => bytes,
+                // A project settings file is open before it exists, as an empty text.
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+                Err(e) => return Err(format!("`{target}` could not be saved, the file cannot be read: {e}")),
+            };
+            changed |= on_disk != text.as_bytes()
+                && crate::autosave::text_hash(&String::from_utf8_lossy(&on_disk)) != buffer.disk;
+        }
+        // Overwriting a change made outside is for the person to decide, with a second Ctrl+S.
+        if changed {
+            if let Some(b) = self.buffer_mut(&target) {
+                b.conflict = true;
+            }
+            cx.notify();
+            return Err(format!(
+                "`{target}` was changed on disk or deleted outside the editor; it was not saved, and the user \
+                 decides in the editor which text stays"
+            ));
         }
         let abs_path = self.editor_workspace_abs(&target);
-        self.write_buffer(cx, &target, false);
+        self.write_buffer(cx, &target, false)
+            .map_err(|e| format!("`{target}` could not be saved, its text is only in the editor: {e}"))?;
         Ok((target, abs_path))
+    }
+
+    /// A command run for an agent. The commands that ask the person by refusing once (save over a
+    /// changed file, close a tab with unsaved text) take no answer from an agent: its second call
+    /// would be the confirmation.
+    fn agent_run_command(&mut self, cx: &mut Cx, id: &str, args: &Value) -> Result<String, String> {
+        match id {
+            "file.save" => self.agent_save_file(cx, None).map(|(path, _)| format!("Saved {path}")),
+            "file.save_all" => {
+                let dirty: Vec<String> = self.live().map_or_else(Vec::new, |l| {
+                    l.buffers.iter().filter(|b| b.is_dirty(cx)).map(|b| b.id.clone()).collect()
+                });
+                let count = dirty.len();
+                let failed: Vec<String> =
+                    dirty.into_iter().filter_map(|id| self.agent_save_buffer(cx, id).err()).collect();
+                if failed.is_empty() { Ok(format!("Saved {count} files")) } else { Err(failed.join("; ")) }
+            }
+            "file.close" => {
+                self.close_armed = None;
+                let done = self.run_command_with_args(cx, id, args);
+                if self.close_armed.take().is_some() {
+                    return Err("the tab has unsaved changes and stays open; save it first, or let the user close it"
+                        .to_owned());
+                }
+                done
+            }
+            _ => self.run_command_with_args(cx, id, args),
+        }
     }
 
     fn agent_create_file(&mut self, cx: &mut Cx, raw_path: &str, content: &str) -> Result<(usize, String), String> {

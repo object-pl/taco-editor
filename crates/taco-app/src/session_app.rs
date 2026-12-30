@@ -679,7 +679,9 @@ impl App {
         for (path, bytes) in &restored.buffers {
             let text = String::from_utf8_lossy(bytes).into_owned();
             let conflict = restored.conflicts.contains(path);
-            let disk = conflict.then(|| self.slots[self.active].ws.read(std::path::Path::new(path)).ok()).flatten();
+            let on_disk = self.slots[self.active].ws.read(std::path::Path::new(path)).ok();
+            let known_disk = crate::autosave::text_hash(&String::from_utf8_lossy(on_disk.as_deref().unwrap_or(&[])));
+            let disk = on_disk.filter(|_| conflict);
             if self.live().is_some_and(|l| l.buffer(path).is_some()) {
                 self.load_into(cx, path, &text);
             } else {
@@ -691,6 +693,10 @@ impl App {
                 // The buffer is not what is on disk: it starts out modified.
                 b.saved = u64::MAX;
                 b.conflict = conflict;
+                // With a conflict the text on disk stays unknown, or the next look at it would clear the mark.
+                if !conflict {
+                    b.disk = known_disk;
+                }
             }
             if let Some(disk) = disk {
                 let id = format!("compare:{path}");
