@@ -3,10 +3,12 @@
 //! and Android-style folder browsing.
 
 use std::cell::RefCell;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+use taco_app::fs::LocalWorkspace;
 use taco_app::{App, HostPaths, WorkspaceSpec, ids, new_app};
+use taco_node::Workspace;
 use taco_platform::headless::{FolderDialogs, HeadlessPlatform};
 use taco_platform::{FsEvent, FsEventKind, Platform};
 use taco_ui::{A11yTree, Button, Id, Keystroke, Modifiers, Role, TextInput, Touch, TouchPhase, Ui};
@@ -363,6 +365,62 @@ fn new_file_with_extension_opens_with_detected_language_and_templates() {
     h.key("enter");
     assert_eq!(std::fs::read_to_string(a.0.join("settings.json")).unwrap(), "{\n  \n}\n");
     assert!(h.ui.audit_accessibility().is_empty(), "{:?}", h.ui.audit_accessibility());
+}
+
+/// A remote workspace that stands on a local folder; `broken` is a path whose reading fails.
+struct Remote {
+    disk: LocalWorkspace,
+    broken: &'static str,
+}
+
+impl Workspace for Remote {
+    fn list(&self, dir: &Path) -> std::io::Result<Vec<PathBuf>> {
+        self.disk.list(dir)
+    }
+
+    fn read(&self, path: &Path) -> std::io::Result<Vec<u8>> {
+        if path == Path::new(self.broken) {
+            return Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "the device does not answer"));
+        }
+        self.disk.read(path)
+    }
+
+    fn write(&self, path: &Path, contents: &[u8]) -> std::io::Result<()> {
+        self.disk.write(path, contents)
+    }
+
+    fn is_dir(&self, path: &Path) -> bool {
+        self.disk.is_dir(path)
+    }
+}
+
+#[test]
+fn a_new_file_never_replaces_a_file_of_a_remote_workspace() {
+    let a = project("new-file-remote");
+    let (host, _host_dir) = host_in("new-file-remote-host");
+    let remote = Remote { disk: LocalWorkspace::open(&a.0).unwrap(), broken: "Cargo.toml" };
+    let spec = WorkspaceSpec::remote("laptop".into(), Rc::new(remote));
+    let platform = Box::new(HeadlessPlatform::default());
+    let mut h = Harness::build(vec![spec], host, platform, (1280.0, 800.0), false);
+    let mut create = |name: &str| {
+        h.app.run_command(&mut h.ui.cx, "file.new");
+        h.frames(3);
+        h.type_text(name);
+        h.key("enter");
+        let refused = h.app.file_dialog_open();
+        h.key("escape");
+        (refused, std::fs::read_to_string(a.0.join(name)).unwrap())
+    };
+
+    let (refused, text) = create("README.md");
+    assert_eq!(text, "# Alpha\n\nPrimary project.\n", "the file that was there lost its text");
+    assert!(refused);
+    // Not knowing whether the file is there is no reason to write over it.
+    let (refused, text) = create("Cargo.toml");
+    assert!(text.contains("alpha"), "the file that could not be read lost its text");
+    assert!(refused);
+    let (refused, text) = create("notes/today.md");
+    assert_eq!((refused, text.as_str()), (false, ""));
 }
 
 #[test]

@@ -1295,7 +1295,7 @@ impl App {
     fn agent_create_file(&mut self, cx: &mut Cx, raw_path: &str, content: &str) -> Result<(usize, String), String> {
         let path = clean_workspace_rel(raw_path)?;
         let slot = self.active_slot().ok_or_else(|| "no workspace is open".to_owned())?;
-        if slot.local_path(&path).is_some_and(|p| p.exists()) || slot.ws.read(Path::new(&path)).is_ok() {
+        if slot.is_taken(&path).map_err(|e| format!("cannot check whether `{path}` exists: {e}"))? {
             return Err(format!("`{path}` already exists; use taco_edit_file to modify it"));
         }
         let abs_path = self.editor_workspace_abs(&path);

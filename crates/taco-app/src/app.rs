@@ -488,6 +488,22 @@ impl Slot {
         local_path_in_folders(&self.folders, id)
     }
 
+    /// Whether something is at `id`, asked before a new file is written there. A remote workspace has no
+    /// local path to look at, so the file itself is asked for, and only a clear "not there" counts as
+    /// free: a write would replace what is in the file.
+    pub(crate) fn is_taken(&self, id: &str) -> io::Result<bool> {
+        if let Some(path) = self.local_path(id) {
+            return Ok(path.exists());
+        }
+        match self.ws.read(Path::new(id)) {
+            Ok(_) => Ok(true),
+            // The browser's copy of a remote tree says "not found" for a folder as well.
+            Err(_) if self.ws.is_dir(Path::new(id)) => Ok(true),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(e) => Err(e),
+        }
+    }
+
     /// Resolves a workspace node/buffer id to `(folder_root, relative_path_inside_that_folder)`.
     pub fn resolve_local_root_and_rel(&self, id: &str) -> Option<(&Path, String)> {
         let (idx, rel) = resolve_in_folders(&self.folders, id)?;

@@ -5,7 +5,8 @@
 //! background caller thread (matching the live MCP server) while the headless `App` pumps frames,
 //! shows approval cards in the chat, executes commands/settings/file edits, and returns replies.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -14,7 +15,9 @@ use taco_agents::{
     ActivityEntry, AgentRequest, AgentResponse, AgentSnapshot, AgentStatus, AgentsConnector, NodeInfo,
     PRESENT_PROTOCOL_VERSION, PresentHub, present::DEFAULT_ACTION_TIMEOUT,
 };
+use taco_app::fs::LocalWorkspace;
 use taco_app::{AgentUiControl, App, HostPaths, MenuKind, Msg, Panel, UiControlMsg, WorkspaceSpec, new_app};
+use taco_node::Workspace;
 use taco_platform::Platform;
 use taco_platform::headless::HeadlessPlatform;
 use taco_ui::{A11yTree, Button, Id, Keystroke, Modifiers, Role, TextInput, Toggled, Ui};
@@ -146,6 +149,18 @@ impl Harness {
         title: Option<String>,
         extra_machine_toml: &str,
     ) -> Self {
+        let local = |dir: &Path| WorkspaceSpec::local(dir).unwrap();
+        Self::new_in(tag, auto_save, action_timeout, title, extra_machine_toml, local)
+    }
+
+    fn new_in(
+        tag: &str,
+        auto_save: bool,
+        action_timeout: Duration,
+        title: Option<String>,
+        extra_machine_toml: &str,
+        workspace: fn(&Path) -> WorkspaceSpec,
+    ) -> Self {
         let dir = TempDir::new(tag);
         dir.write("Cargo.toml", "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n");
         dir.write("src/main.rs", "fn main() {\n    let x = 1;\n    println!(\"{x}\");\n}\n");
@@ -175,7 +190,7 @@ impl Harness {
             hub: hub.clone(),
         });
 
-        let specs = vec![WorkspaceSpec::local(&dir.0).unwrap()];
+        let specs = vec![workspace(&dir.0)];
         let (mut ui, mut app) = new_app(false, specs, host);
         app.set_agents_connector(connector);
         ui.set_viewport(1280.0, 800.0, 1.0);
@@ -1164,4 +1179,44 @@ fn ui_action_reply_retried_after_transient_present_sync_failure_and_slow_poll() 
         attempts_after_ack,
         "acknowledged reply must not be resent on subsequent polls"
     );
+}
+
+/// A remote workspace on a local folder that does not answer when Cargo.toml is read.
+struct Remote(LocalWorkspace);
+
+impl Workspace for Remote {
+    fn list(&self, dir: &Path) -> std::io::Result<Vec<PathBuf>> {
+        self.0.list(dir)
+    }
+
+    fn read(&self, path: &Path) -> std::io::Result<Vec<u8>> {
+        if path == Path::new("Cargo.toml") {
+            return Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "the device does not answer"));
+        }
+        self.0.read(path)
+    }
+
+    fn write(&self, path: &Path, contents: &[u8]) -> std::io::Result<()> {
+        self.0.write(path, contents)
+    }
+}
+
+#[test]
+fn an_agent_creates_no_file_where_a_remote_workspace_may_hold_one() {
+    let remote =
+        |dir: &Path| WorkspaceSpec::remote("laptop".into(), Rc::new(Remote(LocalWorkspace::open(dir).unwrap())));
+    let machine = "[agents]\nui_control = \"auto\"\n";
+    let mut h = Harness::new_in("create-remote", false, Duration::from_secs(10), None, machine, remote);
+    for (path, reason) in
+        [("README.md", "already exists"), ("src", "already exists"), ("Cargo.toml", "cannot check whether")]
+    {
+        let call = h.spawn_tool("taco_create_file", json!({"path": path, "content": "new"}));
+        let answer = h.finish_tool(call);
+        assert!(answer.as_ref().is_err_and(|e| e.contains(reason)), "{path}: {answer:?}");
+    }
+    let kept = std::fs::read_to_string(h.dir.0.join("Cargo.toml")).unwrap();
+    assert!(kept.contains("demo"), "the file that could not be read lost its text");
+    let call = h.spawn_tool("taco_create_file", json!({"path": "notes.md", "content": "new"}));
+    h.finish_tool(call).unwrap();
+    assert_eq!(std::fs::read_to_string(h.dir.0.join("notes.md")).unwrap(), "new");
 }

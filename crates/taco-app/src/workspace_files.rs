@@ -744,8 +744,12 @@ impl App {
                 let Some(slot) = self.slots.get(self.active) else {
                     return self.set_file_dialog_error("No workspace is open".into());
                 };
-                if slot.local_path(&new_id).is_some_and(|p| p.exists()) {
-                    return self.set_file_dialog_error(format!("{rel} already exists"));
+                match slot.is_taken(&new_id) {
+                    Ok(false) => {}
+                    Ok(true) => return self.set_file_dialog_error(format!("{rel} already exists")),
+                    Err(e) => {
+                        return self.set_file_dialog_error(format!("Could not check whether {rel} exists: {e}"));
+                    }
                 }
                 if let Err(e) = slot.ws.write(Path::new(&new_id), template.content().as_bytes()) {
                     return self.set_file_dialog_error(format!("Could not create file: {e}"));
