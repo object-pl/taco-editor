@@ -992,4 +992,77 @@ mod tests {
         std::fs::write(&path, &bytes).unwrap();
         assert_eq!(read_session_file(&tmp.0, ID, &tmp.0).unwrap_err(), "session file exceeds 16 MiB");
     }
+
+    /// Keeps what the agent writes to the client.
+    #[derive(Clone, Default)]
+    struct Written(Arc<Mutex<Vec<u8>>>);
+
+    impl Write for Written {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl Written {
+        fn out(&self) -> Out {
+            Out(Mutex::new(Box::new(self.clone())))
+        }
+
+        /// The `update` of every `session/update` for the session [`ID`], in order.
+        fn updates(&self) -> Vec<Value> {
+            let bytes = self.0.lock().unwrap().clone();
+            String::from_utf8(bytes)
+                .unwrap()
+                .lines()
+                .map(|line| {
+                    let message: Value = serde_json::from_str(line).unwrap();
+                    assert_eq!(message["method"], "session/update");
+                    assert_eq!(message["params"]["sessionId"], ID);
+                    message["params"]["update"].clone()
+                })
+                .collect()
+        }
+    }
+
+    #[test]
+    fn a_replayed_call_shows_the_result_that_follows_it_and_stray_results_show_nothing() {
+        let step = |text: &str| Msg::Assistant {
+            text: text.into(),
+            calls: vec![ToolCall { id: "c1".into(), name: "list_dir".into(), arguments: "{}".into() }],
+        };
+        let result = |error| Msg::ToolResult { call_id: "c1".into(), name: "list_dir".into(), text: "x".into(), error };
+        // Two steps with the same call id (some servers count from one again), and results without a call.
+        let history = [
+            result(false),
+            Msg::User("look".into()),
+            result(false),
+            step("one"),
+            result(true),
+            step("two"),
+            result(false),
+        ];
+        let written = Written::default();
+        replay_history(&written.out(), ID, Path::new("/"), &history);
+        let seen: Vec<_> = written
+            .updates()
+            .iter()
+            .map(|u| u["content"]["text"].as_str().or(u["status"].as_str()).unwrap().to_owned())
+            .collect();
+        assert_eq!(seen, ["look", "one", "failed", "two", "completed"]);
+    }
+
+    #[test]
+    fn a_thought_reaches_the_client_as_a_thought_and_not_as_the_answer() {
+        let written = Written::default();
+        AcpEvents { out: &written.out(), session: ID }.thought("Let me see.");
+        assert_eq!(
+            written.updates(),
+            [json!({"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": "Let me see."}})]
+        );
+    }
 }

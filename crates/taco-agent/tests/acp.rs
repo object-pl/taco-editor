@@ -498,6 +498,55 @@ fn a_cancel_stops_a_long_answer_and_the_server_sees_the_connection_close() {
     assert_eq!(agent.prompt("hello again", |_| "reject").text(), "Back again.");
 }
 
+/// The status updates of the tool calls, in order.
+fn tool_statuses(run: &Run) -> Vec<&str> {
+    run.updates
+        .iter()
+        .filter(|u| u["update"]["sessionUpdate"] == "tool_call_update")
+        .map(|u| u["update"]["status"].as_str().unwrap())
+        .collect()
+}
+
+#[test]
+fn a_question_answered_with_cancelled_ends_the_turn_and_writes_nothing() {
+    let server = FakeServer::start(
+        Wire::OpenAi,
+        vec![
+            Reply::call("create_file", json!({"path": "src/never.rs", "content": "x"})),
+            Reply::Text("Going on.".into()),
+        ],
+    );
+    let tmp = Tmp::new();
+    let mut agent = Agent::start(&server, &[], &[], &tmp.0);
+    let run = agent.prompt("add a file", |_| "cancelled");
+    assert_eq!(run.asked.len(), 1);
+    assert_eq!(run.stop(), "cancelled");
+    assert!(!tmp.0.join("src/never.rs").exists());
+    assert_eq!(server.requests().len(), 1, "the model was asked again after the cancel");
+}
+
+#[test]
+fn the_client_sees_how_each_tool_call_ended() {
+    let server = FakeServer::start(
+        Wire::OpenAi,
+        vec![
+            Reply::Calls(
+                String::new(),
+                vec![
+                    ("read_file".into(), json!({"path": "src/lib.rs"})),
+                    ("read_file".into(), json!({"path": "src/missing.rs"})),
+                ],
+            ),
+            Reply::Text("Done.".into()),
+        ],
+    );
+    let tmp = Tmp::new();
+    let mut agent = Agent::start(&server, &[], &[], &tmp.0);
+    let run = agent.prompt("read both", |_| "reject");
+    assert_eq!(run.stop(), "end_turn");
+    assert_eq!(tool_statuses(&run), ["completed", "failed"]);
+}
+
 #[test]
 fn a_cancel_while_a_question_waits_ends_the_turn_and_writes_nothing() {
     let server = FakeServer::start(
