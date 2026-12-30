@@ -651,8 +651,9 @@ pub struct App {
     pub(crate) user_themes: crate::user_themes::UserThemes,
     /// A theme file changed: the theme on screen is built again even when its id is the same.
     pub(crate) theme_dirty: bool,
-    /// A tab whose close was refused because of unsaved changes; closing it again discards them.
-    pub(crate) close_armed: Option<String>,
+    /// A tab whose close was refused because of unsaved changes, and the version of its text then:
+    /// closing it again discards that text, and not what was typed since.
+    pub(crate) close_armed: Option<(String, u64)>,
     /// The terminal's cell size in logical pixels.
     pub(crate) cell: (f32, f32),
     pub(crate) touch: bool,
@@ -663,9 +664,9 @@ pub struct App {
     /// What the platform services keep for the app: the file watcher, a terminal that was asked
     /// for and the events not yet applied (see `services`).
     pub(crate) services: crate::services::Services,
-    /// A buffer whose save was refused because the file changed on disk; saving it again
-    /// overwrites the file.
-    pub(crate) overwrite_armed: Option<String>,
+    /// A buffer whose save was refused because the file changed on disk, and the hash of the text the
+    /// file held then (none when it could not be read): saving again overwrites that text only.
+    pub(crate) overwrite_armed: Option<(String, Option<u64>)>,
     /// The way to a language server on another node, when the host has a group connection.
     pub(crate) lsp_connector: Option<std::sync::Arc<dyn taco_node::lsp::LspConnector>>,
     /// When to ask again for a language server on the group: the device had no group at the last try.
@@ -1196,8 +1197,9 @@ impl App {
             self.remove_tab(cx, pane, id);
         } else {
             let dirty = buffer.is_dirty(cx);
-            if dirty && self.close_armed.as_deref() != Some(id) {
-                self.close_armed = Some(id.to_owned());
+            let asked = Some((id.to_owned(), cx.read(&buffer.editor, |e| e.doc.model().version())));
+            if dirty && self.close_armed != asked {
+                self.close_armed = asked;
                 self.say(format!("{id} has unsaved changes: save with Ctrl+S, or close it again to discard them"));
                 return;
             }
@@ -1225,8 +1227,13 @@ impl App {
     fn save_buffer(&mut self, cx: &mut Cx, id: &str) {
         let Some(live) = self.live() else { return };
         let Some(buffer) = live.buffer(id) else { return };
-        if buffer.conflict && self.overwrite_armed.as_deref() != Some(id) {
-            self.overwrite_armed = Some(id.to_owned());
+        // The answer is good for the text that is on disk now: another change there is asked about again.
+        let asked = buffer.conflict.then(|| {
+            let on_disk = self.slots[self.active].ws.read(Path::new(id)).ok();
+            (id.to_owned(), on_disk.map(|bytes| crate::autosave::text_hash(&String::from_utf8_lossy(&bytes))))
+        });
+        if asked.is_some() && self.overwrite_armed != asked {
+            self.overwrite_armed = asked;
             self.say(format!("{id} changed on disk: save again to overwrite it, or use File: Reload from disk"));
             return;
         }
