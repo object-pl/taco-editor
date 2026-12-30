@@ -254,6 +254,20 @@ impl Agent {
         panic!("the prompt did not end; updates so far: {:?}", run.updates);
     }
 
+    /// Closes the agent's input and waits for it to end. Returns how long that took.
+    fn close(&mut self) -> Duration {
+        let at = Instant::now();
+        drop(self.stdin.take());
+        loop {
+            if let Ok(Some(status)) = self.child.try_wait() {
+                assert!(status.success());
+                return at.elapsed();
+            }
+            assert!(at.elapsed() < Duration::from_secs(20), "the agent did not exit");
+            std::thread::sleep(Duration::from_millis(30));
+        }
+    }
+
     fn errors(&self) -> String {
         std::thread::sleep(Duration::from_millis(100));
         self.stderr.try_iter().collect::<Vec<_>>().join("\n")
@@ -888,19 +902,74 @@ fn bad_requests_get_errors_not_silence() {
 }
 
 #[test]
-fn the_process_ends_when_the_client_closes_its_pipe() {
+fn the_process_ends_at_once_when_the_client_closes_its_pipe() {
     let server = FakeServer::start(Wire::OpenAi, vec![]);
     let tmp = Tmp::new();
     let mut agent = Agent::start(&server, &[], &[], &tmp.0);
-    drop(agent.stdin.take());
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        if let Ok(Some(status)) = agent.child.try_wait() {
-            assert!(status.success());
-            break;
-        }
-        assert!(Instant::now() < deadline, "the agent did not exit");
-        std::thread::sleep(Duration::from_millis(30));
+    // Well under the five seconds a running turn is given.
+    let took = agent.close();
+    assert!(took < Duration::from_secs(4), "{took:?}");
+}
+
+#[test]
+fn a_turn_still_running_when_the_client_closes_its_pipe_is_cancelled_and_saved() {
+    let server = FakeServer::start(
+        Wire::OpenAi,
+        vec![Reply::call("create_file", json!({"path": "src/never.rs", "content": "x"}))],
+    );
+    let project = Tmp::new();
+    let holder = Tmp::new();
+    let session_dir = holder.0.join("sessions");
+    let mut agent = Agent::start(&server, &["--session-dir", session_dir.to_str().unwrap()], &[], &project.0);
+    agent.send_prompt("add a file");
+    while agent.recv(Duration::from_secs(10)).expect("a request for permission")["method"]
+        != "session/request_permission"
+    {}
+    agent.close();
+    assert!(!project.0.join("src/never.rs").exists());
+    let saved = std::fs::read_to_string(session_dir.join(format!("{}.json", agent.session))).unwrap();
+    let doc: Value = serde_json::from_str(&saved).unwrap();
+    let roles: Vec<&str> = doc["messages"].as_array().unwrap().iter().map(|m| m["role"].as_str().unwrap()).collect();
+    assert_eq!(roles, ["user", "assistant", "tool"], "{doc}");
+    assert_eq!(doc["messages"][2]["error"], true);
+}
+
+#[test]
+fn a_new_session_needs_an_absolute_path_of_a_folder() {
+    let server = FakeServer::start(Wire::OpenAi, vec![]);
+    let tmp = Tmp::new();
+    let mut agent = Agent::handshake_with(&server, &[], &[]);
+    // `.` is a folder but not absolute, the file is absolute but not a folder.
+    for cwd in [json!("."), json!(tmp.0.join("src/lib.rs").to_string_lossy()), json!(7), Value::Null] {
+        let reply = agent.call("session/new", json!({"cwd": cwd, "mcpServers": []}));
+        assert_eq!(reply["error"]["code"], -32602, "{cwd}: {reply}");
+    }
+}
+
+#[test]
+fn the_editor_tools_are_offered_only_when_the_client_or_the_environment_names_their_server() {
+    let variable = taco_agents::present_mcp::ENV_VAR;
+    let url = "http://127.0.0.1:9/mcp/fake";
+    let editor = json!([{"name": "other", "url": url}, {"name": taco_agents::present_mcp::SERVER_NAME, "url": url}]);
+    let cases = [
+        (json!([]), None, false),
+        (json!([{"name": "other", "url": url}]), None, false),
+        (editor, None, true),
+        (json!([]), Some(url), true),
+        (json!([]), Some(""), false),
+    ];
+    for (servers, value, offered) in cases {
+        let server = FakeServer::start(Wire::OpenAi, vec![Reply::Text("Hello.".into())]);
+        let tmp = Tmp::new();
+        let env: Vec<(&str, &str)> = value.map(|v| (variable, v)).into_iter().collect();
+        let mut agent = Agent::handshake_with(&server, &[], &env);
+        let reply = agent.call("session/new", json!({"cwd": tmp.0.to_string_lossy(), "mcpServers": servers}));
+        agent.session = reply["result"]["sessionId"].as_str().unwrap().to_owned();
+        assert_eq!(agent.prompt("hi", |_| "reject").stop(), "end_turn");
+        let requests = server.requests();
+        let tools = requests[0].body["tools"].as_array().unwrap();
+        let found = tools.iter().any(|t| t["function"]["name"] == "taco_show_diff");
+        assert_eq!(found, offered, "{servers} with {variable}={value:?}");
     }
 }
 
@@ -1234,7 +1303,7 @@ fn session_load_refuses_unknown_damaged_wrong_version_wrong_root_oversized_and_h
 fn saving_off_or_an_unusable_folder_announces_load_session_false_and_save_failure_warns_once() {
     let server = FakeServer::start(
         Wire::OpenAi,
-        vec![Reply::Text("One.".into()), Reply::Text("Two.".into()), Reply::Text("Three.".into())],
+        ["One.", "Two.", "Three.", "Four."].map(|text| Reply::Text(text.into())).to_vec(),
     );
     let project = Tmp::new();
     let holder = Tmp::new();
@@ -1265,6 +1334,7 @@ fn saving_off_or_an_unusable_folder_announces_load_session_false_and_save_failur
     broken.create_session(&project.0);
     assert_eq!(broken.prompt("turn one", |_| "reject").stop(), "end_turn");
     assert_eq!(broken.prompt("turn two", |_| "reject").stop(), "end_turn");
+    assert_eq!(broken.prompt("turn three", |_| "reject").stop(), "end_turn");
     let errors = broken.errors();
     assert_eq!(errors.matches("could not save session").count(), 1, "{errors}");
 }
