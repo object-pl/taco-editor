@@ -528,7 +528,7 @@ fn answer_cancellable(
             json!({
                 "protocolVersion": params.get("protocolVersion").and_then(Value::as_str).unwrap_or("2025-06-18"),
                 "capabilities": {"tools": {}},
-                "serverInfo": {"name": SERVER_NAME, "version": env!("CARGO_PKG_VERSION")},
+                "serverInfo": {"name": SERVER_NAME, "version": crate::build_version()},
             })
         }
         Some("ping") => json!({}),

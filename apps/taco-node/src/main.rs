@@ -170,6 +170,10 @@ fn execute(args: &Args) -> Result<(), String> {
             print!("{HELP}");
             Ok(())
         }
+        "--version" => {
+            println!("taco-node {}", taco_node_runner::ipc::build_version());
+            Ok(())
+        }
         "init" => init(args),
         "device" => {
             let id = args.group_dir()?.new_device().map_err(io)?;

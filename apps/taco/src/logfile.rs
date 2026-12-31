@@ -110,7 +110,7 @@ pub fn init(dir: &Path) -> Option<PathBuf> {
         log::logger().flush();
         previous(info);
     }));
-    log::info!("taco {} starts", env!("CARGO_PKG_VERSION"));
+    log::info!("taco {} starts", taco_agents::build_version());
     Some(path)
 }
 

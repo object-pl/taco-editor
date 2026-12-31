@@ -804,7 +804,7 @@ pub fn serve(config: Config, provider: Arc<dyn Provider>, reader: impl Read, wri
                         "protocolVersion": 1,
                         "agentCapabilities": {"loadSession": shared.can_load,
                             "promptCapabilities": {"image": false, "audio": false, "embeddedContext": false}},
-                        "agentInfo": {"name": "taco-agent", "title": "Taco agent", "version": env!("CARGO_PKG_VERSION")},
+                        "agentInfo": {"name": "taco-agent", "title": "Taco agent", "version": taco_agents::build_version()},
                         "authMethods": []
                     }),
                 ),
