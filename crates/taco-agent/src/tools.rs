@@ -1181,6 +1181,26 @@ mod tests {
         assert!(!other.0.join("x.txt").exists());
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_link_that_leads_nowhere_counts_as_an_existing_file_before_the_client_is_asked() {
+        let tmp = Tmp::new();
+        std::os::unix::fs::symlink("gone.txt", tmp.0.join("link.txt")).unwrap();
+        let yes = Scripted::allow();
+        let r = run(&tmp, &yes, "create_file", json!({"path": "link.txt", "content": "x"}));
+        assert!(!r.ok && r.text.contains("exists already"), "{}", r.text);
+        assert!(yes.kinds().is_empty(), "asked about a file that cannot be made");
+        assert!(!tmp.0.join("gone.txt").exists());
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_made_is_not_reported_as_existing() {
+        let tmp = Tmp::new();
+        let too_long = "a".repeat(300);
+        let r = run(&tmp, &Scripted::allow(), "create_file", json!({"path": too_long, "content": "x"}));
+        assert!(!r.ok && r.text.contains("cannot write"), "{}", r.text);
+    }
+
     #[test]
     fn create_file_does_not_replace_a_file_that_appears_during_approval() {
         struct RaceApprover(PathBuf);
