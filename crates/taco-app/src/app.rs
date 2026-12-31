@@ -1036,7 +1036,7 @@ impl App {
                 if let Some(dir) = path.parent() {
                     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
                 }
-                std::fs::write(path, text).map_err(|e| e.to_string())
+                taco_fs::save(path, text.as_bytes()).map_err(|e| e.to_string())
             }
         }
     }

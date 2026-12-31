@@ -149,6 +149,8 @@ fn edit_on_a_release_open_on_b_with_the_same_state() {
     std::fs::remove_file(a.dir.join("README.md")).unwrap();
     write(&a.dir, "debug.log", "noise\n");
     write(&a.dir, "build/out.bin", "binary\n");
+    // Left by a save that was cut off; it may hold the text of an ignored file.
+    write(&a.dir, "docs/.taco-save-7-0-42.tmp", "cut off\n");
     a.coord.record_edit("src/lib.rs", b"pub fn lib() { /* unsaved */ }\n".to_vec()).unwrap();
     a.coord.record_edit("scratch.rs", b"// only in a buffer\n".to_vec()).unwrap();
     a.coord.record_edit("secret.log", b"an ignored buffer\n".to_vec()).unwrap();
@@ -172,6 +174,7 @@ fn edit_on_a_release_open_on_b_with_the_same_state() {
         !tree.contains("debug.log") && !tree.contains("build/") && !tree.contains("secret.log"),
         "ignored files synced: {tree}"
     );
+    assert!(!tree.contains(".taco-save-"), "the temporary file of a save was synced: {tree}");
     assert!(!tree.contains("README.md"), "deleted file is still in the snapshot");
     // The session document is encrypted: the paths of the tabs are not readable in it.
     let session_blob = wgit(&fx.bare, &["show", &format!("refs/taco/{group_id}/session:session.json")]);

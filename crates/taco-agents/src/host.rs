@@ -317,15 +317,7 @@ fn save_store(worktrees: &Path, slots: &BTreeMap<String, Slot>) {
     if std::fs::create_dir_all(worktrees).is_err() {
         return;
     }
-    let path = worktrees.join(STORE_FILE);
-    let tmp = worktrees.join(format!("{STORE_FILE}.tmp"));
-    if std::fs::write(&tmp, bytes).is_err() {
-        return;
-    }
-    if std::fs::rename(&tmp, &path).is_err() {
-        let _ = std::fs::remove_file(&path);
-        let _ = std::fs::rename(&tmp, &path);
-    }
+    let _ = taco_fs::save(&worktrees.join(STORE_FILE), &bytes);
 }
 
 struct Slot {

@@ -8254,6 +8254,7 @@ dependencies = [
  "rand 0.8.8",
  "serde_json",
  "taco-agents",
+ "taco-fs",
  "ureq",
 ]
 
@@ -8278,6 +8279,7 @@ dependencies = [
  "serde",
  "serde_json",
  "taco-exec",
+ "taco-fs",
  "taco-identity",
  "taco-policy",
  "thiserror 2.0.21",
@@ -8304,6 +8306,7 @@ dependencies = [
  "taco-automation",
  "taco-exec",
  "taco-fake-lsp",
+ "taco-fs",
  "taco-identity",
  "taco-node",
  "taco-pair",
@@ -8397,6 +8400,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "taco-fs"
+version = "0.0.0"
+dependencies = [
+ "libc",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "taco-gallery"
 version = "0.0.0"
 dependencies = [
@@ -8485,6 +8496,7 @@ dependencies = [
  "serde_json",
  "taco-agents",
  "taco-exec",
+ "taco-fs",
  "taco-identity",
  "taco-net",
  "taco-node",
@@ -8607,6 +8619,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha1 0.10.7",
+ "taco-fs",
  "taco-identity",
  "ureq",
 ]

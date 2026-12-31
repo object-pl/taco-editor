@@ -30,6 +30,7 @@ doc = false
 [dependencies]
 taco-agents = { path = "../../crates/taco-agents", version = "0.0.0" }
 taco-exec = { path = "../../crates/taco-exec", version = "0.0.0" }
+taco-fs = { path = "../../crates/taco-fs", version = "0.0.0" }
 taco-identity = { path = "../../crates/taco-identity", version = "0.0.0" }
 taco-net = { path = "../../crates/taco-net", version = "0.0.0" }
 taco-node = { path = "../../crates/taco-node", version = "0.0.0" }

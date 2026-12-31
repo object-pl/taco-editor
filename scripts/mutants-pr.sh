@@ -13,13 +13,28 @@ if [ ! -s mutants-pr.diff ]; then
   exit 0
 fi
 
+# The Windows API calls of taco-fs. On another system the compiler skips the whole file, so no test
+# there can notice a mutation in it. Its own tests run in the Windows job. Nothing else is left out.
+windows_only=crates/taco-fs/src/imp/windows.rs
+exclude=()
+case "$(uname -s)" in
+  MINGW*|MSYS*|CYGWIN*) ;;
+  *)
+    if ! grep -qx '#!\[cfg(windows)\]' "$windows_only"; then
+      echo "$windows_only is no longer for Windows alone; it must not be left out." >&2
+      exit 1
+    fi
+    exclude=(--exclude "$windows_only")
+    ;;
+esac
+
 # Results of an earlier run must not count for this one.
 rm -rf mutants.out mutants.out.old
 # cargo-mutants exits 0 when every mutant is caught, 2 when some are missed and 3 on
 # timeouts; the threshold below decides those cases. Any other code (1: usage error,
 # 4: the tests fail even without a mutation) means the tool did not measure anything.
 set +e
-cargo mutants --in-diff mutants-pr.diff --no-shuffle 2>&1 | tee mutants-pr.log
+cargo mutants --in-diff mutants-pr.diff --no-shuffle ${exclude[@]+"${exclude[@]}"} 2>&1 | tee mutants-pr.log
 rc=${PIPESTATUS[0]}
 set -e
 case "$rc" in

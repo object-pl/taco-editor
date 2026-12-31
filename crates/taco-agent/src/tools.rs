@@ -790,7 +790,7 @@ fn edit_file(call_id: &str, args: &Value, ctx: &ToolCtx<'_>) -> ToolResult {
     {
         return e;
     }
-    match std::fs::write(&full, &updated) {
+    match taco_fs::save(&full, updated.as_bytes()) {
         Ok(()) => ToolResult::ok(format!("edited {raw}: {count} replacement{}", if count == 1 { "" } else { "s" })),
         Err(e) => ToolResult::err(format!("cannot write {raw}: {e}")),
     }
@@ -805,7 +805,7 @@ fn create_file(call_id: &str, args: &Value, ctx: &ToolCtx<'_>) -> ToolResult {
         Ok(f) => f,
         Err(e) => return e,
     };
-    if full.exists() {
+    if full.exists() || std::fs::symlink_metadata(&full).is_ok() {
         return ToolResult::err(format!("{raw} exists already; use edit_file to change it"));
     }
     if let Err(e) = ask_edit(call_id, format!("Create {raw}"), &full, None, content, None, ctx) {
@@ -816,8 +816,11 @@ fn create_file(call_id: &str, args: &Value, ctx: &ToolCtx<'_>) -> ToolResult {
     {
         return ToolResult::err(format!("cannot create the folder of {raw}: {e}"));
     }
-    match std::fs::write(&full, content) {
+    match taco_fs::save_new(&full, content.as_bytes()) {
         Ok(()) => ToolResult::ok(format!("created {raw} ({} bytes)", content.len())),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            ToolResult::err(format!("{raw} exists already; use edit_file to change it"))
+        }
         Err(e) => ToolResult::err(format!("cannot write {raw}: {e}")),
     }
 }
@@ -1185,6 +1188,76 @@ mod tests {
         let r = run(&tmp, &Scripted::allow(), "create_file", json!({"path": "link/x.txt", "content": "x"}));
         assert!(!r.ok && r.text.contains("outside"), "{}", r.text);
         assert!(!other.0.join("x.txt").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_that_leads_nowhere_counts_as_an_existing_file_before_the_client_is_asked() {
+        let tmp = Tmp::new();
+        std::os::unix::fs::symlink("gone.txt", tmp.0.join("link.txt")).unwrap();
+        let yes = Scripted::allow();
+        let r = run(&tmp, &yes, "create_file", json!({"path": "link.txt", "content": "x"}));
+        assert!(!r.ok && r.text.contains("exists already"), "{}", r.text);
+        assert!(yes.kinds().is_empty(), "asked about a file that cannot be made");
+        assert!(!tmp.0.join("gone.txt").exists());
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_made_is_not_reported_as_existing() {
+        let tmp = Tmp::new();
+        let too_long = "a".repeat(300);
+        let r = run(&tmp, &Scripted::allow(), "create_file", json!({"path": too_long, "content": "x"}));
+        assert!(!r.ok && r.text.contains("cannot write"), "{}", r.text);
+    }
+
+    #[test]
+    fn create_file_does_not_replace_a_file_that_appears_during_approval() {
+        struct RaceApprover(PathBuf);
+        impl Approver for RaceApprover {
+            fn ask(&self, _ask: Ask<'_>) -> Approval {
+                std::fs::write(&self.0, "appeared while waiting\n").unwrap();
+                Approval::Allowed
+            }
+        }
+
+        let tmp = Tmp::new();
+        let raced = tmp.0.join("race.txt");
+        let approver = RaceApprover(raced.clone());
+        let cancel = AtomicBool::new(false);
+        let ctx = ToolCtx {
+            root: &tmp.0,
+            approver: &approver,
+            cancel: &cancel,
+            command_timeout: Duration::from_secs(20),
+            hidden_env: &[],
+            present_mcp_url: None,
+        };
+        let r = execute("call-race", "create_file", &json!({"path": "race.txt", "content": "from agent\n"}), &ctx);
+        assert!(!r.ok && r.text.contains("exists already"), "{}", r.text);
+        assert_eq!(std::fs::read_to_string(&raced).unwrap(), "appeared while waiting\n");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn edit_file_keeps_mode_and_internal_symlink() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        let tmp = Tmp::new();
+        tmp.file("run.sh", "#!/bin/sh\necho old\n");
+        let target = tmp.0.join("run.sh");
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o755)).unwrap();
+        symlink("run.sh", tmp.0.join("alias.sh")).unwrap();
+
+        let r = run(
+            &tmp,
+            &Scripted::allow(),
+            "edit_file",
+            json!({"path": "alias.sh", "old_string": "echo old", "new_string": "echo new"}),
+        );
+        assert!(r.ok, "{}", r.text);
+        assert!(std::fs::symlink_metadata(tmp.0.join("alias.sh")).unwrap().file_type().is_symlink());
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "#!/bin/sh\necho new\n");
+        assert_eq!(std::fs::metadata(&target).unwrap().permissions().mode() & 0o777, 0o755);
     }
 
     #[test]
