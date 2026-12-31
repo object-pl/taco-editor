@@ -74,14 +74,18 @@ impl DirWorkspace {
         Ok(self.root.join(path))
     }
 
-    /// Fails when `path` resolves outside the root (a symbolic link).
+    /// Fails when `path` resolves outside the root (a symbolic link) or through a dangling link.
     fn check_resolved(&self, path: &Path) -> io::Result<()> {
         // The deepest ancestor that exists decides: a file about to be created has none of its own.
+        // A symbolic link that does not resolve is refused, so `save` cannot follow it outside the root.
         let mut probe = path;
         loop {
             match fs::canonicalize(probe) {
                 Ok(real) if real.starts_with(&self.root) => return Ok(()),
                 Ok(_) => return Err(io::Error::new(io::ErrorKind::PermissionDenied, "path leaves the workspace")),
+                Err(_) if fs::symlink_metadata(probe).is_ok_and(|m| m.file_type().is_symlink()) => {
+                    return Err(io::Error::new(io::ErrorKind::PermissionDenied, "symbolic link does not resolve"));
+                }
                 Err(e) if e.kind() == io::ErrorKind::NotFound => match probe.parent() {
                     Some(parent) => probe = parent,
                     None => return Err(e),
@@ -116,13 +120,7 @@ impl Workspace for DirWorkspace {
         if let Some(parent) = full.parent() {
             fs::create_dir_all(parent)?;
         }
-        // Next to the file and renamed over it, so a language server or a build never reads half of it.
-        let name = full.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        let temp = full.with_file_name(format!(".{name}.taco-tmp"));
-        fs::write(&temp, contents)?;
-        fs::rename(&temp, &full).inspect_err(|_| {
-            let _ = fs::remove_file(&temp);
-        })
+        taco_fs::save(&full, contents)
     }
 
     fn is_dir(&self, path: &Path) -> bool {
@@ -602,6 +600,38 @@ mod tests {
         assert_eq!(ws.read(Path::new("out/secret.txt")).unwrap_err().kind(), io::ErrorKind::PermissionDenied);
         assert_eq!(ws.write(Path::new("out/new.txt"), b"x").unwrap_err().kind(), io::ErrorKind::PermissionDenied);
         assert!(!outside.join("new.txt").exists());
+        let _ = fs::remove_dir_all(root);
+        let _ = fs::remove_dir_all(outside);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_dangling_link_is_refused_and_keeps_internal_links_and_modes() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        let root = temp("dangling");
+        let outside = temp("dangling-outside");
+        symlink(outside.join("created.txt"), root.join("escape_file")).unwrap();
+        symlink(root.join("missing.txt"), root.join("missing_link")).unwrap();
+        symlink(outside.join("new_dir"), root.join("escape_dir")).unwrap();
+
+        let ws = DirWorkspace::open(&root).unwrap();
+        assert_eq!(ws.write(Path::new("escape_file"), b"x").unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(ws.write(Path::new("missing_link"), b"x").unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(ws.write(Path::new("escape_dir/a.txt"), b"x").unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+        assert!(!outside.join("created.txt").exists());
+        assert!(!root.join("missing.txt").exists());
+        assert!(!outside.join("new_dir").exists());
+
+        let target = root.join("run.sh");
+        fs::write(&target, "old").unwrap();
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o755)).unwrap();
+        symlink("run.sh", root.join("alias.sh")).unwrap();
+        ws.write(Path::new("alias.sh"), b"#!/bin/sh\necho ok\n").unwrap();
+        assert!(fs::symlink_metadata(root.join("alias.sh")).unwrap().file_type().is_symlink());
+        assert_eq!(fs::read(&target).unwrap(), b"#!/bin/sh\necho ok\n");
+        assert_eq!(fs::metadata(&target).unwrap().permissions().mode() & 0o777, 0o755);
+
         let _ = fs::remove_dir_all(root);
         let _ = fs::remove_dir_all(outside);
     }

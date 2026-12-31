@@ -74,7 +74,7 @@ impl Workspace for LocalWorkspace {
         if let Some(parent) = full.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        std::fs::write(full, contents)
+        taco_fs::save(&full, contents)
     }
 
     fn is_dir(&self, path: &Path) -> bool {
@@ -474,5 +474,23 @@ pub(crate) mod tests {
         assert_eq!(ws.read(Path::new("app (2)/b.txt")).unwrap(), b"from b");
         assert_eq!(local_path_in_folders(&folders, "app (2)/b.txt"), Some(b.join("b.txt")));
         assert_eq!(local_path_in_folders(&folders, "app/../escape"), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn local_workspace_write_keeps_permissions_and_symlinks() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        let dir = TempDir::new("atomic");
+        let target = dir.0.join("tool.sh");
+        std::fs::write(&target, "old").unwrap();
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o755)).unwrap();
+        symlink("tool.sh", dir.0.join("link.sh")).unwrap();
+
+        let ws = LocalWorkspace::open(&dir.0).unwrap();
+        ws.write(Path::new("link.sh"), b"#!/bin/sh\nexit 0\n").unwrap();
+        assert!(std::fs::symlink_metadata(dir.0.join("link.sh")).unwrap().file_type().is_symlink());
+        assert_eq!(std::fs::read(&target).unwrap(), b"#!/bin/sh\nexit 0\n");
+        assert_eq!(std::fs::metadata(&target).unwrap().permissions().mode() & 0o777, 0o755);
     }
 }

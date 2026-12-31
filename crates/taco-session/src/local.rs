@@ -216,7 +216,9 @@ impl LocalRepo {
             .git_global(true)
             .require_git(false)
             .follow_links(false)
-            .filter_entry(|e| e.file_name() != ".git")
+            // A temporary file of a save that is running or was cut off may hold the text of an
+            // ignored file (`.env`), and no ignore rule knows its name.
+            .filter_entry(|e| e.file_name() != ".git" && !e.file_name().to_str().is_some_and(taco_fs::is_temporary))
             .build();
         for entry in walker.flatten() {
             if !entry.file_type().is_some_and(|t| t.is_file()) {

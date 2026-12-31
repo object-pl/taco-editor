@@ -17,6 +17,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # Walking the working tree with the rules of .gitignore.
 ignore = "0.4"
+taco-fs = { path = "../taco-fs", version = "0.0.0" }
 # The real GroupCrypto: device key, signed device list, age (identity.rs).
 taco-identity = { path = "../taco-identity", version = "0.0.0" }
 

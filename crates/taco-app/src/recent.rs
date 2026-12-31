@@ -149,7 +149,7 @@ impl Recents {
         if let Some(dir) = file.parent() {
             std::fs::create_dir_all(dir)?;
         }
-        std::fs::write(file, self.to_text())
+        taco_fs::save(&file, self.to_text().as_bytes())
     }
 }
 

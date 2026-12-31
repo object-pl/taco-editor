@@ -579,6 +579,25 @@ fn reload_from_disk_takes_the_disk_text_and_clears_the_conflict() {
 }
 
 #[test]
+fn atomic_save_is_not_shown_as_deleted_and_external_atomic_save_reloads_open_file() {
+    let dir = project("watch-atomic-save");
+    let mut h = on_disk(&dir);
+    h.open_from_tree("README.md");
+    h.type_text("saved ");
+    h.key("ctrl-s");
+    for _ in 0..8 {
+        std::thread::sleep(Duration::from_millis(50));
+        h.frames(1);
+    }
+    assert!(h.tree().find(Role::Tab, "README.md").is_some(), "own save must keep the tab clean: {}", h.tree().dump());
+    assert!(!status(&h).contains("deleted"), "{}", status(&h));
+
+    taco_fs::save(&dir.0.join("README.md"), b"# External atomic\n").unwrap();
+    wait_for(&mut h, "reload from atomic rename", |h| first_line(h, "README.md") == "# External atomic");
+    assert!(h.tree().find(Role::Tab, "README.md").is_some());
+}
+
+#[test]
 fn files_created_and_removed_outside_show_up_in_the_tree() {
     let dir = project("watch-tree");
     let mut h = on_disk(&dir);

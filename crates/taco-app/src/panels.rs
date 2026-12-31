@@ -402,7 +402,7 @@ impl App {
             let _ = std::fs::create_dir_all(dir);
         }
         // A failure to write loses the layout of the next start, nothing else.
-        if let Err(e) = std::fs::write(&path, text) {
+        if let Err(e) = taco_fs::save(&path, text.as_bytes()) {
             self.say(format!("The layout could not be saved: {e}"));
         }
     }

@@ -649,3 +649,67 @@ fn android_folder_browser_adds_folder_using_folder_roots() {
     h.tree().expect(Role::TreeItem, "beta");
     h.tree().expect(Role::TreeItem, "b.txt");
 }
+
+#[test]
+fn watcher_ignores_temporary_files_handles_save_renames_and_shows_leftover_temps_on_rescan() {
+    let a = project("watch-atomic");
+    let (host, _) = host_in("watch-atomic-host");
+    let shared = Rc::new(RefCell::new(HeadlessPlatform::default()));
+    let spec = WorkspaceSpec::local(&a.0).unwrap();
+    let mut h = Harness::build(vec![spec], host, Box::new(SharedPlatform(shared.clone())), (1280.0, 800.0), false);
+
+    // Open src/main.rs in a tab.
+    h.click(ids::tree().with("src"));
+    h.click(ids::tree().with("src/main.rs"));
+    h.tree().expect(Role::Tab, "main.rs");
+
+    // Put an unannounced file on disk: if a watcher event triggers a rescan, this file will show up.
+    let quiet = a.0.join("unannounced.txt");
+    std::fs::write(&quiet, "silent").unwrap();
+
+    // Events for temporary save files must be ignored without rescanning the tree.
+    let temp = a.0.join("src/.taco-save-42-0-999.tmp");
+    assert!(taco_fs::is_temporary(".taco-save-42-0-999.tmp"));
+    for kind in [FsEventKind::Created, FsEventKind::Modified, FsEventKind::Removed] {
+        shared.borrow().emit(FsEvent { kind, path: temp.clone() });
+    }
+    h.frames(4);
+    assert!(
+        h.ui.rect_of(ids::tree().with("unannounced.txt")).is_none(),
+        "temporary file events must not rescan the tree"
+    );
+
+    // Edit and save src/main.rs, then deliver the rename events a watcher emits (From on temp,
+    // Renamed on the target, and even a transient Removed on the target before Renamed).
+    h.click_accessible(Role::MultilineTextInput, "src/main.rs");
+    h.key("ctrl-a");
+    h.type_text("fn main() {}\n");
+    h.app.run_command(&mut h.ui.cx, "file.save");
+    h.frames(2);
+    let main_path = a.0.join("src/main.rs");
+    shared.borrow().emit(FsEvent { kind: FsEventKind::Created, path: temp.clone() });
+    shared.borrow().emit(FsEvent { kind: FsEventKind::Removed, path: temp.clone() });
+    shared.borrow().emit(FsEvent { kind: FsEventKind::Removed, path: main_path.clone() });
+    shared.borrow().emit(FsEvent { kind: FsEventKind::Renamed, path: main_path.clone() });
+    h.frames(4);
+    assert!(
+        h.ui.rect_of(ids::tree().with("unannounced.txt")).is_none(),
+        "renaming a temp file onto an existing tracked file must not rescan the tree"
+    );
+    assert!(!h.status().contains("was deleted"), "status after own save: {}", h.status());
+    h.tree().expect(Role::Tab, "main.rs");
+
+    // An external atomic save onto the open clean file reaches check_buffer and reloads it.
+    taco_fs::save(&main_path, b"fn main() {\n    // external\n}\n").unwrap();
+    shared.borrow().emit(FsEvent { kind: FsEventKind::Removed, path: temp });
+    shared.borrow().emit(FsEvent { kind: FsEventKind::Renamed, path: main_path });
+    h.frames(4);
+    assert!(h.status().contains("src/main.rs changed on disk and was reloaded"), "status: {}", h.status());
+
+    // A left-over temporary file from an interrupted save is still shown on the next full scan.
+    let leftover = a.0.join(".taco-save-77-1-12345.tmp");
+    std::fs::write(&leftover, "recovered user text").unwrap();
+    shared.borrow().emit(FsEvent { kind: FsEventKind::Created, path: quiet });
+    h.frames(4);
+    h.tree().expect(Role::TreeItem, ".taco-save-77-1-12345.tmp");
+}

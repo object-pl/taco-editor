@@ -9,6 +9,7 @@ publish.workspace = true
 
 [dependencies]
 taco-agents = { path = "../taco-agents" }
+taco-fs = { path = "../taco-fs" }
 taco-fake-lsp = { path = "../taco-fake-lsp", optional = true }
 taco-ui = { path = "../taco-ui" }
 taco-render = { path = "../taco-render" }

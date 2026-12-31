@@ -553,7 +553,7 @@ pub async fn run_with(
                 return Err("the name is empty".to_owned());
             }
             let text = std::fs::read_to_string(&machine_path).unwrap_or_default();
-            std::fs::write(&machine_path, MachineSettings::with_device_name(&text, &name))
+            taco_fs::save(&machine_path, MachineSettings::with_device_name(&text, &name).as_bytes())
                 .map_err(|e| format!("{}: {e}", machine_path.display()))?;
             announce(&name)
         })
@@ -1315,7 +1315,7 @@ impl Announcer<'_> {
                                 report.cores,
                                 report.elapsed_ms as f64 / 1000.0,
                             );
-                            if let Err(e) = std::fs::write(&history_path, history.to_text()) {
+                            if let Err(e) = taco_fs::save(&history_path, history.to_text().as_bytes()) {
                                 log.say(format!("history not saved: {e}"));
                             }
                         }

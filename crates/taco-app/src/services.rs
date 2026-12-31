@@ -366,12 +366,19 @@ impl App {
         let mut changed: Vec<String> = Vec::new();
         for event in &events {
             let Some(rel) = self.services.watch.as_ref().and_then(|w| w.relative(&event.path)) else { continue };
-            if rel.is_empty() || rel.split('/').any(|part| excluded(part, &self.settings.exclude)) {
+            if rel.is_empty()
+                || rel.rsplit('/').next().is_some_and(taco_fs::is_temporary)
+                || rel.split('/').any(|part| excluded(part, &self.settings.exclude))
+            {
                 continue;
             }
             match event.kind {
                 FsEventKind::Created | FsEventKind::Removed | FsEventKind::Renamed => {
-                    rescan = true;
+                    // A save swaps a new file into place, which on Windows also reports the old one
+                    // as removed. A file that the tree shows and that is there changes nothing in it.
+                    let still_there = self.live().is_some_and(|l| l.scan.files.contains(&rel))
+                        && self.services.watch.as_ref().and_then(|w| w.disk_path(&rel)).is_some_and(|p| p.is_file());
+                    rescan |= !still_there;
                     changed.push(rel);
                 }
                 FsEventKind::Modified => changed.push(rel),
