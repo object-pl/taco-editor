@@ -220,11 +220,16 @@ struct Ran {
     stderr: String,
 }
 
-/// Kills `child` and everything it started (on Unix it leads its own process group).
+/// Kills `child` and everything it started; on Unix that is its process group, which it leads.
 fn kill_tree(child: &mut Child) {
     #[cfg(unix)]
     {
-        let _ = Command::new("kill").args(["-KILL", &format!("-{}", child.id())]).stderr(Stdio::null()).status();
+        // The system call, not the `kill` program: the one in Debian 12 and Ubuntu 24.04 takes `-KILL -1234`
+        // for pid -1, which is every process of the user.
+        if let Ok(group) = libc::pid_t::try_from(child.id()) {
+            // SAFETY: `killpg` only sends a signal; `child` leads its own group and is not reaped yet.
+            unsafe { libc::killpg(group, libc::SIGKILL) };
+        }
     }
     #[cfg(windows)]
     {
@@ -438,6 +443,75 @@ mod tests {
         assert_eq!(find_in_path("gh", Some(std::ffi::OsStr::new(""))), None);
         assert_eq!(find_gh(Some(&dir.join("nope"))), None);
         assert_eq!(find_gh(Some(&dir.join("bin").join(name))), Some(dir.join("bin").join(name)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A process in a group of its own, which stopping another command must leave alone.
+    #[cfg(unix)]
+    struct Witness(std::process::Child);
+    #[cfg(unix)]
+    impl Witness {
+        fn start() -> Witness {
+            use std::os::unix::process::CommandExt;
+            let mut sleep = Command::new("sleep");
+            sleep.arg("60").process_group(0).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+            Witness(sleep.spawn().unwrap())
+        }
+        fn alive(&mut self) -> bool {
+            self.0.try_wait().unwrap().is_none()
+        }
+    }
+    #[cfg(unix)]
+    impl Drop for Witness {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    /// Starts a child in the background, writes its pid to `child.pid` and waits for it.
+    #[cfg(unix)]
+    const WITH_A_CHILD: &str = "sleep 60 & echo $! > pid.tmp && mv pid.tmp child.pid; wait";
+
+    /// Whether the process runs. A killed one that nobody has reaped, as in a container without an init, does not.
+    #[cfg(unix)]
+    fn running(pid: libc::pid_t) -> bool {
+        // SAFETY: signal 0 only asks whether the process exists.
+        let exists = unsafe { libc::kill(pid, 0) } == 0;
+        exists && !std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| s.contains(") Z "))
+    }
+
+    /// Whether the process is gone within five seconds.
+    #[cfg(unix)]
+    fn ends(pid: libc::pid_t) -> bool {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while running(pid) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        !running(pid)
+    }
+
+    #[cfg(unix)]
+    fn child_pid(dir: &Path) -> libc::pid_t {
+        let pid =
+            std::fs::read_to_string(dir.join("child.pid")).expect("the child was started").trim().parse().unwrap();
+        assert!(pid > 1, "{pid}");
+        pid
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_process_past_its_time_is_stopped_with_its_children_and_nothing_else() {
+        let dir = std::env::temp_dir().join(format!("taco-publish-stop-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut witness = Witness::start();
+        let mut command = Command::new("sh");
+        command.args(["-c", WITH_A_CHILD]).current_dir(&dir);
+        let error = run_limited(command, "the script", Duration::from_secs(5)).err().expect("it was stopped");
+        assert!(error.to_string().contains("the script did not finish in 5 s"), "{error}");
+        assert!(ends(child_pid(&dir)), "the child of the process is still running");
+        assert!(witness.alive(), "a process outside the command was killed");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

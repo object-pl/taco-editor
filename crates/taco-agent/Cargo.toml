@@ -26,3 +26,7 @@ ureq = { version = "3", default-features = false, features = ["rustls"] }
 grep-regex = "0.1"
 grep-searcher = "0.1"
 ignore = "0.4"
+
+# A command that is stopped is ended with its process group, through `killpg`.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2.191"

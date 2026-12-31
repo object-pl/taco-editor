@@ -852,10 +852,16 @@ fn run_command(call_id: &str, args: &Value, ctx: &ToolCtx<'_>) -> ToolResult {
     run_shell(command, timeout, ctx)
 }
 
+/// Kills `child` and everything it started; on Unix that is its process group, which it leads.
 fn kill_tree(child: &mut std::process::Child) {
     #[cfg(unix)]
     {
-        let _ = Command::new("kill").args(["-KILL", &format!("-{}", child.id())]).stderr(Stdio::null()).status();
+        // The system call, not the `kill` program: the one in Debian 12 and Ubuntu 24.04 takes `-KILL -1234`
+        // for pid -1, which is every process of the user.
+        if let Ok(group) = libc::pid_t::try_from(child.id()) {
+            // SAFETY: `killpg` only sends a signal; `child` leads its own group and is not reaped yet.
+            unsafe { libc::killpg(group, libc::SIGKILL) };
+        }
     }
     #[cfg(windows)]
     {
@@ -1027,11 +1033,14 @@ mod tests {
     }
 
     fn run(tmp: &Tmp, approver: &Scripted, name: &str, args: Value) -> ToolResult {
-        let cancel = AtomicBool::new(false);
+        run_until(tmp, approver, name, args, &AtomicBool::new(false))
+    }
+
+    fn run_until(tmp: &Tmp, approver: &Scripted, name: &str, args: Value, cancel: &AtomicBool) -> ToolResult {
         let ctx = ToolCtx {
             root: &tmp.0,
             approver,
-            cancel: &cancel,
+            cancel,
             command_timeout: Duration::from_secs(20),
             hidden_env: &["TACO_AGENT_KEY".to_owned(), "HOME".to_owned(), "USERPROFILE".to_owned()],
             present_mcp_url: None,
@@ -1220,6 +1229,91 @@ mod tests {
         let r = run(&tmp, &Scripted::allow(), "run_command", json!({"command": command, "timeout_secs": 1}));
         assert!(!r.ok && r.text.contains("stopped after 1 seconds"), "{}", r.text);
         assert!(started.elapsed() < Duration::from_secs(10));
+    }
+
+    /// A process in a group of its own, which stopping another command must leave alone.
+    #[cfg(unix)]
+    struct Witness(std::process::Child);
+    #[cfg(unix)]
+    impl Witness {
+        fn start() -> Witness {
+            use std::os::unix::process::CommandExt;
+            let mut sleep = Command::new("sleep");
+            sleep.arg("60").process_group(0).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+            Witness(sleep.spawn().unwrap())
+        }
+        fn alive(&mut self) -> bool {
+            self.0.try_wait().unwrap().is_none()
+        }
+    }
+    #[cfg(unix)]
+    impl Drop for Witness {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    /// Starts a child in the background, writes its pid to `child.pid` and waits for it.
+    #[cfg(unix)]
+    const WITH_A_CHILD: &str = "sleep 60 & echo $! > pid.tmp && mv pid.tmp child.pid; wait";
+
+    /// Whether the process runs. A killed one that nobody has reaped, as in a container without an init, does not.
+    #[cfg(unix)]
+    fn running(pid: libc::pid_t) -> bool {
+        // SAFETY: signal 0 only asks whether the process exists.
+        let exists = unsafe { libc::kill(pid, 0) } == 0;
+        exists && !std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| s.contains(") Z "))
+    }
+
+    /// Whether the process is gone within five seconds.
+    #[cfg(unix)]
+    fn ends(pid: libc::pid_t) -> bool {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while running(pid) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        !running(pid)
+    }
+
+    #[cfg(unix)]
+    fn child_pid(dir: &Path) -> libc::pid_t {
+        let pid =
+            std::fs::read_to_string(dir.join("child.pid")).expect("the child was started").trim().parse().unwrap();
+        assert!(pid > 1, "{pid}");
+        pid
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_command_past_its_time_is_stopped_with_its_children_and_nothing_else() {
+        let tmp = Tmp::new();
+        let mut witness = Witness::start();
+        let r = run(&tmp, &Scripted::allow(), "run_command", json!({"command": WITH_A_CHILD, "timeout_secs": 5}));
+        assert!(r.text.contains("stopped after 5 seconds"), "{}", r.text);
+        assert!(ends(child_pid(&tmp.0)), "the child of the command is still running");
+        assert!(witness.alive(), "a process outside the command was killed");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_cancelled_command_is_stopped_with_its_children_and_nothing_else() {
+        let tmp = Tmp::new();
+        let mut witness = Witness::start();
+        let cancel = AtomicBool::new(false);
+        let r = std::thread::scope(|s| {
+            s.spawn(|| {
+                let deadline = Instant::now() + Duration::from_secs(10);
+                while !tmp.0.join("child.pid").exists() && Instant::now() < deadline {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                cancel.store(true, Ordering::Relaxed);
+            });
+            run_until(&tmp, &Scripted::allow(), "run_command", json!({"command": WITH_A_CHILD}), &cancel)
+        });
+        assert!(r.cancelled, "{}", r.text);
+        assert!(ends(child_pid(&tmp.0)), "the child of the command is still running");
+        assert!(witness.alive(), "a process outside the command was killed");
     }
 
     #[test]
