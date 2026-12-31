@@ -7,6 +7,9 @@
 
 #[cfg(not(target_os = "android"))]
 fn main() {
+    if std::env::args().nth(1).as_deref() == Some("--version") {
+        return println!("taco {}", taco_agents::build_version());
+    }
     taco_editor::run();
 }
 

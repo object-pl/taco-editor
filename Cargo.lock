@@ -8250,6 +8250,7 @@ dependencies = [
  "grep-regex",
  "grep-searcher",
  "ignore",
+ "libc",
  "rand 0.8.8",
  "serde_json",
  "taco-agents",
@@ -8272,6 +8273,7 @@ dependencies = [
 name = "taco-agents"
 version = "0.0.0"
 dependencies = [
+ "libc",
  "postcard",
  "rand 0.8.8",
  "serde",

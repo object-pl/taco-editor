@@ -54,10 +54,8 @@ pub const ENDPOINT_FILE: &str = "ipc.json";
 /// fields and actions (`UiSnapshot`, `PresentCommand::UiAction`, `UiAction::ReadBuffer`, etc.).
 pub const IPC_PROTOCOL_VERSION: u32 = 4;
 
-/// Build version string carried in the handshake (`TACO_VERSION` in release builds, else crate version).
-pub fn build_version() -> &'static str {
-    option_env!("TACO_VERSION").filter(|s| !s.is_empty()).unwrap_or(env!("CARGO_PKG_VERSION"))
-}
+/// Build version string carried in the handshake.
+pub use taco_agents::build_version;
 
 fn is_dev_version(v: Option<&str>) -> bool {
     match v.map(str::trim) {

@@ -20,6 +20,10 @@ thiserror.workspace = true
 tracing.workspace = true
 url = "2"
 
+# A command that is stopped is ended with its process group, through `killpg`.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2.191"
+
 # A scripted ACP agent for the integration tests. It speaks the protocol on stdio and never
 # talks to a model.
 [[bin]]

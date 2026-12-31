@@ -61,12 +61,16 @@ fn main() -> std::process::ExitCode {
 
 /// `taco-tray pair-window --group-dir DIR` and `taco-tray code-window --group-dir DIR`: the pairing
 /// window and the window of the recovery code of a new group, processes of their own (see `pairkit`
-/// and `codekit`).
+/// and `codekit`). `taco-tray --version` prints the version.
 fn pair_window() -> Option<std::process::ExitCode> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         Some(pairkit::ARGUMENT) => Some(pairkit::main(&args[1..])),
         Some(codekit::ARGUMENT) => Some(codekit::main(&args[1..])),
+        Some("--version") => {
+            println!("taco-tray {}", taco_node_runner::ipc::build_version());
+            Some(std::process::ExitCode::SUCCESS)
+        }
         _ => None,
     }
 }

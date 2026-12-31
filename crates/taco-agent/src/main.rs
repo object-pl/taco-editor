@@ -29,7 +29,7 @@ fn main() -> ExitCode {
     };
     eprintln!(
         "taco-agent {}: {} model {} at {}",
-        env!("CARGO_PKG_VERSION"),
+        taco_agents::build_version(),
         provider.name(),
         config.model,
         config.endpoint
