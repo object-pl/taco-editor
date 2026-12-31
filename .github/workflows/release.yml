@@ -88,7 +88,8 @@ jobs:
     env:
       # The C runtime is linked in, so the programs start on a Windows without the VC++ redistributable.
       RUSTFLAGS: -C target-feature=+crt-static
-      # The version of the release, built into the editor (crates/taco-update): it decides the channel it updates from.
+      # The version of the release, built into every program (`--version`; package-release.sh checks it). In the editor it
+      # also decides the channel it updates from (crates/taco-update).
       TACO_VERSION: ${{ needs.meta.outputs.version }}
     steps:
       - uses: actions/checkout@v4
@@ -244,12 +245,18 @@ jobs:
           export TACO_VERSION_CODE="$GITHUB_RUN_NUMBER"
           gradle assembleRelease
           rm -f "$RUNNER_TEMP/taco-release.p12"
-      - name: Check the signature
+      - name: Check the signature and the version
         run: |
           apk=apps/taco/android/app/build/outputs/apk/release/app-release.apk
           "$(ls -d "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)" verify --print-certs "$apk" | tee "$RUNNER_TEMP/certs.txt" | grep -i "certificate DN"
           # The release key and not the debug key must have signed it.
-          ! grep -q "Android Debug" "$RUNNER_TEMP/certs.txt"
+          if grep -q "Android Debug" "$RUNNER_TEMP/certs.txt"; then echo "signed with the debug key" >&2; exit 1; fi
+          # The version Android shows, and the one built into the library, which the editor compares with the feed.
+          version="${{ needs.meta.outputs.version }}"
+          shown="$("$(ls -d "$ANDROID_HOME"/build-tools/*/aapt2 | sort -V | tail -1)" dump badging "$apk" | sed -n "s/^package:.* versionName='\([^']*\)'.*/\1/p")"
+          [ "$shown" = "$version" ] || { echo "the APK says version '$shown', the release is $version" >&2; exit 1; }
+          unzip -p "$apk" 'lib/arm64-v8a/*.so' > "$RUNNER_TEMP/taco.so"
+          grep -aqF -- "taco-build-version=$version;" "$RUNNER_TEMP/taco.so" || { echo "the library of the APK was not built as $version" >&2; exit 1; }
           mkdir dist
           cp "$apk" "dist/taco-android-${{ needs.meta.outputs.version }}-aarch64-linux-android.apk"
       - uses: actions/upload-artifact@v4

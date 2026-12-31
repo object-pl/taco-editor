@@ -17,6 +17,33 @@
 //! callbacks), Chain of Responsibility (policy, then user). Nothing here is global: the inbox,
 //! the policy and the clock (`now`, unix seconds) are passed in.
 
+/// The version this program was built as: `TACO_VERSION` in a release (the release workflow sets it), else the crate
+/// version, which is `0.0.0`. Every program prints it for `--version`, and `scripts/package-release.sh` refuses a
+/// program that prints another one than the release.
+pub fn build_version() -> &'static str {
+    let (_, rest) = BUILD_MARK.split_at(MARK_START.len());
+    std::str::from_utf8(&rest[..VERSION.len()]).unwrap_or(VERSION)
+}
+
+const VERSION: &str = match option_env!("TACO_VERSION") {
+    Some(v) if !v.is_empty() => v,
+    _ => env!("CARGO_PKG_VERSION"),
+};
+const MARK_START: &[u8] = b"taco-build-version=";
+
+/// `taco-build-version=<version>;`, which the release workflow looks for in the library of the APK: nothing can ask that
+/// file for its version, and a bare `0.1.1` is also in the paths of the dependencies. [`build_version`] reads the
+/// version from here, so the text stays in every program.
+static BUILD_MARK: [u8; MARK_START.len() + VERSION.len() + 1] = {
+    let mut mark = [b';'; MARK_START.len() + VERSION.len() + 1];
+    let mut i = 0;
+    while i < MARK_START.len() + VERSION.len() {
+        mark[i] = if i < MARK_START.len() { MARK_START[i] } else { VERSION.as_bytes()[i - MARK_START.len()] };
+        i += 1;
+    }
+    mark
+};
+
 pub mod agent;
 pub mod connector;
 pub mod dialect;

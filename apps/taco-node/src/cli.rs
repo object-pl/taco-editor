@@ -44,6 +44,7 @@ taco-node: the node process of a Taco group
                                                       devices. Asks first unless --yes. The device comes
                                                       back only by pairing again.
   taco-node run    --group-dir DIR [options]          host the node
+  taco-node --version                                 print the version
 
 run options:
   --repo DIR              checkout of the project: the session works on it, an announcement reads

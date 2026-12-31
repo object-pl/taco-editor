@@ -7,6 +7,7 @@
 # <release-dir> the cargo `release` folder of that target. The archive is
 # <out-dir>/<package>-<version>-<target>.zip (Windows) or .tar.zst (Linux), with the files at its
 # top level: the binaries, LICENSE, THIRD-PARTY-NOTICES.txt and, except for taco-agent, licenses/ (fonts and icons).
+# A program whose `--version` is not <version> stops the script, so it has to run on the system it was built for.
 # taco-node holds taco-tray and taco-node on both systems; taco-editor for Linux also holds share/icons/hicolor.
 set -euo pipefail
 
@@ -26,8 +27,20 @@ case "$package" in
 esac
 
 stage="$(mktemp -d)"
-trap 'rm -rf "$stage"' EXIT
-for f in "${files[@]}"; do cp "$release/$f" "$stage/$f"; done
+answer="$(mktemp)"
+trap 'rm -rf "$stage" "$answer"' EXIT
+for f in "${files[@]}"; do
+    # Each program has to say the version of the release. The time limit is for a program without `--version`, which
+    # would start instead (taco-tray runs the node).
+    # Into a file and not a pipe: a child that outlives the time limit would keep a pipe open.
+    timeout 30 "$release/$f" --version </dev/null >"$answer" || echo "(and failed)" >>"$answer"
+    said="$(tr -d '\r' <"$answer")"
+    if [ "$said" != "${f%.exe} $version" ]; then
+        echo "$f says '$said', the release is $version" >&2
+        exit 1
+    fi
+    cp "$release/$f" "$stage/$f"
+done
 cp "$repo/LICENSE" "$stage/LICENSE"
 [ -n "$notices" ] && cp "$notices" "$stage/THIRD-PARTY-NOTICES.txt"
 # The agent has no fonts or icons; its dependencies are in THIRD-PARTY-NOTICES.txt.

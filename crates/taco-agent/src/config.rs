@@ -187,7 +187,7 @@ impl Config {
             let mut value = |name: &str| it.next().cloned().ok_or_else(|| format!("{name} needs a value"));
             match arg.as_str() {
                 "--help" | "-h" => return Ok(Parsed::Print(USAGE.to_owned())),
-                "--version" => return Ok(Parsed::Print(format!("taco-agent {}", env!("CARGO_PKG_VERSION")))),
+                "--version" => return Ok(Parsed::Print(format!("taco-agent {}", taco_agents::build_version()))),
                 "--provider" => provider = Some(value("--provider")?),
                 "--endpoint" => endpoint = Some(value("--endpoint")?),
                 "--model" => model = Some(value("--model")?),

@@ -183,7 +183,7 @@ impl Dialect for V1 {
                 "fs": {"readTextFile": false, "writeTextFile": false},
                 "terminal": false,
             },
-            "clientInfo": {"name": "taco", "title": "Taco", "version": env!("CARGO_PKG_VERSION")},
+            "clientInfo": {"name": "taco", "title": "Taco", "version": crate::build_version()},
         })
     }
 

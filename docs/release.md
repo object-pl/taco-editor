@@ -34,8 +34,12 @@ the C runtime statically. `scripts/package-release.sh` makes an archive from a c
 `release/packages.json` holds what the feed says besides the archives: title, licence, dependencies, an optional
 `version` (the pin of an upstream package, see below) and the workloads. A package without an archive in a run is left out of the feed, and so is a workload
 without packages. The workspace version is `0.0.0`; the version of a release is the one in the file
-names and the feed. The editor binaries (`taco`, and the library of the APK) carry the version of their release, set by
-the build as `TACO_VERSION` (see "Updates from inside the editor"); a build without it is a development build.
+names and the feed. Every program carries the version of its release, set by
+the build as `TACO_VERSION` (see "Updates from inside the editor"), and prints it for `--version`
+(`taco_agents::build_version`); a build without it is a development build and prints `0.0.0`.
+`scripts/package-release.sh` runs each program with `--version` before it packs it, and the `android` job reads the
+version of the APK and looks for `taco-build-version=<version>;` in its library. A program that says another version stops the release: `publish`
+needs all of these jobs.
 
 `taco-agent` is built from `crates/taco-agent` in the same two jobs as the editor and the node and is listed with
 its own version, the one of the release. The workload `agents` holds only `taco-agent`: Kilo CLI and `node-runtime` were
