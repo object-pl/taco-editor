@@ -1620,8 +1620,9 @@ mod tests {
         }
         let dir = TempDir::new("win-not-mine");
         let list = |path: &Path| icacls(path, &[]).replace(&path.display().to_string(), "");
-        // 0x1301bf is "modify". All rights on the folder alone, to remove it in the end.
-        let few = "(A;OICI;FA;;;SY)(A;OICIIO;0x1301bf;;;$me)(A;;FA;;;$me)";
+        // 0x1b01bf is "modify" and WRITE_OWNER, without which only some accounts give a file away. It
+        // has no WRITE_DAC. All rights on the folder alone, to remove it in the end.
+        let few = "(A;OICI;FA;;;SY)(A;OICIIO;0x1b01bf;;;$me)(A;;FA;;;$me)";
         set_list(&dir.0, &format!("{few}(A;OICI;FR;;;WD)"));
         let private = dir.0.join("private");
         fs::create_dir_all(&private).unwrap();
@@ -1632,7 +1633,12 @@ mod tests {
             fs::write(from.join(name), "old").unwrap();
             fs::rename(from.join(name), &file).unwrap();
             let owner = std::process::Command::new("icacls").arg(&file).args(["/setowner", "*S-1-5-18"]).output();
-            owner.unwrap().status.success().then_some(file)
+            let owner = owner.unwrap();
+            if !owner.status.success() {
+                let said = String::from_utf8_lossy(&owner.stderr);
+                eprintln!("icacls /setowner: {}, {}", owner.status, said.trim());
+            }
+            owner.status.success().then_some(file)
         };
         let (Some(plain), Some(narrow)) = (theirs(&dir.0, "plain.txt"), theirs(&private, "narrow.txt")) else {
             assert!(std::env::var_os("CI").is_none(), "the CI user can give a file away");
