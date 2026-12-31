@@ -69,6 +69,15 @@ mod imp {
 
     use super::{TEMP_PREFIX, TEMP_SUFFIX};
 
+    #[cfg(windows)]
+    mod windows;
+    #[cfg(windows)]
+    pub(crate) use windows::{codes, move_back, replace_file};
+    #[cfg(windows)]
+    use windows::{
+        create_new_secured, has_multiple_links, lock_for, read_security, swap_into_place, symlink_loop_error,
+    };
+
     const MAX_SYMLINK_STEPS: usize = 40;
     static COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -127,6 +136,8 @@ mod imp {
             return Err(io::Error::new(io::ErrorKind::NotFound, "empty path"));
         }
 
+        #[cfg(windows)]
+        let _one_at_a_time = lock_for(path);
         let (target, initial_meta) = resolve_symlinks(path)?;
         let mut existing: Option<ExistingTarget> = None;
         let mut second_way = false;
@@ -294,6 +305,10 @@ mod imp {
         hooks.before_create()?;
         #[cfg(windows)]
         let security = target.map(read_security).transpose()?.flatten();
+        // Else the folder adds its own entries, and the target may have fewer: a file moved here
+        // from a private folder.
+        #[cfg(windows)]
+        let security = security.map(|security| with_protection(&security, true));
         for _ in 0..16 {
             let candidate = dir.join(hooks.temp_name());
             #[cfg(windows)]
@@ -323,77 +338,37 @@ mod imp {
         Err(io::Error::new(io::ErrorKind::AlreadyExists, "could not pick a free temporary file name"))
     }
 
-    /// The access list of `path` as a security descriptor; `None` on a file system without them.
-    /// The buffer is of `u64` because the descriptor has to be aligned.
-    #[cfg(windows)]
-    fn read_security(path: &Path) -> io::Result<Option<Vec<u64>>> {
-        use windows_sys::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, ERROR_INVALID_FUNCTION, ERROR_NOT_SUPPORTED};
-        use windows_sys::Win32::Security::{
-            DACL_SECURITY_INFORMATION, GetFileSecurityW, SE_DACL_PROTECTED, SetSecurityDescriptorControl,
-        };
+    /// Bits of a security descriptor's control word.
+    #[cfg(any(windows, test))]
+    pub(crate) const PROTECTED: u64 = 0x1000;
+    #[cfg(any(windows, test))]
+    pub(crate) const AUTO_INHERITED: u64 = 0x0400;
+    #[cfg(any(windows, test))]
+    pub(crate) const AUTO_INHERIT_REQ: u64 = 0x0100;
+    /// Where the control word is in the first `u64`: after one byte of revision and one unused.
+    #[cfg(any(windows, test))]
+    pub(crate) const CONTROL_SHIFT: u32 = 16;
 
-        let path_w = to_wide(path);
-        let mut buf: Vec<u64> = vec![0; 128];
-        for _ in 0..4 {
-            let mut needed = 0u32;
-            let size = std::mem::size_of_val(buf.as_slice()) as u32;
-            // SAFETY: path_w is NUL-terminated, buf has `size` writable bytes, needed is writable.
-            let ok = unsafe {
-                GetFileSecurityW(path_w.as_ptr(), DACL_SECURITY_INFORMATION, buf.as_mut_ptr().cast(), size, &mut needed)
-            };
-            if ok != 0 {
-                // Without this bit the folder adds its own entries, and the target may have fewer:
-                // a file moved here from a private folder.
-                // SAFETY: buf holds the descriptor that GetFileSecurityW just wrote.
-                let ok = unsafe {
-                    SetSecurityDescriptorControl(buf.as_mut_ptr().cast(), SE_DACL_PROTECTED, SE_DACL_PROTECTED)
-                };
-                return if ok != 0 { Ok(Some(buf)) } else { Err(io::Error::last_os_error()) };
-            }
-            let err = io::Error::last_os_error();
-            match err.raw_os_error().map(|c| c as u32) {
-                Some(ERROR_INSUFFICIENT_BUFFER) => buf = vec![0; needed as usize / 8 + 1],
-                Some(ERROR_INVALID_FUNCTION | ERROR_NOT_SUPPORTED) => return Ok(None),
-                _ => return Err(err),
-            }
-        }
-        Err(io::Error::from_raw_os_error(ERROR_INSUFFICIENT_BUFFER as i32))
+    /// Whether the list of a descriptor from `GetFileSecurityW` is cut off from the folder's.
+    #[cfg(any(windows, test))]
+    pub(crate) fn is_protected(security: &[u64]) -> bool {
+        (security[0] >> CONTROL_SHIFT) & PROTECTED != 0
     }
 
-    /// Creates a new file that has the access list `security` from its first moment.
-    #[cfg(windows)]
-    fn create_new_secured(path: &Path, security: &[u64]) -> io::Result<File> {
-        use std::os::windows::io::FromRawHandle;
-        use windows_sys::Win32::Foundation::{GENERIC_WRITE, INVALID_HANDLE_VALUE};
-        use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
-        use windows_sys::Win32::Storage::FileSystem::{
-            CREATE_NEW, CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
-        };
-
-        let path_w = to_wide(path);
-        let attributes = SECURITY_ATTRIBUTES {
-            nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
-            lpSecurityDescriptor: security.as_ptr().cast_mut().cast(),
-            bInheritHandle: 0,
-        };
-        // SAFETY: path_w is NUL-terminated, attributes and the descriptor it points to (made by
-        // GetFileSecurityW) outlive the call.
-        let handle = unsafe {
-            CreateFileW(
-                path_w.as_ptr(),
-                GENERIC_WRITE,
-                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                &attributes,
-                CREATE_NEW,
-                FILE_ATTRIBUTE_NORMAL,
-                std::ptr::null_mut(),
-            )
-        };
-        if handle == INVALID_HANDLE_VALUE {
-            return Err(io::Error::last_os_error());
+    /// The same entries, cut off from the folder's list or not.
+    #[cfg(any(windows, test))]
+    pub(crate) fn with_protection(security: &[u64], protected: bool) -> Vec<u64> {
+        let mut control = (security[0] >> CONTROL_SHIFT) & !(PROTECTED | AUTO_INHERIT_REQ);
+        if protected {
+            control |= PROTECTED;
         }
-        // SAFETY: the handle was just opened and nothing else owns it.
-        Ok(unsafe { File::from_raw_handle(handle) })
+        if control & AUTO_INHERITED != 0 {
+            // Without the request Windows drops the mark that the entries came from the folder.
+            control |= AUTO_INHERIT_REQ;
+        }
+        let mut changed = security.to_vec();
+        changed[0] = (security[0] & !(0xffff << CONTROL_SHIFT)) | ((control & 0xffff) << CONTROL_SHIFT);
+        changed
     }
 
     fn overwrite_direct(file: &mut File, contents: &[u8], hooks: &mut impl Hooks) -> io::Result<()> {
@@ -451,42 +426,6 @@ mod imp {
         pub(crate) const BUSY: &[i32] = &[libc::EBUSY];
     }
 
-    #[cfg(windows)]
-    pub(crate) mod codes {
-        use windows_sys::Win32::Foundation::*;
-
-        pub(crate) const DISK_FULL: &[i32] = &[
-            ERROR_DISK_FULL as i32,
-            ERROR_HANDLE_DISK_FULL as i32,
-            ERROR_DISK_QUOTA_EXCEEDED as i32,
-            ERROR_FILE_TOO_LARGE as i32,
-        ];
-        pub(crate) const FOLDER_NOT_WRITABLE: &[i32] = &[ERROR_ACCESS_DENIED as i32, ERROR_WRITE_PROTECT as i32];
-        pub(crate) const METADATA_NOT_COPIED: &[i32] = &[];
-        pub(crate) const NO_SYNC: &[i32] = &[ERROR_INVALID_FUNCTION as i32, ERROR_NOT_SUPPORTED as i32];
-        pub(crate) const NO_HARD_LINK: &[i32] =
-            &[ERROR_INVALID_FUNCTION as i32, ERROR_NOT_SUPPORTED as i32, ERROR_ACCESS_DENIED as i32];
-        /// Another program has the file open for a moment, a virus scanner for example.
-        pub(crate) const BUSY: &[i32] = &[
-            ERROR_SHARING_VIOLATION as i32,
-            ERROR_LOCK_VIOLATION as i32,
-            ERROR_ACCESS_DENIED as i32,
-            ERROR_UNABLE_TO_REMOVE_REPLACED as i32,
-        ];
-    }
-
-    #[cfg(not(any(unix, windows)))]
-    pub(crate) mod codes {
-        #[cfg(test)]
-        pub(crate) const DISK_FULL: &[i32] = &[];
-        #[cfg(test)]
-        pub(crate) const BUSY: &[i32] = &[];
-        pub(crate) const FOLDER_NOT_WRITABLE: &[i32] = &[];
-        pub(crate) const METADATA_NOT_COPIED: &[i32] = &[];
-        pub(crate) const NO_SYNC: &[i32] = &[];
-        pub(crate) const NO_HARD_LINK: &[i32] = &[];
-    }
-
     fn has_code(err: &io::Error, codes: &[i32]) -> bool {
         err.raw_os_error().is_some_and(|raw| codes.contains(&raw))
     }
@@ -529,35 +468,10 @@ mod imp {
         io::Error::from_raw_os_error(libc::ELOOP)
     }
 
-    #[cfg(not(unix))]
-    fn symlink_loop_error() -> io::Error {
-        io::Error::other("too many levels of symbolic links")
-    }
-
     #[cfg(unix)]
     fn has_multiple_links(_file: &File, meta: &fs::Metadata) -> io::Result<bool> {
         use std::os::unix::fs::MetadataExt;
         Ok(meta.nlink() > 1)
-    }
-
-    #[cfg(windows)]
-    fn has_multiple_links(file: &File, _meta: &fs::Metadata) -> io::Result<bool> {
-        use std::os::windows::io::AsRawHandle;
-        use windows_sys::Win32::Storage::FileSystem::{BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle};
-
-        // SAFETY: BY_HANDLE_FILE_INFORMATION is a plain C struct of integers.
-        let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
-        // SAFETY: file holds an open handle for the duration of this call and info is writable.
-        let ok = unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) };
-        if ok == 0 {
-            return Err(io::Error::last_os_error());
-        }
-        Ok(info.nNumberOfLinks > 1)
-    }
-
-    #[cfg(not(any(unix, windows)))]
-    fn has_multiple_links(_file: &File, _meta: &fs::Metadata) -> io::Result<bool> {
-        Ok(false)
     }
 
     /// The answer of a system call: a count, or a negative number and the reason in `errno`.
@@ -731,44 +645,6 @@ mod imp {
         matches!(err.raw_os_error(), Some(libc::EBUSY | libc::EXDEV | libc::EPERM | libc::EACCES))
     }
 
-    #[cfg(not(any(unix, windows)))]
-    fn cannot_replace(_err: &io::Error) -> bool {
-        false
-    }
-
-    #[cfg(windows)]
-    fn swap_into_place(
-        temp_path: &Path,
-        target: &Path,
-        _dir: &Path,
-        had_target: bool,
-        contents: &[u8],
-        hooks: &mut impl Hooks,
-    ) -> io::Result<()> {
-        if !had_target {
-            return match with_retries(|| fs::rename(temp_path, target)) {
-                Ok(()) => Ok(()),
-                Err(e) => {
-                    let _ = fs::remove_file(temp_path);
-                    Err(e)
-                }
-            };
-        }
-
-        match swap_with_backup(temp_path, target, hooks) {
-            Ok(()) => Ok(()),
-            Err(ReplaceFail::Gone(e)) => Err(kept_temp_error(e, temp_path)),
-            Err(ReplaceFail::DiskFull(e)) => {
-                let _ = fs::remove_file(temp_path);
-                Err(e)
-            }
-            Err(ReplaceFail::WriteInPlace) => match OpenOptions::new().write(true).open(target) {
-                Ok(mut f) => finish_in_place(&mut f, contents, temp_path, hooks),
-                Err(e) => Err(kept_temp_error(e, temp_path)),
-            },
-        }
-    }
-
     #[cfg(any(windows, test))]
     #[derive(Debug)]
     pub(crate) enum ReplaceFail {
@@ -778,18 +654,6 @@ mod imp {
         DiskFull(io::Error),
         /// The target is whole and can still be written.
         WriteInPlace,
-    }
-
-    #[cfg(windows)]
-    fn to_wide(path: &Path) -> Vec<u16> {
-        use std::os::windows::ffi::OsStrExt;
-        // `canonicalize` gives the long form of the folder. Without it the calls stop at 260 characters.
-        let long = parent_dir(path)
-            .and_then(fs::canonicalize)
-            .ok()
-            .and_then(|dir| path.file_name().map(|name| dir.join(name)))
-            .unwrap_or_else(|| path.to_path_buf());
-        long.as_os_str().encode_wide().chain(std::iter::once(0)).collect()
     }
 
     #[cfg(any(windows, test))]
@@ -812,20 +676,6 @@ mod imp {
             }
         }
         call()
-    }
-
-    /// `ReplaceFileW` keeps the access list, the attributes and the other streams of the target.
-    #[cfg(windows)]
-    pub(crate) fn replace_file(target: &Path, temp: &Path, backup: &Path) -> io::Result<()> {
-        use windows_sys::Win32::Storage::FileSystem::ReplaceFileW;
-
-        let (target_w, temp_w, backup_w) = (to_wide(target), to_wide(temp), to_wide(backup));
-        // SAFETY: the three names are NUL-terminated UTF-16 strings that outlive this call; the
-        // reserved pointers are null.
-        let ok = unsafe {
-            ReplaceFileW(target_w.as_ptr(), temp_w.as_ptr(), backup_w.as_ptr(), 0, std::ptr::null(), std::ptr::null())
-        };
-        if ok != 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
     }
 
     /// What `ReplaceFileW` does, for the tests of [`swap_with_backup`] on the other systems.
@@ -873,17 +723,6 @@ mod imp {
         Err(ReplaceFail::WriteInPlace)
     }
 
-    /// A rename that leaves a file alone that got the name meanwhile: it is a newer save.
-    #[cfg(windows)]
-    pub(crate) fn move_back(backup: &Path, target: &Path) -> io::Result<()> {
-        use windows_sys::Win32::Storage::FileSystem::MoveFileExW;
-
-        let (from, to) = (to_wide(backup), to_wide(target));
-        // SAFETY: both names are NUL-terminated UTF-16 strings that outlive the call.
-        let ok = unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), 0) };
-        if ok != 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
-    }
-
     #[cfg(all(test, not(windows)))]
     pub(crate) fn move_back(backup: &Path, target: &Path) -> io::Result<()> {
         fs::hard_link(backup, target)?;
@@ -907,9 +746,9 @@ mod tests {
     use std::sync::{Arc, Barrier};
 
     use super::imp::{
-        Hooks, RealHooks, ReplaceFail, cannot_preserve_metadata, codes, folder_not_writable, hard_link_unsupported,
-        is_busy, is_disk_full, move_back, or_default, parent_dir, resolve_symlinks, save_new_with, save_with,
-        swap_with_backup, with_retries,
+        AUTO_INHERITED, Hooks, PROTECTED, RealHooks, ReplaceFail, cannot_preserve_metadata, codes, folder_not_writable,
+        hard_link_unsupported, is_busy, is_disk_full, is_protected, move_back, or_default, parent_dir,
+        resolve_symlinks, save_new_with, save_with, swap_with_backup, with_protection, with_retries,
     };
     use super::{is_temporary, save, save_new};
 
@@ -1579,6 +1418,27 @@ mod tests {
     }
 
     #[test]
+    fn a_list_is_cut_off_from_the_folder_and_joined_again_without_other_changes() {
+        // Revision 1, the control word in bytes 2 and 3, the offset of the owner after it.
+        let descriptor = |control: u64| vec![(0x14 << 32) | (control << 16) | 1, 0xabcd];
+        // 0x8004: in one piece, with a list.
+        let (own, followed) = (0x8004, 0x8004 | AUTO_INHERITED);
+        for (from, protected, to) in [
+            (own, true, 0x9004),
+            (own, false, 0x8004),
+            (own | PROTECTED, false, 0x8004),
+            (own | PROTECTED, true, 0x9004),
+            (followed, true, 0x9504),
+            (followed, false, 0x8504),
+            (followed | PROTECTED, false, 0x8504),
+        ] {
+            let changed = with_protection(&descriptor(from), protected);
+            assert_eq!(changed, descriptor(to), "{from:x} {protected}");
+            assert_eq!(is_protected(&changed), protected);
+        }
+    }
+
+    #[test]
     fn two_threads_saving_the_same_path_leave_one_whole_text() {
         let dir = TempDir::new("threads");
         let target = Arc::new(dir.0.join("race.txt"));
@@ -1633,19 +1493,45 @@ mod tests {
         String::from_utf8_lossy(&out.stdout).into_owned()
     }
 
+    #[cfg(windows)]
+    fn powershell(script: &str) -> String {
+        // Without the variable, or a PowerShell 7 further up would hand over its own modules.
+        let mut shell = std::process::Command::new("powershell");
+        shell.env_remove("PSModulePath").args(["-NoProfile", "-Command", script]);
+        let out = shell.output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8_lossy(&out.stdout).trim().to_owned()
+    }
+
     /// Whether the access list is cut off from the folder's.
     #[cfg(windows)]
     fn protected(path: &Path) -> bool {
-        let script = format!("(Get-Acl -LiteralPath '{}').AreAccessRulesProtected", path.display());
-        // Without the variable, or a PowerShell 7 further up would hand over its own modules.
-        let mut shell = std::process::Command::new("powershell");
-        shell.env_remove("PSModulePath").args(["-NoProfile", "-Command", &script]);
-        let out = shell.output().unwrap();
-        match String::from_utf8_lossy(&out.stdout).trim() {
+        match powershell(&format!("(Get-Acl -LiteralPath '{}').AreAccessRulesProtected", path.display())).as_str() {
             "True" => true,
             "False" => false,
-            other => panic!("{other} {}", String::from_utf8_lossy(&out.stderr)),
+            other => panic!("{other}"),
         }
+    }
+
+    /// Lets in the current user and nobody else. `icacls /inheritance:r` is not enough: a new file
+    /// or folder can also have entries of its own for others, and those stay.
+    #[cfg(windows)]
+    fn only_for_me(path: &Path) {
+        set_list(path, if path.is_dir() { "(A;OICI;FA;;;$me)" } else { "(A;;FA;;;$me)" });
+    }
+
+    /// Sets the entries, in SDDL; `$me` is the current user.
+    #[cfg(windows)]
+    fn set_list(path: &Path, entries: &str) {
+        let kind = if path.is_dir() { "Directory" } else { "File" };
+        powershell(&format!(
+            "$ErrorActionPreference = 'Stop'; \
+             $me = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value; \
+             $acl = New-Object Security.AccessControl.{kind}Security; \
+             $acl.SetSecurityDescriptorSddlForm(\"D:P{entries}\", 'Access'); \
+             [IO.{kind}]::SetAccessControl('{}', $acl)",
+            path.display()
+        ));
     }
 
     #[cfg(windows)]
@@ -1654,6 +1540,7 @@ mod tests {
         struct Look {
             dir: PathBuf,
             seen: String,
+            swapped: bool,
         }
         impl Hooks for Look {
             fn before_swap(&mut self) -> io::Result<()> {
@@ -1661,20 +1548,24 @@ mod tests {
                 self.seen = icacls(temp, &[]).replace(&temp.display().to_string(), "");
                 Ok(())
             }
+            fn replace(&mut self, target: &Path, temp: &Path, backup: &Path) -> io::Result<()> {
+                super::imp::replace_file(target, temp, backup)?;
+                self.swapped = true;
+                Ok(())
+            }
         }
 
         let dir = TempDir::new("win-acl");
         let file = dir.0.join("key.txt");
         fs::write(&file, "old").unwrap();
-        let me = std::process::Command::new("whoami").output().unwrap();
-        let me = String::from_utf8_lossy(&me.stdout).trim().to_owned();
-        // No inherited entries, only the owner: S-1-1-0 (everyone) has no entry here.
-        icacls(&file, &["/inheritance:r", "/grant:r", &format!("{me}:F")]);
+        only_for_me(&file);
         let words = |text: &str| text.split_whitespace().map(str::to_owned).collect::<Vec<_>>();
         let list = |path: &Path| words(&icacls(path, &[]).replace(&path.display().to_string(), ""));
+        let entries = |list: &[String]| list.iter().filter(|w| w.contains(":(")).count();
         let before = list(&file);
+        assert_eq!(entries(&before), 1, "{before:?}");
 
-        let mut look = Look { dir: dir.0.clone(), seen: String::new() };
+        let mut look = Look { dir: dir.0.clone(), seen: String::new(), swapped: false };
         save_with(&file, b"new secret", &mut look).unwrap();
         assert_eq!(words(&look.seen), before, "the temporary file was open to others");
         assert_eq!(list(&file), before);
@@ -1685,17 +1576,21 @@ mod tests {
         // folder it is in now would add to it.
         let private = dir.0.join("private");
         fs::create_dir_all(&private).unwrap();
-        icacls(&private, &["/inheritance:r", "/grant:r", &format!("{me}:(OI)(CI)F")]);
+        only_for_me(&private);
         fs::write(private.join("moved.txt"), "old").unwrap();
         icacls(&dir.0, &["/grant", "*S-1-1-0:(OI)(CI)R"]);
         let moved = dir.0.join("moved.txt");
         fs::rename(private.join("moved.txt"), &moved).unwrap();
         // A move keeps the list of the old folder, unprotected; everyone is not in it.
         assert!(!protected(&moved));
-        assert_eq!(list(&moved).iter().filter(|w| w.contains(":(")).count(), 1, "{:?}", list(&moved));
-        let mut look = Look { dir: dir.0.clone(), seen: String::new() };
+        let before = list(&moved);
+        assert_eq!(entries(&before), 1, "{before:?}");
+        let mut look = Look { dir: dir.0.clone(), seen: String::new(), swapped: false };
         save_with(&moved, b"new", &mut look).unwrap();
-        assert_eq!(words(&look.seen), list(&moved), "the folder's readers got in");
+        assert_eq!(words(&look.seen), before, "the folder's readers could open the temporary file");
+        assert_eq!(list(&moved), before, "the folder's readers got in");
+        assert!(!protected(&moved));
+        assert!(look.swapped, "written in place instead");
 
         // An ordinary file, with what it inherits from the folder.
         let plain = dir.0.join("plain.txt");
@@ -1705,7 +1600,59 @@ mod tests {
         save(&plain, b"new").unwrap();
         assert_eq!(list(&plain), before);
         assert!(!protected(&plain), "the file no longer follows the folder's permissions");
+        icacls(&dir.0, &["/grant", "*S-1-5-32-546:(OI)(CI)R"]);
+        assert_eq!(entries(&list(&plain)), entries(&before) + 1, "a new entry of the folder did not reach the file");
         assert!(protected(&file), "the protected list became an inheriting one");
+    }
+
+    /// A file of somebody else, in a folder where the current user may change files but not who may
+    /// open them. Such a file is swapped too, unless that would let in more people.
+    #[cfg(windows)]
+    #[test]
+    fn windows_a_file_whose_list_may_not_be_changed_is_swapped_only_when_the_list_stays() {
+        struct Swaps(u32);
+        impl Hooks for Swaps {
+            fn replace(&mut self, target: &Path, temp: &Path, backup: &Path) -> io::Result<()> {
+                super::imp::replace_file(target, temp, backup)?;
+                self.0 += 1;
+                Ok(())
+            }
+        }
+        let dir = TempDir::new("win-not-mine");
+        let list = |path: &Path| icacls(path, &[]).replace(&path.display().to_string(), "");
+        // 0x1301bf is "modify". All rights on the folder alone, to remove it in the end.
+        let few = "(A;OICI;FA;;;SY)(A;OICIIO;0x1301bf;;;$me)(A;;FA;;;$me)";
+        set_list(&dir.0, &format!("{few}(A;OICI;FR;;;WD)"));
+        let private = dir.0.join("private");
+        fs::create_dir_all(&private).unwrap();
+        set_list(&private, few);
+        // Written in one folder and moved to the other, which lets in everyone.
+        let theirs = |from: &Path, name: &str| {
+            let file = dir.0.join(name);
+            fs::write(from.join(name), "old").unwrap();
+            fs::rename(from.join(name), &file).unwrap();
+            let owner = std::process::Command::new("icacls").arg(&file).args(["/setowner", "*S-1-5-18"]).output();
+            owner.unwrap().status.success().then_some(file)
+        };
+        let (Some(plain), Some(narrow)) = (theirs(&dir.0, "plain.txt"), theirs(&private, "narrow.txt")) else {
+            assert!(std::env::var_os("CI").is_none(), "the CI user can give a file away");
+            eprintln!("skipping: only an administrator can give a file away");
+            return;
+        };
+
+        let before = list(&plain);
+        let mut hooks = Swaps(0);
+        save_with(&plain, b"new", &mut hooks).unwrap();
+        assert_eq!((hooks.0, fs::read(&plain).unwrap().as_slice()), (1, b"new".as_slice()));
+        assert_eq!(list(&plain), before);
+
+        assert_ne!(list(&narrow), before, "the file has to have fewer readers than its folder");
+        let before = list(&narrow);
+        let mut hooks = Swaps(0);
+        save_with(&narrow, b"new", &mut hooks).unwrap();
+        assert_eq!((hooks.0, fs::read(&narrow).unwrap().as_slice()), (0, b"new".as_slice()));
+        assert_eq!(list(&narrow), before, "the folder's readers got in");
+        assert!(temp_files_in(&dir.0).is_empty());
     }
 
     #[cfg(windows)]
