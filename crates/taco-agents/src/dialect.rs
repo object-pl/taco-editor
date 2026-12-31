@@ -355,6 +355,21 @@ mod tests {
     }
 
     #[test]
+    fn an_agent_is_told_who_asks_and_that_files_and_terminals_are_its_own() {
+        assert_eq!(
+            V1.initialize_params(),
+            json!({
+                "protocolVersion": 1,
+                "clientCapabilities": {
+                    "fs": {"readTextFile": false, "writeTextFile": false},
+                    "terminal": false,
+                },
+                "clientInfo": {"name": "taco", "title": "Taco", "version": crate::build_version()},
+            })
+        );
+    }
+
+    #[test]
     fn text_chunks_and_tool_calls_decode() {
         assert_eq!(
             update(json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "hi"}})),

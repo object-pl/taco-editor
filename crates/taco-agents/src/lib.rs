@@ -25,10 +25,15 @@ pub fn build_version() -> &'static str {
     std::str::from_utf8(&rest[..VERSION.len()]).unwrap_or(VERSION)
 }
 
-const VERSION: &str = match option_env!("TACO_VERSION") {
-    Some(v) if !v.is_empty() => v,
-    _ => env!("CARGO_PKG_VERSION"),
-};
+const VERSION: &str = version_of(option_env!("TACO_VERSION"));
+
+/// The version of the release when the build was given one, else the one of the crate. An empty `TACO_VERSION` is none.
+const fn version_of(release: Option<&'static str>) -> &'static str {
+    match release {
+        Some(v) if !v.is_empty() => v,
+        _ => env!("CARGO_PKG_VERSION"),
+    }
+}
 const MARK_START: &[u8] = b"taco-build-version=";
 
 /// `taco-build-version=<version>;`, which the release workflow looks for in the library of the APK: nothing can ask that
@@ -81,3 +86,21 @@ pub use wire::{
     AGENTS_ALPN, ActivityEntry, AgentRequest, AgentResponse, DeleteInfo, Deleted, NodeInfo, PendingView, StartSpec,
 };
 pub use worktree::{Worktree, WorktreeManager};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_version_is_the_one_of_the_release_or_of_the_crate() {
+        assert_eq!(version_of(Some("9.8.7-preview.1")), "9.8.7-preview.1");
+        assert_eq!(version_of(Some("")), env!("CARGO_PKG_VERSION"));
+        assert_eq!(version_of(None), env!("CARGO_PKG_VERSION"));
+        assert_eq!(build_version(), VERSION);
+    }
+
+    #[test]
+    fn the_mark_in_the_program_is_the_text_the_release_looks_for() {
+        assert_eq!(std::str::from_utf8(&BUILD_MARK).unwrap(), format!("taco-build-version={VERSION};"));
+    }
+}
