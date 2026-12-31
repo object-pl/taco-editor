@@ -653,7 +653,7 @@ fn android_folder_browser_adds_folder_using_folder_roots() {
 #[test]
 fn watcher_ignores_temporary_files_handles_save_renames_and_shows_leftover_temps_on_rescan() {
     let a = project("watch-atomic");
-    let (host, _) = host_in("watch-atomic-host");
+    let (host, _host_dir) = host_in("watch-atomic-host");
     let shared = Rc::new(RefCell::new(HeadlessPlatform::default()));
     let spec = WorkspaceSpec::local(&a.0).unwrap();
     let mut h = Harness::build(vec![spec], host, Box::new(SharedPlatform(shared.clone())), (1280.0, 800.0), false);

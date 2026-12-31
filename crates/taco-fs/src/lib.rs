@@ -66,7 +66,6 @@ mod imp {
     use std::io::{self, Seek, SeekFrom, Write};
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicU64, Ordering};
-    use std::time::{SystemTime, UNIX_EPOCH};
 
     use super::{TEMP_PREFIX, TEMP_SUFFIX};
 
@@ -78,6 +77,10 @@ mod imp {
             Ok(())
         }
 
+        fn temp_name(&mut self) -> String {
+            next_temp_name()
+        }
+
         fn after_metadata(&mut self) -> io::Result<()> {
             Ok(())
         }
@@ -87,17 +90,15 @@ mod imp {
         }
 
         fn sync_file(&mut self, file: &File, _in_place: bool) -> io::Result<()> {
-            match file.sync_all() {
-                Err(e) if sync_unsupported(&e) => Ok(()),
-                done => done,
-            }
+            // Some network and FUSE file systems have no fsync. That is no reason to refuse the save.
+            or_default(file.sync_all(), codes::NO_SYNC)
         }
 
         fn before_swap(&mut self) -> io::Result<()> {
             Ok(())
         }
 
-        #[cfg(windows)]
+        #[cfg(any(windows, test))]
         fn replace(&mut self, target: &Path, temp: &Path, backup: &Path) -> io::Result<()> {
             replace_file(target, temp, backup)
         }
@@ -235,10 +236,6 @@ mod imp {
                 sync_dir(dir);
                 Ok(())
             }
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
-                let _ = fs::remove_file(&temp_path);
-                Err(e)
-            }
             Err(e) if hard_link_unsupported(&e) => {
                 let _ = fs::remove_file(&temp_path);
                 let mut f = OpenOptions::new().write(true).create_new(true).open(path)?;
@@ -258,31 +255,23 @@ mod imp {
         }
     }
 
-    fn resolve_symlinks(path: &Path) -> io::Result<(PathBuf, Option<fs::Metadata>)> {
+    pub(crate) fn resolve_symlinks(path: &Path) -> io::Result<(PathBuf, Option<fs::Metadata>)> {
         let mut current = path.to_path_buf();
-        for _ in 0..MAX_SYMLINK_STEPS {
+        for _ in 0..=MAX_SYMLINK_STEPS {
             match fs::symlink_metadata(&current) {
                 Ok(meta) if meta.file_type().is_symlink() => {
                     let link = fs::read_link(&current)?;
-                    current = match current.parent() {
-                        Some(parent) if !parent.as_os_str().is_empty() => parent.join(link),
-                        _ => link,
-                    };
+                    current = current.parent().unwrap_or(Path::new("")).join(link);
                 }
                 Ok(meta) => return Ok((current, Some(meta))),
                 Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok((current, None)),
                 Err(e) => return Err(e),
             }
         }
-        match fs::symlink_metadata(&current) {
-            Ok(meta) if meta.file_type().is_symlink() => Err(symlink_loop_error()),
-            Ok(meta) => Ok((current, Some(meta))),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok((current, None)),
-            Err(e) => Err(e),
-        }
+        Err(symlink_loop_error())
     }
 
-    fn parent_dir(target: &Path) -> io::Result<&Path> {
+    pub(crate) fn parent_dir(target: &Path) -> io::Result<&Path> {
         match target.parent() {
             Some(p) if p.as_os_str().is_empty() => Ok(Path::new(".")),
             Some(p) => Ok(p),
@@ -293,12 +282,10 @@ mod imp {
     fn next_temp_name() -> String {
         let pid = std::process::id();
         let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
-        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
+        // Its keys are random, so another run with the same pid gets another name.
         let mut hasher = RandomState::new().build_hasher();
-        hasher.write_u128(nanos);
         hasher.write_u64(seq);
-        let stamp = (nanos ^ u128::from(hasher.finish())) & u128::from(u64::MAX);
-        format!("{TEMP_PREFIX}{pid}-{seq}-{stamp}{TEMP_SUFFIX}")
+        format!("{TEMP_PREFIX}{pid}-{seq}-{}{TEMP_SUFFIX}", hasher.finish())
     }
 
     /// Makes the temporary file. When it will replace `target`, nobody who may not read the target
@@ -308,7 +295,7 @@ mod imp {
         #[cfg(windows)]
         let security = target.map(read_security).transpose()?.flatten();
         for _ in 0..16 {
-            let candidate = dir.join(next_temp_name());
+            let candidate = dir.join(hooks.temp_name());
             #[cfg(windows)]
             let opened = match &security {
                 Some(security) => create_new_secured(&candidate, security),
@@ -349,15 +336,10 @@ mod imp {
         let mut buf: Vec<u64> = vec![0; 128];
         for _ in 0..4 {
             let mut needed = 0u32;
-            // SAFETY: path_w is NUL-terminated, buf has the given number of writable bytes, needed is writable.
+            let size = std::mem::size_of_val(buf.as_slice()) as u32;
+            // SAFETY: path_w is NUL-terminated, buf has `size` writable bytes, needed is writable.
             let ok = unsafe {
-                GetFileSecurityW(
-                    path_w.as_ptr(),
-                    DACL_SECURITY_INFORMATION,
-                    buf.as_mut_ptr().cast(),
-                    (buf.len() * 8) as u32,
-                    &mut needed,
-                )
+                GetFileSecurityW(path_w.as_ptr(), DACL_SECURITY_INFORMATION, buf.as_mut_ptr().cast(), size, &mut needed)
             };
             if ok != 0 {
                 // Without this bit the folder adds its own entries, and the target may have fewer:
@@ -440,106 +422,106 @@ mod imp {
         io::Error::new(err.kind(), format!("{err}; the complete new text is in {}", temp_path.display()))
     }
 
-    fn folder_not_writable(err: &io::Error) -> bool {
-        if is_disk_full(err) {
-            return false;
-        }
-        #[cfg(unix)]
-        if let Some(raw) = err.raw_os_error() {
-            return raw == libc::EACCES || raw == libc::EPERM || raw == libc::EROFS;
-        }
-        #[cfg(windows)]
-        if let Some(raw) = err.raw_os_error() {
-            use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_WRITE_PROTECT};
-            return raw == ERROR_ACCESS_DENIED as i32 || raw == ERROR_WRITE_PROTECT as i32;
-        }
-        matches!(err.kind(), io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem)
+    /// The error codes of the system for the cases that a save treats in its own way.
+    #[cfg(unix)]
+    pub(crate) mod codes {
+        #[cfg(test)]
+        pub(crate) const DISK_FULL: &[i32] = &[libc::ENOSPC, libc::EDQUOT, libc::EFBIG];
+        pub(crate) const FOLDER_NOT_WRITABLE: &[i32] = &[libc::EACCES, libc::EPERM, libc::EROFS];
+        pub(crate) const METADATA_NOT_COPIED: &[i32] = &[
+            libc::EPERM,
+            libc::EACCES,
+            libc::ENOTSUP,
+            libc::EOPNOTSUPP,
+            libc::ENOSYS,
+            libc::EINVAL,
+            libc::EROFS,
+            libc::E2BIG,
+            libc::ERANGE,
+        ];
+        pub(crate) const NO_SYNC: &[i32] = &[libc::EINVAL, libc::ENOTSUP, libc::EOPNOTSUPP, libc::ENOSYS];
+        /// Android refuses every hard link of an app with EACCES.
+        pub(crate) const NO_HARD_LINK: &[i32] =
+            &[libc::EPERM, libc::EACCES, libc::EOPNOTSUPP, libc::ENOTSUP, libc::ENOSYS, libc::EXDEV];
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        pub(crate) const NO_XATTR: &[i32] = &[libc::ENOTSUP, libc::EOPNOTSUPP, libc::ENOSYS];
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        pub(crate) const NO_ACL: &[i32] = &[libc::ENODATA, libc::ENOTSUP, libc::EOPNOTSUPP, libc::ENOSYS];
+        #[cfg(test)]
+        pub(crate) const BUSY: &[i32] = &[libc::EBUSY];
     }
 
-    fn cannot_preserve_metadata(err: &io::Error) -> bool {
-        if is_disk_full(err) {
-            return false;
-        }
-        #[cfg(unix)]
-        if let Some(raw) = err.raw_os_error() {
-            return raw == libc::EPERM
-                || raw == libc::EACCES
-                || raw == libc::ENOTSUP
-                || raw == libc::EOPNOTSUPP
-                || raw == libc::ENOSYS
-                || raw == libc::EINVAL
-                || raw == libc::EROFS
-                || raw == libc::E2BIG
-                || raw == libc::ERANGE;
-        }
-        matches!(
-            err.kind(),
-            io::ErrorKind::PermissionDenied
-                | io::ErrorKind::Unsupported
-                | io::ErrorKind::InvalidInput
-                | io::ErrorKind::ReadOnlyFilesystem
-        )
+    #[cfg(windows)]
+    pub(crate) mod codes {
+        use windows_sys::Win32::Foundation::*;
+
+        pub(crate) const DISK_FULL: &[i32] = &[
+            ERROR_DISK_FULL as i32,
+            ERROR_HANDLE_DISK_FULL as i32,
+            ERROR_DISK_QUOTA_EXCEEDED as i32,
+            ERROR_FILE_TOO_LARGE as i32,
+        ];
+        pub(crate) const FOLDER_NOT_WRITABLE: &[i32] = &[ERROR_ACCESS_DENIED as i32, ERROR_WRITE_PROTECT as i32];
+        pub(crate) const METADATA_NOT_COPIED: &[i32] = &[];
+        pub(crate) const NO_SYNC: &[i32] = &[ERROR_INVALID_FUNCTION as i32, ERROR_NOT_SUPPORTED as i32];
+        pub(crate) const NO_HARD_LINK: &[i32] =
+            &[ERROR_INVALID_FUNCTION as i32, ERROR_NOT_SUPPORTED as i32, ERROR_ACCESS_DENIED as i32];
+        /// Another program has the file open for a moment, a virus scanner for example.
+        pub(crate) const BUSY: &[i32] = &[
+            ERROR_SHARING_VIOLATION as i32,
+            ERROR_LOCK_VIOLATION as i32,
+            ERROR_ACCESS_DENIED as i32,
+            ERROR_UNABLE_TO_REMOVE_REPLACED as i32,
+        ];
     }
 
-    fn is_disk_full(err: &io::Error) -> bool {
-        if err.kind() == io::ErrorKind::StorageFull {
-            return true;
-        }
-        #[cfg(unix)]
-        if let Some(raw) = err.raw_os_error()
-            && (raw == libc::ENOSPC || raw == libc::EDQUOT || raw == libc::EFBIG)
-        {
-            return true;
-        }
-        #[cfg(windows)]
-        if let Some(raw) = err.raw_os_error() {
-            use windows_sys::Win32::Foundation::{ERROR_DISK_FULL, ERROR_HANDLE_DISK_FULL};
-            if raw == ERROR_DISK_FULL as i32 || raw == ERROR_HANDLE_DISK_FULL as i32 {
-                return true;
-            }
-        }
-        false
+    #[cfg(not(any(unix, windows)))]
+    pub(crate) mod codes {
+        #[cfg(test)]
+        pub(crate) const DISK_FULL: &[i32] = &[];
+        #[cfg(test)]
+        pub(crate) const BUSY: &[i32] = &[];
+        pub(crate) const FOLDER_NOT_WRITABLE: &[i32] = &[];
+        pub(crate) const METADATA_NOT_COPIED: &[i32] = &[];
+        pub(crate) const NO_SYNC: &[i32] = &[];
+        pub(crate) const NO_HARD_LINK: &[i32] = &[];
     }
 
-    /// Some network and FUSE file systems have no fsync. That is no reason to refuse the save.
-    fn sync_unsupported(err: &io::Error) -> bool {
-        #[cfg(unix)]
-        if let Some(raw) = err.raw_os_error() {
-            return raw == libc::EINVAL || raw == libc::ENOTSUP || raw == libc::EOPNOTSUPP || raw == libc::ENOSYS;
-        }
-        #[cfg(windows)]
-        if let Some(raw) = err.raw_os_error() {
-            use windows_sys::Win32::Foundation::{ERROR_INVALID_FUNCTION, ERROR_NOT_SUPPORTED};
-            return raw == ERROR_INVALID_FUNCTION as i32 || raw == ERROR_NOT_SUPPORTED as i32;
-        }
-        err.kind() == io::ErrorKind::Unsupported
+    fn has_code(err: &io::Error, codes: &[i32]) -> bool {
+        err.raw_os_error().is_some_and(|raw| codes.contains(&raw))
     }
 
-    fn hard_link_unsupported(err: &io::Error) -> bool {
-        if is_disk_full(err) {
-            return false;
+    pub(crate) fn folder_not_writable(err: &io::Error) -> bool {
+        has_code(err, codes::FOLDER_NOT_WRITABLE)
+            || matches!(err.kind(), io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem)
+    }
+
+    pub(crate) fn cannot_preserve_metadata(err: &io::Error) -> bool {
+        has_code(err, codes::METADATA_NOT_COPIED)
+            || matches!(
+                err.kind(),
+                io::ErrorKind::PermissionDenied
+                    | io::ErrorKind::Unsupported
+                    | io::ErrorKind::InvalidInput
+                    | io::ErrorKind::ReadOnlyFilesystem
+            )
+    }
+
+    #[cfg(any(windows, test))]
+    pub(crate) fn is_disk_full(err: &io::Error) -> bool {
+        has_code(err, codes::DISK_FULL) || matches!(err.kind(), io::ErrorKind::StorageFull)
+    }
+
+    /// An error with one of `codes` counts as done, with nothing to show for it.
+    pub(crate) fn or_default<T: Default>(done: io::Result<T>, codes: &[i32]) -> io::Result<T> {
+        match done {
+            Err(e) if has_code(&e, codes) => Ok(T::default()),
+            done => done,
         }
-        if err.kind() == io::ErrorKind::Unsupported {
-            return true;
-        }
-        #[cfg(unix)]
-        if let Some(raw) = err.raw_os_error() {
-            // Android refuses every hard link of an app with EACCES.
-            return raw == libc::EPERM
-                || raw == libc::EACCES
-                || raw == libc::EOPNOTSUPP
-                || raw == libc::ENOTSUP
-                || raw == libc::ENOSYS
-                || raw == libc::EXDEV;
-        }
-        #[cfg(windows)]
-        if let Some(raw) = err.raw_os_error() {
-            use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_INVALID_FUNCTION, ERROR_NOT_SUPPORTED};
-            return raw == ERROR_INVALID_FUNCTION as i32
-                || raw == ERROR_NOT_SUPPORTED as i32
-                || raw == ERROR_ACCESS_DENIED as i32;
-        }
-        false
+    }
+
+    pub(crate) fn hard_link_unsupported(err: &io::Error) -> bool {
+        has_code(err, codes::NO_HARD_LINK) || matches!(err.kind(), io::ErrorKind::Unsupported)
     }
 
     #[cfg(unix)]
@@ -547,12 +529,7 @@ mod imp {
         io::Error::from_raw_os_error(libc::ELOOP)
     }
 
-    #[cfg(windows)]
-    fn symlink_loop_error() -> io::Error {
-        io::Error::from_raw_os_error(windows_sys::Win32::Foundation::ERROR_CANT_RESOLVE_FILENAME as i32)
-    }
-
-    #[cfg(not(any(unix, windows)))]
+    #[cfg(not(unix))]
     fn symlink_loop_error() -> io::Error {
         io::Error::other("too many levels of symbolic links")
     }
@@ -583,6 +560,25 @@ mod imp {
         Ok(false)
     }
 
+    /// The answer of a system call: a count, or a negative number and the reason in `errno`.
+    #[cfg(unix)]
+    fn answer(rc: isize) -> io::Result<usize> {
+        usize::try_from(rc).map_err(|_| io::Error::last_os_error())
+    }
+
+    /// What `fchown` needs to give a file of `now` the user and group of `wanted`; `!0` keeps one.
+    #[cfg(unix)]
+    pub(crate) fn owner_change(wanted: (u32, u32), now: (u32, u32)) -> Option<(u32, u32)> {
+        let one = |wanted: u32, now: u32| if wanted == now { !0 } else { wanted };
+        (wanted != now).then(|| (one(wanted.0, now.0), one(wanted.1, now.1)))
+    }
+
+    #[cfg(unix)]
+    fn mode_of(meta: &fs::Metadata) -> u32 {
+        use std::os::unix::fs::MetadataExt;
+        meta.mode() & 0o7777
+    }
+
     #[cfg(unix)]
     fn copy_unix_metadata(target_file: &File, target_meta: &fs::Metadata, temp_file: &File) -> io::Result<()> {
         use std::os::fd::AsRawFd;
@@ -591,17 +587,11 @@ mod imp {
         let temp_meta = temp_file.metadata()?;
         let temp_fd = temp_file.as_raw_fd();
 
-        let need_uid = target_meta.uid() != temp_meta.uid();
-        let need_gid = target_meta.gid() != temp_meta.gid();
-        if need_uid || need_gid {
-            let unchanged_uid: libc::uid_t = !0;
-            let unchanged_gid: libc::gid_t = !0;
-            let uid = if need_uid { target_meta.uid() as libc::uid_t } else { unchanged_uid };
-            let gid = if need_gid { target_meta.gid() as libc::gid_t } else { unchanged_gid };
+        if let Some((uid, gid)) =
+            owner_change((target_meta.uid(), target_meta.gid()), (temp_meta.uid(), temp_meta.gid()))
+        {
             // SAFETY: temp_fd is an open file descriptor owned by temp_file for this call.
-            if unsafe { libc::fchown(temp_fd, uid, gid) } < 0 {
-                return Err(io::Error::last_os_error());
-            }
+            answer(unsafe { libc::fchown(temp_fd, uid as libc::uid_t, gid as libc::gid_t) } as isize)?;
         }
 
         // A default ACL of the folder is on the temporary file already. It goes before the mode is
@@ -614,15 +604,15 @@ mod imp {
         #[cfg(any(target_os = "linux", target_os = "android"))]
         copy_xattrs(target_file.as_raw_fd(), temp_fd)?;
 
-        let mode = (target_meta.mode() & 0o7777) as libc::mode_t;
+        let mode = mode_of(target_meta);
         // Not when the mode is right already: some servers drop an ACL at every chmod.
-        let now = (temp_file.metadata()?.mode() & 0o7777) as libc::mode_t;
-        // SAFETY: temp_fd is an open file descriptor owned by temp_file for this call.
-        if now != mode && unsafe { libc::fchmod(temp_fd, mode) } < 0 {
-            return Err(io::Error::last_os_error());
-        }
-        if (mode & 0o7000) != 0 && (temp_file.metadata()?.mode() & 0o7777) as libc::mode_t != mode {
-            return Err(io::Error::from_raw_os_error(libc::EPERM));
+        if mode_of(&temp_file.metadata()?) != mode {
+            // SAFETY: temp_fd is an open file descriptor owned by temp_file for this call.
+            answer(unsafe { libc::fchmod(temp_fd, mode as libc::mode_t) } as isize)?;
+            // The system may leave out the set-user and set-group bits without an error.
+            if mode_of(&temp_file.metadata()?) != mode {
+                return Err(io::Error::from_raw_os_error(libc::EPERM));
+            }
         }
 
         #[cfg(not(any(target_os = "linux", target_os = "android")))]
@@ -634,110 +624,71 @@ mod imp {
     #[cfg(any(target_os = "linux", target_os = "android"))]
     fn remove_acl(fd: std::os::fd::RawFd) -> io::Result<()> {
         // SAFETY: fd is an open descriptor and the name is a NUL-terminated literal.
-        if unsafe { libc::fremovexattr(fd, c"system.posix_acl_access".as_ptr()) } == 0 {
-            return Ok(());
-        }
-        let err = io::Error::last_os_error();
-        if err.raw_os_error() == Some(libc::ENODATA) || xattr_unsupported_on_fs(&err) { Ok(()) } else { Err(err) }
+        let removed = answer(unsafe { libc::fremovexattr(fd, c"system.posix_acl_access".as_ptr()) } as isize);
+        or_default(removed.map(drop), codes::NO_ACL)
+    }
+
+    /// The kernel's own bookkeeping, which a write in place changes or drops as well.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    pub(crate) fn belongs_to_the_kernel(xattr: &[u8]) -> bool {
+        xattr.starts_with(b"trusted.") || matches!(xattr, b"security.capability" | b"security.ima" | b"security.evm")
     }
 
     #[cfg(any(target_os = "linux", target_os = "android"))]
     fn copy_xattrs(target_fd: std::os::fd::RawFd, temp_fd: std::os::fd::RawFd) -> io::Result<()> {
         use std::ffi::CString;
 
-        let names = match list_xattrs(target_fd) {
-            Ok(n) => n,
-            Err(e) if xattr_unsupported_on_fs(&e) => return Ok(()),
-            Err(e) => return Err(e),
-        };
+        let names = or_default(list_xattrs(target_fd), codes::NO_XATTR)?;
         for name in names.split(|&b| b == 0).filter(|s| !s.is_empty()) {
-            // The kernel's own bookkeeping, which a write in place changes or drops as well.
-            if name.starts_with(b"trusted.")
-                || matches!(name, b"security.capability" | b"security.ima" | b"security.evm")
-            {
+            if belongs_to_the_kernel(name) {
                 continue;
             }
             let Ok(c_name) = CString::new(name) else { continue };
-            let value = match get_xattr(target_fd, &c_name) {
-                Ok(Some(v)) => v,
-                Ok(None) => continue,
-                Err(e) => return Err(e),
-            };
+            let Some(value) = get_xattr(target_fd, &c_name)? else { continue };
             // A label or an ACL of a network file system that the new file has by itself.
             if get_xattr(temp_fd, &c_name).ok().flatten().as_ref() == Some(&value) {
                 continue;
             }
             // SAFETY: temp_fd is open, c_name is NUL-terminated, and value holds value.len() initialized bytes.
             let rc = unsafe { libc::fsetxattr(temp_fd, c_name.as_ptr(), value.as_ptr().cast(), value.len(), 0) };
-            if rc < 0 {
-                return Err(io::Error::last_os_error());
-            }
+            answer(rc as isize)?;
         }
         Ok(())
     }
 
+    /// Reads something whose size `call` tells when it gets an empty buffer. It may grow in between, and
+    /// then `call` fails with ERANGE.
     #[cfg(any(target_os = "linux", target_os = "android"))]
-    fn xattr_unsupported_on_fs(err: &io::Error) -> bool {
-        matches!(
-            err.raw_os_error(),
-            Some(code) if code == libc::ENOTSUP || code == libc::EOPNOTSUPP || code == libc::ENOSYS
-        )
+    pub(crate) fn read_sized(mut call: impl FnMut(&mut [u8]) -> io::Result<usize>) -> io::Result<Vec<u8>> {
+        for _ in 0..4 {
+            let mut buf = vec![0u8; call(&mut [])?];
+            if buf.is_empty() {
+                return Ok(buf);
+            }
+            match call(&mut buf) {
+                Err(e) if has_code(&e, &[libc::ERANGE]) => {}
+                Err(e) => return Err(e),
+                Ok(got) => {
+                    buf.truncate(got);
+                    return Ok(buf);
+                }
+            }
+        }
+        Err(io::Error::from_raw_os_error(libc::ERANGE))
     }
 
     #[cfg(any(target_os = "linux", target_os = "android"))]
     fn list_xattrs(fd: std::os::fd::RawFd) -> io::Result<Vec<u8>> {
-        for _ in 0..4 {
-            // SAFETY: fd is an open descriptor; null buffer with size 0 queries the required length.
-            let len = unsafe { libc::flistxattr(fd, std::ptr::null_mut(), 0) };
-            if len < 0 {
-                return Err(io::Error::last_os_error());
-            }
-            if len == 0 {
-                return Ok(Vec::new());
-            }
-            let mut buf = vec![0u8; len as usize];
-            // SAFETY: fd is an open descriptor and buf has buf.len() writable bytes.
-            let got = unsafe { libc::flistxattr(fd, buf.as_mut_ptr().cast(), buf.len()) };
-            if got >= 0 {
-                buf.truncate(got as usize);
-                return Ok(buf);
-            }
-            let err = io::Error::last_os_error();
-            if err.raw_os_error() != Some(libc::ERANGE) {
-                return Err(err);
-            }
-        }
-        Err(io::Error::from_raw_os_error(libc::ERANGE))
+        // SAFETY: fd is an open descriptor and buf has buf.len() writable bytes.
+        read_sized(|buf| answer(unsafe { libc::flistxattr(fd, buf.as_mut_ptr().cast(), buf.len()) }))
     }
 
     #[cfg(any(target_os = "linux", target_os = "android"))]
     fn get_xattr(fd: std::os::fd::RawFd, name: &std::ffi::CStr) -> io::Result<Option<Vec<u8>>> {
-        for _ in 0..4 {
-            // SAFETY: fd is open, name is NUL-terminated, and null with 0 queries the attribute size.
-            let len = unsafe { libc::fgetxattr(fd, name.as_ptr(), std::ptr::null_mut(), 0) };
-            if len < 0 {
-                let err = io::Error::last_os_error();
-                if err.raw_os_error() == Some(libc::ENODATA) {
-                    return Ok(None);
-                }
-                return Err(err);
-            }
-            let mut buf = vec![0u8; len as usize];
-            // SAFETY: fd is open, name is NUL-terminated, and buf has buf.len() writable bytes.
-            let got = unsafe { libc::fgetxattr(fd, name.as_ptr(), buf.as_mut_ptr().cast(), buf.len()) };
-            if got >= 0 {
-                buf.truncate(got as usize);
-                return Ok(Some(buf));
-            }
-            let err = io::Error::last_os_error();
-            if err.raw_os_error() == Some(libc::ENODATA) {
-                return Ok(None);
-            }
-            if err.raw_os_error() != Some(libc::ERANGE) {
-                return Err(err);
-            }
-        }
-        Err(io::Error::from_raw_os_error(libc::ERANGE))
+        // SAFETY: fd is open, name is NUL-terminated, and buf has buf.len() writable bytes.
+        let value =
+            read_sized(|buf| answer(unsafe { libc::fgetxattr(fd, name.as_ptr(), buf.as_mut_ptr().cast(), buf.len()) }));
+        or_default(value.map(Some), &[libc::ENODATA])
     }
 
     #[cfg(unix)]
@@ -795,7 +746,7 @@ mod imp {
         hooks: &mut impl Hooks,
     ) -> io::Result<()> {
         if !had_target {
-            return match rename_with_retries(temp_path, target, 10) {
+            return match with_retries(|| fs::rename(temp_path, target)) {
                 Ok(()) => Ok(()),
                 Err(e) => {
                     let _ = fs::remove_file(temp_path);
@@ -804,7 +755,7 @@ mod imp {
             };
         }
 
-        match replace_windows(temp_path, target, hooks) {
+        match swap_with_backup(temp_path, target, hooks) {
             Ok(()) => Ok(()),
             Err(ReplaceFail::Gone(e)) => Err(kept_temp_error(e, temp_path)),
             Err(ReplaceFail::DiskFull(e)) => {
@@ -818,8 +769,9 @@ mod imp {
         }
     }
 
-    #[cfg(windows)]
-    enum ReplaceFail {
+    #[cfg(any(windows, test))]
+    #[derive(Debug)]
+    pub(crate) enum ReplaceFail {
         /// Nothing may be left under the target's name.
         Gone(io::Error),
         /// The target is whole.
@@ -840,38 +792,26 @@ mod imp {
         long.as_os_str().encode_wide().chain(std::iter::once(0)).collect()
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, test))]
     fn target_known_present(target: &Path) -> bool {
         fs::symlink_metadata(target).is_ok_and(|m| m.is_file())
     }
 
-    #[cfg(windows)]
-    fn is_windows_sharing_or_access(err: &io::Error) -> bool {
-        use windows_sys::Win32::Foundation::{
-            ERROR_ACCESS_DENIED, ERROR_LOCK_VIOLATION, ERROR_SHARING_VIOLATION, ERROR_UNABLE_TO_REMOVE_REPLACED,
-        };
-        if let Some(raw) = err.raw_os_error().map(|c| c as u32) {
-            return matches!(
-                raw,
-                ERROR_SHARING_VIOLATION | ERROR_LOCK_VIOLATION | ERROR_ACCESS_DENIED | ERROR_UNABLE_TO_REMOVE_REPLACED
-            );
-        }
-        err.kind() == io::ErrorKind::PermissionDenied
+    #[cfg(any(windows, test))]
+    pub(crate) fn is_busy(err: &io::Error) -> bool {
+        has_code(err, codes::BUSY) || matches!(err.kind(), io::ErrorKind::PermissionDenied)
     }
 
-    #[cfg(windows)]
-    fn rename_with_retries(from: &Path, to: &Path, retries: usize) -> io::Result<()> {
-        use std::time::Duration;
-        for attempt in 0..=retries {
-            match fs::rename(from, to) {
-                Ok(()) => return Ok(()),
-                Err(e) if attempt < retries && is_windows_sharing_or_access(&e) => {
-                    std::thread::sleep(Duration::from_millis(20));
-                }
-                Err(e) => return Err(e),
+    /// Calls again for up to a fifth of a second while another program is in the way.
+    #[cfg(any(windows, test))]
+    pub(crate) fn with_retries(mut call: impl FnMut() -> io::Result<()>) -> io::Result<()> {
+        for _ in 0..10 {
+            match call() {
+                Err(e) if is_busy(&e) => std::thread::sleep(std::time::Duration::from_millis(20)),
+                done => return done,
             }
         }
-        unreachable!("loop returns on the last attempt")
+        call()
     }
 
     /// `ReplaceFileW` keeps the access list, the attributes and the other streams of the target.
@@ -888,14 +828,19 @@ mod imp {
         if ok != 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
     }
 
+    /// What `ReplaceFileW` does, for the tests of [`swap_with_backup`] on the other systems.
+    #[cfg(all(test, not(windows)))]
+    pub(crate) fn replace_file(target: &Path, temp: &Path, backup: &Path) -> io::Result<()> {
+        fs::rename(target, backup)?;
+        fs::rename(temp, target)
+    }
+
     /// Swaps with a backup name, so that the old file is there under a known name whatever fails:
     /// without one, ERROR_UNABLE_TO_MOVE_REPLACEMENT means that the old file is gone already.
-    #[cfg(windows)]
-    fn replace_windows(temp: &Path, target: &Path, hooks: &mut impl Hooks) -> Result<(), ReplaceFail> {
-        use std::time::Duration;
-
+    #[cfg(any(windows, test))]
+    pub(crate) fn swap_with_backup(temp: &Path, target: &Path, hooks: &mut impl Hooks) -> Result<(), ReplaceFail> {
         let backup = temp.with_file_name(next_temp_name());
-        for attempt in 0..=10 {
+        for _ in 0..=10 {
             let Err(err) = hooks.replace(target, temp, &backup) else {
                 remove_with_retries(&backup);
                 return Ok(());
@@ -904,9 +849,9 @@ mod imp {
                 // The old file has the backup's name (ERROR_UNABLE_TO_MOVE_REPLACEMENT_2). Back with
                 // it: it has the right access list. When it is not there, another save of the same
                 // file is in the middle of its own swap, or somebody deleted the file.
-                if move_back(&backup, target).is_err()
+                if with_retries(|| move_back(&backup, target)).is_err()
                     && !target_known_present(target)
-                    && rename_with_retries(temp, target, 10).is_ok()
+                    && with_retries(|| fs::rename(temp, target)).is_ok()
                 {
                     remove_with_retries(&backup);
                     return Ok(());
@@ -917,48 +862,37 @@ mod imp {
             }
             // The target is whole, maybe with the text of another save that came in between.
             remove_with_retries(&backup);
-            if attempt < 10 && is_windows_sharing_or_access(&err) {
-                std::thread::sleep(Duration::from_millis(20));
-                continue;
-            }
             if is_disk_full(&err) {
                 return Err(ReplaceFail::DiskFull(err));
             }
-            break;
+            if !is_busy(&err) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
         }
         Err(ReplaceFail::WriteInPlace)
     }
 
     /// A rename that leaves a file alone that got the name meanwhile: it is a newer save.
     #[cfg(windows)]
-    fn move_back(backup: &Path, target: &Path) -> io::Result<()> {
+    pub(crate) fn move_back(backup: &Path, target: &Path) -> io::Result<()> {
         use windows_sys::Win32::Storage::FileSystem::MoveFileExW;
 
         let (from, to) = (to_wide(backup), to_wide(target));
-        for attempt in 0..=10 {
-            // SAFETY: both names are NUL-terminated UTF-16 strings that outlive the call.
-            if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), 0) } != 0 {
-                return Ok(());
-            }
-            let err = io::Error::last_os_error();
-            if attempt == 10 || !is_windows_sharing_or_access(&err) {
-                return Err(err);
-            }
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
-        unreachable!("the last attempt returns")
+        // SAFETY: both names are NUL-terminated UTF-16 strings that outlive the call.
+        let ok = unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), 0) };
+        if ok != 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
     }
 
-    #[cfg(windows)]
+    #[cfg(all(test, not(windows)))]
+    pub(crate) fn move_back(backup: &Path, target: &Path) -> io::Result<()> {
+        fs::hard_link(backup, target)?;
+        fs::remove_file(backup)
+    }
+
+    #[cfg(any(windows, test))]
     fn remove_with_retries(path: &Path) {
-        for _ in 0..10 {
-            match fs::remove_file(path) {
-                Err(e) if is_windows_sharing_or_access(&e) => {
-                    std::thread::sleep(std::time::Duration::from_millis(20));
-                }
-                _ => return,
-            }
-        }
+        let _ = with_retries(|| fs::remove_file(path));
     }
 }
 
@@ -972,7 +906,11 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Barrier};
 
-    use super::imp::{Hooks, save_new_with, save_with};
+    use super::imp::{
+        Hooks, RealHooks, ReplaceFail, cannot_preserve_metadata, codes, folder_not_writable, hard_link_unsupported,
+        is_busy, is_disk_full, move_back, or_default, parent_dir, resolve_symlinks, save_new_with, save_with,
+        swap_with_backup, with_retries,
+    };
     use super::{is_temporary, save, save_new};
 
     struct TempDir(PathBuf);
@@ -1695,6 +1633,21 @@ mod tests {
         String::from_utf8_lossy(&out.stdout).into_owned()
     }
 
+    /// Whether the access list is cut off from the folder's.
+    #[cfg(windows)]
+    fn protected(path: &Path) -> bool {
+        let script = format!("(Get-Acl -LiteralPath '{}').AreAccessRulesProtected", path.display());
+        // Without the variable, or a PowerShell 7 further up would hand over its own modules.
+        let mut shell = std::process::Command::new("powershell");
+        shell.env_remove("PSModulePath").args(["-NoProfile", "-Command", &script]);
+        let out = shell.output().unwrap();
+        match String::from_utf8_lossy(&out.stdout).trim() {
+            "True" => true,
+            "False" => false,
+            other => panic!("{other} {}", String::from_utf8_lossy(&out.stderr)),
+        }
+    }
+
     #[cfg(windows)]
     #[test]
     fn windows_access_list_is_kept_and_the_temporary_file_has_it_too() {
@@ -1734,11 +1687,12 @@ mod tests {
         fs::create_dir_all(&private).unwrap();
         icacls(&private, &["/inheritance:r", "/grant:r", &format!("{me}:(OI)(CI)F")]);
         fs::write(private.join("moved.txt"), "old").unwrap();
+        icacls(&dir.0, &["/grant", "*S-1-1-0:(OI)(CI)R"]);
         let moved = dir.0.join("moved.txt");
         fs::rename(private.join("moved.txt"), &moved).unwrap();
-        icacls(&dir.0, &["/grant", "*S-1-1-0:(OI)(CI)R"]);
-        icacls(&moved, &["/inheritance:r", "/grant:r", &format!("{me}:F")]);
-        icacls(&moved, &["/remove", "*S-1-1-0"]);
+        // A move keeps the list of the old folder, unprotected; everyone is not in it.
+        assert!(!protected(&moved));
+        assert_eq!(list(&moved).iter().filter(|w| w.contains(":(")).count(), 1, "{:?}", list(&moved));
         let mut look = Look { dir: dir.0.clone(), seen: String::new() };
         save_with(&moved, b"new", &mut look).unwrap();
         assert_eq!(words(&look.seen), list(&moved), "the folder's readers got in");
@@ -1747,8 +1701,11 @@ mod tests {
         let plain = dir.0.join("plain.txt");
         fs::write(&plain, "old").unwrap();
         let before = list(&plain);
+        assert!(!protected(&plain));
         save(&plain, b"new").unwrap();
         assert_eq!(list(&plain), before);
+        assert!(!protected(&plain), "the file no longer follows the folder's permissions");
+        assert!(protected(&file), "the protected list became an inheriting one");
     }
 
     #[cfg(windows)]
@@ -1853,5 +1810,271 @@ mod tests {
         save(&file, b"saved while reader holds handle").unwrap();
         assert_eq!(fs::read(&file).unwrap(), b"saved while reader holds handle");
         assert!(temp_files_in(&dir.0).is_empty());
+    }
+
+    #[test]
+    fn an_error_is_put_into_the_right_group_by_its_code_or_its_kind() {
+        type Group = (&'static str, fn(&io::Error) -> bool, &'static [i32], &'static [io::ErrorKind]);
+        use io::ErrorKind::{InvalidInput, PermissionDenied, ReadOnlyFilesystem, StorageFull, Unsupported};
+        let groups: [Group; 5] = [
+            ("disk full", is_disk_full, codes::DISK_FULL, &[StorageFull]),
+            ("folder", folder_not_writable, codes::FOLDER_NOT_WRITABLE, &[PermissionDenied, ReadOnlyFilesystem]),
+            (
+                "metadata",
+                cannot_preserve_metadata,
+                codes::METADATA_NOT_COPIED,
+                &[PermissionDenied, Unsupported, InvalidInput, ReadOnlyFilesystem],
+            ),
+            ("hard link", hard_link_unsupported, codes::NO_HARD_LINK, &[Unsupported]),
+            ("busy", is_busy, codes::BUSY, &[PermissionDenied]),
+        ];
+        let kinds =
+            [InvalidInput, PermissionDenied, ReadOnlyFilesystem, StorageFull, Unsupported, io::ErrorKind::Other];
+        for (name, is_in, codes, own) in groups {
+            for &code in codes {
+                assert!(is_in(&io::Error::from_raw_os_error(code)), "{name}: code {code}");
+            }
+            for kind in kinds {
+                assert_eq!(is_in(&io::Error::from(kind)), own.contains(&kind), "{name}: {kind:?}");
+            }
+            // A full disk must never lead to a second way of writing: that would cut the old text.
+            for &code in codes::DISK_FULL {
+                assert_eq!(is_in(&io::Error::from_raw_os_error(code)), name == "disk full", "{name}: code {code}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_call_is_repeated_only_while_another_program_is_in_the_way() {
+        let mut calls = 0;
+        let done = with_retries(|| {
+            calls += 1;
+            if calls < 4 { Err(io::ErrorKind::PermissionDenied.into()) } else { Ok(()) }
+        });
+        assert!(done.is_ok());
+        assert_eq!(calls, 4);
+
+        calls = 0;
+        let other = with_retries(|| {
+            calls += 1;
+            Err(io::ErrorKind::NotFound.into())
+        });
+        assert_eq!((other.unwrap_err().kind(), calls), (io::ErrorKind::NotFound, 1));
+
+        calls = 0;
+        let busy = with_retries(|| {
+            calls += 1;
+            Err(io::ErrorKind::PermissionDenied.into())
+        });
+        assert_eq!((busy.unwrap_err().kind(), calls), (io::ErrorKind::PermissionDenied, 11));
+    }
+
+    /// `replace` fails with `error` for the first `times` calls, after doing `before` to the files.
+    struct FailingReplace<F> {
+        times: usize,
+        error: io::ErrorKind,
+        before: F,
+        calls: usize,
+    }
+
+    impl<F: FnMut(&Path, &Path, &Path)> Hooks for FailingReplace<F> {
+        fn replace(&mut self, target: &Path, temp: &Path, backup: &Path) -> io::Result<()> {
+            self.calls += 1;
+            if self.calls > self.times {
+                return RealHooks.replace(target, temp, backup);
+            }
+            (self.before)(target, temp, backup);
+            Err(self.error.into())
+        }
+    }
+
+    /// Runs the swap in a folder with `old` in the target and `new` in the temporary file.
+    fn swap(
+        tag: &str,
+        times: usize,
+        error: io::ErrorKind,
+        before: impl FnMut(&Path, &Path, &Path),
+    ) -> (TempDir, Result<(), ReplaceFail>, usize) {
+        let dir = TempDir::new(tag);
+        fs::write(dir.0.join("a.txt"), "old").unwrap();
+        fs::write(dir.0.join(".taco-save-1-1-1.tmp"), "new").unwrap();
+        let mut hooks = FailingReplace { times, error, before, calls: 0 };
+        let done = swap_with_backup(&dir.0.join(".taco-save-1-1-1.tmp"), &dir.0.join("a.txt"), &mut hooks);
+        (dir, done, hooks.calls)
+    }
+
+    #[test]
+    fn the_swap_with_a_backup_waits_for_other_programs_and_leaves_nothing_behind() {
+        for times in [0, 3] {
+            let (dir, done, calls) = swap("swap-busy", times, io::ErrorKind::PermissionDenied, |_, _, _| {});
+            assert!(done.is_ok());
+            assert!(calls > times, "{calls}");
+            assert_eq!(fs::read(dir.0.join("a.txt")).unwrap(), b"new");
+            assert!(temp_files_in(&dir.0).is_empty(), "the backup is gone too");
+        }
+    }
+
+    #[test]
+    fn a_swap_that_never_works_leaves_the_old_text_and_says_what_can_still_be_done() {
+        for (error, expected_calls) in
+            [(io::ErrorKind::PermissionDenied, 11), (io::ErrorKind::Other, 1), (io::ErrorKind::StorageFull, 1)]
+        {
+            // The system may have made the backup already.
+            let backup = |target: &Path, _: &Path, backup: &Path| {
+                fs::copy(target, backup).unwrap();
+            };
+            let (dir, done, calls) = swap("swap-never", usize::MAX, error, backup);
+            match done {
+                Err(ReplaceFail::DiskFull(e)) => assert_eq!((error, e.kind()), (io::ErrorKind::StorageFull, error)),
+                Err(ReplaceFail::WriteInPlace) => assert_ne!(error, io::ErrorKind::StorageFull),
+                other => panic!("{error:?}: {other:?}"),
+            }
+            assert_eq!(calls, expected_calls, "{error:?}");
+            assert_eq!(fs::read(dir.0.join("a.txt")).unwrap(), b"old");
+            assert_eq!(temp_files_in(&dir.0).len(), 1, "only the new text is beside it");
+        }
+    }
+
+    #[test]
+    fn a_swap_that_stops_halfway_puts_a_whole_file_back() {
+        // The old file has the backup's name: it comes back, and the next try works.
+        let (dir, done, calls) = swap("swap-half", 1, io::ErrorKind::PermissionDenied, |target, _, backup| {
+            fs::rename(target, backup).unwrap();
+        });
+        assert!(done.is_ok());
+        assert!(calls > 1, "{calls}");
+        assert_eq!(fs::read(dir.0.join("a.txt")).unwrap(), b"new");
+        assert!(temp_files_in(&dir.0).is_empty());
+
+        // The same with an error that is not repeated: the old text is back under its name.
+        let (dir, done, _) = swap("swap-half-other", 1, io::ErrorKind::Other, |target, _, backup| {
+            fs::rename(target, backup).unwrap();
+        });
+        assert!(matches!(done, Err(ReplaceFail::WriteInPlace)), "{done:?}");
+        assert_eq!(fs::read(dir.0.join("a.txt")).unwrap(), b"old");
+
+        // Deleted by somebody: the new text takes the free name.
+        let (dir, done, calls) = swap("swap-deleted", 1, io::ErrorKind::Other, |target, _, _| {
+            fs::remove_file(target).unwrap();
+        });
+        assert!(done.is_ok());
+        assert_eq!(calls, 1);
+        assert_eq!(fs::read(dir.0.join("a.txt")).unwrap(), b"new");
+
+        // Neither the old nor the new file can get the name.
+        let (dir, done, _) = swap("swap-gone", 1, io::ErrorKind::Other, |target, temp, _| {
+            fs::remove_file(target).unwrap();
+            fs::remove_file(temp).unwrap();
+        });
+        assert!(matches!(&done, Err(ReplaceFail::Gone(e)) if e.kind() == io::ErrorKind::Other), "{done:?}");
+        assert!(!dir.0.join("a.txt").exists());
+    }
+
+    #[test]
+    fn moving_the_old_file_back_never_replaces_a_newer_one() {
+        let dir = TempDir::new("move-back");
+        let (backup, target) = (dir.0.join("backup"), dir.0.join("a.txt"));
+        fs::write(&backup, "old").unwrap();
+        fs::write(&target, "newer").unwrap();
+        assert!(move_back(&backup, &target).is_err());
+        assert_eq!(fs::read(&target).unwrap(), b"newer");
+        fs::remove_file(&target).unwrap();
+        move_back(&backup, &target).unwrap();
+        assert_eq!(fs::read(&target).unwrap(), b"old");
+        assert!(!backup.exists());
+    }
+
+    #[test]
+    fn only_the_named_codes_count_as_done() {
+        let (code, codes) = (22, &[5, 22]);
+        let failed = |code| Err::<Vec<u8>, _>(io::Error::from_raw_os_error(code));
+        assert_eq!(or_default(failed(code), codes).unwrap(), b"");
+        assert!(or_default(failed(code), &[]).is_err());
+        assert_eq!(or_default(Ok(vec![1]), codes).unwrap(), [1]);
+    }
+
+    #[test]
+    fn a_name_without_a_folder_is_in_the_current_one_and_a_path_through_a_file_is_an_error() {
+        assert_eq!(parent_dir(Path::new("a.txt")).unwrap(), Path::new("."));
+        assert_eq!(parent_dir(Path::new("b/a.txt")).unwrap(), Path::new("b"));
+        let dir = TempDir::new("through-file");
+        fs::write(dir.0.join("file"), "x").unwrap();
+        // Windows calls this one "not found".
+        #[cfg(unix)]
+        assert!(resolve_symlinks(&dir.0.join("file/x")).is_err());
+        let (path, meta) = resolve_symlinks(&dir.0.join("missing")).unwrap();
+        assert!(path.ends_with("missing") && meta.is_none());
+    }
+
+    #[test]
+    fn a_new_file_is_not_written_when_the_link_fails_and_takes_another_temporary_name_when_one_is_taken() {
+        struct NoLink;
+        impl Hooks for NoLink {
+            fn hard_link(&mut self, _: &Path, _: &Path) -> io::Result<()> {
+                Err(io::ErrorKind::Other.into())
+            }
+        }
+        let dir = TempDir::new("new-link-fails");
+        let path = dir.0.join("a.txt");
+        assert_eq!(save_new_with(&path, b"new", &mut NoLink).unwrap_err().kind(), io::ErrorKind::Other);
+        assert!(!path.exists());
+        assert!(temp_files_in(&dir.0).is_empty());
+
+        struct Taken(usize);
+        impl Hooks for Taken {
+            fn temp_name(&mut self) -> String {
+                self.0 += 1;
+                format!(".taco-save-1-{}-1.tmp", self.0)
+            }
+        }
+        fs::write(dir.0.join(".taco-save-1-1-1.tmp"), "of another save").unwrap();
+        save_new_with(&path, b"new", &mut Taken(0)).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"new");
+        assert_eq!(fs::read(dir.0.join(".taco-save-1-1-1.tmp")).unwrap(), b"of another save");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_the_owner_that_differs_is_changed() {
+        assert_eq!(super::imp::owner_change((1, 2), (1, 2)), None);
+        assert_eq!(super::imp::owner_change((1, 2), (3, 2)), Some((1, !0)));
+        assert_eq!(super::imp::owner_change((1, 2), (1, 3)), Some((!0, 2)));
+        assert_eq!(super::imp::owner_change((1, 2), (3, 4)), Some((1, 2)));
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[test]
+    fn attributes_that_grow_while_they_are_read_are_read_again_and_the_kernels_own_are_left_out() {
+        use super::imp::{belongs_to_the_kernel, read_sized};
+
+        let range = || io::Error::from_raw_os_error(libc::ERANGE);
+        let mut fills = 0;
+        let read = read_sized(|buf| {
+            if buf.is_empty() {
+                return Ok(4 + fills);
+            }
+            fills += 1;
+            if fills < 3 {
+                return Err(range());
+            }
+            buf[..2].copy_from_slice(b"ab");
+            Ok(2)
+        });
+        assert_eq!((read.unwrap().as_slice(), fills), (&b"ab"[..], 3));
+
+        let always = read_sized(|buf| if buf.is_empty() { Ok(1) } else { Err(range()) });
+        assert_eq!(always.unwrap_err().raw_os_error(), Some(libc::ERANGE));
+        let mut calls = 0;
+        let other = read_sized(|buf| {
+            calls += 1;
+            if buf.is_empty() { Ok(1) } else { Err(io::Error::from_raw_os_error(libc::EIO)) }
+        });
+        assert_eq!((other.unwrap_err().raw_os_error(), calls), (Some(libc::EIO), 2));
+
+        for name in ["trusted.overlay", "security.capability", "security.ima", "security.evm"] {
+            assert!(belongs_to_the_kernel(name.as_bytes()), "{name}");
+        }
+        assert!(!belongs_to_the_kernel(b"user.note"));
+        assert!(!belongs_to_the_kernel(b"system.posix_acl_access"));
     }
 }
